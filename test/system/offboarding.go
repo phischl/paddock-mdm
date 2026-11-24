@@ -89,6 +89,13 @@ func newOffboardingGate(t *testing.T, vm *VM, names []string) *offboardingGate {
 	g.id = created.ID
 	vm.AfterAll(t, g.ensureDeleted)
 
+	// Without a primary domain the compiler emits no login resource, so no local administrator is ever configured.
+	res, err = (&portal.Session{User: g.root.User, Client: &client}).Do(ctx, http.MethodPatch, platformOrganizations+"/"+g.id,
+		map[string][]string{"domains": {slug + ".test"}})
+	if err != nil || res.Status != http.StatusOK {
+		t.Fatalf("set domain of organization %s: %v HTTP %d %s", slug, err, res.Status, res.Body)
+	}
+
 	ak, err := portal.NewAuthentik()
 	if err != nil {
 		t.Fatal(err)
