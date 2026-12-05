@@ -561,12 +561,14 @@ func (w *ieWorld) requireCommandResult(t *testing.T, id, want string) {
 // installed while the agent regenerates the initrds; it returns the kernel version.
 func (w *ieWorld) stageKernel(t *testing.T) string {
 	t.Helper()
+	// The version is picked from the index, so the index must be current before the search, not only before the install.
+	w.aptUpdate(0)
 	v := w.Must(`apt-cache search --names-only '^linux-image-[0-9.]+-[0-9]+-generic$' | awk '{print $1}' | sed 's/^linux-image-//' | sort -V |` +
 		` while read -r v; do dpkg-query -W -f='${db:Status-Status}' "linux-image-$v" 2>/dev/null | grep -q installed || echo "$v"; done | tail -1`)
 	if v == "" {
 		t.Fatal("no kernel version that is not installed")
 	}
-	w.Must("sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --download-only linux-image-" + v + " linux-modules-" + v + " >/dev/null")
+	w.AptInstall(0, "--download-only linux-image-"+v+" linux-modules-"+v)
 	t.Logf("%s: kernel %s staged", w.Name, v)
 	return v
 }
