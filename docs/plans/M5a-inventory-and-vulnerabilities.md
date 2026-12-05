@@ -2007,6 +2007,16 @@ All times are injected or seeded; no test sleeps for a duration; "regression" te
      so the gate needs no other VM and both VMs can run F7 in parallel (2 stale VMs, 4 fresh peers).
   2. Record `m0` = `device.tamper_fleetd_silent` events of the device; `systemctl stop orbit.service`; the impostor
      keeps checking in; nobody reports the stop (the supervisor is stopped).
+     (Amended 2026-12-05, PDK-1148, `decisions-alpha11.md` §212: a stop alone does not hold. The impostor is a full
+     copy of `paddockd`, and its inventory reconciler starts a stopped orbit again within 10 to 30 s, which is the
+     mutual watch of decision 5 that F2 relies on, so fleetd never falls silent. The gate MUST run `systemctl mask
+     --runtime orbit.service && systemctl stop orbit.service`, as F5 does, and MUST run `systemctl unmask --runtime
+     orbit.service && systemctl start orbit.service` in step 4 and in the cleanup of step 5. A masked unit is neither
+     started nor reported as stopped by the reconciler. Side effect: the runtime mask writes
+     `/run/systemd/system/orbit.service`, which the integrity check of ADR 0056 reports as
+     `device.tamper_protected_file_changed`, once per mask and nothing when the mask is removed. F6 and F7 do not
+     count that code, the system counts below do not include it, and F8 takes its own baseline after the mask is
+     gone.)
   3. `WaitEvent(device.tamper_fleetd_silent)` with match: `fleetd_seen_at` present and `last_contact_at` later than
      it; failure bound 50 min; log the latency.
   4. `systemctl start orbit.service`; wait until `device_inventory_ref.fleet_silent_reported_at` is NULL
