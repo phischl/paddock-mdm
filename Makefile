@@ -36,11 +36,11 @@ BACKUP_FILES := $(if $(BACKUP),$(call lib_files,DEV_BACKUP_FILES),)
 # CI only (PDK-540): the workflow sets PADDOCK_CI_GOMODCACHE to the runner's module download cache, which the image
 # builds read instead of the module proxy; unset, as locally, the Compose files are unchanged.
 CI_GOMODCACHE_FILES := $(if $(PADDOCK_CI_GOMODCACHE),compose.ci-gomodcache.yaml,)
-# The same cache feeds the lint image builds as the named build context and golangci-lint, govulncheck and go-licenses
-# as a read-only file proxy ahead of the default proxy list (PDK-516, PDK-550). Go checks every module from it against
-# go.sum and go.work.sum, and a module missing from it falls through to proxy.golang.org: go-licenses itself is in no
-# go.sum, so its own modules always come from there, checked against sum.golang.org. Recursive, because comma is
-# defined further down.
+# The same cache feeds the lint images, `make image` and `make image-compiler` (PDK-1139) as the named build context and
+# golangci-lint, govulncheck and go-licenses as a read-only file proxy ahead of the default proxy list (PDK-516,
+# PDK-550). Go checks every module from it against go.sum and go.work.sum, and a module missing from it falls through to
+# proxy.golang.org: go-licenses itself is in no go.sum, so its own modules always come from there, checked against
+# sum.golang.org. Recursive, because comma is defined further down.
 CI_GOMODCACHE_BUILD = $(if $(PADDOCK_CI_GOMODCACHE),--build-context 'gomodcache=$(PADDOCK_CI_GOMODCACHE)',)
 CI_GOMODCACHE_RUN   = $(if $(PADDOCK_CI_GOMODCACHE),-v '$(PADDOCK_CI_GOMODCACHE):/gomodcache:ro' \
 	-e GOPROXY=file:///gomodcache$(comma)https://proxy.golang.org$(comma)direct,)
@@ -340,7 +340,7 @@ web: ## Build the portal into server/web/dist (containerized)
 
 .PHONY: image
 image: ## Build the paddock-server container image (SERVER_VERSION, default RELEASE_VERSION or 0.0.0-dev)
-	docker build -f $(COMPOSE_DIR)/Dockerfile --build-arg PADDOCK_VERSION=$(SERVER_VERSION) \
+	docker build -f $(COMPOSE_DIR)/Dockerfile $(CI_GOMODCACHE_BUILD) --build-arg PADDOCK_VERSION=$(SERVER_VERSION) \
 		--build-arg GO_BUILD_IMAGE=$(GO_BUILD_IMAGE) --build-arg NODE_IMAGE=$(NODE_IMAGE) \
 		--build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) \
 		--build-arg COMPILER_RUNTIME_IMAGE=$(COMPILER_RUNTIME_IMAGE) -t $(IMAGE) .
@@ -1237,7 +1237,8 @@ scan-fs: ## trivy: dependencies, misconfiguration and secrets in the working tre
 		--skip-dirs /src/server/web/node_modules --skip-dirs /src/bin --skip-dirs /src/test/vms/virtualbox/work /src
 
 image-compiler: ## Build the compiler container image
-	docker build --target compiler -f $(COMPOSE_DIR)/Dockerfile --build-arg PADDOCK_VERSION=$(SERVER_VERSION) \
+	docker build --target compiler -f $(COMPOSE_DIR)/Dockerfile $(CI_GOMODCACHE_BUILD) \
+		--build-arg PADDOCK_VERSION=$(SERVER_VERSION) \
 		--build-arg GO_BUILD_IMAGE=$(GO_BUILD_IMAGE) --build-arg NODE_IMAGE=$(NODE_IMAGE) \
 		--build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) \
 		--build-arg COMPILER_RUNTIME_IMAGE=$(COMPILER_RUNTIME_IMAGE) -t $(COMPILER_IMAGE) .

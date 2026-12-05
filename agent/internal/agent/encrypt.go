@@ -58,10 +58,8 @@ func (a *Agent) encryptDiskCommand(ctx context.Context, c *command.Command) (str
 		return refuse("invalid_params", nil)
 	}
 	now := a.d.Now()
-	for _, at := range a.st.HandedRevocations {
-		if now.Sub(at) < revocationWindow {
-			return refuse("revocation_pending", nil)
-		}
+	if a.revocationPending(now) {
+		return refuse("revocation_pending", nil)
 	}
 	if a.st.PendingUninstall != nil {
 		return refuse("uninstall_pending", nil)
@@ -1162,8 +1160,8 @@ func (a *Agent) conversionRevoked() bool {
 	if c.RevokedAt != nil {
 		return true
 	}
-	for _, at := range a.st.HandedRevocations {
-		if !at.Before(*c.StartedAt) {
+	for h, at := range a.st.HandedRevocations {
+		if !a.st.StoredRevocations[h] && !at.Before(*c.StartedAt) {
 			return true
 		}
 	}

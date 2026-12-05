@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -38,10 +39,8 @@ func (a *Agent) uninstallCommand(ctx context.Context, c *command.Command) (strin
 		return protocol.CommandFailed, map[string]any{"accepted": false, "reason": "invalid_params"}
 	}
 	now := a.d.Now()
-	for _, at := range a.st.HandedRevocations {
-		if now.Sub(at) < revocationWindow {
-			return protocol.CommandFailed, map[string]any{"accepted": false, "reason": "revocation_pending"}
-		}
+	if a.revocationPending(now) {
+		return protocol.CommandFailed, map[string]any{"accepted": false, "reason": "revocation_pending"}
 	}
 	if a.conversionPending(ctx) {
 		return protocol.CommandFailed, map[string]any{"accepted": false, "reason": "conversion_pending"}
@@ -104,7 +103,11 @@ func (a *Agent) removeUninstallPreparation(ctx context.Context) {
 // wait ends.
 func (a *Agent) launchUninstall(ctx context.Context) {
 	p := a.st.PendingUninstall
-	if p == nil || p.LaunchedAt != nil || !p.Reported ||
+	if p != nil && p.LaunchedAt != nil {
+		a.reapStoppedUninstall(ctx)
+		return
+	}
+	if p == nil || !p.Reported ||
 		slices.ContainsFunc(a.st.CommandResults, func(r state.CommandResult) bool { return r.CommandID == p.CommandID }) {
 		return
 	}
@@ -141,8 +144,21 @@ func (a *Agent) launchUninstall(ctx context.Context) {
 	a.uninstallHelperFailed(ctx, err)
 }
 
-// uninstallHelperFailed reports a removal that could not be started as agent.uninstalled with outcome helper_failed,
-// removes its preparation and clears the mark.
+// reapStoppedUninstall reports a launched removal that stopped before removing anything as helper_failed: the helper
+// deletes its plan only then or once the removal is done, and after a removal no agent runs (M17 amendment u point 2).
+// A running helper is active, so a plan it is about to remove is no reason to report.
+func (a *Agent) reapStoppedUninstall(ctx context.Context) {
+	if _, err := os.Stat(a.d.Layout.UninstallPlan()); !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if a.d.RunUnit(ctx, "systemctl", "is-active", "--quiet", UninstallUnit+".service") == nil || ctx.Err() != nil {
+		return
+	}
+	a.uninstallHelperFailed(ctx, errors.New("the removal stopped before removing anything: its plan is gone and its unit is inactive"))
+}
+
+// uninstallHelperFailed reports a removal that did not start or stopped before removing anything as agent.uninstalled
+// with outcome helper_failed, removes its preparation, clears the mark and forgets that the command ran.
 func (a *Agent) uninstallHelperFailed(ctx context.Context, err error) {
 	p := a.st.PendingUninstall
 	slog.ErrorContext(ctx, "starting the removal of Paddock failed", "command_id", p.CommandID, "error", err)
@@ -150,6 +166,9 @@ func (a *Agent) uninstallHelperFailed(ctx context.Context, err error) {
 		Outcome: protocol.UninstallHelperFailed, LocalAdmin: uninstall.LocalAdminKept, TPM: uninstall.TPMNotRequested,
 		Steps: map[string]string{}})
 	a.removeUninstallPreparation(ctx)
+	// An offboarded device gets the same command again at its next check-in and must run it then, which also retries
+	// the self-lock deletion (M17 amendment v point 2); verification and expiry still apply to it.
+	delete(a.st.ExecutedCommands, p.CommandID)
 	a.st.PendingUninstall = nil
 	a.saveState()
 }

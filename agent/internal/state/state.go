@@ -68,12 +68,19 @@ type State struct {
 	// HandedRevocations are the SHA-256 (hex) of the revocation envelopes handed to paddock-revoke, with the time,
 	// so each is handed once (plan M4c decision 11); kept 31 days, longer than a token lives.
 	HandedRevocations map[string]time.Time `json:"handed_revocations,omitempty"`
+	// StoredRevocations are the HandedRevocations paddock-revoke only stored (a self-lock token, {"stored":true}):
+	// they erased nothing and do not count as a revocation for uninstall, encrypt_disk or a running conversion
+	// (PDK-1145). An entry without this mark, also one from an older agent, counts.
+	StoredRevocations map[string]bool `json:"stored_revocations,omitempty"`
 	// PendingInstalls are the install_now commands accepted but not finished; a restarted agent reports them as
 	// interrupted.
 	PendingInstalls []PendingInstall `json:"pending_installs,omitempty"`
 	// PendingUninstall is the accepted uninstall command whose removal the agent starts once its result was accepted
 	// (plan M8d decision 39).
 	PendingUninstall *PendingUninstall `json:"pending_uninstall,omitempty"`
+	// FleetResetAt is when the agent reset fleetd's enrollment (ADR 0057, H14); the check-in announces it until a
+	// check-in with the new device token succeeded, at most fleetResetAnnounce.
+	FleetResetAt *time.Time `json:"fleet_reset_at,omitempty"`
 	// CommandResults are the results the server has not accepted yet.
 	CommandResults []CommandResult `json:"command_results,omitempty"`
 	// LocalAdmin is the managed local administrator (plan M4a decision 15).

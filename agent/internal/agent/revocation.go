@@ -76,6 +76,7 @@ func (a *Agent) handRevocations(ctx context.Context, envelopes []json.RawMessage
 	for h, at := range a.st.HandedRevocations {
 		if now.Sub(at) > handoffRetention {
 			delete(a.st.HandedRevocations, h)
+			delete(a.st.StoredRevocations, h)
 		}
 	}
 	var rest []json.RawMessage
@@ -119,7 +120,7 @@ func (a *Agent) handRevocations(ctx context.Context, envelopes []json.RawMessage
 			a.finishCancel()
 		}
 		a.stopResumeHelper(ctx)
-		refused, err := a.d.Revoke(ctx, env)
+		refused, stored, err := a.d.Revoke(ctx, env)
 		switch {
 		case err != nil:
 			slog.ErrorContext(ctx, "paddock-revoke failed", "error", err)
@@ -127,9 +128,46 @@ func (a *Agent) handRevocations(ctx context.Context, envelopes []json.RawMessage
 		case refused != "":
 			slog.WarnContext(ctx, "paddock-revoke refused a revocation", "reason", refused)
 			a.event(protocol.EventRevocationRefused, map[string]any{"reason": refused})
+		case stored:
+			a.markStored(ctx, h, revoked, expected)
 		}
 	}
 	return rest
+}
+
+// markStored records that paddock-revoke only stored the token of hand-over h (a self-lock token): it erased nothing,
+// so the hand-over neither blocks uninstall and encrypt_disk nor ends a running conversion (PDK-1145). The RevokedAt
+// set at the hand-over is withdrawn; the stopped reencryption is relaunched by the next pass. The hash stays in
+// HandedRevocations, so the token is still handed only once.
+func (a *Agent) markStored(ctx context.Context, h string, revoked, expected bool) {
+	if a.st.StoredRevocations == nil {
+		a.st.StoredRevocations = map[string]bool{}
+	}
+	a.st.StoredRevocations[h] = true
+	revokedAt, enrollment := (*time.Time)(nil), a.st.LUKS.EnrollmentExpected
+	if revoked {
+		revokedAt = a.st.Conversion.RevokedAt
+		a.st.Conversion.RevokedAt, a.st.LUKS.EnrollmentExpected = nil, expected
+	}
+	if err := state.Save(a.d.Layout.State(), a.st); err != nil {
+		slog.ErrorContext(ctx, "saving the stored self-lock token failed; it counts as a revocation", "error", err)
+		// The running agent keeps the state on disk, so that it fails closed like a restarted one.
+		delete(a.st.StoredRevocations, h)
+		if revoked {
+			a.st.Conversion.RevokedAt, a.st.LUKS.EnrollmentExpected = revokedAt, enrollment
+		}
+	}
+}
+
+// revocationPending reports whether a revocation that was not only stored was handed over within revocationWindow
+// (plan M8d decision 39, PDK-1145).
+func (a *Agent) revocationPending(now time.Time) bool {
+	for h, at := range a.st.HandedRevocations {
+		if !a.st.StoredRevocations[h] && now.Sub(at) < revocationWindow {
+			return true
+		}
+	}
+	return false
 }
 
 // errNotInstalled means paddock-revoke is missing.
@@ -188,10 +226,10 @@ func revokeCapabilities(ctx context.Context, binary string) ([]string, error) {
 
 // runRevoke runs `paddock-revoke execute [args]` with the envelope on stdin. Exit 2 is a refusal with
 // {"refused": "<reason>"} on stdout; exit 0 an executed token (a real device reboots before it returns) or a stored
-// self-lock token.
-func runRevoke(ctx context.Context, binary string, envelope []byte, args ...string) (string, error) {
+// self-lock token ({"stored":true} on stdout, reported as stored).
+func runRevoke(ctx context.Context, binary string, envelope []byte, args ...string) (string, bool, error) {
 	if _, err := os.Stat(binary); err != nil {
-		return "", errNotInstalled
+		return "", false, errNotInstalled
 	}
 	// Not canceled with the agent: a stop of paddockd must never interrupt paddock-revoke inside its sequence.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), binary, append([]string{"execute"}, args...)...) //nolint:gosec // the fixed path of paddock-revoke
@@ -204,11 +242,22 @@ func runRevoke(ctx context.Context, binary string, envelope []byte, args ...stri
 			Refused string `json:"refused"`
 		}
 		if json.Unmarshal(out, &r) == nil && r.Refused != "" {
-			return r.Refused, nil
+			return r.Refused, false, nil
 		}
 	}
 	if err != nil {
-		return "", fmt.Errorf("paddock-revoke: %w", err)
+		return "", false, fmt.Errorf("paddock-revoke: %w", err)
 	}
-	return "", nil
+	return "", isStored(out), nil
+}
+
+// isStored reports whether the output of a successful paddock-revoke is exactly {"stored":true}; anything else — an
+// erasure report, no output, other JSON — counts as executed.
+func isStored(out []byte) bool {
+	var r map[string]json.RawMessage
+	if json.Unmarshal(out, &r) != nil || len(r) != 1 {
+		return false
+	}
+	var stored bool
+	return json.Unmarshal(r["stored"], &stored) == nil && stored
 }
