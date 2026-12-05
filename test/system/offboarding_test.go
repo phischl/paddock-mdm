@@ -58,6 +58,27 @@ func waitRemoved(t *testing.T, vm *VM, timeout time.Duration) phaseTrace {
 	return seen
 }
 
+// waitWatchLog returns the watcher's log once it holds both lines the watcher writes in the end (the token gone and the
+// removal) or the budget is spent, then returns what it has so checkWatchLog names the missing line. The watcher polls
+// every 0.2 s and can lag behind the package list the gate saw vanish, so a single read right after the removal is too
+// early.
+func waitWatchLog(t *testing.T, vm *VM, budget time.Duration) string {
+	t.Helper()
+	var log string
+	deadline := time.Now().Add(budget)
+	Until(t, vm.Name+": watcher log", budget+time.Minute, 2*time.Second, nil, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		out, err := vm.SSH(ctx, nil, "sudo cat "+watchLog)
+		if err != nil {
+			return time.Now().After(deadline)
+		}
+		log = out
+		return (strings.Contains(log, " token_gone") && strings.Contains(log, " removed")) || time.Now().After(deadline)
+	})
+	return log
+}
+
 // TestOffboarding is gate OS1 of plan M17 (§8.8; PDK-1022): both VMs are enrolled into an organization of their own,
 // with the dead man's switch on, and one of them is switched off before the organization's deletion is requested
 // (grace 0, development builds). The other removes Paddock at once; the switched-off one stays off until the
@@ -134,9 +155,12 @@ func TestOffboarding(t *testing.T) {
 			// A restart is not a lock: the boot before the shutdown is gone, so its ID cannot be compared.
 			boot = vm.bootID(t)
 		}
-		seen := waitRemoved(t, vm, 20*time.Minute)
+		const removalBudget = 20 * time.Minute
+		deadline := time.Now().Add(removalBudget)
+		seen := waitRemoved(t, vm, removalBudget)
 		t.Logf("%s: phases %v (off during the deletion: %v)", vm.Name, seen, off)
-		if err := checkWatchLog(vm.Must("sudo cat " + watchLog)); err != nil {
+		watched := waitWatchLog(t, vm, time.Until(deadline))
+		if err := checkWatchLog(watched); err != nil {
 			t.Fatalf("%s: %v", vm.Name, err)
 		}
 
