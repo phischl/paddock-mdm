@@ -38,10 +38,8 @@ func (a *Agent) uninstallCommand(ctx context.Context, c *command.Command) (strin
 		return protocol.CommandFailed, map[string]any{"accepted": false, "reason": "invalid_params"}
 	}
 	now := a.d.Now()
-	for _, at := range a.st.HandedRevocations {
-		if now.Sub(at) < revocationWindow {
-			return protocol.CommandFailed, map[string]any{"accepted": false, "reason": "revocation_pending"}
-		}
+	if a.revocationPending(now) {
+		return protocol.CommandFailed, map[string]any{"accepted": false, "reason": "revocation_pending"}
 	}
 	if a.conversionPending(ctx) {
 		return protocol.CommandFailed, map[string]any{"accepted": false, "reason": "conversion_pending"}

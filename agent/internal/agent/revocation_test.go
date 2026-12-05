@@ -139,9 +139,9 @@ func TestRevocationHandoff(t *testing.T) {
 	a := newAgent(t, g)
 	var handed [][]byte
 	refuse := "rate_limited"
-	a.d.Revoke = func(_ context.Context, env []byte) (string, error) {
+	a.d.Revoke = func(_ context.Context, env []byte) (string, bool, error) {
 		handed = append(handed, env)
-		return refuse, nil
+		return refuse, false, nil
 	}
 	a.d.Commands = commands.New(map[string]commands.Handler{}, time.Now)
 	a.current = &bundle.Bundle{Keys: testgw.CommandKeys()}
@@ -170,7 +170,7 @@ func TestRevocationHandoff(t *testing.T) {
 	if len(handed) != 2 || len(eventsOf(g, protocol.EventRevocationRefused)) != 1 {
 		t.Fatalf("handed %d, events %+v", len(handed), eventsOf(g, protocol.EventRevocationRefused))
 	}
-	if refused, err := runRevoke(context.Background(), a.d.Layout.RevokeBinary(), first); refused != "" || revokeReason(err) != "not_installed" {
+	if refused, _, err := runRevoke(context.Background(), a.d.Layout.RevokeBinary(), first); refused != "" || revokeReason(err) != "not_installed" {
 		t.Fatalf("missing paddock-revoke: %q %v", refused, err)
 	}
 }
