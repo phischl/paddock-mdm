@@ -2556,3 +2556,29 @@ the packages before the token went (PDK-1150).
 `offboarded_device` record. A device whose token deletion failed would then keep an armed token and no server. The
 server's own `delete_self_lock` meets the same cause. This is accepted for alpha.11 because the deletion runs as root
 and fails only on a read-only or damaged file system. PDK-1151 MUST keep the record on `helper_failed`.
+
+## Amendment 2026-12-05 v — a failed removal keeps the offboarded record, and the device retries (architect decision; main §217; tickets PDK-1153, PDK-1150)
+
+Binding. It amends decision 15 (the record ends on the device's removal report) and amendment u's known gap.
+
+**Finding.** `Reports.offboardedReport` ends the record on any `agent.uninstalled`, including outcome
+`helper_failed`. Keeping the record alone is not enough. The record serves the same command IDs again, and the
+agent never runs a command ID twice (`agent/internal/commands`, `Retention` 60 days). So the device would not retry.
+
+**Decision.**
+1. Server (PDK-1153): `offboardedReport` ends the record only when the batch's `agent.uninstalled` has outcome
+   `completed` or `partial`. On `helper_failed`, or on an outcome it cannot read, it keeps the record and its
+   Valkey keys, logs a warning with the device ID, and acks. No new audit code: a device report is not a privileged
+   action, and `platform.offboarded_device_uninstalled` keeps its meaning ("removed Paddock").
+2. Agent (in PDK-1150's reap path, `uninstallHelperFailed`): the agent drops the uninstall's command ID from
+   `state.ExecutedCommands`, so the next offboarded check-in runs the served uninstall again. The helper's
+   step-`stop_services` deletion (amendment u point 1) then retries the disarm too.
+   - The retry runs at every check-in until the token can be deleted.
+   - On an active device this is harmless: the worker removed the command from `cmd:` when it recorded the result.
+   - An organization administrator issues a fresh command anyway.
+3. The 365-day purge (`OffboardedDevices.Purge`) still ends a kept record. That is unchanged: the commands expire at
+   the same time. The organization's data deletion does not touch `offboarded_device` (platform table) and never
+   waits for devices (ADR 0052).
+4. A device that fails before step `devices` takes the existing path: `EndFailedUninstall`. Step `devices` then
+   issues a fresh `leave` and `delete_self_lock` (amendment e point 11, amendment n point 1).
+5. No migration, no contract change, no ADR change.
