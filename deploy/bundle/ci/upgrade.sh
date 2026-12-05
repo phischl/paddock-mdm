@@ -155,7 +155,7 @@ check_upgrade() {
     items=$((items + 1))
     case "$status" in
       FAIL) bad+=("FAIL $name") ;;
-      WARN) printf '%s\n' "${allowed[@]}" | grep -qxF "$name" || bad+=("WARN $name") ;;
+      WARN) grep -qxF "$name" <<<"$(printf '%s\n' "${allowed[@]}")" || bad+=("WARN $name") ;;
     esac
   done < <(grep -o '"name":"[^"]*","status":"[A-Z]*"' <<<"$json" | sed 's/"name":"\([^"]*\)","status":"\([A-Z]*\)"/\1\t\2/')
   ((items > 0)) || fail "upgrade-check: no item in its output"

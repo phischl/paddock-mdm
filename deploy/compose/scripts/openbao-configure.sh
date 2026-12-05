@@ -38,9 +38,9 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 
-bao secrets list | grep -q '^transit/' || bao secrets enable transit
-bao secrets list | grep -q '^secret/' || bao secrets enable -path=secret kv-v2
-bao auth list | grep -q '^approle/' || bao auth enable approle
+grep -q '^transit/' <<<"$(bao secrets list)" || bao secrets enable transit
+grep -q '^secret/' <<<"$(bao secrets list)" || bao secrets enable -path=secret kv-v2
+grep -q '^approle/' <<<"$(bao auth list)" || bao auth enable approle
 
 if ! bao read transit/keys/audit-chain >/dev/null 2>&1; then
   bao write transit/keys/audit-chain type=ed25519 exportable=false allow_plaintext_backup=false >/dev/null

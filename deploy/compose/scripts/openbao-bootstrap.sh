@@ -23,7 +23,7 @@ status() { bao status -format=json 2>/dev/null || true; }
 
 wait_for_openbao() {
   for _ in $(seq 1 60); do
-    if status | grep -q '"initialized"'; then return; fi
+    if grep -q '"initialized"' <<<"$(status)"; then return; fi
     sleep 1
   done
   echo "OpenBao does not answer; is the stack up (make up)?" >&2
@@ -31,7 +31,7 @@ wait_for_openbao() {
 }
 
 unseal() {
-  if status | grep -q '"sealed": false'; then
+  if grep -q '"sealed": false' <<<"$(status)"; then
     echo "OpenBao is unsealed"
     return
   fi
@@ -41,7 +41,7 @@ unseal() {
     # On stdin: an unseal share never appears on a command line.
     printf '%s' "$key" | bao write sys/unseal key=- >/dev/null
   done
-  status | grep -q '"sealed": false' || { echo "unseal failed" >&2; exit 1; }
+  grep -q '"sealed": false' <<<"$(status)" || { echo "unseal failed" >&2; exit 1; }
   echo "OpenBao unsealed"
 }
 
@@ -55,7 +55,7 @@ fi
 mkdir -p "$BAO_DIR"
 chmod 700 "$BAO_DIR"
 
-if status | grep -q '"initialized": false'; then
+if grep -q '"initialized": false' <<<"$(status)"; then
   bao operator init -key-shares=5 -key-threshold=3 >"$INIT_FILE.tmp"
   mv "$INIT_FILE.tmp" "$INIT_FILE"
   chmod 600 "$INIT_FILE"

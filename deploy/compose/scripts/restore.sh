@@ -559,7 +559,7 @@ bao_restart() { compose restart openbao >/dev/null; }
 restore_wait_unsealed() {
   local deadline=$((SECONDS + ${RESTORE_UNSEAL_TIMEOUT:-900}))
   while ((SECONDS < deadline)); do
-    if openbao_status | grep -q '"sealed": false'; then return 0; fi
+    if grep -q '"sealed": false' <<<"$(openbao_status)"; then return 0; fi
     sleep 5
   done
   echo "restore: OpenBao is still sealed after ${RESTORE_UNSEAL_TIMEOUT:-900} s" >&2
