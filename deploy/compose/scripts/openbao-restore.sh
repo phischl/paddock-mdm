@@ -11,7 +11,7 @@ openbao_status() { bao status -format=json 2>/dev/null || true; }
 # openbao_wait waits until OpenBao answers.
 openbao_wait() {
   for _ in $(seq 1 60); do
-    if openbao_status | grep -q '"initialized"'; then return 0; fi
+    if grep -q '"initialized"' <<<"$(openbao_status)"; then return 0; fi
     sleep 1
   done
   echo "OpenBao does not answer" >&2
@@ -24,7 +24,7 @@ openbao_unseal() { printf '%s' "$1" | bao write sys/unseal key=- >/dev/null; }
 # openbao_unsealed waits until OpenBao reports unsealed.
 openbao_unsealed() {
   for _ in $(seq 1 30); do
-    if openbao_status | grep -q '"sealed": false'; then return 0; fi
+    if grep -q '"sealed": false' <<<"$(openbao_status)"; then return 0; fi
     sleep 1
   done
   echo "OpenBao is still sealed" >&2

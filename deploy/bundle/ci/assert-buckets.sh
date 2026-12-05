@@ -179,7 +179,7 @@ normalized_user() {
   for o in "${obsolete[@]}"; do args+=(-e "/^[[:space:]]*\"$o\",?\$/d"); done
   sed -E "${args[@]}" | tr -d ' \n,'
 }
-is_obsolete() { printf '%s\n' "${obsolete[@]}" | grep -qxF -- "$1"; }
+is_obsolete() { grep -qxF -- "$1" <<<"$(printf '%s\n' "${obsolete[@]}")"; }
 
 snapshot() {
   local out="$1" p r n label policies=() i=0
