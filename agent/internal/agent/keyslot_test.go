@@ -283,10 +283,10 @@ func TestEnrollmentExpectationRevoked(t *testing.T) {
 	}
 	a.d.Sleep = func(context.Context, time.Duration) error { return nil }
 	var saved bool
-	a.d.Revoke = func(context.Context, []byte) (string, error) {
+	a.d.Revoke = func(context.Context, []byte) (string, bool, error) {
 		st, _ := state.Load(a.d.Layout.State())
 		saved = st.LUKS.EnrollmentExpected
-		return "", nil
+		return "", false, nil
 	}
 	a.handRevocations(context.Background(), []json.RawMessage{revocationEnvelope(t, `{"a":1}`)})
 	if a.st.Conversion.RevokedAt == nil || a.st.LUKS.EnrollmentExpected || saved {

@@ -84,9 +84,10 @@ type Deps struct {
 	FollowLogins func(ctx context.Context, out chan<- localadmin.Login)
 	Spool        *spool.Spool    // nil: the agent's own spool below Layout
 	Triggers     <-chan struct{} // immediate check-in requests (network up, resume, SIGHUP)
-	// Revoke hands a revocation envelope to paddock-revoke and returns its refusal reason ("" when it executed);
-	// nil runs the installed paddock-revoke (plan M4c decision 11).
-	Revoke func(ctx context.Context, envelope []byte) (refused string, err error)
+	// Revoke hands a revocation envelope to paddock-revoke and returns its refusal reason ("" when it executed) and
+	// whether it only stored the token (a self-lock token, PDK-1145); nil runs the installed paddock-revoke (plan M4c
+	// decision 11).
+	Revoke func(ctx context.Context, envelope []byte) (refused string, stored bool, err error)
 	// SelfLock runs the stored self-lock token with paddock-revoke after elapsed (the dead man's switch); nil runs the
 	// installed paddock-revoke.
 	SelfLock func(ctx context.Context, envelope []byte, elapsed time.Duration) (refused string, err error)
@@ -311,13 +312,14 @@ func New(d Deps) (*Agent, error) {
 		}
 	}
 	if a.d.Revoke == nil {
-		a.d.Revoke = func(ctx context.Context, envelope []byte) (string, error) {
+		a.d.Revoke = func(ctx context.Context, envelope []byte) (string, bool, error) {
 			return runRevoke(ctx, a.d.Layout.RevokeBinary(), envelope)
 		}
 	}
 	if a.d.SelfLock == nil {
 		a.d.SelfLock = func(ctx context.Context, envelope []byte, elapsed time.Duration) (string, error) {
-			return runRevoke(ctx, a.d.Layout.RevokeBinary(), envelope, "--elapsed-seconds", strconv.FormatInt(int64(elapsed/time.Second), 10))
+			refused, _, err := runRevoke(ctx, a.d.Layout.RevokeBinary(), envelope, "--elapsed-seconds", strconv.FormatInt(int64(elapsed/time.Second), 10))
+			return refused, err
 		}
 	}
 	if a.d.RevokeCapabilities == nil {
