@@ -890,7 +890,8 @@ func startFleetPeers(t *testing.T, d *Device, n int) []string {
 
 // gateF7 is the fleetd silence watch (plan M5a amendments 2026-11-16 c and d, section 8), inside F6 while the impostor
 // unit checks in: two simulated peers keep reaching Fleet; orbit is masked and stopped (the impostor, a full paddockd
-// copy, reconciles orbit and would restart a merely stopped unit, so fleetd would never go silent); a second simulated host with the VM's hardware UUID keeps answering. The org admin sees exactly one
+// copy, reconciles orbit and would restart a merely stopped unit, so fleetd would never go silent); a second
+// simulated host with the VM's hardware UUID keeps answering. The org admin sees exactly one
 // device.tamper_fleetd_silent with reason contact, judged by the device's own host and not the second one (D-c1); the
 // second host is reported as a claim. After orbit starts again the silence ends. It returns the peers' IDs.
 func gateF7(t *testing.T, d *Device, impostor string) []string {
