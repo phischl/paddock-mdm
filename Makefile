@@ -155,6 +155,7 @@ lint-shell:
 	shellcheck -x -P SCRIPTDIR -s bash deploy/compose/scripts/bundles-prune.sh deploy/compose/scripts/bundles-prune_test.sh
 	shellcheck -x -P SCRIPTDIR -s bash deploy/compose/scripts/authentik-apply-blueprints.sh \
 		deploy/compose/scripts/authentik-apply-blueprints_test.sh
+	shellcheck -s bash deploy/compose/scripts/openbao-configure-guards_test.sh
 	shellcheck -x -s bash deploy/bundle/ci/lib-smoke.sh deploy/bundle/ci/upgrade.sh deploy/bundle/ci/upgrade_test.sh \
 		deploy/bundle/ci/seed.sh deploy/bundle/ci/fetch-previous.sh deploy/bundle/ci/fetch-previous_test.sh \
 		deploy/bundle/ci/smoke.sh deploy/bundle/ci/assert-buckets.sh deploy/bundle/ci/assert-buckets_test.sh
@@ -285,6 +286,7 @@ test: ## Unit and integration tests (requires Docker)
 	bash $(COMPOSE_DIR)/scripts/openbao-restore_test.sh
 	bash $(COMPOSE_DIR)/scripts/restore_test.sh
 	bash $(COMPOSE_DIR)/scripts/openbao-configure_test.sh
+	bash $(COMPOSE_DIR)/scripts/openbao-configure-guards_test.sh
 	bash $(COMPOSE_DIR)/scripts/rustfs-alias_test.sh
 	bash $(COMPOSE_DIR)/scripts/rustfs-policy-removal_test.sh
 	bash $(COMPOSE_DIR)/scripts/offboard-prune_test.sh

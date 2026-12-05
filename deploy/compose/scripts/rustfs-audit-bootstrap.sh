@@ -37,7 +37,7 @@ for _ in $(seq 1 30); do
 done
 
 if aws s3api head-bucket --bucket "$BUCKET" >/dev/null 2>&1; then
-  if ! aws s3api get-object-lock-configuration --bucket "$BUCKET" 2>/dev/null | grep -q '"ObjectLockEnabled": "Enabled"'; then
+  if ! grep -q '"ObjectLockEnabled": "Enabled"' <<<"$(aws s3api get-object-lock-configuration --bucket "$BUCKET" 2>/dev/null)"; then
     echo "refusing: bucket $BUCKET exists WITHOUT Object Lock. It cannot be used for audit evidence." >&2
     echo "Delete it manually (it holds no locked objects) or choose another bucket name." >&2
     exit 1
