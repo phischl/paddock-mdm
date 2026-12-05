@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/phischl/paddock-mdm/agent/internal/fsutil"
+	"github.com/phischl/paddock-mdm/agent/internal/paths"
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
 	"github.com/phischl/paddock-mdm/pkg/policy"
 )
@@ -39,6 +40,32 @@ func (h *Helper) stopServices(ctx context.Context) string {
 		return failed("%s", strings.Join(errs, "; "))
 	}
 	return stepDone
+}
+
+// dmsIssueFile is the dead man's switch warning on the login screen (agent dms.go).
+const dmsIssueFile = "/etc/issue.d/80-paddock-dms.issue"
+
+// deleteSelfLock deletes a stored self-lock token like the command delete_self_lock, and its warning; a missing token
+// is success. It runs once the agent is stopped, so nothing can store a new token before the removal (M17 amendment u
+// point 1).
+func (h *Helper) deleteSelfLock(ctx context.Context) error {
+	if err := os.Remove(h.path(paths.SelfLockFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Remove(h.path(dmsIssueFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.WarnContext(ctx, "removing the dead man's switch warning failed", "path", dmsIssueFile, "error", err)
+	}
+	return nil
+}
+
+// restartServices brings Paddock back after a removal that stopped before removing anything; the restarted agent
+// reports helper_failed (M17 amendment u point 2). The disk setup is not started: it runs only at the first boot.
+func (h *Helper) restartServices(ctx context.Context) {
+	for _, args := range [][]string{{"enable", "--now", paddockUnits[0]}, {"start", paddockUnits[1]}} {
+		if err := h.run(ctx, "systemctl", args...); err != nil {
+			slog.ErrorContext(ctx, "restarting Paddock failed", "error", err)
+		}
+	}
 }
 
 // updateFiles are the update configuration Paddock wrote (plan M5b decision 5).

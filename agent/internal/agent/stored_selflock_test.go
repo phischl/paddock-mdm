@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/phischl/paddock-mdm/agent/internal/fsutil"
 	"github.com/phischl/paddock-mdm/agent/internal/state"
 	"github.com/phischl/paddock-mdm/pkg/command"
 	"github.com/phischl/paddock-mdm/pkg/protocol"
@@ -231,6 +232,30 @@ func TestRunRevokeStored(t *testing.T) {
 		refused, stored, err := runRevoke(context.Background(), bin, []byte("{}"))
 		if err != nil || refused != "" || stored != want {
 			t.Fatalf("%q: refused %q, stored %v, %v", out, refused, stored, err)
+		}
+	}
+}
+
+// TestHandedLockOrDestroyKeepsStoredSelfLock (PDK-1150, M17 amendment u point 4): a Lock or Destroy handed over within
+// 24 hours still refuses the uninstall while a self-lock token is stored; nothing is prepared and the token stays.
+func TestHandedLockOrDestroyKeepsStoredSelfLock(t *testing.T) {
+	for _, action := range []string{"lock", "destroy"} {
+		a, launched := uninstallAgent(t)
+		token := a.d.Layout.Join(selfLockFile)
+		if err := fsutil.WriteFile(token, []byte("self-lock"), 0o600, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		a.d.Revoke = revokeOutcomes["executed"]
+		a.handRevocations(context.Background(), []json.RawMessage{revocationEnvelope(t, `{"action":"`+action+`"}`)})
+		status, result := a.uninstallCommand(context.Background(), uninstallCmd(`{"mode":"leave"}`))
+		if status != protocol.CommandFailed || result["reason"] != "revocation_pending" {
+			t.Fatalf("%s: %s %v, want revocation_pending", action, status, result)
+		}
+		if _, err := os.Stat(a.d.Layout.UninstallPlan()); !errors.Is(err, os.ErrNotExist) || len(*launched) != 0 {
+			t.Fatalf("%s: prepared or launched: %v %v", action, err, *launched)
+		}
+		if _, err := os.Stat(token); err != nil {
+			t.Fatalf("%s: token gone: %v", action, err)
 		}
 	}
 }

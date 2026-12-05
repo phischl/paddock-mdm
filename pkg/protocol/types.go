@@ -286,7 +286,7 @@ const (
 const (
 	UninstallCompleted = "completed"
 	UninstallPartial   = "partial"
-	// UninstallHelperFailed: the agent could not start the removal; nothing was removed.
+	// UninstallHelperFailed: the removal did not start or stopped before removing anything; nothing was removed.
 	UninstallHelperFailed = "helper_failed"
 )
 
