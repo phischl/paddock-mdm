@@ -474,11 +474,11 @@ func TestUninstallRetriedAfterHelperFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	forged, err := dsse.New(command.PayloadType, payload, dsse.Signature{KeyID: "command-signing:v1", Sig: "c2ln"}).Encode()
+	badSig, err := dsse.New(command.PayloadType, payload, dsse.Signature{KeyID: "command-signing:v1", Sig: "c2ln"}).Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.handleCommands(context.Background(), []json.RawMessage{testgw.SignedCommand(t, other), testgw.SignedCommand(t, expired), forged})
+	a.handleCommands(context.Background(), []json.RawMessage{testgw.SignedCommand(t, other), testgw.SignedCommand(t, expired), badSig})
 	if len(a.st.CommandResults) != 0 || a.st.PendingUninstall != nil {
 		t.Fatalf("unverified command ran: %+v, mark %+v", a.st.CommandResults, a.st.PendingUninstall)
 	}
