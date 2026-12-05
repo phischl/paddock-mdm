@@ -2512,3 +2512,47 @@ stays: the selection, the `--keep` rules, the 10-minute guard, the batching and 
    - the generated registry outputs.
 
    PDK-1097 and PDK-1098 touch none of these files. PDK-1079d touches `cmd/paddock-server/worker.go`, not `admin.go`.
+
+## Amendment 2026-12-05 u — every uninstall disarms the dead man's switch on the device first (architect decision; main §215a/§216; ticket PDK-1150)
+
+Binding. It amends amendment n points 1, 4 and 5, and plan M8d decision 40 step 1. It is a substantive change: the
+guarantee "disarm before removal" moves from the server's command order to the device.
+
+**Finding.** Amendment n point 1 assumed that UUIDv7 order makes the gateway deliver `delete_self_lock` before the
+uninstall. That holds only on the offboarded check-in path, which sorts `delete_self_lock` first. Amendment e point 11
+keeps an older open uninstall, and decision 3 issues the uninstall at the deletion request. So a device that is
+**online** during the grace period gets the uninstall before step `devices` issues the disarm. OS1 on u2404 removed
+the packages before the token went (PDK-1150).
+
+**Decision.**
+1. The removal helper (`paddockd uninstall`) deletes the stored self-lock token
+   (`/var/lib/paddock/revoke/self-lock.dsse`) inside step `stop_services`, right after the services stopped and before
+   any later step. It does this for every uninstall: offboarding, administrator `leave` or `reset`, online or
+   offboarded device. A missing token is success. The agent is stopped at that point, so nothing can store a new
+   token before the removal.
+2. If the deletion fails, the helper removes nothing:
+   - no later step runs;
+   - `/var/lib/paddock` and `/etc/paddock` stay;
+   - it removes its preparation (plan and binary copy);
+   - it enables and starts `paddock-supervisor.service` and starts `paddock-updates.timer` again.
+
+   The restarted agent sees a launched removal without a plan and an inactive `paddock-uninstall.service`. It reports
+   `agent.uninstalled` with outcome `helper_failed` through its existing path. The server already ends the request
+   without retiring the device ("nothing was removed").
+3. No new step key, event, outcome or audit code. The device emits no disarm event of its own:
+   - on success the device is removed and retired, so no armed state remains to report;
+   - on failure the token is still stored, which matches what the server believes.
+4. A revocation handed to `paddock-revoke` within 24 hours (Lock, Destroy) still refuses the uninstall on acceptance
+   (`revocation_pending`, PDK-1145). The helper never runs then, and the token stays.
+5. The server-side order (issue `delete_self_lock` together with the request's uninstall) is deferred to alpha.12 as
+   PDK-1151. It is defence in depth. The device-side rule in point 1 is the guarantee.
+6. Amendment n point 5's OS1 case covers **both** VMs: the one that was off and the one that stayed online. On each
+   VM the token goes while the packages are still installed, and the device never locks. This matches the gate's
+   existing both-VM assertion (`test/system/offboarding_test.go`).
+7. Plan M8d decision 40 step 1 reads: "stop the services, then delete the self-lock token; a failed deletion stops
+   the removal (point 2)". This is an exception to "a failed step never stops the following ones".
+
+**Known gap (PDK-1151).** On an offboarded device, an `agent.uninstalled` with `helper_failed` ends the
+`offboarded_device` record. A device whose token deletion failed would then keep an armed token and no server. The
+server's own `delete_self_lock` meets the same cause. This is accepted for alpha.11 because the deletion runs as root
+and fails only on a read-only or damaged file system. PDK-1151 MUST keep the record on `helper_failed`.
