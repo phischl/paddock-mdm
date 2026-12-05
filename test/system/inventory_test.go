@@ -479,6 +479,7 @@ type fleetHost struct {
 	ID             int        `json:"id"`
 	UUID           string     `json:"uuid"`
 	Hostname       string     `json:"hostname"`
+	OsqueryHostID  string     `json:"osquery_host_id"`
 	OsqueryVersion string     `json:"osquery_version"`
 	OrbitVersion   string     `json:"orbit_version"`
 	SeenTime       *time.Time `json:"seen_time"`
@@ -713,6 +714,13 @@ func gateF8(t *testing.T, d *Device) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// An earlier gate's second host leaves a claim episode open until that host is gone and no longer live (HostClaimLive,
+	// server/internal/inventory/claims.go) and the worker's sync rounds (every 5 minutes, plan M5a) have seen it; a still
+	// open episode would dedupe this gate's claim.
+	const claimEpisodeEnds = 10*time.Minute + 2*5*time.Minute
+	Until(t, d.Name+": the previous inventory claim episode (fleet_claim_since) ends once the other host is gone", claimEpisodeEnds, 30*time.Second, d.Checkin, func() bool {
+		return query(fmt.Sprintf("SELECT coalesce(fleet_claim_since::text, '') FROM device_inventory_ref WHERE device_id = '%s'", d.ID)) == ""
+	})
 	identifier := fmt.Sprintf("pdk-f8-%s-%d", d.Name, time.Now().UnixNano())
 	other, err := devicesim.EnrollFleetAs(context.Background(), http.DefaultClient, strings.TrimRight(portal.FleetAdminURL(), "/"),
 		strings.TrimSpace(string(secret)), identifier, hw, identifier, nil)
@@ -737,7 +745,8 @@ func gateF8(t *testing.T, d *Device) {
 		stop()
 		<-done
 		for _, h := range fleetHostsByUUID(t, hw) {
-			if h.Hostname == identifier {
+			// The simulator reports the hostname "sim" for every host, so only the osquery host identifier tells them apart.
+			if h.OsqueryHostID == identifier {
 				if resp, err := fleetAPI(t, http.MethodDelete, fmt.Sprintf("/api/latest/fleet/hosts/%d", h.ID), nil); err == nil {
 					_ = resp.Body.Close()
 				}
@@ -948,7 +957,8 @@ func gateF7(t *testing.T, d *Device, impostor string) []string {
 	deleteSecond := func() {
 		stopSecond()
 		for _, h := range fleetHostsByUUID(t, hw) {
-			if h.Hostname == identifier {
+			// The simulator reports the hostname "sim" for every host, so only the osquery host identifier tells them apart.
+			if h.OsqueryHostID == identifier {
 				if resp, err := fleetAPI(t, http.MethodDelete, fmt.Sprintf("/api/latest/fleet/hosts/%d", h.ID), nil); err == nil {
 					_ = resp.Body.Close()
 				}
