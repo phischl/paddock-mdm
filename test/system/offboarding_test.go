@@ -79,6 +79,18 @@ func waitWatchLog(t *testing.T, vm *VM, budget time.Duration) string {
 	return log
 }
 
+// waitUninstallEnded waits until the paddock-uninstall unit has logged that Paddock is removed. The watcher log and
+// the removed phase show up while the unit is still finishing, so the path checks must not start before this line.
+func waitUninstallEnded(t *testing.T, vm *VM, budget time.Duration) {
+	t.Helper()
+	Until(t, vm.Name+": paddock-uninstall ended", budget, 2*time.Second, nil, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		out, err := vm.SSH(ctx, nil, "sudo journalctl -u paddock-uninstall --no-pager -o cat | grep -c 'Paddock removed' || true")
+		return err == nil && strings.TrimSpace(out) != "" && strings.TrimSpace(out) != "0"
+	})
+}
+
 // TestOffboarding is gate OS1 of plan M17 (§8.8; PDK-1022): both VMs are enrolled into an organization of their own,
 // with the dead man's switch on, and one of them is switched off before the organization's deletion is requested
 // (grace 0, development builds). The other removes Paddock at once; the switched-off one stays off until the
@@ -163,6 +175,7 @@ func TestOffboarding(t *testing.T) {
 		if err := checkWatchLog(watched); err != nil {
 			t.Fatalf("%s: %v", vm.Name, err)
 		}
+		waitUninstallEnded(t, vm, time.Until(deadline))
 
 		w.packagesGone(t)
 		w.absent(t, "/etc/paddock", "/var/lib/paddock", "/opt/paddock", "/var/lib/paddock/revoke/self-lock.dsse")
