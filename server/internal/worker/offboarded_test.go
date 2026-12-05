@@ -115,7 +115,7 @@ func TestOffboardedDeviceRemovalReport(t *testing.T) {
 	f.markDeleted(t)
 	batch := func(device uuid.UUID, typ string) []byte {
 		b, _ := json.Marshal(ingest.Events{DeviceID: device, OrganizationID: f.org, ReceivedAt: time.Now(), Events: []protocol.Event{
-			{EventSeq: 9, Type: typ, OccurredAt: time.Now(), Data: json.RawMessage(`{}`)}}})
+			{EventSeq: 9, Type: typ, OccurredAt: time.Now(), Data: json.RawMessage(`{"outcome":"completed"}`)}}})
 		return b
 	}
 	if o := reports.events(ctx, "other", batch(dev, protocol.EventBundleApplied)); o != ack {
@@ -149,6 +149,62 @@ func TestOffboardedDeviceRemovalReport(t *testing.T) {
 	}
 	if n := f.platformEvents(t, audit.CodePlatformOffboardedDeviceUninstalled, unrecorded); n != 0 {
 		t.Fatalf("%d events for a device without a record", n)
+	}
+}
+
+// TestOffboardedDeviceFailedRemovalKeepsRecord (plan M17 amendment v point 1): agent.uninstalled with outcome
+// helper_failed, or with an outcome the worker cannot read, keeps the record and its keys, so the device receives its
+// disarm and uninstall again, and records no platform event; a later completed or partial report ends the record once.
+func TestOffboardedDeviceFailedRemovalKeepsRecord(t *testing.T) {
+	for _, final := range []string{protocol.UninstallCompleted, protocol.UninstallPartial} {
+		t.Run(final, func(t *testing.T) {
+			f := newFixture(t)
+			platform := platformPool(t)
+			runner := app.NewActionRunner(f.pool, platform, httpx.RequestID)
+			reports := NewReports(app.NewDeviceReports(runner, f.pool), app.NewDeviceCommands(runner, f.pool), f.cache).
+				WithOffboardedDevices(app.NewOffboardedDevices(runner, platform, f.cache))
+			ctx := context.Background()
+			dev := f.device(t, "active")
+			disarm, uninstall := f.offboard(t, dev, "k-"+dev.String())
+			cached := devicecache.Command{ExpiresAt: time.Now().Add(time.Hour), Envelope: []byte(`{}`)}
+			if err := f.cache.PutOffboardedDevice(ctx, devicecache.OffboardedDevice{ID: dev, OrganizationID: f.org,
+				Keys:     []devicecache.OffboardedKey{{KeyID: "k-" + dev.String(), PublicKey: []byte{1}}},
+				Commands: []devicecache.OffboardedCommand{{ID: disarm, Command: cached}, {ID: uninstall, Command: cached}}}, 5); err != nil {
+				t.Fatal(err)
+			}
+			f.markDeleted(t)
+			report := func(data string) []byte {
+				b, _ := json.Marshal(ingest.Events{DeviceID: dev, OrganizationID: f.org, ReceivedAt: time.Now(), Events: []protocol.Event{
+					{EventSeq: 9, Type: protocol.EventAgentUninstalled, OccurredAt: time.Now(), Data: json.RawMessage(data)}}})
+				return b
+			}
+			for _, data := range []string{`{"outcome":"helper_failed"}`, `{}`, `{"outcome":7}`} {
+				if o := reports.events(ctx, "failed", report(data)); o != ack {
+					t.Fatalf("agent.uninstalled %s: %v, want ack", data, o)
+				}
+				if f.count(t, "SELECT count(*) FROM offboarded_device WHERE device_id = $1", dev) != 1 {
+					t.Fatalf("agent.uninstalled %s ended the record", data)
+				}
+			}
+			if n := f.platformEvents(t, audit.CodePlatformOffboardedDeviceUninstalled, dev); n != 0 {
+				t.Fatalf("platform.offboarded_device_uninstalled recorded %d times after a failed removal, want 0", n)
+			}
+			if _, ok, err := f.cache.DeviceKey(ctx, "k-"+dev.String()); !ok || err != nil {
+				t.Fatalf("dk: after a failed removal: %v %v", ok, err)
+			}
+			if cmds, err := f.cache.Commands(ctx, dev, time.Now()); err != nil || len(cmds) != 2 {
+				t.Fatalf("cmd: after a failed removal: %v %v, want both commands", cmds, err)
+			}
+			if o := reports.events(ctx, "removed", report(`{"outcome":"`+final+`"}`)); o != ack {
+				t.Fatalf("agent.uninstalled %s: %v, want ack", final, o)
+			}
+			if f.count(t, "SELECT count(*) FROM offboarded_device WHERE device_id = $1", dev) != 0 {
+				t.Fatalf("the record survived the %s removal report", final)
+			}
+			if n := f.platformEvents(t, audit.CodePlatformOffboardedDeviceUninstalled, dev); n != 1 {
+				t.Fatalf("platform.offboarded_device_uninstalled recorded %d times, want 1", n)
+			}
+		})
 	}
 }
 

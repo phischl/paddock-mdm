@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"slices"
 	"time"
@@ -151,10 +152,20 @@ func (r *Reports) events(ctx context.Context, messageID string, body []byte) out
 	return ack
 }
 
-// offboardedReport handles the batch of a device whose organization is being deleted or was deleted: its removal
-// report ends the device's offboarded record; anything else stays dropped (amendment f point 2).
+// offboardedReport handles the batch of a device whose organization is being deleted or was deleted: its completed or
+// partial removal report ends the device's offboarded record; anything else stays dropped (amendment f point 2).
 func (r *Reports) offboardedReport(ctx context.Context, batch ingest.Events) outcome {
-	if r.offboarded == nil || !slices.ContainsFunc(batch.Events, func(e protocol.Event) bool { return e.Type == protocol.EventAgentUninstalled }) {
+	i := slices.IndexFunc(batch.Events, func(e protocol.Event) bool { return e.Type == protocol.EventAgentUninstalled })
+	if r.offboarded == nil || i < 0 {
+		return ack
+	}
+	var removal protocol.AgentUninstalled
+	_ = json.Unmarshal(batch.Events[i].Data, &removal)
+	if removal.Outcome != protocol.UninstallCompleted && removal.Outcome != protocol.UninstallPartial {
+		// The record keeps serving the disarm and the uninstall, so the device retries until its self-lock token is
+		// gone; ending it here would leave an armed token on a device nobody manages (plan M17 amendment v).
+		slog.WarnContext(ctx, "an offboarded device could not remove Paddock; its record stays", "device_id", batch.DeviceID,
+			"outcome", removal.Outcome)
 		return ack
 	}
 	recorded, err := r.offboarded.Uninstalled(ctx, batch.DeviceID)
