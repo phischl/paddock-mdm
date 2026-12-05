@@ -889,8 +889,8 @@ func startFleetPeers(t *testing.T, d *Device, n int) []string {
 }
 
 // gateF7 is the fleetd silence watch (plan M5a amendments 2026-11-16 c and d, section 8), inside F6 while the impostor
-// unit checks in: two simulated peers keep reaching Fleet; orbit is stopped and nobody reports it (the supervisor is
-// stopped); a second simulated host with the VM's hardware UUID keeps answering. The org admin sees exactly one
+// unit checks in: two simulated peers keep reaching Fleet; orbit is masked and stopped (the impostor, a full paddockd
+// copy, reconciles orbit and would restart a merely stopped unit, so fleetd would never go silent); a second simulated host with the VM's hardware UUID keeps answering. The org admin sees exactly one
 // device.tamper_fleetd_silent with reason contact, judged by the device's own host and not the second one (D-c1); the
 // second host is reported as a claim. After orbit starts again the silence ends. It returns the peers' IDs.
 func gateF7(t *testing.T, d *Device, impostor string) []string {
@@ -920,14 +920,16 @@ func gateF7(t *testing.T, d *Device, impostor string) []string {
 	gateF7FrozenOsquery(t, d, hw)
 
 	m0, claims0 := len(d.s.Events(t, fleetdSilentCode, d.ID)), len(d.s.Events(t, fleetHostClaimedCode, d.ID))
+	const startOrbit = "systemctl unmask --runtime orbit.service && systemctl start orbit.service"
 	started := false
 	t.Cleanup(func() {
 		if started {
-			d.MustRoot("systemctl start orbit.service")
+			d.MustRoot(startOrbit)
 		}
 	})
-	d.MustRoot("systemctl stop orbit.service")
+	// Set before the command so a failure between mask and stop still unmasks in the cleanup.
 	started = true
+	d.MustRoot("systemctl mask --runtime orbit.service && systemctl stop orbit.service")
 	stopped := time.Now()
 
 	identifier := fmt.Sprintf("pdk-f7-second-%s-%d", d.Name, time.Now().UnixNano())
@@ -977,7 +979,7 @@ func gateF7(t *testing.T, d *Device, impostor string) []string {
 	}
 	deleteSecond()
 
-	d.MustRoot("systemctl start orbit.service")
+	d.MustRoot(startOrbit)
 	started = false
 	mark := fmt.Sprintf(`SELECT coalesce(fleet_silent_reported_at::text, '') FROM device_inventory_ref WHERE device_id = '%s'`, d.ID)
 	Until(t, d.Name+": the silence ends", 20*time.Minute, 15*time.Second, checkin, func() bool { return query(mark) == "" })
