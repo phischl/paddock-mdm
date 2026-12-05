@@ -310,6 +310,8 @@ func installWatcher(vm *VM) {
 	vm.MustIn([]byte(watchScript), "sudo tee /usr/local/sbin/os1-watch.sh >/dev/null && sudo chmod 0755 /usr/local/sbin/os1-watch.sh")
 	vm.MustIn([]byte(watchUnit), "sudo tee /etc/systemd/system/os1-watch.service >/dev/null")
 	vm.Must("sudo systemctl daemon-reload && sudo systemctl enable --now os1-watch.service")
+	// The guest is powered off right after (the off VM); unflushed files are 0 bytes at the next boot.
+	vm.Must("sync")
 }
 
 // checkWatchLog fails unless the log shows the token gone while the packages were still installed, before they were
