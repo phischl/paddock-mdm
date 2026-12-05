@@ -144,11 +144,18 @@ func (a *Agent) markStored(ctx context.Context, h string, revoked, expected bool
 		a.st.StoredRevocations = map[string]bool{}
 	}
 	a.st.StoredRevocations[h] = true
+	revokedAt, enrollment := (*time.Time)(nil), a.st.LUKS.EnrollmentExpected
 	if revoked {
+		revokedAt = a.st.Conversion.RevokedAt
 		a.st.Conversion.RevokedAt, a.st.LUKS.EnrollmentExpected = nil, expected
 	}
 	if err := state.Save(a.d.Layout.State(), a.st); err != nil {
 		slog.ErrorContext(ctx, "saving the stored self-lock token failed; it counts as a revocation", "error", err)
+		// The running agent keeps the state on disk, so that it fails closed like a restarted one.
+		delete(a.st.StoredRevocations, h)
+		if revoked {
+			a.st.Conversion.RevokedAt, a.st.LUKS.EnrollmentExpected = revokedAt, enrollment
+		}
 	}
 }
 

@@ -152,6 +152,67 @@ func TestLegacyHandoverStillBlocks(t *testing.T) {
 	}
 }
 
+// TestLockAfterStoredSelfLockBlocks (PDK-1145): a Lock handed over after a stored self-lock in the same window still
+// refuses an uninstall.
+func TestLockAfterStoredSelfLockBlocks(t *testing.T) {
+	a, _ := uninstallAgent(t)
+	a.d.Revoke = revokeOutcomes["stored"]
+	a.handRevocations(context.Background(), []json.RawMessage{revocationEnvelope(t, `{"a":1}`)})
+	a.d.Revoke = revokeOutcomes["executed"]
+	a.handRevocations(context.Background(), []json.RawMessage{revocationEnvelope(t, `{"a":2}`)})
+	if status, result := a.uninstallCommand(context.Background(), uninstallCmd(`{"mode":"leave"}`)); status != protocol.CommandFailed ||
+		result["reason"] != "revocation_pending" {
+		t.Fatalf("uninstall: %s %v, want revocation_pending", status, result)
+	}
+}
+
+// TestStoredMarkSaveFailed (PDK-1145, review 1): a stored mark whose save failed is withdrawn in memory too, with the
+// conversion's RevokedAt and enrollment expectation, so that the running agent fails closed like a restarted one.
+func TestStoredMarkSaveFailed(t *testing.T) {
+	blockState := func(a *Agent) {
+		if err := os.Remove(a.d.Layout.State()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(a.d.Layout.State(), "blocked"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, _ := uninstallAgent(t)
+	a.d.Revoke = func(context.Context, []byte) (string, bool, error) { blockState(a); return "", true, nil }
+	a.handRevocations(context.Background(), []json.RawMessage{revocationEnvelope(t, `{"a":1}`)})
+	if len(a.st.StoredRevocations) != 0 {
+		t.Fatalf("mark kept in memory: %+v", a.st.StoredRevocations)
+	}
+	if status, result := a.uninstallCommand(context.Background(), uninstallCmd(`{"mode":"leave"}`)); status != protocol.CommandFailed ||
+		result["reason"] != "revocation_pending" {
+		t.Fatalf("uninstall: %s %v, want revocation_pending", status, result)
+	}
+
+	c, _, _ := convertedAgent(t)
+	c.startConversion(context.Background())
+	c.tickConversion(context.Background())
+	c.d.Revoke = func(context.Context, []byte) (string, bool, error) { blockState(c); return "", true, nil }
+	c.handRevocations(context.Background(), []json.RawMessage{revocationEnvelope(t, `{"a":1}`)})
+	if !c.conversionRevoked() || c.st.Conversion.RevokedAt == nil || c.st.LUKS.EnrollmentExpected {
+		t.Fatalf("conversion not revoked: %+v, enrollment expected %v", c.st.Conversion, c.st.LUKS.EnrollmentExpected)
+	}
+}
+
+// TestRunRevokeStoredExitCode (PDK-1145): {"stored":true} with a non-zero exit is no stored token.
+func TestRunRevokeStoredExitCode(t *testing.T) {
+	for _, code := range []string{"1", "2"} {
+		bin := filepath.Join(t.TempDir(), "paddock-revoke")
+		script := "#!/bin/sh\ncat >/dev/null\nprintf '{\"stored\":true}\\n'\nexit " + code + "\n"
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil { //nolint:gosec // a test executable
+			t.Fatal(err)
+		}
+		refused, stored, err := runRevoke(context.Background(), bin, []byte("{}"))
+		if err == nil || refused != "" || stored {
+			t.Fatalf("exit %s: refused %q, stored %v, %v", code, refused, stored, err)
+		}
+	}
+}
+
 // TestRunRevokeStored (PDK-1145): only exactly {"stored":true} on a successful exit is a stored token.
 func TestRunRevokeStored(t *testing.T) {
 	for out, want := range map[string]bool{
@@ -163,7 +224,7 @@ func TestRunRevokeStored(t *testing.T) {
 		`stored`:                           false,
 	} {
 		bin := filepath.Join(t.TempDir(), "paddock-revoke")
-		script := "#!/bin/sh\ncat >/dev/null\nprintf '%s' '" + out + "'\n"
+		script := "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '" + out + "'\n"
 		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil { //nolint:gosec // a test executable
 			t.Fatal(err)
 		}
