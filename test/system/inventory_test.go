@@ -474,12 +474,14 @@ func supervisorChild(t *testing.T, d *Device, exe, notPID string) string {
 	return pid
 }
 
+// simHostname is the hostname the device simulator reports for every host (devicesim, fleet_detail_query_system_info).
+const simHostname = "sim"
+
 // fleetHost is a host as Fleet's API returns it.
 type fleetHost struct {
 	ID             int        `json:"id"`
 	UUID           string     `json:"uuid"`
 	Hostname       string     `json:"hostname"`
-	OsqueryHostID  string     `json:"osquery_host_id"`
 	OsqueryVersion string     `json:"osquery_version"`
 	OrbitVersion   string     `json:"orbit_version"`
 	SeenTime       *time.Time `json:"seen_time"`
@@ -745,8 +747,9 @@ func gateF8(t *testing.T, d *Device) {
 		stop()
 		<-done
 		for _, h := range fleetHostsByUUID(t, hw) {
-			// The simulator reports the hostname "sim" for every host, so only the osquery host identifier tells them apart.
-			if h.OsqueryHostID == identifier {
+			// The simulator reports the hostname "sim" for every host and Fleet's API hides the osquery host identifier,
+			// so every simulated host with the VM's hardware UUID goes; the VM's own hosts carry its real hostname.
+			if h.Hostname == simHostname {
 				if resp, err := fleetAPI(t, http.MethodDelete, fmt.Sprintf("/api/latest/fleet/hosts/%d", h.ID), nil); err == nil {
 					_ = resp.Body.Close()
 				}
@@ -957,8 +960,9 @@ func gateF7(t *testing.T, d *Device, impostor string) []string {
 	deleteSecond := func() {
 		stopSecond()
 		for _, h := range fleetHostsByUUID(t, hw) {
-			// The simulator reports the hostname "sim" for every host, so only the osquery host identifier tells them apart.
-			if h.OsqueryHostID == identifier {
+			// The simulator reports the hostname "sim" for every host and Fleet's API hides the osquery host identifier,
+			// so every simulated host with the VM's hardware UUID goes; the VM's own hosts carry its real hostname.
+			if h.Hostname == simHostname {
 				if resp, err := fleetAPI(t, http.MethodDelete, fmt.Sprintf("/api/latest/fleet/hosts/%d", h.ID), nil); err == nil {
 					_ = resp.Body.Close()
 				}
