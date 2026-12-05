@@ -189,7 +189,7 @@ func newIdentityWorld(t *testing.T, s *Stack, d *Device) *identityWorld {
 	})
 	t.Logf("%s: Himmelblau %s, allow list %s", d.Name, d.Must("dpkg-query -W -f='${Version}' himmelblau"), allow)
 	// pamtester drives the PAM stacks of the checks (PoC M1); it is not part of the desktop installation.
-	d.Must("sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o DPkg::Lock::Timeout=600 pamtester >/dev/null")
+	d.AptInstall(600, "pamtester")
 	w.neverIdle(t)
 	return w
 }

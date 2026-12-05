@@ -273,6 +273,28 @@ func (v *VM) Must(command string) string {
 	return v.MustIn(nil, command)
 }
 
+// AptInstall refreshes the apt index and then installs args (packages and extra flags) with apt-get, failing the test
+// on error. The base snapshots carry the apt index of their creation, and the archive drops superseded versions, so
+// an install from the stale index ends in a 404. lockTimeout (seconds, 0 = none) lets both calls wait for a dpkg lock
+// held by an agent apt run.
+func (v *VM) AptInstall(lockTimeout int, args string) {
+	v.t.Helper()
+	v.aptUpdate(lockTimeout)
+	v.Must("sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q" + aptLockOption(lockTimeout) + " " + args + " >/dev/null")
+}
+
+func (v *VM) aptUpdate(lockTimeout int) {
+	v.t.Helper()
+	v.Must("sudo apt-get update -q" + aptLockOption(lockTimeout) + " >/dev/null")
+}
+
+func aptLockOption(lockTimeout int) string {
+	if lockTimeout <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" -o DPkg::Lock::Timeout=%d", lockTimeout)
+}
+
 // MustIn runs a command with stdin and fails the test on error. SSH connection failures (ssh exit 255 with a
 // connection error, e.g. while a package installation restarts sshd) are retried for up to two minutes; a failing
 // command is not.
