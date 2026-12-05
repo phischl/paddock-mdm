@@ -17,7 +17,9 @@ import (
 	"github.com/phischl/paddock-mdm/agent/internal/supervisorpkg"
 	"github.com/phischl/paddock-mdm/agent/internal/testgw"
 	"github.com/phischl/paddock-mdm/agent/internal/uninstall"
+	"github.com/phischl/paddock-mdm/pkg/bundle"
 	"github.com/phischl/paddock-mdm/pkg/command"
+	"github.com/phischl/paddock-mdm/pkg/dsse"
 	"github.com/phischl/paddock-mdm/pkg/protocol"
 )
 
@@ -386,5 +388,103 @@ func TestUninstallUnreadableSupervisorMarker(t *testing.T) {
 				t.Fatalf("started %v, want %v: %v", started, tc.starts, *launched)
 			}
 		})
+	}
+}
+
+// TestUninstallHelperStoppedBeforeRemoval (PDK-1150, M17 amendment u point 2): a launched removal whose plan is gone
+// while paddock-uninstall.service is inactive stopped before removing anything; the restarted agent reports
+// helper_failed once and clears the mark. While the plan is still there nothing is reported.
+func TestUninstallHelperStoppedBeforeRemoval(t *testing.T) {
+	a, _ := uninstallAgent(t)
+	if status, _ := a.uninstallCommand(context.Background(), uninstallCmd(`{"mode":"leave"}`)); status != protocol.CommandSucceeded {
+		t.Fatal(status)
+	}
+	a.st.PendingUninstall.Reported = true
+	a.launchUninstall(context.Background())
+	if a.st.PendingUninstall.LaunchedAt == nil {
+		t.Fatal("not launched")
+	}
+	a.d.RunUnit = func(_ context.Context, name string, args ...string) error {
+		if name == "systemctl" && slices.Contains(args, "is-active") {
+			return errors.New("exit status 3")
+		}
+		return nil
+	}
+	a.launchUninstall(context.Background())
+	if pending, err := a.d.Spool.Pending(); err != nil || len(pending) != 0 || a.st.PendingUninstall == nil {
+		t.Fatalf("plan present: spool %+v, %v, mark %+v", pending, err, a.st.PendingUninstall)
+	}
+	if err := os.Remove(a.d.Layout.UninstallPlan()); err != nil {
+		t.Fatal(err)
+	}
+	a.launchUninstall(context.Background())
+	a.launchUninstall(context.Background())
+	pending, err := a.d.Spool.Pending()
+	if err != nil || len(pending) != 1 || pending[0].Type != protocol.EventAgentUninstalled || a.st.PendingUninstall != nil {
+		t.Fatalf("spool %+v, %v, mark %+v", pending, err, a.st.PendingUninstall)
+	}
+	var data protocol.AgentUninstalled
+	if err := json.Unmarshal(pending[0].Data, &data); err != nil || data.Outcome != protocol.UninstallHelperFailed || data.CommandID != "c-un" {
+		t.Fatalf("event %+v, %v", data, err)
+	}
+}
+
+// TestUninstallRetriedAfterHelperFailed (PDK-1150, M17 amendment v point 2): after the helper_failed reap the served
+// uninstall with the same command ID is accepted again, still only when signed, unexpired and bound to this device;
+// a command delivered twice in one check-in runs and launches once.
+func TestUninstallRetriedAfterHelperFailed(t *testing.T) {
+	a, launched := uninstallAgent(t)
+	a.current = &bundle.Bundle{Keys: testgw.CommandKeys()}
+	now := time.Now().UTC().Truncate(time.Second)
+	c := testCommand("0190f000-0000-7000-8000-0000000000u1", command.TypeUninstall, now)
+	c.Params = json.RawMessage(`{"mode":"leave"}`)
+	env := testgw.SignedCommand(t, c)
+	a.handleCommands(context.Background(), []json.RawMessage{env, env})
+	if len(a.st.CommandResults) != 1 || a.st.PendingUninstall == nil {
+		t.Fatalf("results %+v, mark %+v", a.st.CommandResults, a.st.PendingUninstall)
+	}
+	a.st.CommandResults = nil
+	a.st.PendingUninstall.Reported = true
+	a.launchUninstall(context.Background())
+	a.launchUninstall(context.Background())
+	if len(*launched) != 1 {
+		t.Fatalf("launched %v, want once", *launched)
+	}
+	a.d.RunUnit = func(_ context.Context, name string, args ...string) error {
+		if name == "systemctl" && slices.Contains(args, "is-active") {
+			return errors.New("exit status 3")
+		}
+		return nil
+	}
+	if err := os.Remove(a.d.Layout.UninstallPlan()); err != nil {
+		t.Fatal(err)
+	}
+	a.launchUninstall(context.Background())
+	if a.st.PendingUninstall != nil {
+		t.Fatalf("mark %+v, want cleared", a.st.PendingUninstall)
+	}
+	if st, _ := state.Load(a.d.Layout.State()); st.ExecutedCommands[c.CommandID] != (time.Time{}) {
+		t.Fatalf("command ID still executed: %v", st.ExecutedCommands)
+	}
+
+	other, expired := c, c
+	other.DeviceID = "0190f000-0000-7000-8000-00000000ffff"
+	expired.IssuedAt, expired.ExpiresAt = now.Add(-2*time.Hour), now.Add(-time.Hour)
+	payload, err := command.Encode(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged, err := dsse.New(command.PayloadType, payload, dsse.Signature{KeyID: "command-signing:v1", Sig: "c2ln"}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.handleCommands(context.Background(), []json.RawMessage{testgw.SignedCommand(t, other), testgw.SignedCommand(t, expired), forged})
+	if len(a.st.CommandResults) != 0 || a.st.PendingUninstall != nil {
+		t.Fatalf("unverified command ran: %+v, mark %+v", a.st.CommandResults, a.st.PendingUninstall)
+	}
+	a.handleCommands(context.Background(), []json.RawMessage{env, env})
+	if len(a.st.CommandResults) != 1 || a.st.CommandResults[0].Status != protocol.CommandSucceeded || a.st.PendingUninstall == nil ||
+		a.st.PendingUninstall.CommandID != c.CommandID {
+		t.Fatalf("re-served uninstall not accepted: %+v, mark %+v", a.st.CommandResults, a.st.PendingUninstall)
 	}
 }

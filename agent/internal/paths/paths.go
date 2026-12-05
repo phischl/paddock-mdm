@@ -4,6 +4,10 @@ package paths
 
 import "path/filepath"
 
+// SelfLockFile is the self-lock token of the dead man's switch that paddock-revoke stores (plan M4c decision 15); the
+// agent's delete_self_lock and the removal helper both delete it.
+const SelfLockFile = "/var/lib/paddock/revoke/self-lock.dsse"
+
 // Layout resolves the agent's files below Root.
 type Layout struct{ Root string }
 

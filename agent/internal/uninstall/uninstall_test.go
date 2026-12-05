@@ -681,3 +681,71 @@ func (w *world) read(file string) string {
 	}
 	return string(data)
 }
+
+// TestStoredSelfLockDeletedFirst (PDK-1150, M17 amendment u point 1): a stored self-lock token and the dead man's
+// switch warning are gone before the first tool that is not systemctl runs, so no package goes while the device is
+// still armed.
+func TestStoredSelfLockDeletedFirst(t *testing.T) {
+	w := newWorld(t)
+	w.write("/var/lib/paddock/revoke/self-lock.dsse", "token")
+	w.write("/etc/issue.d/80-paddock-dms.issue", "warning")
+	checked := false
+	w.onRun = func(line string) {
+		if checked || strings.HasPrefix(line, "systemctl ") {
+			return
+		}
+		checked = true
+		if w.exists("/var/lib/paddock/revoke/self-lock.dsse") || w.exists("/etc/issue.d/80-paddock-dms.issue") {
+			t.Errorf("self-lock token or warning still stored at %q", line)
+		}
+	}
+	s := w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1"})
+	if !checked || s.Outcome != protocol.UninstallCompleted || s.Steps[StepStop] != stepDone || !w.called("apt-mark unhold") {
+		t.Fatalf("checked %v, summary %+v, calls %v", checked, s, w.calls)
+	}
+}
+
+// TestSelfLockDeletionFailedRemovesNothing (PDK-1150, M17 amendment u point 2): a token that cannot be deleted stops
+// the removal: no later step, no report, Paddock's directories and the sudoers files stay, the preparation goes before
+// the supervisor and the update timer are started again.
+func TestSelfLockDeletionFailedRemovesNothing(t *testing.T) {
+	w := newWorld(t)
+	w.write("/var/lib/paddock/revoke/self-lock.dsse/blocker", "x")
+	w.onRun = func(line string) {
+		if line == "systemctl enable --now paddock-supervisor.service" &&
+			(w.exists("/root/paddock-uninstall/plan.json") || w.exists("/root/paddock-uninstall/paddockd")) {
+			t.Errorf("supervisor restarted before the preparation was removed")
+		}
+	}
+	s := w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: "reset", ClearTPM: true, DeviceID: "d1"})
+	if s.Outcome != protocol.UninstallHelperFailed || !strings.HasPrefix(s.Steps[StepStop], stepFailedLabel+"self-lock token not deleted") ||
+		len(s.Steps) != 1 || s.Delivered || len(w.sent) != 0 {
+		t.Fatalf("summary %+v, sent %v", s, w.sent)
+	}
+	for _, prefix := range []string{"apt", "userdel", "visudo", "dconf", "flatpak"} {
+		if w.called(prefix) {
+			t.Fatalf("%s ran: %v", prefix, w.calls)
+		}
+	}
+	for _, call := range []string{"systemctl enable --now paddock-supervisor.service", "systemctl start paddock-updates.timer"} {
+		if !w.called(call) {
+			t.Fatalf("no %q in %v", call, w.calls)
+		}
+	}
+	if w.called("systemctl start paddock-disk-setup") || w.tpm.cleared {
+		t.Fatalf("disk setup started or TPM cleared: %v", w.calls)
+	}
+	for _, kept := range []string{"/etc/sudoers.d/paddock-u-alice", "/etc/sudoers.d/paddock-u-bob", "/etc/paddock/agent.yml",
+		"/var/lib/paddock/identity/sign.key", "/var/lib/paddock/revoke/self-lock.dsse/blocker", "/etc/issue.d/90-paddock.issue",
+		"/opt/paddock/agent/A/paddockd", "/root/paddock-uninstall/result.json"} {
+		if !w.exists(kept) {
+			t.Fatalf("%s removed", kept)
+		}
+	}
+	for _, gone := range []string{"/root/paddock-uninstall/plan.json", "/root/paddock-uninstall/paddockd"} {
+		if w.exists(gone) {
+			t.Fatalf("%s left", gone)
+		}
+	}
+	w.userDataIntact()
+}
