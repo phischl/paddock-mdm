@@ -69,7 +69,7 @@ const nfsExport = shareNFSDir + " *(rw,sync,no_subtree_check,insecure)\n"
 func newShares(t *testing.T, l *Lab, vm *VM) *Shares {
 	t.Helper()
 	sh := &Shares{vm: vm, Password: randomToken(t)}
-	vm.Must("sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o DPkg::Lock::Timeout=600 samba nfs-kernel-server >/dev/null")
+	vm.AptInstall(600, "samba nfs-kernel-server")
 	vm.Must("id " + shareSMBUser + " >/dev/null 2>&1 || sudo useradd --system --no-create-home --shell /usr/sbin/nologin " + shareSMBUser)
 	vm.Must("sudo install -d -o " + shareSMBUser + " -g " + shareSMBUser + " -m 0770 " + shareSMBDir +
 		" && sudo install -d -o 999 -g 999 -m 0770 " + shareNFSDir)

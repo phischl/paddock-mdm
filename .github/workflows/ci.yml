@@ -53,6 +53,16 @@ jobs:
       - run: make test
       - run: make fuzz
 
+  # Paddock's Authentik blueprints on a fresh Authentik database, applied in order twice (plan M12h-2 amendment g): the
+  # nested blueprints deadlocked Authentik's workers at startup (CI run 43731878343). A job of its own, so the image
+  # pull and Authentik's first start do not lengthen the test job.
+  authentik-blueprints:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: make authentik-blueprints-test
+
   secrets:
     runs-on: ubuntu-24.04
     timeout-minutes: 30 # bounds what an archive bomb in a pull request costs (ADR 0025)
@@ -92,8 +102,17 @@ jobs:
           path: ~/.cache/trivy
           key: trivy-db-${{ github.run_id }}
           restore-keys: trivy-db-
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: "**/go.sum"
       - run: make scan-fs
-      - run: make scan-images
+      # The scanned images take the server module's dependencies from the runner's module cache, like the stack builds
+      # (PDK-540): proxy.golang.org drops streams now and then (INTERNAL_ERROR), and a drop inside the image build
+      # fails the job (PDK-1139). On a setup-go cache hit the download below runs offline.
+      - name: Go modules for the image builds
+        run: cd server && go mod download
+      - run: PADDOCK_CI_GOMODCACHE="$(go env GOMODCACHE)/cache/download" make scan-images
       - name: Disk usage after the image build
         run: |
           df -h /
@@ -168,6 +187,9 @@ jobs:
       # at the same value.
       PADDOCK_ACCEPTANCE_PARALLEL: 8
       ACCEPTANCE_GO_PARALLEL: 8
+      # Shard 1 runs one dedicated ingest worker (PDK-1031) so that TestIngestWorkerConsumes has one to check (PDK-1070);
+      # the other shards keep the default of none.
+      PADDOCK_WORKER_INGEST_REPLICAS: ${{ matrix.shard == 1 && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -190,6 +212,10 @@ jobs:
           docker system df || true
       - run: make dev-seed
       - run: make acceptance SHARD=${{ matrix.shard }}/${{ strategy.job-total }}
+      # The shard assignment puts the gate into any shard (it skips without an ingest worker), so shard 1 runs it here.
+      - name: Ingest worker gate
+        if: matrix.shard == 1
+        run: make acceptance T=TestIngestWorkerConsumes
       - name: Disk usage
         if: failure()
         run: |
@@ -326,8 +352,12 @@ jobs:
           tag="$(tail -n 1 "$RUNNER_TEMP/previous.txt")"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] || { echo "fetch-previous printed no tag: '$tag'"; exit 1; }
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      # The candidate images take the server module's dependencies from the runner's module cache (PDK-540, PDK-1139).
+      - name: Go modules for the image builds
+        run: cd server && go mod download
       - name: Candidate images and bundle from the tree
         run: |
+          export PADDOCK_CI_GOMODCACHE="$(go env GOMODCACHE)/cache/download"
           v="$(sed -n 's/^\t\t"\(.*\)",$/\1/p' server/internal/buildinfo/releases.gen.go | tail -n 1)"
           # The release-prep commit assembles the release's CHANGELOG section and moves the release list on to N+1 in
           # one step; until the release is tagged, its untagged section names the version being released.

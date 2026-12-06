@@ -2,12 +2,13 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promauto"
 	amqp "github.com/rabbitmq/amqp091-go"
 
 	"github.com/phischl/paddock-mdm/pkg/protocol"
@@ -18,17 +19,31 @@ import (
 
 // metricUnknownEvents counts device events of a type this server does not know, once per (device, event_seq); the
 // type is in the log line only, because a device chooses it (label cardinality).
-var metricUnknownEvents = promauto.NewCounter(prometheus.CounterOpts{
+var metricUnknownEvents = prometheus.NewCounter(prometheus.CounterOpts{
 	Name: "paddock_device_events_unknown_total",
 	Help: "Device events of an unknown type, from a newer agent, that were skipped; each counted once.",
 })
 
 // Reports consumes ingest.heartbeat and ingest.event.
 type Reports struct {
-	reports  *app.DeviceReports
-	commands *app.DeviceCommands
-	cache    *devicecache.Cache
-	pause    time.Duration
+	reports    *app.DeviceReports
+	commands   *app.DeviceCommands
+	cache      *devicecache.Cache
+	offboarded offboardedUninstalls
+	pause      time.Duration
+}
+
+// offboardedUninstalls ends the record of a device of a deleted organization on its removal report
+// (app.OffboardedDevices).
+type offboardedUninstalls interface {
+	Uninstalled(ctx context.Context, device uuid.UUID) (bool, error)
+}
+
+// WithOffboardedDevices handles agent.uninstalled of devices whose organization is being deleted or was deleted (plan
+// M17 decision 15); without it such a report is dropped like every other message of the organization.
+func (r *Reports) WithOffboardedDevices(o offboardedUninstalls) *Reports {
+	r.offboarded = o
+	return r
 }
 
 // NewReports creates the consumers.
@@ -59,7 +74,7 @@ func (r *Reports) HandleEvents(ctx context.Context, _ *amqp.Channel, deliveries 
 // device_status at most once per device and devicecache.HeartbeatInterval.
 func (r *Reports) heartbeat(ctx context.Context, messageID string, body []byte) outcome {
 	var hb ingest.Heartbeat
-	if err := decode(body, &hb); err != nil {
+	if err := decodeLenient(body, &hb); err != nil {
 		return poison
 	}
 	ctx = systemContext(ctx, hb.OrganizationID, messageID)
@@ -74,8 +89,17 @@ func (r *Reports) heartbeat(ctx context.Context, messageID string, body []byte) 
 				"reported_seq", hb.ReportedSeq, "issued_seq", hb.ExpectedSeq)
 		}
 	}
-	if err := r.commands.MarkDelivered(ctx, hb); err != nil {
+	if err := r.commands.MarkDelivered(ctx, hb); unavailable(ctx, err) {
+		return ack
+	} else if err != nil {
 		slog.WarnContext(ctx, "recording command delivery failed; retrying", "device_id", hb.DeviceID, "error", err)
+		return retry
+	}
+	// Before the coalescing: a coalesced heartbeat must not lose the device's report of its inventory host (ADR 0057).
+	if err := r.reports.RecordFleetReport(ctx, hb); unavailable(ctx, err) {
+		return ack
+	} else if err != nil {
+		slog.WarnContext(ctx, "recording the inventory host report failed; retrying", "device_id", hb.DeviceID, "error", err)
 		return retry
 	}
 	fresh, err := r.cache.ClaimHeartbeat(ctx, hb.DeviceID)
@@ -86,7 +110,9 @@ func (r *Reports) heartbeat(ctx context.Context, messageID string, body []byte) 
 	if !fresh {
 		return ack
 	}
-	if err := r.reports.RecordStatus(ctx, hb); err != nil {
+	if err := r.reports.RecordStatus(ctx, hb); unavailable(ctx, err) {
+		return ack
+	} else if err != nil {
 		slog.WarnContext(ctx, "recording device status failed; retrying", "device_id", hb.DeviceID, "error", err)
 		if err := r.cache.ReleaseHeartbeat(ctx, hb.DeviceID); err != nil {
 			slog.WarnContext(ctx, "releasing heartbeat claim failed", "device_id", hb.DeviceID, "error", err)
@@ -108,6 +134,9 @@ func (r *Reports) events(ctx context.Context, messageID string, body []byte) out
 		metricUnknownEvents.Inc()
 		slog.WarnContext(ctx, "device event of an unknown type skipped", "device_id", batch.DeviceID, "type", t)
 	}
+	if unavailable(ctx, err) {
+		return r.offboardedReport(ctx, batch)
+	}
 	if err != nil {
 		slog.WarnContext(ctx, "recording device events failed; retrying", "device_id", batch.DeviceID,
 			"events", len(batch.Events), "error", err)
@@ -119,6 +148,33 @@ func (r *Reports) events(ctx context.Context, messageID string, body []byte) out
 			slog.WarnContext(ctx, "retiring the uninstalled device failed; retrying", "device_id", batch.DeviceID, "error", err)
 			return retry
 		}
+	}
+	return ack
+}
+
+// offboardedReport handles the batch of a device whose organization is being deleted or was deleted: its completed or
+// partial removal report ends the device's offboarded record; anything else stays dropped (amendment f point 2).
+func (r *Reports) offboardedReport(ctx context.Context, batch ingest.Events) outcome {
+	i := slices.IndexFunc(batch.Events, func(e protocol.Event) bool { return e.Type == protocol.EventAgentUninstalled })
+	if r.offboarded == nil || i < 0 {
+		return ack
+	}
+	var removal protocol.AgentUninstalled
+	_ = json.Unmarshal(batch.Events[i].Data, &removal)
+	if removal.Outcome != protocol.UninstallCompleted && removal.Outcome != protocol.UninstallPartial {
+		// The record keeps serving the disarm and the uninstall, so the device retries until its self-lock token is
+		// gone; ending it here would leave an armed token on a device nobody manages (plan M17 amendment v).
+		slog.WarnContext(ctx, "an offboarded device could not remove Paddock; its record stays", "device_id", batch.DeviceID,
+			"outcome", removal.Outcome)
+		return ack
+	}
+	recorded, err := r.offboarded.Uninstalled(ctx, batch.DeviceID)
+	if err != nil {
+		slog.WarnContext(ctx, "ending the record of an uninstalled offboarded device failed; retrying", "device_id", batch.DeviceID, "error", err)
+		return retry
+	}
+	if recorded {
+		slog.InfoContext(ctx, "a device of a deleted organization removed Paddock", "device_id", batch.DeviceID)
 	}
 	return ack
 }

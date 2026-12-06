@@ -18,6 +18,7 @@ import (
 
 	"github.com/phischl/paddock-mdm/agent/internal/buildinfo"
 	"github.com/phischl/paddock-mdm/agent/internal/fsutil"
+	"github.com/phischl/paddock-mdm/agent/internal/paths"
 	"github.com/phischl/paddock-mdm/agent/internal/sessions"
 	"github.com/phischl/paddock-mdm/pkg/command"
 	"github.com/phischl/paddock-mdm/pkg/protocol"
@@ -44,7 +45,7 @@ func dmsDay() time.Duration {
 // Files of the dead man's switch.
 const (
 	dmsIssueFile = "/etc/issue.d/80-paddock-dms.issue"
-	selfLockFile = "/var/lib/paddock/revoke/self-lock.dsse" // stored by paddock-revoke
+	selfLockFile = paths.SelfLockFile // stored by paddock-revoke
 )
 
 // dmsState is /var/lib/paddock/state/dms.json.
