@@ -388,6 +388,12 @@
       "denied": "Verweigert",
       "unknown": "Unbekannt"
     },
+    "fallback": {
+      "success": "{actor} hat die Aktion {code} ausgeführt",
+      "failure": "Die Aktion {code} von {actor} ist fehlgeschlagen",
+      "denied": "{actor} wurde die Aktion {code} verweigert",
+      "unknown": "{actor} hat die Aktion {code} versucht"
+    },
     "admin": {
       "login": "{actor} hat sich angemeldet",
       "sessions_revoked": "{reason, select, step_up_role_mismatch {Die Sitzungen von {target} wurden beendet: die Rolle bei der Identitätsbestätigung stimmte nicht überein} role_changed {Die Sitzungen von {target} wurden beendet: die Rolle hat sich von {old_role} zu {new_role} geändert} deactivated {Die Sitzungen von {target} wurden beendet: das Konto wurde deaktiviert} other {Die Sitzungen von {target} wurden beendet: das Konto hat keine Rolle mehr}}",
