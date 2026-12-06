@@ -425,16 +425,31 @@ kept and that cannot be offboarded: use a separate scratch stack instead, and re
 
 ### Baseline at 250 organizations
 
-PLACEHOLDER (PDK-1020, measurement still open): the lead fills this table after running the procedure above.
+Measured on 2026-12-05 on a development stack with 250 organizations (`load-001` ... `load-250`, seeded in 3 min 14 s,
+no devices). The figures are Authentik requests of Paddock's service account (`paddock-service`) in the access log.
+The "Before" column is the cold round: the first round after the seeding, in which every organization is created in
+Authentik. It stands in for the behaviour before the ensure cache, because every round did that work then. The
+"After" column is the two steady 10-minute windows that followed (the ensure cache was active).
 
-| Item | Baseline (current code) | After PDK-1021 |
-| --- | --- | --- |
-| Commit | _tbd_ | _tbd_ |
-| Hardware | _tbd_ | _tbd_ |
-| Authentik requests in 10 min, total | _tbd_ | _tbd_ |
-| of which per path (`/api/v3/...`) | _tbd_ | _tbd_ |
-| `authentik-postgres` CPU average | _tbd_ | _tbd_ |
-| Reconcile round duration | _tbd_ | _tbd_ |
+| Item | Before (cold round after seeding) | After, window A (22:50-23:00) | After, window B (23:00-23:10) |
+| --- | --- | --- | --- |
+| Commit | `0925f325` | `0925f325` | `0925f325` |
+| Hardware | Intel Core Ultra 7 155H, 22 threads, 62 GB RAM | same | same |
+| Authentik requests, total | 10129 (in 11 min) | 5116 per 10 min | 5120 per 10 min |
+| of which `core/users` | 5610 | 5102 | 5106 |
+| of which `core/groups` | 1250 | 0 | 0 |
+| of which `providers/oauth2`, `propertymappings`, `policies/expression`, `core/applications` | 500 each | 0 | 0 |
+| of which `policies/bindings` | 250 | 0 | 0 |
+| `authentik-postgres` CPU average (maximum) | 256.0 % (357 %) | 91.8 % (187.5 %) | 91.7 % (189.8 %) |
+| Reconcile round duration | 10 min 49 s (22:37:56 - 22:48:45) | no `ensured` lines | no `ensured` lines |
+
+The two steady windows differ by less than 0.2 percent. The remaining steady load is the per-minute user and
+group-membership sync, about 2 requests per organization per minute.
+
+**Caveat: there is no true baseline from before the ensure cache.** The stack already ran code with the cache, so the
+old behaviour could not be measured directly. The cold round after the seeding is the closest stand-in, because it
+runs the full ensure work for every organization, as every round did before the cache. Treat the "Before" column as
+an approximation of that cost, not as a measurement of the old code.
 
 ### Limits of the baseline
 
