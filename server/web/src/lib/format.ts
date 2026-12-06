@@ -33,19 +33,26 @@ type Exists = (key: string) => boolean
 
 /**
  * Renders an audit event from the message key audit.<code> with its params. Events themselves are never
- * translated or rewritten; unknown codes or incomplete params fall back to the raw code. The device an event
+ * translated or rewritten; unknown codes or incomplete params fall back to a generic sentence naming the code. The device an event
  * concerns names it by its current hostname (resolved by the server at read time, plan M7c decision 32); the
  * target id is the last resort.
  */
 export function auditText(t: Translate, te: Exists, ev: AuditEvent): string {
   const key = 'audit.' + ev.code
-  if (!te(key)) return ev.code
+  const actor = ev.actor.display ?? ev.actor.type
+  // The specific sentence needs parameters a denied or failed attempt never recorded, and a code newer than the
+  // catalog has none; the stored code stays untouched and is only wrapped in a readable sentence.
+  const generic = () => {
+    const outcomeKey = 'audit.fallback.' + ev.outcome
+    return t(te(outcomeKey) ? outcomeKey : 'audit.fallback.unknown', { actor, code: ev.code })
+  }
+  if (!te(key)) return generic()
   const hostname = ev.target?.display ? undefined : (ev.device?.hostname ?? undefined)
   const fallback = ev.target?.display || ev.target?.id || ''
   const deviceTarget = ev.target?.type === 'device' && ev.target.id === ev.device?.id
   const values: Record<string, unknown> = {
     ...ev.params,
-    actor: ev.actor.display ?? ev.actor.type,
+    actor,
     target: (deviceTarget ? hostname : undefined) ?? fallback,
   }
   if (values.name === undefined) values.name = ev.target?.display ?? ''
@@ -54,7 +61,7 @@ export function auditText(t: Translate, te: Exists, ev: AuditEvent): string {
   try {
     return t(key, values)
   } catch {
-    return ev.code
+    return generic()
   }
 }
 

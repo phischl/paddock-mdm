@@ -388,6 +388,12 @@
       "denied": "Denied",
       "unknown": "Unknown"
     },
+    "fallback": {
+      "success": "{actor} performed the action {code}",
+      "failure": "The action {code} by {actor} failed",
+      "denied": "{actor} was denied the action {code}",
+      "unknown": "{actor} attempted the action {code}"
+    },
     "admin": {
       "login": "{actor} signed in",
       "sessions_revoked": "{reason, select, step_up_role_mismatch {The sessions of {target} were ended: the role at the step-up did not match} role_changed {The sessions of {target} were ended: the role changed from {old_role} to {new_role}} deactivated {The sessions of {target} were ended: the account was deactivated} other {The sessions of {target} were ended: the account no longer has a role}}",

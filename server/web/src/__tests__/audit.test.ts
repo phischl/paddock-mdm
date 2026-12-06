@@ -41,6 +41,25 @@ describe('audit texts with the device resolved at read time (plan M7c decision 3
   })
 })
 
+describe('audit texts for denied and failed events without the success parameters', () => {
+  const { t, te } = createPortalI18n().global
+  const denied = eventOf({ code: 'user.enrolment_link_created', outcome: 'denied', target: { type: 'user', id: 'u1', display: '' }, device: undefined })
+
+  it('reads as a sentence with the actor and the code instead of the bare code', () => {
+    expect(auditText(t, te, denied)).toBe('alice@acme.test was denied the action user.enrolment_link_created')
+    expect(auditText(t, te, { ...denied, outcome: 'failure' })).toBe('The action user.enrolment_link_created by alice@acme.test failed')
+  })
+
+  it('still uses the specific sentence once the parameters are present', () => {
+    expect(auditText(t, te, { ...denied, params: { username: 'dave@acme.test' } }))
+      .toBe('alice@acme.test created a sign-in setup link for the user dave@acme.test')
+  })
+
+  it('describes a code without a message the same way', () => {
+    expect(auditText(t, te, { ...denied, code: 'future.unknown_code' })).toBe('alice@acme.test was denied the action future.unknown_code')
+  })
+})
+
 let wrapper: VueWrapper | null = null
 afterEach(() => {
   wrapper?.unmount()
@@ -72,6 +91,14 @@ describe('audit event list (plan M7c decisions 32 and 34)', () => {
     expect(row.text()).toContain('alice@acme.test approved the device acme-lt-0142')
     expect(row.find(`a[href="/devices/${deviceID}"]`).text()).toBe('acme-lt-0142')
     expect(row.find('.outcome').text()).toBe('Success')
+  })
+
+  it('shows a denied event without parameters as a sentence in the list', async () => {
+    const denied = eventOf({ code: 'user.enrolment_link_created', outcome: 'denied', params: {}, device: undefined, target: { type: 'user', id: 'u1', display: '' } })
+    const w = await mountList([denied])
+    const row = w.find('tbody tr')
+    expect(row.text()).toContain('alice@acme.test was denied the action user.enrolment_link_created')
+    expect(row.find('.outcome').text()).toBe('Denied')
   })
 
   it('expands a row to the stored fields with the params unchanged', async () => {
