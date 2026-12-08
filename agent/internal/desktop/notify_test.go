@@ -123,3 +123,20 @@ func TestNotifyFailureIsWarned(t *testing.T) {
 		}
 	}
 }
+
+// TestGraphicalUIDs: the UIDs of the sessions Notify reaches, each once (the reboot notice counts per UID, plan M20
+// decision 7).
+func TestGraphicalUIDs(t *testing.T) {
+	sys := fakesys.New()
+	sys.Sessions = []fakesys.Session{
+		{ID: "2", UID: 811622788, User: "dave@acme.test", Class: "user", Type: "wayland", State: "active"},
+		{ID: "3", UID: 1000, User: "paddock", Class: "user", Type: "x11", State: "active"},
+		{ID: "4", UID: 1000, User: "paddock", Class: "user", Type: "wayland", State: "active"},
+		{ID: "5", UID: 1001, User: "erin", Class: "user", Type: "tty", State: "active"},
+		{ID: "c2", UID: 120, User: "gdm", Class: "greeter", Type: "wayland", State: "active"},
+	}
+	uids, err := GraphicalUIDs(context.Background(), sys)
+	if err != nil || !slices.Equal(uids, []int{811622788, 1000}) {
+		t.Fatalf("GraphicalUIDs = %v, %v", uids, err)
+	}
+}
