@@ -650,3 +650,48 @@ PR #762) on 2026-12-08.
      `tamper_open = 2`, `tamper_open_older_7d = 1`; a reopened finding with an old `opened_at` counts;
    - the invariants of point 6;
    - the schema test of the ticket walks the keys of point 2 exactly (no missing, no extra key).
+
+## Amendment 2026-12-08 b (architect, PDK-1177) — worker access for `api_tokens_active`
+
+Status: Accepted (architect, 2026-12-08). Binding; where it contradicts amendment 2026-12-08 a point 5 or decision 14,
+it wins. Trigger: the snapshot runs in the worker role (`paddock_worker`), which has no policy and no grant on
+`api_token`, so `CountApiTokens` would return 0 there. A table policy plus a column grant for the worker was proposed
+and is **rejected**: migration `00134_offboarding_job.sql` chose "a function instead of a grant on api_token … the
+worker never reads token rows", and a column grant would give the worker every token's name, role, prefix and creator
+for a single number.
+
+1. The worker gets **no** policy on `api_token`, **no** grant on `api_token` (no column grant either) and **no** grant
+   on `api_token_listed`. The migration of PDK-1177 (`00180_compliance_snapshot.sql`) MUST NOT contain them.
+2. The same migration adds one SECURITY DEFINER function, following the definer conventions of `00034` and `00134`
+   (schema-qualified tables, `search_path = pg_catalog, public, pg_temp`, `REVOKE ALL … FROM PUBLIC`, execute for the
+   worker only). It reads the organization only from `paddock.org_id` (no `missing_ok`, so a missing context fails):
+   ```sql
+   -- The active API tokens of the context organization for the compliance snapshot (plan M21 amendment 2026-12-08 b):
+   -- the same rows as api_token_listed with status active. A function instead of a grant: the worker never reads
+   -- token rows.
+   -- +goose StatementBegin
+   CREATE FUNCTION paddock_compliance_active_api_tokens(count_limit integer) RETURNS bigint
+     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+     SELECT count(*) FROM (
+       SELECT 1 FROM public.api_token t
+       WHERE t.organization_id = current_setting('paddock.org_id')::uuid
+         AND t.revoked_at IS NULL AND t.expires_at > now()
+       LIMIT count_limit
+     ) matching
+   $$;
+   -- +goose StatementEnd
+   REVOKE ALL ON FUNCTION paddock_compliance_active_api_tokens(integer) FROM PUBLIC;
+   GRANT EXECUTE ON FUNCTION paddock_compliance_active_api_tokens(integer) TO paddock_worker;
+   ```
+3. The source of `access.api_tokens_active` in amendment a point 5 becomes the new query
+   below, added to `server/internal/adapters/postgres/queries/api_token.sql`:
+   ```sql
+   -- name: ComplianceActiveApiTokens :one
+   SELECT paddock_compliance_active_api_tokens(@count_limit::int)::bigint AS active;
+   ```
+   called with `countLimit`. The definition is unchanged (the list's `status=active` total at the transaction's
+   `now()`), so the schema id stays `paddock.compliance.v1`.
+4. Tests (in addition to amendment a point 9): the equality test of `api_tokens_active` against the token list's
+   `status=active` total stays and runs the function in the worker role; tokens revoked, expired and of another
+   organization are not counted; a worker-role `SELECT` on `api_token` and on `api_token_listed` fails with
+   `insufficient_privilege`; the function without `paddock.org_id` set fails.
