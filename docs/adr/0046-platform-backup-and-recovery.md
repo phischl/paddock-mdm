@@ -244,3 +244,12 @@ at that point and `schema.exact=false` when the point precedes the history, whic
 manifest schema stays `paddock.backup-set.v1` (older readers ignore the field). The rollback record-and-override of
 0.1.0-alpha.10 stays for rollbacks to alpha.10 and is removed in alpha.12. Every restore starts PostgreSQL with at least
 the restored backup's `max_connections` (plan M19 D1).
+
+## Amendment 2026-12-08 — schema history: the override until alpha.13 and the start of an entry (PDK-1011, plan M19 amendment 2026-12-08)
+
+The schema history ships in 0.1.0-alpha.12. The rollback record-and-override of 0.1.0-alpha.10 therefore stays in
+alpha.12 and is removed in alpha.13, once the oldest supported rollback target (alpha.12) reads the history; this
+replaces "removed in alpha.12" of the amendment of 2026-11-14. An entry's `since` is the earliest `tstamp` among the
+applied migrations newer than the previous entry's version (not the newest), so a point inside a multi-migration
+upgrade reports the newer schema and an older release's restore refuses it; when the version went down, `since` is
+the manifest's `generated_at`. The `schema.exact` refusal applies to every restore, whatever components it restores.
