@@ -449,7 +449,6 @@ func rebootParams(withOld bool) []string {
 // withChangeSetParams appends the params of the audit events of configuration writes that record a change set (plan
 // M11 decisions 19, 26 and 31): rollout is immediate, staged or urgent, rollout_id names the rollout a staged change
 // set started, urgent_reason is the reason of the urgent opt-out.
-
 func withChangeSetParams(params []string) []string {
 	for _, p := range []string{"change_set_id", "rollout", "rollout_id", "urgent_reason"} {
 		if !slices.Contains(params, p) {
