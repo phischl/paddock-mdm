@@ -2582,3 +2582,566 @@ agent never runs a command ID twice (`agent/internal/commands`, `Retention` 60 d
 4. A device that fails before step `devices` takes the existing path: `EndFailedUninstall`. Step `devices` then
    issues a fresh `leave` and `delete_self_lock` (amendment e point 11, amendment n point 1).
 5. No migration, no contract change, no ADR change.
+
+## Amendment 2026-12-08 w — the compiler prunes superseded bundle versions (architect decision; amendment t point 3.3, option B; tickets PDK-1100a, PDK-1100b)
+
+Status: Accepted (main, 2026-12-08, decisions-alpha12 §4). Automatic deletions are not audited; each prune round writes one structured log line (organization, deleted, backlog left, duration). Bundle row retention (PDK-1100c) moves to alpha.13.
+
+It details amendment t point 3.3, whose direction (option B) is accepted (main §96). It changes neither the object-key
+contract (architecture §7.1, `org/<org>/devices/<device>/bundles/<version>.dsse`), the device API, the bundle format,
+the bundle rows the portal shows, nor any ADR. It extends amendment s point 5 and amendment t point 3.2 (RustFS
+sizing) and RR-146. No new dependency, image, audit code or role. The revocation path is not touched.
+
+**Why a plan amendment, not an ADR.** The decision stays inside existing boundaries: the compiler role already owns the
+bundle objects and rows, the bucket keeps its layout, and the new column is internal state of an existing table. The
+one rule that reaches beyond this ticket (a widened object-store grant ships as a new, additive policy, point 2) is
+limited here to this grant; PDK-1054e (architect, open) remains the place that turns upgrade handling of changed
+policies into a general rule.
+
+**Current state (code of `origin/cluster/alpha12-features`, 3466f843).**
+- `compiler.Compiler.commit` (`server/internal/compiler/compiler.go`) increments `device.bundle_seq`, inserts the
+  `bundle` row (`object_key = compiler.ObjectKey(org, device, version)`) and uploads the envelope in one organization
+  transaction, then sets `bp:<device>`. Nothing deletes a superseded object.
+- The compiler's credential (`rustfs_bundles_compiler_*`) holds only `paddock-bundles-compiler`: `s3:PutObject` and
+  `s3:GetObject` on `paddock-bundles/*`, `s3:ListBucket` on the bucket.
+- `rustfs-bundles-bootstrap.sh --add-missing` (step `buckets` of `./paddock upgrade`) leaves an existing policy's
+  statements and an existing user's policies as they are. `rc admin policy attach` **replaces** a user's policies with
+  the ones it names (`deploy/bundle/ci/assert-buckets.sh`, the `plant` step).
+- `paddock_compiler` has `SELECT, INSERT` on `bundle` and no `UPDATE`.
+- No server path reads an older version's object (amendment t point 3, "What devices and agents need"). The gateway
+  presigns only `bp:<device>` for `BundleURLTTL` = 120 s.
+- The development stack had about 195 000 `bundle` rows of one organization; `./paddock bundles prune --yes`
+  (PDK-1099) has since reduced its objects to two per device, the rows stay.
+
+### 1. What is kept, and when a version becomes due (binding)
+
+1. A device keeps the objects of its **newest two `bundle` rows** (by `version`): the current version and the previous
+   one, which an agent may still be downloading. The newest version is never deleted.
+2. A version is superseded by the publish that makes it the **third-newest** row of its device. That publish's commit
+   transaction sets the row's `object_prune_due_at` to `c.now() + PruneGrace`
+   (`PruneGrace` = 10 minutes, the same guard as `./paddock bundles prune`; it covers several `BundleURLTTL` periods,
+   so an in-flight download of a version that was superseded twice within 120 s is not cut off).
+3. The third-newest row is found from the rows (`ORDER BY version DESC OFFSET 1 LIMIT 1` below the new version), never
+   computed as `version − n`: versions have gaps after a restore (`admin raise-bundle-seq`).
+4. The mark is written in the commit's existing transaction, before the upload. A failed upload rolls it back with the
+   row, so a version is marked exactly once, by the commit that superseded it. Versions of a device are strictly
+   increasing (`SetDeviceBundleSeq` guard), so no row is marked twice.
+5. `object_prune_due_at` semantics: `NULL` = the object is one of the newest two **or** it has been deleted; a value =
+   the object is due for deletion at that time. The column is the only state; the drain clears it after a successful
+   delete.
+6. The `bundle` rows stay (portal history, apply reports, rollouts, findings). Row retention is not part of this
+   amendment (point 7).
+
+### 2. The compiler's delete grant and its upgrade path (binding; PDK-1100a)
+
+1. A new policy **`paddock-bundles-compiler-prune`** with exactly one statement:
+   `{"Effect":"Allow","Action":["s3:DeleteObject"],"Resource":["arn:aws:s3:::<bucket>/org/*/devices/*/bundles/*"]}`.
+   No list, no read, no other prefix: icons (`org/<org>/icons/`) and packages (`apt/`) stay out of reach.
+   `paddock-bundles-compiler` is **not** changed (an upgrade would not apply a changed statement, and an unchanged
+   policy keeps the CI upgrade job's byte-identity assertion valid).
+2. A new helper in `deploy/compose/scripts/lib.sh`:
+   `rc_ensure_policies <rc function> <alias> <access key variable> <policy>…` reads the user's policies
+   (`rc admin user info --json`), and when one of the named policies is missing, attaches the **union** of the user's
+   current policies and the named ones in one `rc admin policy attach <alias> <p1>,<p2>,… --user=…` (attach replaces,
+   so the union keeps every other policy). When all are attached it changes nothing and prints
+   `bundles user for <first policy> holds <policies>, left as it is`. It aborts on every rc error, prints no key, and
+   runs in **both** modes of the bootstrap.
+3. `rustfs-bundles-bootstrap.sh` creates the policy with `policy` (created when missing under `--add-missing`) and,
+   right after `user COMPILER_ACCESS_KEY paddock-bundles-compiler`, runs
+   `rc_ensure_policies rc bundles COMPILER_ACCESS_KEY paddock-bundles-compiler paddock-bundles-compiler-prune`.
+   In the full mode `user` attaches `paddock-bundles-compiler` alone first; the helper then restores the pair.
+4. A probe after the helper, like `offboard_probe`: with the compiler's key, `aws s3api delete-object` of
+   `org/00000000-0000-0000-0000-000000000000/devices/00000000-0000-0000-0000-000000000000/bundles/0.dsse` (a key that
+   never exists: version 0 is never published, and the nil organization holds no devices). Success prints
+   `compiler prune credential of <bucket> verified`; a refusal exits 1 with
+   `the compiler's credential cannot delete superseded bundle versions in <bucket>: run ./paddock bootstrap buckets`.
+5. `deploy/bundle/ci/assert-buckets.sh` gains a closed list of **added attachments**
+   (`added_attachments=(rustfs_bundles_compiler:paddock-bundles-compiler-prune)`). The user checksum leaves the
+   listed policies out, as it does for the obsolete ones, and `upgraded` asserts that the compiler user holds both
+   `paddock-bundles-compiler` and `paddock-bundles-compiler-prune` and that the policy exists. `unchanged` stays
+   strict: a second run changes nothing.
+6. A rollback to alpha.11 leaves the policy attached; alpha.11's compiler never deletes. `docs/operations/upgrade.md`
+   says so.
+
+### 3. The drain (binding; PDK-1100b)
+
+1. A new loop `func (c *Compiler) RunPrune(ctx context.Context)` runs in the compiler role next to `RunReconcile`
+   (`server/cmd/paddock-server/compiler.go`), every `PruneInterval` = 60 s. One round is
+   `func (c *Compiler) Prune(ctx context.Context) (PruneResult, error)`.
+2. A round lists the organizations (`c.pool.OrganizationIDs`, system principal) and starts at the organization after
+   the one the previous round ended with (in-memory rotation; a restart starts at the first), so a large backlog in
+   one organization cannot starve the others.
+3. Per organization (under `systemContext(ctx, org)`), at most `PrunePagesPerOrg` = 5 pages:
+   1. Transaction 1 (`InOrg`): `ListDueBundleObjects(now, PruneBatch)`, `PruneBatch` = `objectstore.PurgeBatch`
+      (1 000).
+   2. Outside any transaction: the keys are computed as `ObjectKey(org, device_id, version)`, never read from
+      `object_key`, and deleted with one `DeleteObjects` request (quiet). A key the store reports as `NoSuchKey`
+      counts as deleted (an operator prune or a restore removed it already).
+   3. Transaction 2 (`InOrg`): `ClearBundleObjectsPruned` for the deleted keys; `DeferBundleObjectsPrune` to
+      `now + PruneRetryAfter` (1 hour) for keys that failed individually.
+   4. A page with fewer than `PruneBatch` rows ends the organization.
+4. Stops:
+   - a request-level error, or a page on which **every** key failed with the same error code (a missing grant answers
+     `AccessDenied` per key): nothing is deferred, the **whole round** ends and the next round retries. This keeps the
+     window between the steps `up` and `buckets` of an upgrade from pushing the backlog back by an hour, and does not
+     hammer a store that is down. The page's keys count as `failed` in the counter of point 6, so a
+     lasting refusal raises the alert;
+   - an organization whose transaction fails (a deleting organization behind the offboarding gate, a timeout): logged
+     with the organization ID, the round continues with the next organization;
+   - `PruneRoundBudget` = 20 s of wall time: the round ends after the page that crossed it.
+5. Rate: at most 5 000 deletions per organization per minute. The backlog of the development stack (about 195 000)
+   drains in about 40 minutes; the steady state is one deletion per published version, 10 minutes after the publish.
+6. Observability (main §4.2):
+   - Every round writes **one structured `slog` info line per organization it processed with work** (at least one
+     key deleted or failed), message `bundle versions pruned`, attributes `organization` (ID), `deleted`, `failed`,
+     `backlog` (the organization's rows still due after the round: `CountDueBundleObjects(now)`, run only for an
+     organization with work) and `duration` (wall time spent on that organization). **A round without work, and an
+     organization without work, log nothing**; there is no per-round summary line.
+   - One warning per failed page (organization ID, count, first error code; no key list).
+   - Counter `paddock_compiler_bundle_objects_pruned_total{result="deleted"|"failed"}`. Alert
+     `PaddockBundlePruneFailing`:
+   `sum(increase(paddock_compiler_bundle_objects_pruned_total{result="failed"}[1h])) > 0` for 2 h, severity warning.
+7. Not audited. The deletions are the system's own maintenance of derived, reproducible artifacts under a fixed rule
+   (no operator, no parameter), the `bundle` rows stay, and a per-version event would add one audit event per device
+   per recompile. The operator command keeps its audit event (addendum to amendment t point 3). Confirmed by main
+   (§4.2), with the log line of point 6 as the condition.
+8. `./paddock bundles prune` stays unchanged. In normal operation its dry run reports only versions younger than the
+   grace or deferred ones; it remains the tool for an operator who wants to verify or force the state.
+
+### 4. Data model (binding; PDK-1100b)
+
+Migration `server/migrations/paddock/<next free>_bundle_object_prune.sql` (the next free number on the alpha.12
+integration head when PDK-1100b starts; 00165 on 3466f843), `-- +goose NO TRANSACTION`, forward-only, every step
+re-runnable:
+
+```sql
+-- +goose NO TRANSACTION
+-- +goose Up
+ALTER TABLE bundle ADD COLUMN IF NOT EXISTS object_prune_due_at timestamptz;
+GRANT UPDATE (object_prune_due_at) ON bundle TO paddock_compiler;
+UPDATE bundle b SET object_prune_due_at = now() + interval '10 minutes'
+FROM (SELECT device_id, version, row_number() OVER (PARTITION BY device_id ORDER BY version DESC) AS rn FROM bundle) r
+WHERE b.device_id = r.device_id AND b.version = r.version AND r.rn > 2 AND b.object_prune_due_at IS NULL;
+DROP INDEX CONCURRENTLY IF EXISTS bundle_prune_due_idx;
+CREATE INDEX CONCURRENTLY bundle_prune_due_idx ON bundle (organization_id, object_prune_due_at, device_id, version)
+  WHERE object_prune_due_at IS NOT NULL;
+-- +goose Down
+```
+
+- The `UPDATE` is the **catch-up**: every existing row beyond its device's newest two becomes due after the same
+  10-minute grace as a publish (a version superseded just before the upgrade may still be downloading); the drain
+  then removes the backlog at the rate of point 3.5. Rows whose objects an operator prune already removed are deleted
+  as `NoSuchKey` and cleared.
+- The partial index holds only due rows (empty in the steady state); its column order serves the drain's
+  `ORDER BY object_prune_due_at, device_id, version LIMIT` without a sort.
+- No new table, so the offboarding registry, the RLS lint and the deletion steps are unchanged; the step `objects`
+  and the deletion of `bundle` rows already cover everything.
+
+Queries (`server/internal/adapters/postgres/queries/bundle.sql`):
+
+```sql
+-- name: MarkBundleObjectSuperseded :exec
+UPDATE bundle SET object_prune_due_at = @due_at::timestamptz
+WHERE device_id = @device_id::uuid AND object_prune_due_at IS NULL
+  AND version = (SELECT b.version FROM bundle b WHERE b.device_id = @device_id::uuid AND b.version < @new_version::bigint
+                 ORDER BY b.version DESC OFFSET 1 LIMIT 1);
+
+-- name: ListDueBundleObjects :many
+SELECT device_id, version FROM bundle
+WHERE object_prune_due_at IS NOT NULL AND object_prune_due_at <= @now::timestamptz
+ORDER BY object_prune_due_at, device_id, version
+LIMIT @row_limit;
+
+-- name: ClearBundleObjectsPruned :execrows
+UPDATE bundle SET object_prune_due_at = NULL
+FROM unnest(@device_ids::uuid[], @versions::bigint[]) AS p(device_id, version)
+WHERE bundle.device_id = p.device_id AND bundle.version = p.version AND bundle.object_prune_due_at IS NOT NULL;
+
+-- name: CountDueBundleObjects :one
+SELECT count(*) FROM bundle WHERE object_prune_due_at IS NOT NULL AND object_prune_due_at <= @now::timestamptz;
+
+-- name: DeferBundleObjectsPrune :execrows
+UPDATE bundle SET object_prune_due_at = @due_at::timestamptz
+FROM unnest(@device_ids::uuid[], @versions::bigint[]) AS p(device_id, version)
+WHERE bundle.device_id = p.device_id AND bundle.version = p.version AND bundle.object_prune_due_at IS NOT NULL;
+```
+
+RLS (`tenant` on `bundle`, `FOR ALL`) already scopes all five to the organization of the transaction.
+
+### 5. Interfaces (binding; PDK-1100b)
+
+```go
+// server/internal/platform/objectstore/purge.go
+// DeleteObjects deletes keys (1..PurgeBatch) in one quiet DeleteObjects request of an unversioned bucket. failed maps
+// each key the store refused to its error code; NoSuchKey is no failure. err is a request-level error (no key is
+// known deleted then). More than PurgeBatch keys is an error before any request.
+func (s *Store) DeleteObjects(ctx context.Context, keys []string) (failed map[string]string, err error)
+
+// server/internal/compiler/compiler.go
+type Store interface {
+	Put(ctx context.Context, key, contentType, cacheControl string, body []byte) error
+	Size(ctx context.Context, key string) (size int64, found bool, err error)
+	DeleteObjects(ctx context.Context, keys []string) (failed map[string]string, err error)
+}
+
+// server/internal/compiler/prune.go (new)
+const (
+	PruneGrace       = 10 * time.Minute
+	PruneInterval    = 60 * time.Second
+	PruneRetryAfter  = time.Hour
+	PrunePagesPerOrg = 5
+	PruneRoundBudget = 20 * time.Second
+)
+type PruneResult struct{ Deleted, Failed, Organizations int }
+func (c *Compiler) RunPrune(ctx context.Context)
+func (c *Compiler) Prune(ctx context.Context) (PruneResult, error)
+```
+
+`DeleteObjects` uses `PurgeRequestTimeout` (30 s) and does not fall back to single deletes (the bucket has no Object
+Lock, so `deleteOne`'s retention probe does not apply).
+
+### 6. Load measurement of the compile path (binding; lead, after PDK-1100b is merged into the integration branch)
+
+Never in parallel with another stack gate, an acceptance run or a testcontainers suite (main §91, §97).
+
+- **Setup.** The development stack at its standard overlays; one organization with 10 000 enrolled load devices, each
+  with at least three `bundle` rows; `./paddock bundles prune` (dry run) reports `would delete 0` before every run, so
+  no backlog drain overlaps.
+- **A** = the integration head right before PDK-1100b's merge, **B** = right after it (images built from those two
+  commits). Alternate A B B A A B (three pairs).
+- **Run.** `paddock-server admin recompile --all` (run in `paddock-worker` as the other admin commands:
+  `./paddock compose --profile paddock run --rm --no-deps -T paddock-worker admin recompile --all`) records a forced
+  state change per organization, so every active device gets exactly one new version, without a staged rollout.
+  Measure from the command until `paddock_compiler_bundles_total{result="forced"}` rose by the number of active
+  devices of all organizations (10 000 plus the small organizations):
+  - compiler CPU seconds (cgroup `cpu.stat` `usage_usec` delta of the compiler container),
+  - wall time,
+  - `paddock_compiler_latency_seconds` p95 over the run.
+  Start the next run only after 12 minutes and, in B, after the prune round that cleared the previous run's
+  superseded versions, so no drain overlaps a measured compile; the drain is recorded separately.
+- **Drain (B only).** Per run record: rounds until `deleted` reached 10 000 (expected 2), the compiler's CPU seconds
+  over those rounds, and RustFS RSS before and after.
+- **Budget and stop.** B's median CPU seconds and median wall time each ≤ A's × 1.05. If the difference is above 5 %
+  but inside the pair spread, repeat the affected pair once with the host's 1-minute load below 14 (main §116). Still
+  above 5 %, a drain round longer than 25 s, or a RustFS restart during the series → **stop**; report the figures
+  (pairs, spread, host load at each start) to main; no tuning without main's decision.
+- Record in PDK-1100b's result document; also the migration's duration on the development stack's database.
+
+### 7. Row retention (not decided here; main §4.3: stub PDK-1100c, alpha.13)
+
+The `bundle` rows grow by one per device and recompile (the development stack: about 69 per device in 12 days).
+They feed the portal's bundle history (`ListDeviceBundles`), apply reports (`device_bundle_report` needs the row),
+resource status, rollouts (`config_rollout_id`) and findings. The compiler's reconcile also reads
+`ListLatestBundles` (`DISTINCT ON (device_id)` over all of an organization's rows) every 60 s, so its cost grows with
+the history. A retention changes history that operators and organization administrators see, so it needs main's
+decision and its own amendment. PDK-1100 does not delete rows. Main §4.3: PDK-1100c stays a stub for alpha.13; the
+cost of `ListLatestBundles` is its own stub PDK-1164, linked to PDK-1100c so that both are measured together.
+
+### 8. Documentation (binding; PDK-1100a for the bootstrap lines, PDK-1100b for the rest)
+
+- `docs/operations/capacity.md`, RustFS paragraph: the store holds **two** bundle objects per device plus the versions
+  published in the last 10 minutes and deferred ones; the compiler deletes the rest automatically. The example becomes
+  "70 000 devices with two bundle versions and one LUKS header each hold 210 000 objects" (unchanged figure, no longer
+  "until the next prune"). `./paddock bundles prune` stays documented as the check and the manual tool. After the
+  upgrade to 0.1.0-alpha.12 the compiler removes an existing backlog at up to 5 000 objects per organization per
+  minute. Risk RR-147 (accepted by main §4.4): after a large catch-up the store's usage figures and its memory can lag
+  behind the deletions; an installation whose bucket held more objects than its limit is sized for follows "Object
+  store after a large deletion" once the dry run reports `would delete 0`.
+- `docs/compliance/residual-risks.md` RR-146: the risk becomes "the automatic pruning stops (missing grant, store
+  down) and versions pile up again"; mitigation: the compiler prunes, the bootstrap probe fails an upgrade without the
+  grant, alert `PaddockBundlePruneFailing`, the manual command with its audit event remains; ISMS: watch the alert,
+  dry run in the monthly capacity review.
+- `docs/operations/monitoring.md`: the counter and the alert.
+- `docs/operations/upgrade.md`, step `buckets`: "0.1.0-alpha.12: the policy `paddock-bundles-compiler-prune` on the
+  compiler user"; section "0.1.0-alpha.12, from 0.1.0-alpha.11" (create it if absent): the catch-up and its rate; a
+  bullet naming risk RR-147 explicitly ("after a large catch-up the object store can lag behind the deletions") with a
+  link to `docs/operations/capacity.md`, "Object store after a large deletion" (main §4.4); and that a rollback leaves
+  the policy and the column in place.
+- Changelog fragments: `changelog.d/PDK-1100a.changed.md`, `changelog.d/PDK-1100b.fixed.md`.
+
+### 9. Tickets and order
+
+| Ticket | Points | Branch base | Files (exclusive) |
+| --- | --- | --- | --- |
+| PDK-1100a | 2, 8 (bootstrap lines) | `cluster/alpha12-features` | `deploy/compose/scripts/rustfs-bundles-bootstrap.sh`, `deploy/compose/scripts/lib.sh`, `deploy/compose/scripts/rustfs-compiler-prune_test.sh` (new), `deploy/bundle/ci/assert-buckets.sh`, `Makefile` (lint-shell and test lists), `docs/operations/upgrade.md`, `changelog.d/PDK-1100a.changed.md` |
+| PDK-1100b | 1, 3, 4, 5, 6, 8 | `cluster/alpha12-features`, after PDK-1100a merged | migration, `server/internal/adapters/postgres/queries/bundle.sql`, generated `pgstore`, `server/internal/platform/objectstore/purge.go` + test, `server/internal/compiler/compiler.go`, `server/internal/compiler/prune.go` (new) + tests, `server/internal/compiler/export_test.go`, `server/cmd/paddock-server/compiler.go`, `deploy/compose/prometheus/alerts.yml`, `deploy/compose/prometheus/alerts_test.yml`, `docs/operations/capacity.md`, `docs/operations/monitoring.md`, `docs/operations/upgrade.md`, `docs/compliance/residual-risks.md`, `changelog.d/PDK-1100b.fixed.md` |
+| PDK-1100c | 7 | — | stub, alpha.13 (main §4.3), owner architect |
+| PDK-1164 | 7 (`ListLatestBundles` cost) | — | stub, alpha.13, linked to PDK-1100c (main §4.3) |
+
+- PDK-1100a first: a grant nobody uses is harmless, and PDK-1100b's end-to-end tests on the stack need it.
+- Never touched: `agent/internal/revoke/`, `agent/cmd/paddock-revoke/`, the revocation issuer, `pkg/`, the device API,
+  `docs/adr/`, `docs/architecture.md`, dependencies and images, `deploy/compose/scripts/bundles-prune.sh`.
+
+### Open questions for main (resolved by main §4)
+
+1. **Resolved by main §4.2: not audited**, with one log line per organization and round with work (point 3.6).
+   The question was whether the automatic deletions are audited (point 3.7); the default was "not audited". The
+   alternative was one `platform.bundle_versions_pruned` event per round with work (actor system, up to 1 440 per day
+   while recompiles run), which needs a new actor and changes the code's description.
+2. **Resolved by main §4.3: no row retention in alpha.12; PDK-1100c and PDK-1164 are alpha.13 stubs.** The
+   question was row retention (point 7); the default was none in alpha.12. Options: (a) none; (b) keep the
+   newest 50 rows per device; (c) delete rows older than 180 days except a device's newest two and rows of an
+   unfinished rollout. Recommendation: (c) in its own amendment after measuring `ListLatestBundles` on 200 000 rows.
+
+## Amendment 2026-12-08 x — the deletion request answers at once; the worker issues the uninstalls (architect decision; amendment t point 4.2; ADR 0052 amendment x; ticket PDK-1101)
+
+Status: Accepted (main, 2026-12-08, decisions-alpha12 §5, with the conditions folded into x-3.3, x-4 and x-7).
+Binding. Where it contradicts decisions 3 and 4, amendment c
+item 1, amendment e points 2, 5, 7 and 13, or amendment t point 4.1, it wins. The deletion steps, their order, step
+`devices` (amendment e point 10, amendments m and n) and the cancel's set-based withdrawal (amendment e point 6) are
+unchanged.
+
+### x-1 Why
+
+`Organizations.RequestDeletion` issues every active device's uninstall inside the request (`RunExternal`, bounded by
+`DeletionRequestBudget` = 2 min) before it answers 202. Measured (§87, amendment t): 9.2 s for 110 000 devices,
+27.3 s for 218 034, growing faster than linearly. A proxy or client with a 30–60 s read timeout gives up first.
+alpha.11 documents a supported size of about 250 000 devices per organization (`docs/operations/capacity.md`,
+"Organization deletion"). After this amendment the request does a constant amount of work whatever the size.
+
+### x-2 Terms
+
+- **Issue phase**: the part of a pending deletion (`status IN ('active','provisioning_failed') AND delete_after IS
+  NOT NULL`) in which `organization.deletion_uninstalls_issued_at IS NULL`. The worker issues the uninstalls.
+- **Issued**: `deletion_uninstalls_issued_at IS NOT NULL`. Every device that was active when the worker reached it
+  has been issued its uninstall or was skipped and counted.
+- **Grace period**: `grace_days` days, counted from `deletion_uninstalls_issued_at`.
+
+### x-3 Binding decisions
+
+1. **The request is one platform transaction.** `RequestDeletion` uses `ActionRunner.RunTx` (scope platform; spec,
+   validations, step-up and refusals unchanged). `RequestOrganizationDeletion` sets the deletion columns as today,
+   plus `deletion_uninstalls_issued = 0`, `deletion_uninstalls_skipped = 0`, `deletion_uninstalls_issued_at = NULL`,
+   `deletion_issue_cursor = NULL`. The request issues no uninstall and calls nothing in an organization context. It
+   records `organization.deletion_requested` with the params `slug`, `reason`, `grace_days` and `delete_after` (the
+   provisional date, x-3.5). It answers 202 with the organization. Reason: the work no longer grows with the devices.
+2. **The worker issues in pages.** Each round of `worker.Offboarding` first calls `app.Offboarding.IssueUninstalls`
+   for every organization in the issue phase (oldest `deletion_requested_at` first, then `id`), then `StartDue`,
+   then the deletion steps as today. One page is one organization transaction (amendment r: short and bounded) that
+   calls the new definer function `paddock_offboard_issue_uninstalls(org, max_devices)` with the organization's ID and
+   `max_devices = 1000`
+   (`offboardingBatch`). The pages of one organization continue until the function reports no further page, or
+   until the round's shared budget or `OffboardingStepSlice` from the start of that organization's pages is used,
+   whichever comes first (the yield rule of amendment s point 1). The cursor lives in the organization row, so a
+   restart continues at the next page. Reason: the same set-based statements as amendment e point 5, cut into
+   bounded transactions, resumable, and fair to other organizations.
+3. **The function, not a grant.** `paddock_offboard_issue_uninstalls(p_org uuid, max_devices int)` is `SECURITY
+   DEFINER`, owner `paddock_owner`, `SET search_path = pg_catalog, public, pg_temp` (as 00126 and 00135, and as the
+   definer-function lint of M12h-2 requires; stricter than the wording of main §5, so a temporary object can never
+   shadow a name); every table is qualified with `public.`; `EXECUTE` is revoked from
+   `PUBLIC` and granted to `paddock_worker` only. It takes the organization as the parameter `p_org` and checks it
+   twice: `p_org` MUST equal `current_setting('paddock.org_id')::uuid` (no `missing_ok`; otherwise
+   `insufficient_privilege`), and `p_org` MUST be the `id` of the organization row that carries the deletion request
+   (step 1). Every statement filters by `p_org`. In this order, in one transaction:
+   1. lock the organization row `WHERE id = p_org` `FOR NO KEY UPDATE`. If that row has no deletion request in the
+      issue phase, return `(0, 0, false)` and change nothing (a cancel or a completion came first);
+   2. lock the next page: `SELECT id FROM public.device WHERE organization_id = p_org AND state = 'active' AND id >
+      coalesce(v_cursor, '00000000-0000-0000-0000-000000000000') ORDER BY id LIMIT max_devices FOR NO KEY UPDATE`,
+      where `v_cursor` is `deletion_issue_cursor` read from the organization row locked in step 1;
+   3. insert one `uninstall` command (`params '{"mode":"leave"}'`, status `pending`, `issued_at =
+      date_trunc('second', now())`, `expires_at = issued_at + (delete_after - deletion_requested_at) + interval '365
+      days'`) for every locked device without an open uninstall (`NOT (uninstall_requested_at IS NOT NULL AND
+      uninstalled_at IS NULL)`) and without an open Lock or Destroy (the condition of `InsertOffboardingUninstalls`);
+   4. mark those devices exactly as `SetOffboardingUninstalls` does (`uninstall_reason = 'organization_offboarding'`);
+   5. `UPDATE organization SET deletion_issue_cursor = <last locked id, unchanged when the page is empty>,
+      deletion_uninstalls_issued = deletion_uninstalls_issued + issued, deletion_uninstalls_skipped =
+      deletion_uninstalls_skipped + (locked - issued)`;
+   6. return `(issued, skipped, more)` with `more = (locked = max_devices)`.
+
+   The worker has no `INSERT` on `device_command` and no `UPDATE` of the uninstall columns of `device`; it MUST NOT
+   get them (least privilege, as 00134/00135). The lock order (organization row, then devices) is the order of
+   `CancelDeletion` (`LockOrganization`, then `cancelForOffboarding`), so the two serialize and cannot deadlock.
+4. **Completion is recorded once.** When a page returns `more = false`, the worker records, through
+   `ActionRunner.RecordOnceInScope(offboardingSystem(ctx), ScopePlatform, …)`, the new event
+   `organization.deletion_uninstalls_issued` in the same platform transaction as
+   `CompleteOrganizationDeletionUninstalls` (x-6). The claim is that statement returning a row; no row (cancelled,
+   or already completed) records nothing. A crash between the last page and the completion repeats the call: the
+   next page is empty, `more = false`, and the completion follows. Reason: exactly one event per request, with the
+   final counts, never one per page.
+5. **The grace period starts when the uninstalls are issued.** The completion sets `deletion_uninstalls_issued_at =
+   now()` and `delete_after = GREATEST(delete_after, now() + (delete_after - deletion_requested_at))`. At the request
+   `delete_after = deletion_requested_at + grace_days`, so the difference is the grace period exactly, and
+   `delete_after` only ever moves later. `ListDueOrganizationDeletions` and `StartOrganizationDeletion` require
+   `deletion_uninstalls_issued_at IS NOT NULL` instead of `deletion_uninstalls_issued IS NOT NULL`. Consequences that
+   are accepted: the date shown at the request is provisional and moves later by the issue time (seconds to a few
+   minutes); the recovery export window (`recovery_export_until = delete_after - 20 min`, amendment h) moves with it
+   and so only grows; with `grace_days = 0` (development) the deletion starts in the round that completes the issue
+   phase, because `IssueUninstalls` runs before `StartDue`.
+6. **Cancel works in both phases.** `CancelDeletion` keeps its transaction, its lock order and its budget
+   (`DeletionRequestBudget`). The refusal "the deletion request is still issuing its uninstalls" (409) and the
+   constant `DeletionRequestStale` are removed. `CancelOrganizationDeletion` also clears
+   `deletion_uninstalls_issued_at` and `deletion_issue_cursor`. Because a page holds the organization row while it
+   issues, a page that started before the cancel is withdrawn by the cancel, and a page that starts after it finds no
+   issue phase and changes nothing. Reason: an administrator must be able to stop a mistaken request at once.
+7. **A failing page is visible and audited once per error code.** A page error is logged (`Warn`, organization ID,
+   error), counted in `paddock_offboarding_issue_failures_total`, and retried next round; the failed page changed
+   nothing. It reuses the pattern of `organization.deletion_step_failed` (amendment s point 3), with no new audit
+   code: the worker records `organization.deletion_step_failed` with `step = "uninstalls"` (params `slug`, `step`,
+   `error_code` from `codeOf`) through `ActionRunner.RunTxRefusal` in a platform transaction whose claim is
+   `MarkOrganizationOffboardingFailureRecorded` (no status condition, so it works while the deletion is pending); a
+   code already in `offboarding_failures_recorded` records nothing. `offboarding_error_code` is not written in the
+   issue phase (`FailOrganizationOffboardingStep` stays `deleting`-only). `CancelOrganizationDeletion` also resets
+   `offboarding_failures_recorded = '{}'`, so a later request reports its own failures; a code recorded during the
+   issue phase counts for the whole deletion ("once per code and deletion, whichever step fails with it"). The
+   registry Note of `organization.deletion_step_failed` gains: "step uninstalls: the worker's issue of the deletion's
+   uninstalls while the deletion is pending (plan M17 amendment x)". Two gauges, set every round by the leader and
+   reset like
+   `paddock_offboarding_step_failing`: `paddock_offboarding_uninstalls_issuing` (organizations in the issue phase)
+   and `paddock_offboarding_uninstalls_issuing_oldest_seconds` (age of the oldest `deletion_requested_at` among them,
+   0 when none). New alert `PaddockOrganizationDeletionIssueStuck`:
+   `max(paddock_offboarding_uninstalls_issuing_oldest_seconds) > 1800`, `for: 10m`, severity warning. Reason: OFB-6
+   (a failing step is retried and visible) without a flood of failure events.
+8. **Audit contract.**
+   - `organization.deletion_requested`: unchanged code, outcomes and step-up. New events carry `slug`, `reason`,
+     `grace_days`, `delete_after`. `uninstalls_issued` and `uninstalls_skipped` stay in the registry's `Params` list
+     because events recorded before 0.1.0-alpha.12 carry them; new events never set them. Description: "A platform
+     administrator requested the deletion of an organization after a step-up and the typed slug. The worker then
+     issues the command uninstall (mode leave) to every active device (organization.deletion_uninstalls_issued); the
+     grace period starts when that is done, and the organization is deleted after it unless the deletion is
+     cancelled (ADR 0052)." Note: replace "uninstalls_skipped counts …" by "delete_after is the provisional date; it
+     moves later when the uninstalls are issued. Events before 0.1.0-alpha.12 also carry uninstalls_issued and
+     uninstalls_skipped."
+   - New `organization.deletion_uninstalls_issued` (`CodeOrganizationDeletionUninstallsIssued`), platform
+     pseudo-organization, actor system, outcome `success` only, params `slug`, `uninstalls_issued`,
+     `uninstalls_skipped`, `delete_after` (the final date). Description: "The worker issued the command uninstall
+     (mode leave) to every active device of an organization whose deletion is pending (actor: system); the grace
+     period starts now." Note: "Platform pseudo-organization; recorded once per deletion request; the devices'
+     uninstalls record no device.uninstall_requested. uninstalls_skipped counts active devices with an open uninstall
+     or an open Lock or Destroy." Messages: en "Deletion of {slug}: uninstalls issued to {uninstalls_issued,
+     plural, one {# device} other {# devices}}", de "Löschung von {slug}: Deinstallation an {uninstalls_issued,
+     plural, one {# Gerät} other {# Geräte}} ausgegeben".
+   - `organization.deletion_cancelled`: Note drops "or the request is still issuing its uninstalls".
+9. **Admin API (additive).** `OrganizationDeletion` gains the required, nullable property `uninstalls_issued_at`
+   (`date-time`). `uninstalls_issued` / `uninstalls_skipped` become running totals (0 at the request). The
+   description of `POST /api/platform/v1/organizations/{id}/delete` says: answered 202 before the uninstalls are
+   issued; the worker issues them, normally within a minute; until `deletion.uninstalls_issued_at` is set,
+   `delete_after` is provisional and then becomes `uninstalls_issued_at` plus `grace_days`. Status codes unchanged.
+10. **Portal.** In `server/web/src/views/Organizations.vue`, while `item.deletion.uninstalls_issued_at === null` the
+    pending chip reads (en) "Deletion requested; uninstalling devices ({count} so far)" / (de) "Löschung beantragt;
+    Geräte werden deinstalliert ({count} bisher)" with `count = uninstalls_issued`, `data-testid
+    "org-deletion-issuing-<slug>"`; afterwards the existing chip with the date. The organization administrator's
+    banner is unchanged (it shows `delete_after`, which may move later by minutes).
+11. **Removed, because this change orphans them:** `Uninstalls.requestForOffboarding`, the queries
+    `LockActiveDevicesForOffboarding`, `InsertOffboardingUninstalls`, `SetOffboardingUninstalls` (only if no other
+    caller remains), `SetOrganizationDeletionUninstalls`, the constant `DeletionRequestStale`, and amendment e point
+    13 (a request can no longer fail after the uninstalls went out). `DeletionRequestBudget` stays for the cancel.
+
+### x-4 Not changed
+
+- Step `devices` and `paddock_offboard_reissue_uninstalls`: they still give every device without a usable uninstall a
+  fresh one (amendment e point 10). Devices that become active behind the cursor during the issue phase, or after it,
+  get their leave there, as devices enrolled during the grace period always did.
+- The cancel stays synchronous. Its duration at the measured scale (218 034 devices on the devstack) is measured by
+  PDK-1101 (x-7) and recorded in `docs/operations/capacity.md`; asynchronous cancel is not part of this amendment.
+  **If that duration exceeds 120 s, the implementer opens a follow-up ticket stub (asynchronous cancel) in `todo/`
+  (main §5); the ticket itself is not blocked by it.**
+- No change to `agent/`, the device API, the command registry or the outbox (the worker's command round publishes the
+  commands, as before).
+
+### x-5 Migration
+
+`server/migrations/paddock/<next free>_organization_deletion_issue.sql`, forward-only, in one transaction:
+
+```sql
+ALTER TABLE organization
+  ADD COLUMN deletion_uninstalls_issued_at timestamptz,
+  ADD COLUMN deletion_issue_cursor uuid,
+  ADD CONSTRAINT organization_deletion_issue_consistent CHECK (
+    (deletion_uninstalls_issued_at IS NULL OR deletion_uninstalls_issued IS NOT NULL) AND
+    (delete_after IS NOT NULL OR (deletion_uninstalls_issued_at IS NULL AND deletion_issue_cursor IS NULL)));
+
+-- Requests that alpha.11 completed keep their date; a request whose old in-request issue never finished resumes in
+-- the worker from the first device (devices that already got the offboarding uninstall are skipped and counted).
+UPDATE organization SET deletion_uninstalls_issued_at = deletion_requested_at
+  WHERE deletion_uninstalls_issued IS NOT NULL AND deletion_requested_at IS NOT NULL;
+UPDATE organization SET deletion_uninstalls_issued = 0, deletion_uninstalls_skipped = 0
+  WHERE delete_after IS NOT NULL AND deletion_uninstalls_issued IS NULL;
+
+-- +goose StatementBegin
+CREATE FUNCTION paddock_offboard_issue_uninstalls(p_org uuid, max_devices int)
+  RETURNS TABLE (issued int, skipped int, more boolean)
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$ … x-3.3 … $$;
+-- +goose StatementEnd
+ALTER FUNCTION paddock_offboard_issue_uninstalls(uuid, int) OWNER TO paddock_owner;
+REVOKE ALL ON FUNCTION paddock_offboard_issue_uninstalls(uuid, int) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION paddock_offboard_issue_uninstalls(uuid, int) TO paddock_worker;
+```
+
+The function body implements x-3.3 exactly; every statement filters by `organization_id = p_org`, because the
+owner bypasses RLS. `max_devices` outside 1..10000 raises `invalid_parameter_value`.
+
+### x-6 Interfaces
+
+```sql
+-- queries/organization.sql
+-- name: RequestOrganizationDeletion :one      (adds the four issue columns of x-3.1 to the SET list)
+-- name: CancelOrganizationDeletion :one       (also clears deletion_uninstalls_issued_at, deletion_issue_cursor and
+--                                              resets offboarding_failures_recorded to '{}')
+-- name: ListIssuingOrganizationDeletions :many
+SELECT id, slug, deletion_requested_at FROM organization
+WHERE status IN ('active', 'provisioning_failed') AND delete_after IS NOT NULL AND deletion_uninstalls_issued_at IS NULL
+ORDER BY deletion_requested_at, id;
+-- name: CompleteOrganizationDeletionUninstalls :one
+UPDATE organization
+SET deletion_uninstalls_issued_at = now(),
+    delete_after = GREATEST(delete_after, now() + (delete_after - deletion_requested_at)), updated_at = now()
+WHERE id = @id AND status IN ('active', 'provisioning_failed') AND delete_after IS NOT NULL
+  AND deletion_uninstalls_issued_at IS NULL AND deletion_requested_at = @requested_at
+RETURNING *;
+-- ListDueOrganizationDeletions / StartOrganizationDeletion: deletion_uninstalls_issued_at IS NOT NULL
+-- queries/offboarding.sql
+-- name: OffboardIssueUninstalls :one
+SELECT issued, skipped, more FROM paddock_offboard_issue_uninstalls(@org::uuid, @max_devices::int);
+```
+
+```go
+// server/internal/app/offboarding_issue.go (new)
+// IssueUninstalls issues the pending deletions' uninstalls page by page (plan M17 amendment x) and returns the
+// organizations whose issue phase it completed. until bounds the call like AdvanceWithin; zero means no bound.
+func (o *Offboarding) IssueUninstalls(ctx context.Context, until time.Time) (completed []uuid.UUID, err error)
+
+// server/internal/worker/offboarding.go: offboarder gains IssueUninstalls; Round calls it before StartDue.
+```
+
+`IssueUninstalls` enters each organization with `o.deps.Worker.InOrg(offboardingContext(ctx, id), …)` (the
+organization is still active, so `InOrgOffboarding` does not apply). An error of one organization is logged and
+counted (x-3.7) and does not stop the others.
+
+### x-7 Tests (binding)
+
+| Test | Level | Asserts |
+| --- | --- | --- |
+| `TestOrganizationDeletionTenThousandDevices` (changed) | integration, `-short` skips | the request returns within 1 s on the development host (assert ≤ 5 s) and issues no command; `IssueUninstalls` without bound completes the phase: 10 000 commands, counts 10 000 / 0, one `organization.deletion_uninstalls_issued`; every page transaction ≤ 2 s (assert ≤ 10 s); the device-read bound of PDK-1091 holds per page; cancel as today |
+| `TestIssueUninstallsPagesAndResumes` | integration | 2 500 devices, page 1000: three pages, cursor after each, a fresh `Offboarding` value continues from the stored cursor; skipped devices (open uninstall, open Lock) counted |
+| `TestIssueUninstallsCancelBetweenPages` | integration | after page 1 a cancel withdraws page 1's pending commands; the next call issues nothing and records nothing; a cancel concurrent with a page (two connections) ends with no offboarding uninstall left pending |
+| `TestIssueUninstallsCompletionOnce` | integration | completion after a simulated crash (pages done, completion not run) records exactly one event; a second completion call records nothing |
+| `TestIssueUninstallsGraceStartsAtIssue` | integration | `delete_after` = issued_at + grace (±1 s); never earlier than the provisional value; the organization is not due before completion even with `grace_days = 0`; with 0 it starts in the same round |
+| `TestOffboardIssueFunctionRefuses` | integration | the function for an organization without a pending deletion, after completion, and in `deleting` returns `(0,0,false)` and inserts nothing; `p_org` different from `paddock.org_id` raises `insufficient_privilege`; `paddock_api` and `paddock_platform` get `permission denied` (42501) when they execute it; `pg_proc` shows `prosecdef`, owner `paddock_owner` and `proconfig` with `search_path=pg_catalog, public, pg_temp` (as `offboarding_gate_integration_test.go`) |
+| `TestIssueUninstallsFailureRecordedOnce` | integration | an injected page failure twice with one code records one `organization.deletion_step_failed` (`step = uninstalls`); a second code records a second; a cancel resets the list |
+| `TestOffboardIssueFunctionOnlyRequestedOrganization` | integration | two organizations, both with active devices, only A with a pending deletion: after A's issue phase every device of B is unchanged (no `device_command` row, `uninstall_*` columns NULL); B's row is unchanged |
+| worker round test | unit | `IssueUninstalls` runs before `StartDue`; a failing organization does not stop another; gauges set and reset when not leader |
+| `alerts_test.yml` | promtool | `PaddockOrganizationDeletionIssueStuck` fires at 1801 s for 10 min, not at 1799 s |
+| acceptance `TestOrganizationDeletionRequestAndCancel` | stack | `organization.deletion_requested` has no `uninstalls_issued`; `organization.deletion_uninstalls_issued` follows with `uninstalls_issued = 0`; cancel during the issue phase answers 200 |
+| acceptance `TestOrganizationDeletionUninstallsDevices` | stack | the device's uninstall appears within 2 minutes of the request (eventually), not in the response |
+| portal `organizations.test.ts` | component | the issuing chip with the count while `uninstalls_issued_at` is null; the dated chip afterwards |
+
+OF3L and OF1–OF9 stay green (lead); `TestOrganizationDeletedWithinFiveMinutes` keeps its bound.
+
+### x-8 Documentation
+
+- `docs/operations/capacity.md` "Organization deletion": the request answers at once for any size; the worker issues
+  about N devices per second (measured by PDK-1101 on the devstack, 218 034 devices); the grace period starts when
+  that is done; the 250 000-device statement and the proxy-timeout advice for the request are removed; the measured
+  cancel duration at 218 034 devices is stated, with the advice to raise the proxy read timeout for
+  `/api/platform/` if it exceeds 60 s.
+- `docs/operations/organization-offboarding.md`: the issue phase, the provisional date, the new event; the paragraph
+  "A request that failed after the uninstalls went out" is removed.
+- `docs/operations/monitoring.md`: the two gauges, the counter and the alert.
+- `changelog.d/PDK-1101.changed.md`: one sentence (deleting a large organization answers at once; the grace period
+  starts once every device has been told to leave).
+
+### x-9 Size and risk
+
+About 350 production lines (SQL function 70, Go 150, queries 30, API and handler 20, portal and i18n 30, registry
+and alerts 50) minus about 120 removed; about 400 test lines. Risk high (offboarding, a privileged definer function,
+uninstalls of every device). Stop at more than 500 net production lines.
