@@ -123,6 +123,8 @@ type Inventory struct {
 
 	// hashes reads the hash set of the agent binary policy.
 	hashes agentHashes
+	// shared reads and applies the shared hardware UUID watch.
+	shared sharedWatcher
 
 	// since is the start of the last complete sync round, vulnState the vulnerability state it stored; rounds counts
 	// them (owned by RunSync).
@@ -149,11 +151,17 @@ type agentHashes interface {
 	PublishedAgentHashes(ctx context.Context) ([]string, error)
 }
 
+// sharedWatcher reads and applies the shared hardware UUID watch (app.InventorySync).
+type sharedWatcher interface {
+	InventorySharedUUIDs(ctx context.Context) ([]inventory.SharedDevice, error)
+	ApplySharedWatch(ctx context.Context, w inventory.SharedWatch, now time.Time) ([]uuid.UUID, error)
+}
+
 // NewInventory creates the inventory rounds.
 func NewInventory(settings InventorySettings, source ports.Inventory, sync *app.InventorySync, summary *app.VulnerabilitySummary,
 	org *db.OrgPool, platform *db.PlatformPool, every time.Duration) *Inventory {
 	return &Inventory{settings: settings, source: source, sync: sync, summary: summary, org: org, platform: platform, every: every,
-		retry: inventoryRetryInterval, now: time.Now, hashes: sync, resolvePerRound: inventory.ResolvePerRound,
+		retry: inventoryRetryInterval, now: time.Now, hashes: sync, shared: sync, resolvePerRound: inventory.ResolvePerRound,
 		leftPerRound: inventory.LeftHostDeletesPerRound}
 }
 
@@ -683,21 +691,29 @@ func (i *Inventory) watchClaims(ctx context.Context, devices []inventory.ClaimDe
 	return reported, nil
 }
 
-// watchSharedUUIDs runs the shared hardware UUID watch (plan M5a amendment 2026-12-08 g) and sets the gauge to the devices
-// in an open episode.
+// watchSharedUUIDs runs the shared hardware UUID watch (plan M5a amendments 2026-12-08 g and h) and sets the gauge to the
+// devices in an open episode.
 func (i *Inventory) watchSharedUUIDs(ctx context.Context, now time.Time) error {
-	devices, err := i.sync.InventorySharedUUIDs(ctx)
+	devices, err := i.shared.InventorySharedUUIDs(ctx)
 	if err != nil {
 		return err
 	}
-	open := 0
+	open, perOrg := 0, map[uuid.UUID]int{}
 	for _, d := range devices {
 		if d.Affected {
 			open++
+			perOrg[d.OrganizationID]++
 		}
 	}
 	for org, part := range inventory.DecideShared(devices, now) {
-		ids, err := i.sync.ApplySharedWatch(systemContext(ctx, org, "inventory-sync"), part, now)
+		ids, err := i.shared.ApplySharedWatch(systemContext(ctx, org, "inventory-sync"), part, now)
+		if db.IsOrganizationUnavailable(err) {
+			// The organization started deleting after the read; one organization must not stop the round for all
+			// (plan M5a amendment h, H-3 decision 4).
+			slog.InfoContext(ctx, "inventory: shared hardware UUID watch skips an unavailable organization", "organization_id", org)
+			open -= perOrg[org]
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("organization %s: %w", org, err)
 		}
