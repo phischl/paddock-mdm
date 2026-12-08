@@ -80,7 +80,7 @@ shipped=(
   prometheus/prometheus.yml prometheus/alerts.yml prometheus/scrape/controlplane.yml prometheus/scrape/audit.yml
   prometheus/scrape/auto-unseal.yml prometheus/scrape/backup.yml
   scripts/lib.sh scripts/gen-prod-secrets.sh scripts/openbao-configure.sh scripts/rustfs-bundles-bootstrap.sh
-  scripts/rustfs-audit-bootstrap.sh scripts/fleet-bootstrap.sh scripts/wait-healthy.sh scripts/postgres-unsealer-role.sh
+  scripts/rustfs-audit-bootstrap.sh scripts/fleet-bootstrap.sh scripts/wait-healthy.sh scripts/caddy-config-sync.sh scripts/postgres-unsealer-role.sh
   scripts/upgrade-check.sh scripts/upgrade.sh scripts/rollback.sh scripts/restore.sh
   scripts/openbao-restore.sh scripts/legacy-alpha8.sh scripts/bundle-seq.sh scripts/offboard-users-check.sh
   scripts/valkey-headroom.sh scripts/bundles-prune.sh
