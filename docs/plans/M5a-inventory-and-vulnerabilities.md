@@ -5772,3 +5772,179 @@ can be produced or what it can be used for.
 
 About 170 production lines (migration 45, queries 15, `shared.go` 50, app 40, worker 20) and about 300 test lines.
 Risk medium. Stop at more than 250 production lines.
+
+## Amendment 2026-12-08 h (architect, PDK-1122i review 1) — one index-only pass for the shared hardware UUID watch, and organizations that are being deleted
+
+Status: Accepted (architect, 2026-12-08). Binding. It replaces the function body of amendment g, G-4, adds two
+indexes, and settles how the watch treats an organization that is deleting or deleted. G-1, G-2, G-3, G-5, G-7 and
+G-8 stay; G-6 and G-9 are amended below.
+
+### H-1 Context
+
+Review 1 of PDK-1122i measured the G-4 function on `postgres:18.7` with 220 000 devices: two full scans of `device`
+(the `holder` CTE and the outer `FROM public.device d LEFT JOIN affected` for the episode rows), an external-merge
+sort on `lower(hardware_uuid)` that spills about 11 MB, and a hashed SubPlan over `device_fleet_binding`. The planner
+cost (about 1.8 M) is above `jit_above_cost`, and the platform pool keeps the server's JIT setting (ADR 0055 sets
+`jit = off` only on the organization pools): 755–1077 ms with JIT, 530–555 ms without, 487 ms without JIT and with
+`work_mem = 32MB`. The ticket's stop condition (more than one scan of `device` per round, or more than 500 ms at
+220 000 devices) was hit on both counts.
+
+The same review found that the function returns episode rows of organizations in status `deleting` or `deleted`;
+`DecideShared` then emits `Clear` for them, `ApplySharedWatch` runs it through `InOrg`, whose gate refuses such an
+organization with `OrganizationUnavailable`, and `Round` returns before `ApplyPolicies` for every organization.
+
+### H-2 Options considered
+
+| Option | Measured (220 000 devices, warm, host load 17–24 on 22 cores) | Assessment |
+| --- | --- | --- |
+| (1) `SET jit = off` on the G-4 function only | 530–555 ms (review), 431–754 ms (architect) | − still two scans and a spilling sort; above the 500 ms limit under load |
+| (2) G-4 plus `work_mem = 32MB` | 487 ms (review) | − a per-function memory raise that grows with the fleet; still two scans |
+| (3) single seq scan with a filtered window count over `state IN (...) OR hardware_uuid_shared_since IS NOT NULL` | not better than (1): the sort over every holder remains, and the `OR` keeps the seq scan | − one scan, but the sort and its spill stay |
+| (4) `GROUP BY lower(hardware_uuid) HAVING count(*) >= 2` over a plain table scan, then joins | 380–531 ms | − hash aggregate spills (7.6 MB); the planner estimates a third of all holders as shared and seq-scans `device` again for the joins |
+| (5) **covering partial expression index on `lower(hardware_uuid)` (holders only, `INCLUDE (hardware_uuid, id)`), window count over its index-only scan, primary-key lookups for the few members, a partial index for the episode rows, `SET jit = off`** | **79–103 ms** (first, cold run 373 ms); 167–255 ms with one group of 20 000 devices | + the table is not scanned at all; no sort (the index delivers the order); no spill; no JIT; − two indexes (24 MB and a few pages at 220 000 devices) and their write cost |
+
+The partial index on `hardware_uuid_shared_since` and the expression index on `lower(hardware_uuid)` raised in the
+review are both part of (5); neither alone removes the second scan or the sort. Architect measurements: throwaway
+`postgres:18.7` container (`deploy/compose/versions.env` digest), default configuration (`work_mem` 4 MB, `jit` on,
+two parallel workers), 200 organizations (two `deleting`, one `deleted`, one `suspended`), 220 000 devices (92 %
+active, 2 % quarantined, 3 % retired, 2 % pending, 1 % rejected; upper-case dmidecode-style UUIDs, about 1 % empty or
+NULL; `os_release` with a 300-byte filler, table 132 MB), 60 shared groups of 2 to 4 members across organizations
+with differing case, about 70 % of active and quarantined devices with a bound host and a further 10 % with a pending
+token only, 40 open episodes (10 on retired devices), `VACUUM ANALYZE` after the seed. The result set of (5) equals
+G-4's row for row (device, organization, `affected`, `shared_since`, `reported_at`) except the episode rows of
+deleting or deleted organizations, which (5) drops on purpose (H-3 decision 3).
+
+Degraded case, recorded as a risk (H-7): with an empty visibility map (every row updated, autovacuum off, 33 847
+pages) the planner falls back from the index-only scan to a table scan with a sort for the window (about 600 ms for
+that step alone, 0.7–3 s for the whole function under load); G-4 took 1.0–1.9 s in the same state. Autovacuum ends
+that state; the watch is a once-per-round read and its delay does not block the round.
+
+### H-3 Binding decisions
+
+1. **Option (5).** The function body, the two indexes and `SET jit = off` of H-4 replace G-4's function exactly. The
+   implementer MUST NOT restructure the SQL further (G-4's "MAY restructure" is withdrawn); a deviation is a stop
+   condition (H-8).
+2. **`jit = off` on the function, not on the platform pool.** Reason: the platform pool's other statements are not
+   part of this ticket, and the plan of (5) costs far below `jit_above_cost`; the function-level setting keeps a
+   future statistics change from bringing back the 460 ms of compilation.
+3. **The function returns no row of an organization whose status is `deleting` or `deleted`** — neither an affected
+   device nor an episode row. A holder of such an organization still counts towards its group (the window runs over
+   every holder before the organization filter), so G-2 holds unchanged: such a device is never affected, and it still
+   makes another holder a member of a shared group. Its open episode stays in its row until the offboarding deletes
+   the row; no `Clear` is ever issued for it. An organization in any other status (`suspended` included) is evaluated
+   as before; `InOrg` admits it.
+4. **The worker skips an organization that turned unavailable between the read and the write.** In
+   `server/internal/worker/inventory.go::watchSharedUUIDs`, an error from `ApplySharedWatch` for which
+   `db.IsOrganizationUnavailable(err)` is true MUST be logged at `info` with only the attribute `organization` (the
+   organization's ID) and the message `inventory: shared hardware UUID watch skips an unavailable organization`, and
+   the loop MUST continue with the next organization; the gauge counts the other organizations' open episodes. Any
+   other error keeps G-5's behaviour (returned, the round stops). Reason: decision 3 removes the steady-state case; the
+   race between the function read and the organization's status change remains, and this is the worker's existing
+   pattern for inactive organizations (`worker.go::unavailable`, `cachesync.go`).
+5. **Binding budget.** On the H-2 seed (220 000 devices) after `VACUUM ANALYZE`, as the `paddock_platform` role
+   without session settings (JIT on at the server, as the platform pool has it): every one of five consecutive warm
+   executions of `SELECT * FROM paddock_inventory_shared_uuids()` takes at most 500 ms, and their median at most
+   200 ms; with one shared group of 20 000 devices added to the seed, the median of five warm executions is at most
+   500 ms. The plan (`auto_explain` with `log_nested_statements = on`, `log_analyze = on`, `log_settings = on`) has no
+   `Seq Scan` and no `Parallel Seq Scan` on `device`, no `Sort` node, an `Index Only Scan using
+   device_hardware_uuid_holder_idx` below the `WindowAgg`, and `jit = 'off'` in its settings. This is measured once
+   by the implementer on a throwaway container (never the devstack) and recorded in the result document with the
+   host load; the integration test of H-6 pins the structure in CI.
+
+### H-4 Data model (replaces the function of G-4; same migration file)
+
+The unmerged migration `server/migrations/paddock/00166_hardware_uuid_shared.sql` of PR #755 is changed in place (it
+has never been on a released branch). Its `ALTER TABLE` stays exactly as in G-4; the function and the grants become:
+
+```sql
+-- Holders (G-2) in group order, so the watch counts each group from the index without reading or sorting the table
+-- (plan M5a amendment h). INCLUDE carries the columns the window and the member list read.
+CREATE INDEX device_hardware_uuid_holder_idx ON device (lower(hardware_uuid)) INCLUDE (hardware_uuid, id)
+  WHERE state IN ('active', 'quarantined') AND hardware_uuid <> '';
+-- Devices with an open episode; almost always none.
+CREATE INDEX device_hardware_uuid_shared_idx ON device (id) WHERE hardware_uuid_shared_since IS NOT NULL;
+
+-- +goose StatementBegin
+-- Every device that is affected (G-2) or still carries an episode, across organizations, except in organizations that
+-- are deleting or deleted; the platform pool only. It returns no size of any group (plan M5a amendments g and h).
+CREATE FUNCTION paddock_inventory_shared_uuids()
+  RETURNS TABLE (device_id uuid, organization_id uuid, affected boolean,
+                 shared_since timestamptz, reported_at timestamptz)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp SET jit = off AS $$
+  WITH member AS MATERIALIZED (
+    SELECT c.id
+    FROM (SELECT h.id, count(*) OVER (PARTITION BY lower(h.hardware_uuid)) AS n
+          FROM public.device h
+          WHERE h.state IN ('active', 'quarantined') AND h.hardware_uuid <> '') c
+    WHERE c.n >= 2),
+  candidate AS (
+    SELECT d.id, d.organization_id, d.hardware_uuid_shared_since, d.hardware_uuid_shared_reported_at,
+           m.id IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM public.device_fleet_binding b
+                             WHERE b.device_id = d.id AND b.host_id IS NOT NULL) AS affected
+    FROM public.device d
+    LEFT JOIN member m ON m.id = d.id
+    WHERE d.id = ANY (ARRAY(SELECT m2.id FROM member m2
+                            UNION
+                            SELECT e.id FROM public.device e WHERE e.hardware_uuid_shared_since IS NOT NULL)))
+  SELECT c.id, c.organization_id, c.affected, c.hardware_uuid_shared_since, c.hardware_uuid_shared_reported_at
+  FROM candidate c
+  JOIN public.organization o ON o.id = c.organization_id
+  WHERE o.status NOT IN ('deleting', 'deleted')
+    AND (c.affected OR c.hardware_uuid_shared_since IS NOT NULL) $$;
+REVOKE ALL ON FUNCTION paddock_inventory_shared_uuids() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION paddock_inventory_shared_uuids() TO paddock_platform;
+-- +goose StatementEnd
+```
+
+Why each part is shaped this way (the implementer MUST keep all of it):
+- `h.hardware_uuid <> ''` (not `coalesce(...)`) so the predicate matches the partial index; NULL is excluded by it.
+- The window has no `ORDER BY`, so `count(*)` is the size of the whole group; it runs over every holder, before the
+  binding and organization filters (G-4's rule).
+- `d.id = ANY (ARRAY(...))` makes the candidate lookup an `Index Scan using device_pkey` regardless of the planner's
+  estimate for `n >= 2` (it assumes a third of all holders; a join on `member` would seq-scan `device`).
+- `affected` comes from the `LEFT JOIN member`, not from a second `= ANY (ARRAY(...))` test: an array test per row is
+  quadratic in the number of members (1.3–1.7 s with one group of 20 000; the join takes 167–255 ms).
+- `CREATE INDEX` without `CONCURRENTLY`: goose runs the migration in a transaction. Measured build time at 220 000
+  devices: 414 ms and 48 ms; writes to `device` wait that long during the upgrade.
+
+Query `InventorySharedUUIDs` (G-5) is unchanged. sqlc reads the schema from `server/migrations/paddock`; indexes do
+not change generated code, so `make gen` MUST show no diff caused by this amendment.
+
+### H-5 Interfaces
+
+No signature of G-5 changes. `watchSharedUUIDs` changes as H-3 decision 4.
+
+### H-6 Tests (amend G-6)
+
+| Test | Level | Change |
+| --- | --- | --- |
+| `TestInventorySharedUUIDs` | integration (`app`) | the case "a device of a deleting organization is not affected but still makes the other a member" now asserts that the deleting organization's device is **not returned at all** and the other holder is affected; new case: a device with an open episode in a `deleted` organization is not returned; a device with an open episode in a `suspended` organization is returned with `affected` as G-2 says |
+| `TestSharedUUIDClearInDeletingOrganization` | integration (`app`) | MUST call `OrgPool.RefreshOrganizationStatus` after the status `UPDATE` and before the round; asserts that the round returns no error, that no `Clear` reaches the deleting organization (its row keeps `hardware_uuid_shared_since`), and that a second organization's device in the same round is still started or reported |
+| `TestInventoryRoundSharedUnavailableOrganization` (new) | unit (`worker`) | `ApplySharedWatch` fake returns `db.OrganizationUnavailable(org, "deleting")` for one organization: the round continues to the next organization and to `ApplyPolicies`, returns no error, and logs one info line with only that organization's ID; any other error from `ApplySharedWatch` still stops the round |
+| `TestSharedUUIDsIndexOnly` (new) | integration (`app`) | in one transaction as the superuser, rolled back: seed three holders with one UUID and 20 unrelated devices, `SET LOCAL enable_seqscan = off`, `SET LOCAL track_counts = on`, run `SELECT * FROM paddock_inventory_shared_uuids()`, then assert that `pg_stat_xact_user_tables.seq_scan` for `device` did not increase across the call (read before and after in the same transaction). Reason: a small test database prefers table scans, so the test proves the function **can** run without scanning `device`; a body that needs a table scan (an `OR` over two row sets, a join on `member`) still increases the counter under `enable_seqscan = off` |
+| `TestInventoryRoundNotLeaderResetsClaimGauge` | unit (`worker`) | also asserts that `paddock_inventory_hardware_uuid_shared_devices` is reset (review 1 minor 3) |
+
+The budget of H-3 decision 5 is a manual measurement recorded in the result document, not a CI test.
+
+### H-7 Risks
+
+- **Visibility map.** The index-only scan needs an up-to-date visibility map of `device`. A mass update of `device`
+  (a bundle sequence bump for every device of a large organization) clears it until autovacuum runs; until then the
+  planner chooses the table scan and sort (H-2 degraded case), as slow as G-4 without JIT. Accepted: the watch reads
+  once per round, the state is transient, and G-3 decision 3's 60-minute window absorbs a slow round.
+- **Index write cost.** The new indexes add `hardware_uuid` and `hardware_uuid_shared_since` to the indexed columns
+  of `device` (`state` and `id` already are). An update that changes either is no longer a HOT update: a device's
+  hardware UUID changes rarely, and the episode columns change only through the watch's own writes. Every other
+  `device` update keeps its HOT eligibility.
+
+### H-8 Stop conditions (in addition to the ticket's)
+
+- The measured median or the plan shape of H-3 decision 5 is not met with the SQL of H-4 → stop, report the
+  `auto_explain` output and the host load; do not tune settings or rewrite the SQL.
+- `TestSharedUUIDsIndexOnly` cannot be made to pass with the SQL of H-4 → stop, report.
+- Any change to `paddock_inventory_devices`, to the platform pool's settings, or a further index → stop, report.
+
+### H-9 Size (amends G-9)
+
+The migration grows by about 15 lines; the worker by about 8. Production lines stay under G-9's stop at 250.
