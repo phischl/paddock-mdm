@@ -2,7 +2,8 @@
 # Tests of the compiler's delete grant for superseded bundle versions (`make test`, plan M17 amendment w point 2,
 # PDK-1100a):
 #   0. rc_ensure_policies against a stand-in rc: one attach of the user's policies plus the missing ones, nothing when
-#      all are held, and an abort on every rc error and on an answer without a policy list;
+#      all are held, an explicit null read as no policies, and an abort on every rc error and on any other shape of the
+#      policy list;
 #   1. the policy paddock-bundles-compiler-prune the bootstrap creates holds exactly one statement: s3:DeleteObject on
 #      org/*/devices/*/bundles/* of the bundles bucket;
 #   2. after a full bootstrap the compiler holds both policies, writes, reads and deletes a bundle version, is denied
@@ -13,7 +14,8 @@
 #   4. a second --add-missing leaves the compiler as it is and changes nothing;
 #   5. a compiler that also holds an unrelated policy keeps it when --add-missing attaches the grant and when it leaves
 #      the user as it is;
-#   6. a compiler secret in the key file that RustFS does not hold fails the run with the probe's message;
+#   6. a compiler secret in the key file that RustFS does not hold fails the run with the probe's message, and so does a
+#      compiler that signs in and holds both policies whose prune policy grants another prefix;
 #   7. no access key or secret is ever printed.
 # Needs Docker and python3, like the rest of `make test`; it fails rather than skips without them.
 # The rc commands name keys as $VARIABLES that only the container expands (SC2016); ok never fails (SC2015).
@@ -37,6 +39,15 @@ command -v docker >/dev/null || {
   echo "FAIL docker is required"
   exit 1
 }
+net="paddock-compiler-prune-test-$$"
+store="paddock-compiler-prune-rustfs-$$"
+work=""
+cleanup() {
+  docker rm -f "$store" >/dev/null 2>&1 || true
+  docker network rm "$net" >/dev/null 2>&1 || true
+  [[ -z "$work" ]] || rm -rf "$work"
+}
+trap cleanup EXIT
 work="$(mktemp -d)"
 
 # --- 0. rc_ensure_policies against a stand-in rc ----------------------------------------------------------------------
@@ -106,6 +117,30 @@ elif grep -qF "returned no policy list" "$work/fake.out" && [[ ! -s "$work/fake.
 else
   fail "rc_ensure_policies without a policy list: $(cat "$work/fake.out")"
 fi
+if ensure '{"accessKey": "k", "policies": null, "memberOf": []}' pa pb &&
+  [[ "$(cat "$work/fake.log")" == *" pa,pb --user="* ]]; then
+  ok "rc_ensure_policies reads an explicit null as no policies"
+else
+  fail "rc_ensure_policies null: $(cat "$work/fake.log" "$work/fake.out")"
+fi
+# Any other shape must abort before an attach: read as empty, it would drop the user's other policies.
+for shape in '"policies": "pa",' '"policies": {"pa": 1},' $'"policies":\n  [\n    "pa"\n  ],' '"policies": [' \
+  '"policies": nullx,'; do
+  if ensure "{\"accessKey\": \"k\", $shape \"memberOf\": []}" pa pb; then
+    fail "rc_ensure_policies passed the policy list shape ${shape//$'\n'/ }"
+  elif grep -qF "returned no policy list" "$work/fake.out" && [[ ! -s "$work/fake.log" ]]; then
+    ok "rc_ensure_policies aborts on the policy list shape ${shape//$'\n'/ }"
+  else
+    fail "rc_ensure_policies shape ${shape//$'\n'/ }: $(cat "$work/fake.out")"
+  fi
+done
+if ensure $'{\n  "policies": [\n    "pa"\n  ],\n  "other": {"policies": ["px"]}\n}' pa &&
+  grep -qF "holds pa, left as it is" "$work/fake.out" && ensure $'{\n  "policies": [\n    "pa"\n  ],\n  "other": {"policies": ["px"]}\n}' pa pb &&
+  [[ "$(cat "$work/fake.log")" == *" pa,pb --user="* ]]; then
+  ok "rc_ensure_policies reads the first policy list only"
+else
+  fail "rc_ensure_policies first list: $(cat "$work/fake.log" "$work/fake.out")"
+fi
 if FAKE_ATTACH_STATUS=1 ensure "$held_ab" pc; then
   fail "rc_ensure_policies passed a failed attach"
 elif grep -qF "rc admin policy attach failed for the bundles user for pc" "$work/fake.out" &&
@@ -117,14 +152,6 @@ fi
 
 # --- 1.–7. Against a throwaway RustFS ---------------------------------------------------------------------------------
 
-net="paddock-compiler-prune-test-$$"
-store="paddock-compiler-prune-rustfs-$$"
-cleanup() {
-  docker rm -f "$store" >/dev/null 2>&1 || true
-  docker network rm "$net" >/dev/null 2>&1 || true
-  rm -rf "$work"
-}
-trap cleanup EXIT
 export SECRETS_DIR="$work/secrets" NETWORK="$net" ENDPOINT="http://rustfs:9000"
 mkdir -m 700 "$SECRETS_DIR"
 # Keys start with "-" now and then, as generated ones do (rustfs-alias_test.sh).
@@ -379,6 +406,25 @@ else
 fi
 leak_file="$work/compiler-secret"
 if bootstrap; then ok "a full bootstrap repairs it"; else fail "a full bootstrap: $(shown 3)"; fi
+# A compiler that signs in and holds both policies, but whose prune policy grants the wrong prefix: --add-missing keeps
+# the policy as it is, so only the probe can catch it.
+K="" S="" rcx 'printf "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"s3:DeleteObject\"],\"Resource\":[\"arn:aws:s3:::paddock-bundles/org/*/icons/*\"]}]}" >/tmp/p.json &&
+  rc admin policy create t paddock-bundles-compiler-prune /tmp/p.json >/dev/null'
+[[ "$(compiler_policies)" == "paddock-bundles-compiler,paddock-bundles-compiler-prune" ]] &&
+  ok "setup: the compiler holds both policies, the prune policy on the wrong prefix" || fail "setup: the compiler holds $(compiler_policies)"
+if bootstrap --add-missing; then
+  fail "--add-missing passed with a prune policy that does not grant the bundle versions"
+elif said "bundles user for paddock-bundles-compiler holds paddock-bundles-compiler,paddock-bundles-compiler-prune, left as it is" &&
+  grep -qxF "the compiler's credential cannot delete superseded bundle versions in paddock-bundles: run ./paddock bootstrap buckets" "$work/out"; then
+  ok "a compiler that signs in but lacks the delete right fails the probe"
+else
+  fail "--add-missing with the wrong prune policy: $(shown 3)"
+fi
+if bootstrap && said "compiler prune credential of paddock-bundles verified"; then
+  ok "a full bootstrap rewrites the prune policy"
+else
+  fail "a full bootstrap after the wrong prune policy: $(shown 3)"
+fi
 
 # --- 7. No key is printed ---------------------------------------------------------------------------------------------
 

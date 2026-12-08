@@ -236,25 +236,35 @@ rc_ensure_policies() {
     echo "rc admin user info failed for the bundles user for $1" >&2
     exit 1
   }
-  if [[ "$info" != *'"policies":'* ]]; then
-    echo "rc admin user info returned no policy list for the bundles user for $1" >&2
-    exit 1
-  fi
+  # Fail closed: only a list of quoted names opening on the line of "policies", or an explicit null (no policies), is
+  # read; any other shape would attach the named policies alone and drop the user's others.
   held="$(awk '
-    /"policies":/ && !index($0, "[") { print ""; exit }
-    /"policies":/ { collecting = 1; text = substr($0, index($0, "[") + 1) }
+    function done(v) { print v; finished = 1; exit }
+    /"policies":/ && !collecting {
+      rest = substr($0, index($0, "\"policies\":") + 11)
+      if (rest ~ /^[ \t]*null[ \t\r]*(,|}|$)/) done("")
+      if (rest !~ /^[ \t]*\[/) exit
+      collecting = 1
+      text = substr(rest, index(rest, "[") + 1)
+    }
     collecting && !/"policies":/ { text = text " " $0 }
     collecting && /\]/ {
-      collecting = 0
       sub(/\].*/, "", text)
       n = split(text, names, ",")
+      out = ""
       for (i = 1; i <= n; i++) {
+        if (names[i] ~ /^[ \t\r\n]*$/ && n == 1) break
+        if (names[i] !~ /^[ \t\r\n]*"[A-Za-z0-9_.@=+-]+"[ \t\r\n]*$/) exit
         gsub(/[ \t\r\n"]/, "", names[i])
-        if (names[i] != "") out = out (out == "" ? "" : ",") names[i]
+        out = out (out == "" ? "" : ",") names[i]
       }
-      print out
+      done(out)
     }
-  ' <<<"$info")"
+    END { if (!finished) exit 3 }
+  ' <<<"$info")" || {
+    echo "rc admin user info returned no policy list for the bundles user for $1" >&2
+    exit 1
+  }
   for p in "$@"; do
     [[ ",$held," == *",$p,"* ]] || missing+=("$p")
   done
