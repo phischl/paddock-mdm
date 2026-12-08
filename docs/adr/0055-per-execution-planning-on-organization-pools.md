@@ -565,9 +565,11 @@ Derived on the fully migrated schema (migrations up to 00164, PostgreSQL 18.7, `
     - **No new capability.** The removed conjuncts constrain only columns other than `organization_id` and `id`, and
       each is satisfiable for every `(organization_id, id)` (`kind = 'test'`, the state columns `NULL` or `0`;
       `kind = 'paddock'`). So every key row a role may insert directly is a key row it could already create by
-      inserting a parent row through the parent's policy, which fires the insert trigger. On the migrated schema
-      `paddock_api` and `paddock_platform` hold only `SELECT` on `notification_delivery`, so with the grant rule of
-      decision 14 the two `*_test` insert policies are inert on both tables today.
+      inserting a parent row through the parent's policy, which fires the insert trigger. (Corrected 2026-12-08:
+      `paddock_api` and `paddock_platform` hold a column-level `INSERT (id, destination_id, organization_id, kind,
+      requested_by)` on `notification_delivery` (migration 00085), so the two `*_test` insert policies are live. The
+      key table gets the matching column-level `INSERT (organization_id, id)` for both roles. The argument above
+      covers live policies, so the conclusion stands.)
     - A key row deleted directly while its parent exists fails the deferred foreign key `<p> → <p>_org_key` at
       commit, so a role that may not delete the parent cannot remove its key; cascades fired before commit roll back
       with it. `paddock_worker` has no `DELETE` on `software_source`, so it gets none on `software_source_org_key`.
