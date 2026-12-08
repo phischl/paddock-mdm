@@ -2585,7 +2585,7 @@ agent never runs a command ID twice (`agent/internal/commands`, `Retention` 60 d
 
 ## Amendment 2026-12-08 w — the compiler prunes superseded bundle versions (architect decision; amendment t point 3.3, option B; tickets PDK-1100a, PDK-1100b)
 
-Status: Proposed (main reviews; binding for PDK-1100a and PDK-1100b once accepted).
+Status: Accepted (main, 2026-12-08, decisions-alpha12 §4). Automatic deletions are not audited; each prune round writes one structured log line (organization, deleted, backlog left, duration). Bundle row retention (PDK-1100c) moves to alpha.13.
 
 It details amendment t point 3.3, whose direction (option B) is accepted (main §96). It changes neither the object-key
 contract (architecture §7.1, `org/<org>/devices/<device>/bundles/<version>.dsse`), the device API, the bundle format,
