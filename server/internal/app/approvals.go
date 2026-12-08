@@ -54,8 +54,17 @@ func NewApprovals(runner *ActionRunner, org *db.OrgPool, platform *db.PlatformPo
 type changeRequestMarker struct {
 	id          uuid.UUID
 	requestedBy string
-	// executed receives the action ID of the action whose gate the execution passed, the executed change's event.
-	executed *uuid.UUID
+	// fingerprint, when set, is compared with want inside the executing transaction, after the use case locked its
+	// target: a change in between fails the execution as stale (plan M21 decision 28).
+	fingerprint func(context.Context) (string, error)
+	want        string
+	// finish: the gate ends the request executed in the executing transaction, so the change and the request's end
+	// commit together (Approve).
+	finish bool
+	// Set by the gate: the executed action's ID, whether the target was stale, whether it finished the request.
+	executed uuid.UUID
+	stale    bool
+	finished bool
 }
 
 type changeRequestKey struct{}
@@ -63,13 +72,7 @@ type changeRequestKey struct{}
 // WithChangeRequest marks ctx as the execution of the approved change request id, requested by requestedBy: Gate lets
 // it pass and names the request in the executed action's audit event (ADR 0061 decision 4).
 func WithChangeRequest(ctx context.Context, id uuid.UUID, requestedBy string) context.Context {
-	ctx, _ = withChangeRequest(ctx, id, requestedBy)
-	return ctx
-}
-
-func withChangeRequest(ctx context.Context, id uuid.UUID, requestedBy string) (context.Context, *uuid.UUID) {
-	executed := new(uuid.UUID)
-	return context.WithValue(ctx, changeRequestKey{}, changeRequestMarker{id: id, requestedBy: requestedBy, executed: executed}), executed
+	return context.WithValue(ctx, changeRequestKey{}, &changeRequestMarker{id: id, requestedBy: requestedBy})
 }
 
 // Gate is the four-eyes rule of ADR 0061 decision 2, called after the role and step-up checks of a change that grants
@@ -82,13 +85,8 @@ func (a *Approvals) Gate(ctx context.Context, q *pgstore.Queries, rec Recorder) 
 // approvalGate is Gate for the gate functions of the use cases, which have no Approvals at hand. rec may be nil where
 // no change request can be executed (the declarative document).
 func approvalGate(ctx context.Context, q *pgstore.Queries, rec Recorder) error {
-	if m, ok := ctx.Value(changeRequestKey{}).(changeRequestMarker); ok {
-		if rec != nil {
-			rec.SetParam("change_request_id", m.id.String())
-			rec.SetParam("requested_by", m.requestedBy)
-			*m.executed = rec.ActionID()
-		}
-		return nil
+	if m, ok := ctx.Value(changeRequestKey{}).(*changeRequestMarker); ok {
+		return passApproved(ctx, q, rec, m)
 	}
 	if p, ok := principal.From(ctx); ok && p.Kind == principal.KindSystem {
 		return nil
@@ -100,6 +98,37 @@ func approvalGate(ctx context.Context, q *pgstore.Queries, rec Recorder) error {
 	if on {
 		return problem.ApprovalRequired.WithDetail("four-eyes approval is on: request this change for a second administrator's approval")
 	}
+	return nil
+}
+
+// passApproved lets the execution of an approved change request pass the gate: it re-checks the target's fingerprint
+// (the use case holds the target's lock), names the request in the executed action's event and ends the request in
+// the same transaction.
+func passApproved(ctx context.Context, q *pgstore.Queries, rec Recorder, m *changeRequestMarker) error {
+	if rec == nil {
+		return nil
+	}
+	if m.fingerprint != nil {
+		current, err := m.fingerprint(ctx)
+		if err != nil {
+			return err
+		}
+		if current != m.want {
+			m.stale = true
+			return problem.InvalidState.WithDetail("the target changed since the change request was made")
+		}
+	}
+	rec.SetParam("change_request_id", m.id.String())
+	rec.SetParam("requested_by", m.requestedBy)
+	m.executed = rec.ActionID()
+	if !m.finish || m.finished {
+		return nil
+	}
+	if _, err := q.FinishChangeRequest(ctx, pgstore.FinishChangeRequestParams{ID: m.id, State: changerequest.StateExecuted,
+		ExecutedEventID: uuid.NullUUID{UUID: m.executed, Valid: true}}); err != nil {
+		return fmt.Errorf("finish change request %s: %w", m.id, err)
+	}
+	m.finished = true
 	return nil
 }
 

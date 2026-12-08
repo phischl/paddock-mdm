@@ -5,20 +5,6 @@ import (
 	"testing"
 )
 
-func TestStates(t *testing.T) {
-	for _, s := range States {
-		if !Valid(s) {
-			t.Errorf("%s is not valid", s)
-		}
-		if Final(s) == (s == StateRequested) {
-			t.Errorf("Final(%s) = %v", s, Final(s))
-		}
-	}
-	if Valid("approved") {
-		t.Error("approved is not a state of a change request")
-	}
-}
-
 func TestReasonBounds(t *testing.T) {
 	cases := map[string]bool{"x": false, "ok": true, strings.Repeat("ä", 500): true, strings.Repeat("a", 501): false}
 	for in, want := range cases {

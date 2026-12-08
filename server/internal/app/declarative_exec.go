@@ -36,6 +36,9 @@ type configExec struct {
 	index   map[string]map[string]int
 	// steppedUp: a change needed a step-up and it was fresh; the change set's actor records it like the event's.
 	steppedUp bool
+	// gated: a change passed the four-eyes gate (requireAdminApproval); a step-up for another reason (watched units, a
+	// source deletion) does not, so the whole-document root grant check still runs.
+	gated bool
 	// planOnly: a dry run, rolled back; a change of software sources is named in the plan instead of refused.
 	planOnly bool
 	// endsRollout: the revert of the open rollout's change set, which deletes a catalog entry together with its
@@ -92,7 +95,7 @@ func (ex *configExec) run(ctx context.Context, plan declarative.Plan) error {
 			return atPath(path, err)
 		}
 	}
-	if grants && !ex.steppedUp {
+	if grants && !ex.gated {
 		grows, err := guard.grows(ctx, ex.q)
 		if err != nil {
 			return err
@@ -151,7 +154,11 @@ func (ex *configExec) requireAdminApproval(ctx context.Context, what string) err
 	if err := ex.requireAdminStepUp(what); err != nil {
 		return err
 	}
-	return approvalGate(ctx, ex.q, nil)
+	if err := approvalGate(ctx, ex.q, nil); err != nil {
+		return err
+	}
+	ex.gated = true
+	return nil
 }
 
 func (ex *configExec) item(c declarative.Change) int { return ex.index[c.Section][c.Key] }

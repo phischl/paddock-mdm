@@ -5,7 +5,6 @@ package changerequest
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -22,9 +21,6 @@ const (
 	StateExpired   = "expired"
 )
 
-// States lists every state, for the list filter.
-var States = []string{StateRequested, StateExecuted, StateFailed, StateRejected, StateCancelled, StateExpired}
-
 // Validity is how long a request waits for its decision (ADR 0061 decision 3).
 const Validity = 7 * 24 * time.Hour
 
@@ -33,6 +29,10 @@ const RetentionDays = 400
 
 // ResultStale is the result_code of an approved request whose target changed since it was requested.
 const ResultStale = "stale_request"
+
+// ResultInterrupted is the result_code of an approved request whose execution never finished (the server stopped in
+// between); its change did not commit, because a gated change ends its request in the executing transaction.
+const ResultInterrupted = "interrupted"
 
 // Bounds of the texts of a request.
 const (
@@ -49,12 +49,6 @@ func ValidReason(s string) bool {
 
 // ValidChangeRef reports whether an optional change reference has at most 200 characters.
 func ValidChangeRef(s string) bool { return utf8.RuneCountInString(s) <= ChangeRefMax }
-
-// Final reports whether state ends the request.
-func Final(state string) bool { return state != StateRequested }
-
-// Valid reports whether state is a state of a change request.
-func Valid(state string) bool { return slices.Contains(States, state) }
 
 // BodySHA256 is the hex SHA-256 of the canonical JSON of a request body: the audit events name the body by it and never
 // carry the body itself (plan M21 §6.5).

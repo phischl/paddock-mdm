@@ -238,14 +238,28 @@ func (c *ChangeRequests) Approve(ctx context.Context, id uuid.UUID, resolve Chan
 	if err != nil {
 		return pgstore.ChangeRequest{}, err
 	}
-	state, code, executed := c.execute(ctx, claimed, resolve)
+	m, execErr := c.execute(ctx, claimed, resolve)
 	var out pgstore.ChangeRequest
 	err = c.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
-		var err error
-		out, err = q.FinishChangeRequest(ctx, pgstore.FinishChangeRequestParams{
+		if m.finished && execErr == nil {
+			r, err := q.GetChangeRequest(ctx, id)
+			out = r
+			return err
+		}
+		state, code, executed := changerequest.StateExecuted, (*string)(nil), uuid.NullUUID{}
+		switch {
+		case m.stale:
+			stale := changerequest.ResultStale
+			state, code = changerequest.StateFailed, &stale
+		case execErr != nil:
+			failed := problem.From(execErr).Code
+			state, code = changerequest.StateFailed, &failed
+		}
+		var ferr error
+		out, ferr = q.FinishChangeRequest(ctx, pgstore.FinishChangeRequestParams{
 			ID: id, State: state, ResultCode: code, ExecutedEventID: executed,
 		})
-		return err
+		return ferr
 	})
 	if err != nil {
 		return out, fmt.Errorf("finish change request %s: %w", id, err)
@@ -253,33 +267,33 @@ func (c *ChangeRequests) Approve(ctx context.Context, id uuid.UUID, resolve Chan
 	return out, nil
 }
 
-// execute runs a claimed request and returns its final state, result code and executed event.
-func (c *ChangeRequests) execute(ctx context.Context, r pgstore.ChangeRequest, resolve ChangeOperationResolver) (string, *string, uuid.NullUUID) {
-	failed := func(err error) (string, *string, uuid.NullUUID) {
-		code := problem.From(err).Code
-		return changerequest.StateFailed, &code, uuid.NullUUID{}
-	}
+// execute runs a claimed request. The marker it returns tells how the execution ended: stale (the target changed),
+// finished (executed, and the request ended in the executing transaction) or neither; the error is the execution's.
+// An operation that ran without reaching the gate (a change that needs no approval) ends the request afterwards.
+func (c *ChangeRequests) execute(ctx context.Context, r pgstore.ChangeRequest, resolve ChangeOperationResolver) (*changeRequestMarker, error) {
+	m := &changeRequestMarker{id: r.ID, requestedBy: r.RequestedByName, want: r.Fingerprint, finish: true}
 	var pathParams map[string]string
 	if err := json.Unmarshal(r.PathParams, &pathParams); err != nil {
-		return failed(problem.InvalidRequestUnprocessed)
+		return m, problem.InvalidRequestUnprocessed
 	}
 	op, err := resolve(r.Operation, pathParams, r.Body)
 	if err != nil {
-		return failed(err)
+		return m, err
 	}
 	current, err := op.Fingerprint(ctx)
 	if err != nil {
-		return failed(err)
+		return m, err
 	}
 	if current != r.Fingerprint {
-		stale := changerequest.ResultStale
-		return changerequest.StateFailed, &stale, uuid.NullUUID{}
+		m.stale = true
+		return m, nil
 	}
-	execCtx, executed := withChangeRequest(ctx, r.ID, r.RequestedByName)
-	if err := op.Execute(execCtx); err != nil {
-		return failed(err)
+	m.fingerprint = op.Fingerprint
+	err = op.Execute(context.WithValue(ctx, changeRequestKey{}, m))
+	if err != nil {
+		m.finished = false
 	}
-	return changerequest.StateExecuted, nil, uuid.NullUUID{UUID: *executed, Valid: *executed != uuid.Nil}
+	return m, err
 }
 
 // Reject ends an open request with a reason of 2 to 500 characters (org_admin other than the requester, who cancels
@@ -349,7 +363,8 @@ func (c *ChangeRequests) Expire(ctx context.Context, now time.Time) (int, error)
 	if p, ok := principal.From(ctx); !ok || p.Kind != principal.KindSystem {
 		return 0, problem.Unauthenticated
 	}
-	// A claimed request whose execution did not finish within an hour was interrupted (the server stopped).
+	// A claimed request whose execution did not finish within an hour was interrupted (the server stopped); it ends
+	// failed with result_code interrupted instead of expired (ExpireChangeRequest).
 	claimedBefore := now.Add(-time.Hour)
 	var due []pgstore.ChangeRequest
 	if err := c.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
@@ -366,8 +381,18 @@ func (c *ChangeRequests) Expire(ctx context.Context, now time.Time) (int, error)
 		spec := ActionSpec{Code: audit.CodeChangeRequestExpired, Params: map[string]any{"requested_by": r.RequestedByName}}
 		done, err := c.runner.RecordOnceInScope(ctx, ScopeOrg, spec, func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error) {
 			changeRequestParams(rec, r)
-			n, err := q.ExpireChangeRequest(ctx, pgstore.ExpireChangeRequestParams{ID: r.ID, Now: &now, ClaimedBefore: claimedBefore})
-			return n == 1, err
+			ended, err := q.ExpireChangeRequest(ctx, pgstore.ExpireChangeRequestParams{ID: r.ID, Now: now, ClaimedBefore: claimedBefore,
+				Interrupted: changerequest.ResultInterrupted})
+			if db.IsNoRows(err) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			if ended.ResultCode != nil {
+				rec.SetParam("result_code", *ended.ResultCode)
+			}
+			return true, nil
 		})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("expire change request %s: %w", r.ID, err))

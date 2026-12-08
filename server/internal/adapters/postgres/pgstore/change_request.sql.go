@@ -158,24 +158,55 @@ func (q *Queries) DeleteExpiredChangeRequests(ctx context.Context, cutoff time.T
 	return result.RowsAffected(), nil
 }
 
-const expireChangeRequest = `-- name: ExpireChangeRequest :execrows
-UPDATE change_request SET state = 'expired', decided_at = $1
-WHERE id = $2 AND state = 'requested' AND expires_at <= $1
-  AND (decided_by IS NULL OR decided_at < $3::timestamptz)
+const expireChangeRequest = `-- name: ExpireChangeRequest :one
+UPDATE change_request SET
+  state = CASE WHEN decided_by IS NULL THEN 'expired' ELSE 'failed' END,
+  result_code = CASE WHEN decided_by IS NULL THEN result_code ELSE $1::text END,
+  decided_at = CASE WHEN decided_by IS NULL THEN $2::timestamptz ELSE decided_at END
+WHERE id = $3 AND state = 'requested' AND expires_at <= $2::timestamptz
+  AND (decided_by IS NULL OR decided_at < $4::timestamptz)
+RETURNING id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id
 `
 
 type ExpireChangeRequestParams struct {
-	Now           *time.Time
+	Interrupted   string
+	Now           time.Time
 	ID            uuid.UUID
 	ClaimedBefore time.Time
 }
 
-func (q *Queries) ExpireChangeRequest(ctx context.Context, arg ExpireChangeRequestParams) (int64, error) {
-	result, err := q.db.Exec(ctx, expireChangeRequest, arg.Now, arg.ID, arg.ClaimedBefore)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// An unclaimed request expires. A claimed one was interrupted: a gated change ends its request in the executing
+// transaction, so its change did not commit; it fails with result_code interrupted and keeps the approver's decided_at.
+func (q *Queries) ExpireChangeRequest(ctx context.Context, arg ExpireChangeRequestParams) (ChangeRequest, error) {
+	row := q.db.QueryRow(ctx, expireChangeRequest,
+		arg.Interrupted,
+		arg.Now,
+		arg.ID,
+		arg.ClaimedBefore,
+	)
+	var i ChangeRequest
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.Operation,
+		&i.PathParams,
+		&i.Body,
+		&i.Fingerprint,
+		&i.Reason,
+		&i.ChangeRef,
+		&i.State,
+		&i.RequestedBy,
+		&i.RequestedByName,
+		&i.RequestedAt,
+		&i.ExpiresAt,
+		&i.DecidedBy,
+		&i.DecidedByName,
+		&i.DecidedAt,
+		&i.DecisionReason,
+		&i.ResultCode,
+		&i.ExecutedEventID,
+	)
+	return i, err
 }
 
 const finishChangeRequest = `-- name: FinishChangeRequest :one
@@ -471,7 +502,7 @@ type ListChangeRequestsToExpireParams struct {
 	MaxRows       int32
 }
 
-// Open requests past expires_at, oldest first. A claimed request is being executed; it expires only when its execution
+// Open requests past expires_at, oldest first. A claimed request is being executed; it is ended only when its execution
 // did not finish before claimed_before (the server stopped in between).
 func (q *Queries) ListChangeRequestsToExpire(ctx context.Context, arg ListChangeRequestsToExpireParams) ([]ChangeRequest, error) {
 	rows, err := q.db.Query(ctx, listChangeRequestsToExpire, arg.Now, arg.ClaimedBefore, arg.MaxRows)
