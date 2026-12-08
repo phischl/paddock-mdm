@@ -2866,3 +2866,251 @@ decision and its own amendment. PDK-1100 does not delete rows.
 2. Row retention (point 7). Default: none in alpha.12; PDK-1100c waits for main. Options: (a) none; (b) keep the
    newest 50 rows per device; (c) delete rows older than 180 days except a device's newest two and rows of an
    unfinished rollout. Recommendation: (c) in its own amendment after measuring `ListLatestBundles` on 200 000 rows.
+
+
+## Amendment 2026-12-08 x — the deletion request answers at once; the worker issues the uninstalls (architect decision; amendment t point 4.2; ADR 0052 amendment x; ticket PDK-1101)
+
+Status: Accepted (main, 2026-12-08, decisions-alpha12 §5, with the conditions folded into x-3.3, x-4 and x-7).
+Binding. Where it contradicts decisions 3 and 4, amendment c
+item 1, amendment e points 2, 5, 7 and 13, or amendment t point 4.1, it wins. The deletion steps, their order, step
+`devices` (amendment e point 10, amendments m and n) and the cancel's set-based withdrawal (amendment e point 6) are
+unchanged.
+
+### x-1 Why
+
+`Organizations.RequestDeletion` issues every active device's uninstall inside the request (`RunExternal`, bounded by
+`DeletionRequestBudget` = 2 min) before it answers 202. Measured (§87, amendment t): 9.2 s for 110 000 devices,
+27.3 s for 218 034, growing faster than linearly. A proxy or client with a 30–60 s read timeout gives up first.
+alpha.11 documents a supported size of about 250 000 devices per organization (`docs/operations/capacity.md`,
+"Organization deletion"). After this amendment the request does a constant amount of work whatever the size.
+
+### x-2 Terms
+
+- **Issue phase**: the part of a pending deletion (`status IN ('active','provisioning_failed') AND delete_after IS
+  NOT NULL`) in which `organization.deletion_uninstalls_issued_at IS NULL`. The worker issues the uninstalls.
+- **Issued**: `deletion_uninstalls_issued_at IS NOT NULL`. Every device that was active when the worker reached it
+  has been issued its uninstall or was skipped and counted.
+- **Grace period**: `grace_days` days, counted from `deletion_uninstalls_issued_at`.
+
+### x-3 Binding decisions
+
+1. **The request is one platform transaction.** `RequestDeletion` uses `ActionRunner.RunTx` (scope platform; spec,
+   validations, step-up and refusals unchanged). `RequestOrganizationDeletion` sets the deletion columns as today,
+   plus `deletion_uninstalls_issued = 0`, `deletion_uninstalls_skipped = 0`, `deletion_uninstalls_issued_at = NULL`,
+   `deletion_issue_cursor = NULL`. The request issues no uninstall and calls nothing in an organization context. It
+   records `organization.deletion_requested` with the params `slug`, `reason`, `grace_days` and `delete_after` (the
+   provisional date, x-3.5). It answers 202 with the organization. Reason: the work no longer grows with the devices.
+2. **The worker issues in pages.** Each round of `worker.Offboarding` first calls `app.Offboarding.IssueUninstalls`
+   for every organization in the issue phase (oldest `deletion_requested_at` first, then `id`), then `StartDue`,
+   then the deletion steps as today. One page is one organization transaction (amendment r: short and bounded) that
+   calls the new definer function `paddock_offboard_issue_uninstalls(org, max_devices)` with the organization's ID and
+   `max_devices = 1000`
+   (`offboardingBatch`). The pages of one organization continue until the function reports no further page, or
+   until the round's shared budget or `OffboardingStepSlice` from the start of that organization's pages is used,
+   whichever comes first (the yield rule of amendment s point 1). The cursor lives in the organization row, so a
+   restart continues at the next page. Reason: the same set-based statements as amendment e point 5, cut into
+   bounded transactions, resumable, and fair to other organizations.
+3. **The function, not a grant.** `paddock_offboard_issue_uninstalls(p_org uuid, max_devices int)` is `SECURITY
+   DEFINER`, owner `paddock_owner`, `SET search_path = pg_catalog, public` (main §5); `EXECUTE` is revoked from
+   `PUBLIC` and granted to `paddock_worker` only. It takes the organization as the parameter `p_org` and checks it
+   twice: `p_org` MUST equal `current_setting('paddock.org_id')::uuid` (no `missing_ok`; otherwise
+   `insufficient_privilege`), and `p_org` MUST be the `id` of the organization row that carries the deletion request
+   (step 1). Every statement filters by `p_org`. In this order, in one transaction:
+   1. lock the organization row `WHERE id = p_org` `FOR NO KEY UPDATE`. If that row has no deletion request in the
+      issue phase, return `(0, 0, false)` and change nothing (a cancel or a completion came first);
+   2. lock the next page: `SELECT id FROM device WHERE organization_id = org AND state = 'active' AND id >
+      coalesce(deletion_issue_cursor, '00000000-0000-0000-0000-000000000000') ORDER BY id LIMIT max_devices FOR NO
+      KEY UPDATE`;
+   3. insert one `uninstall` command (`params '{"mode":"leave"}'`, status `pending`, `issued_at =
+      date_trunc('second', now())`, `expires_at = issued_at + (delete_after - deletion_requested_at) + interval '365
+      days'`) for every locked device without an open uninstall (`NOT (uninstall_requested_at IS NOT NULL AND
+      uninstalled_at IS NULL)`) and without an open Lock or Destroy (the condition of `InsertOffboardingUninstalls`);
+   4. mark those devices exactly as `SetOffboardingUninstalls` does (`uninstall_reason = 'organization_offboarding'`);
+   5. `UPDATE organization SET deletion_issue_cursor = <last locked id, unchanged when the page is empty>,
+      deletion_uninstalls_issued = deletion_uninstalls_issued + issued, deletion_uninstalls_skipped =
+      deletion_uninstalls_skipped + (locked - issued)`;
+   6. return `(issued, skipped, more)` with `more = (locked = max_devices)`.
+
+   The worker has no `INSERT` on `device_command` and no `UPDATE` of the uninstall columns of `device`; it MUST NOT
+   get them (least privilege, as 00134/00135). The lock order (organization row, then devices) is the order of
+   `CancelDeletion` (`LockOrganization`, then `cancelForOffboarding`), so the two serialize and cannot deadlock.
+4. **Completion is recorded once.** When a page returns `more = false`, the worker records, through
+   `ActionRunner.RecordOnceInScope(offboardingSystem(ctx), ScopePlatform, …)`, the new event
+   `organization.deletion_uninstalls_issued` in the same platform transaction as
+   `CompleteOrganizationDeletionUninstalls` (x-6). The claim is that statement returning a row; no row (cancelled,
+   or already completed) records nothing. A crash between the last page and the completion repeats the call: the
+   next page is empty, `more = false`, and the completion follows. Reason: exactly one event per request, with the
+   final counts, never one per page.
+5. **The grace period starts when the uninstalls are issued.** The completion sets `deletion_uninstalls_issued_at =
+   now()` and `delete_after = GREATEST(delete_after, now() + (delete_after - deletion_requested_at))`. At the request
+   `delete_after = deletion_requested_at + grace_days`, so the difference is the grace period exactly, and
+   `delete_after` only ever moves later. `ListDueOrganizationDeletions` and `StartOrganizationDeletion` require
+   `deletion_uninstalls_issued_at IS NOT NULL` instead of `deletion_uninstalls_issued IS NOT NULL`. Consequences that
+   are accepted: the date shown at the request is provisional and moves later by the issue time (seconds to a few
+   minutes); the recovery export window (`recovery_export_until = delete_after - 20 min`, amendment h) moves with it
+   and so only grows; with `grace_days = 0` (development) the deletion starts in the round that completes the issue
+   phase, because `IssueUninstalls` runs before `StartDue`.
+6. **Cancel works in both phases.** `CancelDeletion` keeps its transaction, its lock order and its budget
+   (`DeletionRequestBudget`). The refusal "the deletion request is still issuing its uninstalls" (409) and the
+   constant `DeletionRequestStale` are removed. `CancelOrganizationDeletion` also clears
+   `deletion_uninstalls_issued_at` and `deletion_issue_cursor`. Because a page holds the organization row while it
+   issues, a page that started before the cancel is withdrawn by the cancel, and a page that starts after it finds no
+   issue phase and changes nothing. Reason: an administrator must be able to stop a mistaken request at once.
+7. **A failing page is visible, not audited per attempt.** A page error is logged (`Warn`, organization ID, error),
+   counted in `paddock_offboarding_issue_failures_total`, and retried next round; the request action has already
+   succeeded and the failed page changed nothing. Two gauges, set every round by the leader and reset like
+   `paddock_offboarding_step_failing`: `paddock_offboarding_uninstalls_issuing` (organizations in the issue phase)
+   and `paddock_offboarding_uninstalls_issuing_oldest_seconds` (age of the oldest `deletion_requested_at` among them,
+   0 when none). New alert `PaddockOrganizationDeletionIssueStuck`:
+   `max(paddock_offboarding_uninstalls_issuing_oldest_seconds) > 1800`, `for: 10m`, severity warning. Reason: OFB-6
+   (a failing step is retried and visible) without a flood of failure events.
+8. **Audit contract.**
+   - `organization.deletion_requested`: unchanged code, outcomes and step-up. New events carry `slug`, `reason`,
+     `grace_days`, `delete_after`. `uninstalls_issued` and `uninstalls_skipped` stay in the registry's `Params` list
+     because events recorded before 0.1.0-alpha.12 carry them; new events never set them. Description: "A platform
+     administrator requested the deletion of an organization after a step-up and the typed slug. The worker then
+     issues the command uninstall (mode leave) to every active device (organization.deletion_uninstalls_issued); the
+     grace period starts when that is done, and the organization is deleted after it unless the deletion is
+     cancelled (ADR 0052)." Note: replace "uninstalls_skipped counts …" by "delete_after is the provisional date; it
+     moves later when the uninstalls are issued. Events before 0.1.0-alpha.12 also carry uninstalls_issued and
+     uninstalls_skipped."
+   - New `organization.deletion_uninstalls_issued` (`CodeOrganizationDeletionUninstallsIssued`), platform
+     pseudo-organization, actor system, outcome `success` only, params `slug`, `uninstalls_issued`,
+     `uninstalls_skipped`, `delete_after` (the final date). Description: "The worker issued the command uninstall
+     (mode leave) to every active device of an organization whose deletion is pending (actor: system); the grace
+     period starts now." Note: "Platform pseudo-organization; recorded once per deletion request; the devices'
+     uninstalls record no device.uninstall_requested. uninstalls_skipped counts active devices with an open uninstall
+     or an open Lock or Destroy." Messages: en "Deletion of {slug}: uninstalls issued to {uninstalls_issued,
+     plural, one {# device} other {# devices}}", de "Löschung von {slug}: Deinstallation an {uninstalls_issued,
+     plural, one {# Gerät} other {# Geräte}} ausgegeben".
+   - `organization.deletion_cancelled`: Note drops "or the request is still issuing its uninstalls".
+9. **Admin API (additive).** `OrganizationDeletion` gains the required, nullable property `uninstalls_issued_at`
+   (`date-time`). `uninstalls_issued` / `uninstalls_skipped` become running totals (0 at the request). The
+   description of `POST /api/platform/v1/organizations/{id}/delete` says: answered 202 before the uninstalls are
+   issued; the worker issues them, normally within a minute; until `deletion.uninstalls_issued_at` is set,
+   `delete_after` is provisional and then becomes `uninstalls_issued_at` plus `grace_days`. Status codes unchanged.
+10. **Portal.** In `server/web/src/views/Organizations.vue`, while `item.deletion.uninstalls_issued_at === null` the
+    pending chip reads (en) "Deletion requested; uninstalling devices ({count} so far)" / (de) "Löschung beantragt;
+    Geräte werden deinstalliert ({count} bisher)" with `count = uninstalls_issued`, `data-testid
+    "org-deletion-issuing-<slug>"`; afterwards the existing chip with the date. The organization administrator's
+    banner is unchanged (it shows `delete_after`, which may move later by minutes).
+11. **Removed, because this change orphans them:** `Uninstalls.requestForOffboarding`, the queries
+    `LockActiveDevicesForOffboarding`, `InsertOffboardingUninstalls`, `SetOffboardingUninstalls` (only if no other
+    caller remains), `SetOrganizationDeletionUninstalls`, the constant `DeletionRequestStale`, and amendment e point
+    13 (a request can no longer fail after the uninstalls went out). `DeletionRequestBudget` stays for the cancel.
+
+### x-4 Not changed
+
+- Step `devices` and `paddock_offboard_reissue_uninstalls`: they still give every device without a usable uninstall a
+  fresh one (amendment e point 10). Devices that become active behind the cursor during the issue phase, or after it,
+  get their leave there, as devices enrolled during the grace period always did.
+- The cancel stays synchronous. Its duration at the measured scale (218 034 devices on the devstack) is measured by
+  PDK-1101 (x-7) and recorded in `docs/operations/capacity.md`; asynchronous cancel is not part of this amendment.
+  **If that duration exceeds 120 s, the implementer opens a follow-up ticket stub (asynchronous cancel) in `todo/`
+  (main §5); the ticket itself is not blocked by it.**
+- No change to `agent/`, the device API, the command registry or the outbox (the worker's command round publishes the
+  commands, as before).
+
+### x-5 Migration
+
+`server/migrations/paddock/<next free>_organization_deletion_issue.sql`, forward-only, in one transaction:
+
+```sql
+ALTER TABLE organization
+  ADD COLUMN deletion_uninstalls_issued_at timestamptz,
+  ADD COLUMN deletion_issue_cursor uuid,
+  ADD CONSTRAINT organization_deletion_issue_consistent CHECK (
+    (deletion_uninstalls_issued_at IS NULL OR deletion_uninstalls_issued IS NOT NULL) AND
+    (delete_after IS NOT NULL OR (deletion_uninstalls_issued_at IS NULL AND deletion_issue_cursor IS NULL)));
+
+-- Requests that alpha.11 completed keep their date; a request whose old in-request issue never finished resumes in
+-- the worker from the first device (devices that already got the offboarding uninstall are skipped and counted).
+UPDATE organization SET deletion_uninstalls_issued_at = deletion_requested_at
+  WHERE deletion_uninstalls_issued IS NOT NULL AND deletion_requested_at IS NOT NULL;
+UPDATE organization SET deletion_uninstalls_issued = 0, deletion_uninstalls_skipped = 0
+  WHERE delete_after IS NOT NULL AND deletion_uninstalls_issued IS NULL;
+
+CREATE FUNCTION paddock_offboard_issue_uninstalls(p_org uuid, max_devices int)
+  RETURNS TABLE (issued int, skipped int, more boolean)
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public AS $$ … x-3.3 … $$;
+ALTER FUNCTION paddock_offboard_issue_uninstalls(uuid, int) OWNER TO paddock_owner;
+REVOKE ALL ON FUNCTION paddock_offboard_issue_uninstalls(uuid, int) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION paddock_offboard_issue_uninstalls(uuid, int) TO paddock_worker;
+```
+
+The function body implements x-3.3 exactly; every statement filters by `organization_id = p_org`, because the
+owner bypasses RLS. `max_devices` outside 1..10000 raises `invalid_parameter_value`.
+
+### x-6 Interfaces
+
+```sql
+-- queries/organization.sql
+-- name: RequestOrganizationDeletion :one      (adds the four issue columns of x-3.1 to the SET list)
+-- name: CancelOrganizationDeletion :one       (also clears deletion_uninstalls_issued_at, deletion_issue_cursor)
+-- name: ListIssuingOrganizationDeletions :many
+SELECT id, slug, deletion_requested_at FROM organization
+WHERE status IN ('active', 'provisioning_failed') AND delete_after IS NOT NULL AND deletion_uninstalls_issued_at IS NULL
+ORDER BY deletion_requested_at, id;
+-- name: CompleteOrganizationDeletionUninstalls :one
+UPDATE organization
+SET deletion_uninstalls_issued_at = now(),
+    delete_after = GREATEST(delete_after, now() + (delete_after - deletion_requested_at)), updated_at = now()
+WHERE id = @id AND status IN ('active', 'provisioning_failed') AND delete_after IS NOT NULL
+  AND deletion_uninstalls_issued_at IS NULL AND deletion_requested_at = @requested_at
+RETURNING *;
+-- ListDueOrganizationDeletions / StartOrganizationDeletion: deletion_uninstalls_issued_at IS NOT NULL
+-- queries/offboarding.sql
+-- name: OffboardIssueUninstalls :one
+SELECT issued, skipped, more FROM paddock_offboard_issue_uninstalls(@org::uuid, @max_devices::int);
+```
+
+```go
+// server/internal/app/offboarding_issue.go (new)
+// IssueUninstalls issues the pending deletions' uninstalls page by page (plan M17 amendment x) and returns the
+// organizations whose issue phase it completed. until bounds the call like AdvanceWithin; zero means no bound.
+func (o *Offboarding) IssueUninstalls(ctx context.Context, until time.Time) (completed []uuid.UUID, err error)
+
+// server/internal/worker/offboarding.go: offboarder gains IssueUninstalls; Round calls it before StartDue.
+```
+
+`IssueUninstalls` enters each organization with `o.deps.Worker.InOrg(offboardingContext(ctx, id), …)` (the
+organization is still active, so `InOrgOffboarding` does not apply). An error of one organization is logged and
+counted (x-3.7) and does not stop the others.
+
+### x-7 Tests (binding)
+
+| Test | Level | Asserts |
+| --- | --- | --- |
+| `TestOrganizationDeletionTenThousandDevices` (changed) | integration, `-short` skips | the request returns within 1 s on the development host (assert ≤ 5 s) and issues no command; `IssueUninstalls` without bound completes the phase: 10 000 commands, counts 10 000 / 0, one `organization.deletion_uninstalls_issued`; every page transaction ≤ 2 s (assert ≤ 10 s); the device-read bound of PDK-1091 holds per page; cancel as today |
+| `TestIssueUninstallsPagesAndResumes` | integration | 2 500 devices, page 1000: three pages, cursor after each, a fresh `Offboarding` value continues from the stored cursor; skipped devices (open uninstall, open Lock) counted |
+| `TestIssueUninstallsCancelBetweenPages` | integration | after page 1 a cancel withdraws page 1's pending commands; the next call issues nothing and records nothing; a cancel concurrent with a page (two connections) ends with no offboarding uninstall left pending |
+| `TestIssueUninstallsCompletionOnce` | integration | completion after a simulated crash (pages done, completion not run) records exactly one event; a second completion call records nothing |
+| `TestIssueUninstallsGraceStartsAtIssue` | integration | `delete_after` = issued_at + grace (±1 s); never earlier than the provisional value; the organization is not due before completion even with `grace_days = 0`; with 0 it starts in the same round |
+| `TestOffboardIssueFunctionRefuses` | integration | the function for an organization without a pending deletion, after completion, and in `deleting` returns `(0,0,false)` and inserts nothing; `p_org` different from `paddock.org_id` raises `insufficient_privilege`; `paddock_api` and `paddock_platform` get `permission denied` (42501) when they execute it |
+| `TestOffboardIssueFunctionOnlyRequestedOrganization` | integration | two organizations, both with active devices, only A with a pending deletion: after A's issue phase every device of B is unchanged (no `device_command` row, `uninstall_*` columns NULL); B's row is unchanged |
+| worker round test | unit | `IssueUninstalls` runs before `StartDue`; a failing organization does not stop another; gauges set and reset when not leader |
+| `alerts_test.yml` | promtool | `PaddockOrganizationDeletionIssueStuck` fires at 1801 s for 10 min, not at 1799 s |
+| acceptance `TestOrganizationDeletionRequestAndCancel` | stack | `organization.deletion_requested` has no `uninstalls_issued`; `organization.deletion_uninstalls_issued` follows with `uninstalls_issued = 0`; cancel during the issue phase answers 200 |
+| acceptance `TestOrganizationDeletionUninstallsDevices` | stack | the device's uninstall appears within 2 minutes of the request (eventually), not in the response |
+| portal `organizations.test.ts` | component | the issuing chip with the count while `uninstalls_issued_at` is null; the dated chip afterwards |
+
+OF3L and OF1–OF9 stay green (lead); `TestOrganizationDeletedWithinFiveMinutes` keeps its bound.
+
+### x-8 Documentation
+
+- `docs/operations/capacity.md` "Organization deletion": the request answers at once for any size; the worker issues
+  about N devices per second (measured by PDK-1101 on the devstack, 218 034 devices); the grace period starts when
+  that is done; the 250 000-device statement and the proxy-timeout advice for the request are removed; the measured
+  cancel duration at 218 034 devices is stated, with the advice to raise the proxy read timeout for
+  `/api/platform/` if it exceeds 60 s.
+- `docs/operations/organization-offboarding.md`: the issue phase, the provisional date, the new event; the paragraph
+  "A request that failed after the uninstalls went out" is removed.
+- `docs/operations/monitoring.md`: the two gauges, the counter and the alert.
+- `changelog.d/PDK-1101.changed.md`: one sentence (deleting a large organization answers at once; the grace period
+  starts once every device has been told to leave).
+
+### x-9 Size and risk
+
+About 350 production lines (SQL function 70, Go 150, queries 30, API and handler 20, portal and i18n 30, registry
+and alerts 50) minus about 120 removed; about 400 test lines. Risk high (offboarding, a privileged definer function,
+uninstalls of every device). Stop at more than 500 net production lines.
