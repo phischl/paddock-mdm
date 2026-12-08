@@ -639,6 +639,9 @@
       "locked": "{actor} hat den Benutzer {username} gesperrt",
       "unlocked": "{actor} hat den Benutzer {username} entsperrt",
       "enrolment_link_created": "{actor} hat einen Link zur Einrichtung der Anmeldung für den Benutzer {username} erstellt",
+      "offboarding_started": "{actor} hat das Offboarding des Benutzers {username} gestartet",
+      "offboarding_completed": "Das Offboarding des Benutzers {username} ist abgeschlossen ({state})",
+      "offboarding_retried": "{actor} hat die fehlgeschlagenen Offboarding-Schritte des Benutzers {username} wiederholt",
       "synced_added": "Der synchronisierte Benutzer {username} wurde hinzugefügt",
       "synced_removed": "Der synchronisierte Benutzer {username} wurde entfernt"
     },
@@ -658,7 +661,8 @@
       "watched_units_changed": "{actor} hat die überwachten Dienste der Präsenzrichtlinie geändert",
       "privacy_changed": "{actor} hat die Datenschutzeinstellungen geändert: Inventar außer Betrieb genommener Geräte wird {retired_inventory_days, number} Tage aufbewahrt, Suchen im Audit-Protokoll werden {audit_search_recorded, select, true {protokolliert} other {nicht protokolliert}}, Inventaransichten werden {inventory_view_recorded, select, true {protokolliert} other {nicht protokolliert}}",
       "rollout_changed": "{actor} hat die Rollout-Einstellungen geändert: gestufte Rollouts {enabled, select, true {ein} other {aus}}",
-      "patch_sla_changed": "{actor} hat die Patch-SLA geändert: kritisch {critical_days, number} Tage, hoch {high_days, number} Tage, mittel {medium_days, number} Tage, niedrig {low_days, number} Tage (0 = keine SLA)"
+      "patch_sla_changed": "{actor} hat die Patch-SLA geändert: kritisch {critical_days, number} Tage, hoch {high_days, number} Tage, mittel {medium_days, number} Tage, niedrig {low_days, number} Tage (0 = keine SLA)",
+      "baseline_changed": "{actor} hat die Compliance-Baseline geändert: {enabled, select, true {an} other {aus}}"
     },
     "package_hold": {
       "created": "{actor} hält das Paket {package} zurück",
@@ -2733,7 +2737,8 @@
       "event_gap": "Ereignislücke",
       "report_only": "Berichtsmodus, wartet auf Durchsetzung",
       "software_requests_open": "Softwareanfragen warten",
-      "patch_sla_breached": "Patch-SLA überschritten"
+      "patch_sla_breached": "Patch-SLA überschritten",
+      "baseline_failed": "Baseline-Prüfung schlägt fehl"
     },
     "action": {
       "stale_warning": "Gerät öffnen",
@@ -2755,7 +2760,8 @@
       "event_gap": "Gerät öffnen",
       "report_only": "Gerät öffnen",
       "software_requests_open": "Gerät öffnen",
-      "patch_sla_breached": "Gerät öffnen"
+      "patch_sla_breached": "Gerät öffnen",
+      "baseline_failed": "Gerät öffnen"
     },
     "more": "+{count}",
     "empty": {

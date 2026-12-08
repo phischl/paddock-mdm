@@ -30,7 +30,7 @@ func TestPrintSchemaVersions(t *testing.T) {
 }
 
 // TestBackupManifestLines: backup manifest prints the key, the schema versions, the stanzas and the chosen files as
-// name=value lines.
+// name=value lines; the manifest has no schema_history, as 0.1.0-alpha.10 wrote it.
 func TestBackupManifestLines(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, 32)
 	m := backupset.Manifest{Schema: backupset.ManifestSchema, InstallationID: "6f1c2b0a-4d1e-5a7b-9c3d-2e4f6a8b0c1d",
@@ -61,16 +61,72 @@ func TestBackupManifestLines(t *testing.T) {
 	}
 	for _, want := range []string{"key_id=bk-20261104-7f3a9c1e", "key_fingerprint=" + backupset.Fingerprint(key),
 		"repo_path=pgbackrest/bk-20261104-7f3a9c1e", "stanzas=paddock", "oldest.paddock=2026-11-03T02:00:00Z", "openbao=openbao/20261104T090000Z.snap.enc",
-		"fleet=", "escrow=0", "schema.audit=10", "schema.paddock=100"} {
+		"fleet=", "escrow=0", "schema.audit=10", "schema.paddock=100", "schema.exact=true"} {
 		if !strings.Contains("\n"+out.String(), "\n"+want+"\n") {
 			t.Errorf("missing line %q in\n%s", want, out.String())
 		}
+	}
+	// A manifest without schema_history (0.1.0-alpha.10) has its schema from the oldest restorable point on.
+	out.Reset()
+	if err := backupManifest([]string{"--at", "2026-11-03T01:59:59Z", dir}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "\nschema.paddock=100\nschema.exact=false\n") {
+		t.Errorf("a point before the oldest backup of a set without history:\n%s", out.String())
 	}
 	if err := backupManifest([]string{"--at", "yesterday", dir}, &out); err == nil {
 		t.Error("an --at that is not RFC 3339 was accepted")
 	}
 	if err := backupManifest(nil, &out); !errors.Is(err, errUsage) {
 		t.Errorf("no directory: %v", err)
+	}
+}
+
+// TestBackupManifestSchemaAt: on a set whose manifest a later release rewrote, --at prints the schema in force at the
+// point with schema.exact; a point before the history prints the first entry and schema.exact=false; without --at
+// the newest schema and no schema.exact line (plan M19 D2).
+func TestBackupManifestSchemaAt(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, 32)
+	upgraded := time.Date(2026, 11, 13, 9, 12, 44, 0, time.UTC)
+	m := backupset.Manifest{Schema: backupset.ManifestSchema, InstallationID: "6f1c2b0a-4d1e-5a7b-9c3d-2e4f6a8b0c1d",
+		ServerVersion: "0.1.0-test", GeneratedAt: upgraded.Add(time.Minute), KeyID: "bk-20261104-7f3a9c1e",
+		KeyFingerprint: backupset.Fingerprint(key), SchemaVersions: map[string]int{"paddock": 125},
+		SchemaHistory: []backupset.SchemaEntry{
+			{Since: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), Versions: map[string]int{"paddock": 120}},
+			{Since: upgraded, Versions: map[string]int{"paddock": 125}},
+		}}
+	m.Contents.PgBackRest.Path = backupset.RepoPath(m.KeyID)
+	raw, err := m.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), raw, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"--at", "2026-10-31T23:59:59Z"}, []string{"schema.paddock=120", "schema.exact=false"}},
+		{[]string{"--at", "2026-11-01T00:00:00Z"}, []string{"schema.paddock=120", "schema.exact=true"}},
+		{[]string{"--at", "2026-11-13T09:12:43Z"}, []string{"schema.paddock=120", "schema.exact=true"}},
+		{[]string{"--at", "2026-11-13T10:12:44+01:00"}, []string{"schema.paddock=125", "schema.exact=true"}},
+		{nil, []string{"schema.paddock=125"}},
+	} {
+		var out bytes.Buffer
+		if err := backupManifest(append(c.args, dir), &out); err != nil {
+			t.Fatal(err)
+		}
+		var schema []string
+		for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
+			if strings.HasPrefix(line, "schema.") {
+				schema = append(schema, line)
+			}
+		}
+		if strings.Join(schema, ";") != strings.Join(c.want, ";") {
+			t.Errorf("%v: schema lines %v, want %v", c.args, schema, c.want)
+		}
 	}
 }
 

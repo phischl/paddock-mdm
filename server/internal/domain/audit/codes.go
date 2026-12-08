@@ -355,6 +355,9 @@ const (
 	CodePatchComplianceExported  Code = "patch_compliance.exported"
 	CodeVulnerabilitySLABreached Code = "vulnerability.sla_breached"
 
+	// Baseline per organization (plan M21 decisions 6 and 7).
+	CodeSettingsBaselineChanged Code = "settings.baseline_changed"
+
 	// The backup key (plan M15 §6.4).
 	CodePlatformBackupKeyGenerated Code = "platform.backup_key_generated"
 	CodePlatformBackupKeyConfirmed Code = "platform.backup_key_confirmed"
@@ -404,6 +407,12 @@ const (
 	// a passkey. The link itself is never part of an event.
 	CodeUserEnrolmentLinkCreated     Code = "user.enrolment_link_created"
 	CodePlatformEnrolmentLinkCreated Code = "platform.enrolment_link_created"
+
+	// User offboarding (plan M20 decisions 24 and 27, ADR 0059 decision 1): the workflow's own events; each step is
+	// recorded by its own use case under the correlation ID of the offboarding or of its retry.
+	CodeUserOffboardingStarted   Code = "user.offboarding_started"
+	CodeUserOffboardingCompleted Code = "user.offboarding_completed"
+	CodeUserOffboardingRetried   Code = "user.offboarding_retried"
 )
 
 // Definition documents one code (rendered into docs/compliance/audit-codes.md by `make gen`).
@@ -2153,6 +2162,13 @@ var registry = map[Code]Definition{
 		Outcomes:    adminOutcomes,
 		Note:        "Failure with invalid_request for a value outside 0 to 365. Target is the organization.",
 	},
+	CodeSettingsBaselineChanged: {
+		Code: CodeSettingsBaselineChanged, Emitted: true,
+		Description: "An organization administrator changed the compliance baseline: switched it on or off, or changed the checks that do not apply to the organization. exceptions_added lists check_key and reason of every added exception (a changed reason counts as added), exceptions_removed those of every removed one.",
+		Params:      []string{"enabled", "exceptions_added", "exceptions_removed"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_request (422) for an unknown check_key, a reason outside 2 to 500 characters or a repeated check_key. Target is the organization. Results of a check that is off or excepted are deleted by the worker's next inventory round.",
+	},
 	CodePatchComplianceViewed: {
 		Code: CodePatchComplianceViewed, Emitted: true,
 		Description: "An administrator, operator, auditor or API token opened the patch compliance report of the organization (the state at the moment of the view); recorded once per actor and UTC day and only while inventory_view_recorded is on. device_group_id is the filter of the first view of the day, absent without one.",
@@ -2398,6 +2414,27 @@ var registry = map[Code]Definition{
 		Params:      []string{"username", "organization_id", "passkey_only", "previous_links_revoked"},
 		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure, OutcomeUnknown},
 		Note:        "The link is printed once on the host and never recorded. organization_id is the organization of the account's role group, absent for a platform administrator without an organization role and when the attempt failed before the account was found; the target type is user for an organization account, platform_admin otherwise. passkey_only is false when the command marked the account (attribute paddock_password_by_link) so that the link may set a password, true for an account connected to an upstream identity source (a source connection or a SCIM source user), whose link sets up only the passkey; absent when the attempt failed before that. previous_links_revoked counts the account's older links ended before it was issued; when they cannot be ended no link is issued (failure upstream_unavailable, param absent). Failure with invalid_state when the account holds no portal role (not a direct member of paddock.platform.admins or of an organization's admins, operators or auditors group, or the group's organization does not exist or was deleted), when the group's organization is being deleted (organization_id present), when its role assignment is ambiguous (role groups of several organizations, or several role groups of one organization, as the portal sign-in denies it too; the fix is to remove the extra group memberships in the identity provider), or when it is deactivated, upstream_unavailable when the identity provider failed. Actor is the system actor paddock-server admin. Platform pseudo-organization.",
+	},
+	CodeUserOffboardingStarted: {
+		Code: CodeUserOffboardingStarted, Emitted: true,
+		Description: "An organization administrator started the offboarding of a user (plan M20 decision 24): the chosen steps run in a fixed order, each through its own audited action under the correlation ID of this event.",
+		Params:      []string{"offboarding_id", "username", "steps", "reason"},
+		Outcomes:    adminOutcomes,
+		Note:        "steps lists the chosen steps in the order they run (lock_user, remove_group_memberships, remove_login_assignments, remove_profile_assignments, remove_device_ownership, rotate_local_admin, revoke_api_tokens, delete_user). Offboarding never locks, retires or uninstalls a device and never changes portal role groups. Failure with invalid_request (confirm_username is not the user's name, the reason is not 2 to 500 characters long, or a step is unknown), invalid_state (an offboarding of the user is running) or not_found; denied with forbidden for another role. offboarding_id is absent when the attempt failed before the record existed.",
+	},
+	CodeUserOffboardingCompleted: {
+		Code: CodeUserOffboardingCompleted, Emitted: true,
+		Description: "The steps of a user offboarding, or of its retry, have run (plan M20 decision 24); the record is completed, or completed_with_errors when a step failed.",
+		Params:      []string{"offboarding_id", "username", "state", "results", "interrupted"},
+		Outcomes:    adminOutcomes,
+		Note:        "results maps each step of the record to done, failed or skipped; the record itself names the reason of every failed or skipped step. Recorded under the correlation ID of the user.offboarding_started or user.offboarding_retried it concludes. A run still running 60 minutes after it started (a server restart) is closed by the worker's retention round: actor system, interrupted true, its unfinished steps failed with interrupted; the request that started the run then records nothing more.",
+	},
+	CodeUserOffboardingRetried: {
+		Code: CodeUserOffboardingRetried, Emitted: true,
+		Description: "An organization administrator ran the failed steps of a user offboarding again (plan M20 decision 27); the steps' own events and the user.offboarding_completed that follows share this event's correlation ID.",
+		Params:      []string{"offboarding_id", "username", "steps"},
+		Outcomes:    adminOutcomes,
+		Note:        "steps lists the failed steps that run again. Failure with invalid_state (the offboarding is running or has no failed step) or not_found; denied with forbidden for another role.",
 	},
 	CodeActionFinalizedUnknown: {
 		Code: CodeActionFinalizedUnknown, Emitted: false,

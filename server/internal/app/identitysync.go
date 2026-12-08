@@ -184,7 +184,7 @@ func (s *IdentitySync) removeSynced(ctx context.Context, u pgstore.AppUser) erro
 	spec.Target = &audit.Target{Type: "user", ID: u.ID.String(), Display: u.Username}
 	spec.Params = map[string]any{"username": u.Username}
 	return s.runner.RunTx(ctx, ScopeOrg, spec, func(ctx context.Context, q *pgstore.Queries, rec Recorder) error {
-		return removeUser(ctx, q, rec, u.ID)
+		return removeUser(ctx, q, rec, u.ID, nil)
 	})
 }
 

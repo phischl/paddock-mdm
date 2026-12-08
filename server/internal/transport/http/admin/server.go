@@ -43,20 +43,22 @@ type Deps struct {
 	// ReleaseImports import agent releases from the configured release source (ADR 0043).
 	ReleaseImports *app.ReleaseImports
 	Users          *app.Users
-	UserGroups     *app.UserGroups
-	Logins         *app.Logins
-	LoginSettings  *app.LoginSettings
-	WatchedUnits   *app.WatchedUnits
-	LoginHistory   *app.LoginHistory
-	AgentUpdates   *app.AgentUpdates
-	Uninstalls     *app.Uninstalls
-	Conversions    *app.DiskConversions
-	Privileges     *app.Privileges
-	Commands       *app.DeviceCommands
-	Handovers      *app.DeviceHandovers
-	LocalAdmin     *app.LocalAdmin
-	Autoinstall    *app.Autoinstall
-	Disk           *app.Disk
+	// UserOffboardings are the user offboarding plan and records (plan M20 decisions 23–27).
+	UserOffboardings *app.UserOffboardings
+	UserGroups       *app.UserGroups
+	Logins           *app.Logins
+	LoginSettings    *app.LoginSettings
+	WatchedUnits     *app.WatchedUnits
+	LoginHistory     *app.LoginHistory
+	AgentUpdates     *app.AgentUpdates
+	Uninstalls       *app.Uninstalls
+	Conversions      *app.DiskConversions
+	Privileges       *app.Privileges
+	Commands         *app.DeviceCommands
+	Handovers        *app.DeviceHandovers
+	LocalAdmin       *app.LocalAdmin
+	Autoinstall      *app.Autoinstall
+	Disk             *app.Disk
 	// RecoveryExports is the encrypted recovery export during a pending deletion (ADR 0052 amendment b).
 	RecoveryExports *app.RecoveryExports
 	Revocations     *app.Revocations
@@ -100,6 +102,8 @@ type Deps struct {
 	// PatchSLA and PatchCompliance are the patch SLA and the report against it (plan M13c decisions 17 and 18).
 	PatchSLA        *app.PatchSLA
 	PatchCompliance *app.PatchCompliance
+	// Baseline is the organization's baseline selection and results (plan M21 decisions 6 to 9).
+	Baseline *app.Baseline
 	// Diagnostics are the diagnostics bundles of devices (ADR 0048, plan M12 decisions 13 and 14).
 	Diagnostics *app.Diagnostics
 	// ServerVersion is the build version of paddock-server, answered as server_version of GET /api/v1/me (PDK-430).
@@ -235,6 +239,8 @@ var privileged = map[string]struct {
 	"POST /api/v1/users/{id}/lock":                                         {app.ScopeOrg, app.SpecUserLock},
 	"POST /api/v1/users/{id}/unlock":                                       {app.ScopeOrg, app.SpecUserUnlock},
 	"POST /api/v1/users/{id}/enrolment-link":                               {app.ScopeOrg, app.SpecUserEnrolmentLink},
+	"POST /api/v1/users/{id}/offboard":                                     {app.ScopeOrg, app.SpecUserOffboard},
+	"POST /api/v1/user-offboardings/{id}/retry":                            {app.ScopeOrg, app.SpecUserOffboardingRetry},
 	"POST /api/v1/user-groups":                                             {app.ScopeOrg, app.SpecUserGroupCreate},
 	"PATCH /api/v1/user-groups/{id}":                                       {app.ScopeOrg, app.SpecUserGroupUpdate},
 	"DELETE /api/v1/user-groups/{id}":                                      {app.ScopeOrg, app.SpecUserGroupDelete},
@@ -270,6 +276,7 @@ var privileged = map[string]struct {
 	"PUT /api/v1/settings/reboot":                                          {app.ScopeOrg, app.SpecRebootSettings},
 	"PUT /api/v1/settings/privacy":                                         {app.ScopeOrg, app.SpecPrivacySettings},
 	"PUT /api/v1/settings/patch-sla":                                       {app.ScopeOrg, app.SpecPatchSLASettings},
+	"PUT /api/v1/settings/baseline":                                        {app.ScopeOrg, app.SpecBaselineSettings},
 	"GET /api/v1/patch-compliance/export":                                  {app.ScopeOrg, app.SpecPatchComplianceExported},
 	"PUT /api/v1/settings/rollout":                                         {app.ScopeOrg, app.SpecRolloutSettings},
 	"POST /api/v1/config-rollouts/{id}/halt":                               {app.ScopeOrg, app.SpecConfigRolloutHalt},
@@ -377,13 +384,13 @@ func NewHandler(d Deps) http.Handler {
 	api := http.NewServeMux()
 	h := &handlers{
 		groups: d.DeviceGroups, orgs: d.Organizations, accounts: d.Accounts, audit: d.AuditLog, integrity: d.AuditIntegrity, exports: d.AuditExports, deletedAudit: d.DeletedOrgAudit, tokens: d.Tokens,
-		devices: d.Devices, managed: d.Managed, releases: d.Releases, users: d.Users, userGroups: d.UserGroups,
+		devices: d.Devices, managed: d.Managed, releases: d.Releases, users: d.Users, userOffboardings: d.UserOffboardings, userGroups: d.UserGroups,
 		logins: d.Logins, loginSettings: d.LoginSettings, watchedUnits: d.WatchedUnits, loginHistory: d.LoginHistory, agentUpdates: d.AgentUpdates, uninstalls: d.Uninstalls, conversions: d.Conversions, privileges: d.Privileges, commands: d.Commands, handovers: d.Handovers,
 		localAdmin: d.LocalAdmin, autoinstall: d.Autoinstall, disk: d.Disk, recoveryExports: d.RecoveryExports, revocations: d.Revocations, dms: d.DMS,
 		inventory: d.Inventory, configStatus: d.ConfigStatus, updates: d.Updates, reboot: d.RebootPolicies, rolloutSettings: d.RolloutSettings, configRollouts: d.ConfigRollouts, privacy: d.Privacy, readAudit: d.ReadAudit, attention: d.Attention, findings: d.Findings, notifications: d.Notifications, accountList: d.AccountList, overview: d.Overview, apiTokens: d.APITokens, softwareSources: d.SoftwareSources, softwarePackages: d.SoftwarePackages, softwareCatalog: d.SoftwareCatalog, softwareRequests: d.SoftwareRequests, softwareStatus: d.SoftwareStatus, compileWarnings: d.CompileWarnings, backupTargets: d.BackupTargets, backupSchedule: d.BackupSchedule, backupRuns: d.BackupRuns, backupRestorePlans: d.BackupRestorePlans,
 		securityReview: d.SecurityReview,
 		accessReview:   d.AccessReview,
-		patchSLA:       d.PatchSLA, patchCompliance: d.PatchCompliance,
+		patchSLA:       d.PatchSLA, patchCompliance: d.PatchCompliance, baseline: d.Baseline,
 		diagnostics: d.Diagnostics,
 		declarative: d.Declarative, ipAllowlist: d.IPAllowlist, now: d.Now, sessions: d.EndSessions,
 		autoUnseal:   d.AutoUnseal,
