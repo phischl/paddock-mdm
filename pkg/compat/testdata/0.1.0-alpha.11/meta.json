@@ -1,5 +1,5 @@
 {
-  "release": "0.1.0-alpha.9",
+  "release": "0.1.0-alpha.11",
   "device_id": "0190f000-0000-7000-8000-00000000d001",
   "organization_id": "0190f000-0000-7000-8000-00000000a001",
   "schema_versions": [
@@ -9,13 +9,13 @@
   "bundle_keys": [
     {
       "key_id": "bundle-signing:fixture",
-      "public_key": "JmOTt42kPgTZB/y3rpzxG6T98mmamzfS4EKU0XbFi/Q="
+      "public_key": "POUmJNJDddyMrAKPhvXuNWxwNeperl5WpzaA7DtYbjY="
     }
   ],
   "command_keys": [
     {
       "key_id": "command-signing:fixture",
-      "public_key": "RueH/wNPixnwCeGTJSwmiCE86afuXGxIGUma/SngAbk="
+      "public_key": "Ivbr3eGcKL6qi0s4OP+67ziUC5FnhG+1jPXyk1qLaG0="
     }
   ],
   "command_verify_at": "2026-11-04T09:00:00Z"
