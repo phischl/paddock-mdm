@@ -524,6 +524,7 @@ case "$cmd" in
     fi
     backup_host && remove_seq_leftovers "$BUNDLE_DIR"
     run_redacted compose "${profiles[@]}" up -d
+    "$BUNDLE_DIR/scripts/caddy-config-sync.sh"
     # The blueprints in order before the wait: paddock-api becomes ready only once the portal's providers exist (plan
     # M12h-2 amendment g). The audit host has no Authentik.
     if [[ "$PADDOCK_HOST" != audit ]]; then

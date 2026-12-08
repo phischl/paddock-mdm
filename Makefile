@@ -285,6 +285,7 @@ test: ## Unit and integration tests (requires Docker)
 	bash $(COMPOSE_DIR)/scripts/valkey-headroom_test.sh
 	VALKEY_IMAGE=$(VALKEY_IMAGE) bash $(COMPOSE_DIR)/valkey/entrypoint_test.sh
 	bash $(COMPOSE_DIR)/scripts/wait-healthy_test.sh
+	bash $(COMPOSE_DIR)/scripts/caddy-config-sync_test.sh
 	bash $(COMPOSE_DIR)/scripts/openbao-restore_test.sh
 	bash $(COMPOSE_DIR)/scripts/restore_test.sh
 	bash $(COMPOSE_DIR)/scripts/openbao-configure_test.sh
@@ -484,6 +485,7 @@ up: dev-secrets ## Start the full stack (infrastructure, OpenBao/bucket bootstra
 	$(COMPOSE_DIR)/scripts/fleet-bootstrap.sh
 	$(if $(BACKUP),$(COMPOSE_DIR)/scripts/rustfs-backup-bootstrap.sh,)
 	$(COMPOSE) --profile paddock --profile observability up -d --build
+	$(COMPOSE_DIR)/scripts/caddy-config-sync.sh
 	$(COMPOSE_DIR)/scripts/wait-healthy.sh --profile paddock
 
 .PHONY: authentik-blueprints-test
