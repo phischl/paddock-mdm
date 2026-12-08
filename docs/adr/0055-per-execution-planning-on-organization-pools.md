@@ -594,3 +594,107 @@ Derived on the fully migrated schema (migrations up to 00164, PostgreSQL 18.7, `
 - − The policy text of three key tables differs from the parent's; decision 19 is the reason and the isolation tests
   of PDK-1095 cover it.
 - Follow-up: none.
+
+## Amendment 2026-12-08 (6) — The key tables do not slow the deletion's step `devices`; the parent lookup at key deletion stays (PDK-1193)
+
+Status of this amendment: Accepted (architect, 2026-12-08; approved by main, decisions-alpha12 §19). It changes no
+decision of amendments 4 and 5: decisions 14
+to 20, including decision 19, the policies, the grants and the fail-closed `current_setting('paddock.org_id')` without
+`missing_ok`, stay as they are. It adds decision 21 and closes the question PDK-1095 left open (the parent lookup
+when a key is deleted).
+
+### Finding
+
+The OF3L gate on the integration head of PDK-1095 (devstack, 20 000-device organization next to a 3-device one,
+grace 0) measured the step `devices` at 99 s against 34 s in the last alpha.11 run, step `database` at 47 s against
+42 s. The two runs differ in more than migration 00165: migrations 00161 to 00164, the inventory work in the worker,
+the images (PostgreSQL 18.6 → 18.7, Valkey 9.1.3 → 9.2.0, OpenBao 2.7.2 → 2.7.3, RustFS 1.0.4 → 1.0.6, Fleet 4.94.1 →
+4.96.0) and the host load. Measured on throwaway PostgreSQL 18.7 containers (never the devstack), schema built by
+`paddock-server migrate` of each revision, 20 000 active devices of one organization with status, identity key and
+bundle, the same seed for every revision, runs alternated so that each pair shares the host's load:
+
+**What the step `devices` does in the database.** It deletes no parent row. `paddock_offboard_reissue_uninstalls`
+inserts 40 000 `device_command` rows and updates 20 000 `device` rows; 41 pages then read `device`, `device_command`,
+`device_identity_key` and `device_status`. No trigger of a key table fires (no `device` row is inserted or deleted).
+The only difference migration 00165 makes is the target of the composite foreign-key check of each new
+`device_command` row: `device_org_key` instead of `device`.
+
+| auto_explain (nested statements, triggers, buffers), reissue, 20 000 devices | goose 164 | goose 165 |
+| --- | --- | --- |
+| composite check per command row | `device`, 5 buffers, 40 000 calls | `device_org_key`, 4 buffers, 40 000 calls |
+| single-column check `device_command (device_id) → device (id)` | 5 buffers, 40 000 calls | unchanged |
+| shared buffers of the whole function | 1 380 197 | 1 340 171 |
+
+Low-load runs (host one-minute load 4.5–9.3, recorded per run; every run under `nice -n 19`):
+
+| Reissue alone (SQL as `paddock_worker`, statistics current; three alternated pairs) | goose 164 | goose 165 |
+| --- | --- | --- |
+| load 9.3 / 8.7 / 9.1 | 1.62 s, 1.67 s, 1.64 s | 1.56 s, 1.63 s, 1.65 s |
+
+| Whole step `devices` through `app.Offboarding` (fakes for Valkey, OpenBao, Fleet, Authentik) | alpha.11 gate head (goose 160) | goose 164 | goose 165 |
+| --- | --- | --- | --- |
+| statistics current: time (load at start) | 3.20 s (6.9) | 2.14 s (8.4) | 2.40 s (7.1) |
+| statistics current: `device` rows read in the step | 140 004 | 140 004 | 120 004 |
+| statistics stale (20 000 one-device organizations analyzed, then the large one unanalyzed): time (load) | 20.4 s (4.5) | 17.3 s (7.3) | 1.83 s (4.9) |
+| statistics stale: `device` rows read in the step | 201 730 125 | 201 730 125 | 1 720 041 |
+| deletion request (uninstalls issued in the request), statistics stale | 16.0 s | 16.1 s | 1.14 s |
+
+| Hand-over Valkey writes for 20 000 devices against a Valkey test container (load at start) | Valkey 9.1.3 | Valkey 9.2.0 |
+| --- | --- | --- |
+| today's loop, four sequential round trips per device | 3.61 s (5.7) | 3.87 s (5.8) |
+| the same commands pipelined per page | 0.25 s | 0.29 s |
+
+Earlier runs under shared load (one-minute load 13–57, other agents' suites) gave the same picture with larger
+spread: step `devices` 4.0 s (164) / 4.3 s (165) at load 15–19 and 7.7 s / 5.2 s at load 50–56; step `database`
+15.1 s / 15.8 s and 25.8 s / 22.5 s; with stale statistics step `database` of goose 164 was stopped after 529 s with
+4 000 of 20 000 devices deleted, goose 165 finished in 49.6 s; the Valkey loop took 8.4–20.3 s (0.42–1.01 ms per
+device, no version effect), pipelined 0.68–0.90 s.
+
+So the database part of the step costs about 2–3 s at 20 000 devices with or without the key tables, and the key
+tables remove the quadratic behaviour of the stale-statistics case (amendment 4's purpose: 201 730 125 against
+1 720 041 rows read). The rest of the gate's 99 s is outside PostgreSQL: OpenBao signs 40 000 commands (160 batch
+calls), the hand-over writes Valkey with four sequential round trips per device (two `HSET cmd:`, `SET seq: NX`, one
+`MULTI`/`DEL`/`HSET dk:`/`EXEC` pipeline), the cache sync reacts to 20 000 `device_cache` notifications, and the round
+(45 s budget, 60 s interval) interleaves the small organization (3 yields of the step in alpha.11, 8 in this run).
+The Valkey loop is the part that grows most with load (0.18 ms per device at load 6, up to 1.01 ms at load 43, on a
+test container without AOF and ACL); OpenBao, the cache sync and the round were not measured separately. Plan M17
+amendment z removes the loop and makes the gate attribute every part of the step; its OF3L budget is the absolute
+proof.
+
+**The parent lookup at key deletion (PDK-1095's open question).** When step `database` deletes parent rows, their
+keys are deleted by the statement trigger, and at commit PostgreSQL checks the deferred foreign key `<p> →
+<p>_org_key` once per deleted key with `SELECT 1 FROM ONLY <p> x WHERE organization_id = $1 AND id = $2 FOR KEY SHARE
+OF x`. Under stale statistics this lookup may take an index led by `organization_id` (184 buffers per check at 10 000
+devices in PDK-1095's measurement; 10 000 devices in ten batches 14.5 s stale against 8.0 s analyzed). With the same
+stale statistics the step `database` of goose 164 is far slower (the child lookups amendment 4 lists under "Not
+covered"), and goose 165 finishes it in 49.6 s (both under shared load, see above).
+
+### Options for the parent lookup at key deletion
+
+- **a — Keep it (accept).** + No change to decisions 14 and 19; the check is the guarantee that a key cannot be
+  removed while its parent exists (decision 19, third reason). + Cost is linear in the organization's rows per check
+  only while statistics are stale, which decision 17 bounds to about a minute after a bulk load. − Up to about 2×
+  slower step `database` in that window. **Chosen.**
+- **b — Replace the foreign key `<p> → <p>_org_key` by triggers** (an `AFTER DELETE` trigger on the key table that
+  refuses while the parent exists, an `UPDATE` guard on `organization_id`). − The trigger's parent lookup is the same
+  query under the same statistics, so nothing is gained. − Changes decision 19's argument. Rejected.
+- **c — `ANALYZE` (or `MAINTAIN` grant) before step `database`.** − Statistics measures were rejected by amendment 3
+  option 3 and amendment 4; the worker would gain a maintenance privilege on organization tables. Rejected.
+
+### Decision
+
+21. **The key tables stay as decided; the parent lookup at key deletion is accepted.** Decisions 14 to 20 are
+    unchanged. The step `devices` needs no database change (the measurement above). The step `database` keeps the
+    deferred check; its cost is bound by the OF3L budget of plan M17 amendment z (step `database` at most 51 s for
+    the 20 000-device organization, alpha.11: 42.1 s plus 20 %). A miss of that budget is a stop for the release
+    and returns to the architect; it does not by itself reopen decision 19.
+
+### Consequences
+
+- + No change to the isolation model, the policies or the grants; nothing for main to countersign.
+- + The OF3L regression is attributed: not the key tables, but sequential Valkey round trips that grow with the
+  host's load; plan M17 amendment z fixes them and adds a per-page timing log so the next gate can attribute each
+  part.
+- − Step `database` remains slower while a just bulk-loaded organization's statistics are stale (bounded by
+  decision 17).
+- Follow-up: plan M17 amendment z (PDK-1193).
