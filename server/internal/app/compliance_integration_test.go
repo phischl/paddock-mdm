@@ -239,6 +239,14 @@ func TestComplianceMetricsMatchLiveSources(t *testing.T) {
 			uuid.Must(uuid.NewV7()), org, fmt.Sprintf("tok%d", i), []byte(uuid.NewString()), fmt.Sprintf("pdk_%08d", i), creator,
 			tok.expires, tok.revoked)
 	}
+	// An active token of another organization is not counted.
+	otherOrg := h.org(t)
+	otherCreator := uuid.Must(uuid.NewV7())
+	h.exec(t, `INSERT INTO admin_account (id, organization_id, authentik_sub, username, display_name, role)
+		VALUES ($1, $2, $3, 'creator', 'Creator', 'org_admin')`, otherCreator, otherOrg, otherCreator.String())
+	h.exec(t, `INSERT INTO api_token (id, organization_id, name, role, secret_sha256, prefix, created_by, expires_at)
+		VALUES ($1, $2, 'other', 'org_auditor', $3, 'pdk_99999999', $4, now() + interval '1 day')`,
+		uuid.Must(uuid.NewV7()), otherOrg, []byte(uuid.NewString()), otherCreator)
 	h.baseline(t, org, true, "bl_secure_boot_enabled")
 	h.results(t, org, compliant, nil)
 	h.results(t, org, plain, []string{"bl_aslr_enabled"})
@@ -629,34 +637,46 @@ func TestComplianceSnapshotAPIReadOnly(t *testing.T) {
 	}
 }
 
-// TestComplianceWorkerTokenRead (PDK-1177): the worker counts the active API tokens through the token list's view but
-// can neither read a token's secret hash nor change a token.
+// TestComplianceWorkerTokenRead (plan M21 amendment 2026-12-08 b): the worker counts the active API tokens only
+// through the definer function; it can read neither api_token nor api_token_listed, and the function refuses a
+// transaction without an organization context.
 func TestComplianceWorkerTokenRead(t *testing.T) {
 	h := newComplianceHarness(t)
 	ctx := context.Background()
 	org := h.org(t)
-	for _, stmt := range []string{
-		"SELECT secret_sha256 FROM api_token",
-		"SELECT * FROM api_token",
-		"UPDATE api_token SET revoked_at = now()",
-		"INSERT INTO api_token (id, organization_id, name, role, secret_sha256, prefix, created_by, expires_at) SELECT gen_random_uuid(), organization_id, 'x', role, '\\x00', prefix, created_by, expires_at FROM api_token LIMIT 1",
-		"DELETE FROM api_token",
-	} {
+	asWorker := func(setOrg bool, stmt string) error {
+		t.Helper()
 		tx, err := h.super.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer func() { _ = tx.Rollback(ctx) }()
 		if _, err := tx.Exec(ctx, "SET LOCAL ROLE paddock_worker"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(ctx, "SELECT set_config('paddock.org_id', $1, true)", org.String()); err != nil {
-			t.Fatal(err)
+		if setOrg {
+			if _, err := tx.Exec(ctx, "SELECT set_config('paddock.org_id', $1, true)", org.String()); err != nil {
+				t.Fatal(err)
+			}
 		}
 		_, err = tx.Exec(ctx, stmt)
-		_ = tx.Rollback(ctx)
+		return err
+	}
+	for _, stmt := range []string{
+		"SELECT count(*) FROM api_token",
+		"SELECT count(*) FROM api_token_listed",
+		"UPDATE api_token SET revoked_at = now()",
+		"DELETE FROM api_token",
+	} {
 		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
-			t.Fatalf("paddock_worker %q: %v, want permission denied (42501)", stmt, err)
+		if err := asWorker(true, stmt); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Fatalf("paddock_worker %q: %v, want insufficient_privilege (42501)", stmt, err)
 		}
+	}
+	if err := asWorker(true, "SELECT paddock_compliance_active_api_tokens(10001)"); err != nil {
+		t.Fatalf("the worker cannot count with an organization context: %v", err)
+	}
+	if err := asWorker(false, "SELECT paddock_compliance_active_api_tokens(10001)"); err == nil {
+		t.Fatal("the count without paddock.org_id succeeded, want an error")
 	}
 }

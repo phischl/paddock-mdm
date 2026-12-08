@@ -23,12 +23,21 @@ GRANT SELECT ON compliance_snapshot TO paddock_api;
 
 INSERT INTO offboarding_table (table_name, delete_order) VALUES ('compliance_snapshot', 860);
 
--- The snapshot counts the active API tokens with the token list's own query (amendment point 5), which the worker
--- runs. It reads the listed columns only: never the secret's hash, and the tokens stay unchangeable for the worker.
-CREATE POLICY tenant_worker_read ON api_token FOR SELECT TO paddock_worker
-  USING (organization_id = current_setting('paddock.org_id')::uuid);
-GRANT SELECT (id, organization_id, name, role, prefix, created_by, created_at, expires_at, last_used_at, revoked_at,
-              revoked_by) ON api_token TO paddock_worker;
-GRANT SELECT ON api_token_listed TO paddock_worker;
+-- The active API tokens of the context organization for the compliance snapshot (plan M21 amendment 2026-12-08 b):
+-- the same rows as api_token_listed with status active. A function instead of a grant: the worker never reads token
+-- rows.
+-- +goose StatementBegin
+CREATE FUNCTION paddock_compliance_active_api_tokens(count_limit integer) RETURNS bigint
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT count(*) FROM (
+    SELECT 1 FROM public.api_token t
+    WHERE t.organization_id = current_setting('paddock.org_id')::uuid
+      AND t.revoked_at IS NULL AND t.expires_at > now()
+    LIMIT count_limit
+  ) matching
+$$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION paddock_compliance_active_api_tokens(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION paddock_compliance_active_api_tokens(integer) TO paddock_worker;
 
 -- +goose Down

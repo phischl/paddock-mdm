@@ -228,7 +228,7 @@ func complianceAccess(ctx context.Context, q *pgstore.Queries) (compliance.Acces
 			out.OrgAuditors++
 		}
 	}
-	tokens, err := q.CountApiTokens(ctx, pgstore.CountApiTokensParams{Statuses: []string{"active"}, CountLimit: countLimit})
+	tokens, err := q.ComplianceActiveApiTokens(ctx, countLimit)
 	if err != nil {
 		return out, fmt.Errorf("compliance API tokens: %w", err)
 	}

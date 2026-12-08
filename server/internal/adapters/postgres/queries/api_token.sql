@@ -52,3 +52,8 @@ FROM paddock_api_token_lookup(@hash::bytea) l;
 UPDATE api_token SET creator_inactive_recorded_at = now()
 WHERE id = @id AND (creator_inactive_recorded_at IS NULL
   OR creator_inactive_recorded_at < now() - make_interval(secs => @window_seconds::double precision));
+
+-- name: ComplianceActiveApiTokens :one
+-- The active tokens for the compliance snapshot, counted by a definer function in the worker role (plan M21
+-- amendment 2026-12-08 b).
+SELECT paddock_compliance_active_api_tokens(@count_limit::int)::bigint AS active;
