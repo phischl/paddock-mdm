@@ -106,38 +106,61 @@ func (q *Queries) DeleteExpiredUserOffboardings(ctx context.Context, cutoff time
 	return result.RowsAffected(), nil
 }
 
-const finishUserOffboarding = `-- name: FinishUserOffboarding :one
-UPDATE user_offboarding SET state = $1, steps = $2, finished_at = now() WHERE id = $3 RETURNING id, organization_id, user_id, username, reason, state, steps, requested_by, requested_by_name, correlation_id, created_at, finished_at
+const finishUserOffboarding = `-- name: FinishUserOffboarding :many
+UPDATE user_offboarding SET state = $1, steps = $2, finished_at = now()
+WHERE id = $3 AND state = 'running' AND run_started_at = $4
+RETURNING id, organization_id, user_id, username, reason, state, steps, requested_by, requested_by_name, correlation_id, created_at, run_started_at, finished_at
 `
 
 type FinishUserOffboardingParams struct {
-	State string
-	Steps json.RawMessage
-	ID    uuid.UUID
+	State        string
+	Steps        json.RawMessage
+	ID           uuid.UUID
+	RunStartedAt time.Time
 }
 
-func (q *Queries) FinishUserOffboarding(ctx context.Context, arg FinishUserOffboardingParams) (UserOffboarding, error) {
-	row := q.db.QueryRow(ctx, finishUserOffboarding, arg.State, arg.Steps, arg.ID)
-	var i UserOffboarding
-	err := row.Scan(
-		&i.ID,
-		&i.OrganizationID,
-		&i.UserID,
-		&i.Username,
-		&i.Reason,
-		&i.State,
-		&i.Steps,
-		&i.RequestedBy,
-		&i.RequestedByName,
-		&i.CorrelationID,
-		&i.CreatedAt,
-		&i.FinishedAt,
+// The final state of a run, under the same condition as SetUserOffboardingSteps; no row means the run was closed.
+func (q *Queries) FinishUserOffboarding(ctx context.Context, arg FinishUserOffboardingParams) ([]UserOffboarding, error) {
+	rows, err := q.db.Query(ctx, finishUserOffboarding,
+		arg.State,
+		arg.Steps,
+		arg.ID,
+		arg.RunStartedAt,
 	)
-	return i, err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UserOffboarding{}
+	for rows.Next() {
+		var i UserOffboarding
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrganizationID,
+			&i.UserID,
+			&i.Username,
+			&i.Reason,
+			&i.State,
+			&i.Steps,
+			&i.RequestedBy,
+			&i.RequestedByName,
+			&i.CorrelationID,
+			&i.CreatedAt,
+			&i.RunStartedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getUserOffboarding = `-- name: GetUserOffboarding :one
-SELECT id, organization_id, user_id, username, reason, state, steps, requested_by, requested_by_name, correlation_id, created_at, finished_at FROM user_offboarding WHERE id = $1
+SELECT id, organization_id, user_id, username, reason, state, steps, requested_by, requested_by_name, correlation_id, created_at, run_started_at, finished_at FROM user_offboarding WHERE id = $1
 `
 
 func (q *Queries) GetUserOffboarding(ctx context.Context, id uuid.UUID) (UserOffboarding, error) {
@@ -155,6 +178,7 @@ func (q *Queries) GetUserOffboarding(ctx context.Context, id uuid.UUID) (UserOff
 		&i.RequestedByName,
 		&i.CorrelationID,
 		&i.CreatedAt,
+		&i.RunStartedAt,
 		&i.FinishedAt,
 	)
 	return i, err
@@ -177,7 +201,7 @@ INSERT INTO user_offboarding (id, organization_id, user_id, username, reason, st
                               requested_by_name, correlation_id)
 VALUES ($1, $2, $3, $4, $5, 'running', $6, $7, $8,
         $9)
-RETURNING id, organization_id, user_id, username, reason, state, steps, requested_by, requested_by_name, correlation_id, created_at, finished_at
+RETURNING id, organization_id, user_id, username, reason, state, steps, requested_by, requested_by_name, correlation_id, created_at, run_started_at, finished_at
 `
 
 type InsertUserOffboardingParams struct {
@@ -218,6 +242,7 @@ func (q *Queries) InsertUserOffboarding(ctx context.Context, arg InsertUserOffbo
 		&i.RequestedByName,
 		&i.CorrelationID,
 		&i.CreatedAt,
+		&i.RunStartedAt,
 		&i.FinishedAt,
 	)
 	return i, err
@@ -249,6 +274,37 @@ func (q *Queries) ListAdminAccountsByUsername(ctx context.Context, username stri
 			&i.DisabledAt,
 			&i.McpWriteEnabledAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInterruptedUserOffboardings = `-- name: ListInterruptedUserOffboardings :many
+SELECT id, username, correlation_id FROM user_offboarding WHERE state = 'running' AND run_started_at < $1::timestamptz ORDER BY id
+`
+
+type ListInterruptedUserOffboardingsRow struct {
+	ID            uuid.UUID
+	Username      string
+	CorrelationID string
+}
+
+// The runs the worker closes (plan M20 decision 28a).
+func (q *Queries) ListInterruptedUserOffboardings(ctx context.Context, cutoff time.Time) ([]ListInterruptedUserOffboardingsRow, error) {
+	rows, err := q.db.Query(ctx, listInterruptedUserOffboardings, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListInterruptedUserOffboardingsRow{}
+	for rows.Next() {
+		var i ListInterruptedUserOffboardingsRow
+		if err := rows.Scan(&i.ID, &i.Username, &i.CorrelationID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -442,7 +498,7 @@ func (q *Queries) ListRotationDevicesOfUser(ctx context.Context, arg ListRotatio
 }
 
 const listUserOffboardings = `-- name: ListUserOffboardings :many
-SELECT id, organization_id, user_id, username, reason, state, steps, requested_by, requested_by_name, correlation_id, created_at, finished_at FROM user_offboarding
+SELECT id, organization_id, user_id, username, reason, state, steps, requested_by, requested_by_name, correlation_id, created_at, run_started_at, finished_at FROM user_offboarding
 WHERE ($1::text IS NULL OR username ILIKE $1::text ESCAPE '\')
   AND ($2::text[] IS NULL OR state = ANY($2::text[]))
   AND ($3::uuid IS NULL OR user_id = $3::uuid)
@@ -490,6 +546,7 @@ func (q *Queries) ListUserOffboardings(ctx context.Context, arg ListUserOffboard
 			&i.RequestedByName,
 			&i.CorrelationID,
 			&i.CreatedAt,
+			&i.RunStartedAt,
 			&i.FinishedAt,
 		); err != nil {
 			return nil, err
@@ -502,32 +559,51 @@ func (q *Queries) ListUserOffboardings(ctx context.Context, arg ListUserOffboard
 	return items, nil
 }
 
-const lockRunningUserOffboardingOfUser = `-- name: LockRunningUserOffboardingOfUser :one
-SELECT id, organization_id, user_id, username, reason, state, steps, requested_by, requested_by_name, correlation_id, created_at, finished_at FROM user_offboarding WHERE user_id = $1 AND state = 'running' FOR UPDATE
+const lockInterruptedUserOffboarding = `-- name: LockInterruptedUserOffboarding :many
+SELECT id, organization_id, user_id, username, reason, state, steps, requested_by, requested_by_name, correlation_id, created_at, run_started_at, finished_at FROM user_offboarding WHERE id = $1 AND state = 'running' AND run_started_at < $2::timestamptz FOR UPDATE
 `
 
-func (q *Queries) LockRunningUserOffboardingOfUser(ctx context.Context, userID uuid.UUID) (UserOffboarding, error) {
-	row := q.db.QueryRow(ctx, lockRunningUserOffboardingOfUser, userID)
-	var i UserOffboarding
-	err := row.Scan(
-		&i.ID,
-		&i.OrganizationID,
-		&i.UserID,
-		&i.Username,
-		&i.Reason,
-		&i.State,
-		&i.Steps,
-		&i.RequestedBy,
-		&i.RequestedByName,
-		&i.CorrelationID,
-		&i.CreatedAt,
-		&i.FinishedAt,
-	)
-	return i, err
+type LockInterruptedUserOffboardingParams struct {
+	ID     uuid.UUID
+	Cutoff time.Time
+}
+
+func (q *Queries) LockInterruptedUserOffboarding(ctx context.Context, arg LockInterruptedUserOffboardingParams) ([]UserOffboarding, error) {
+	rows, err := q.db.Query(ctx, lockInterruptedUserOffboarding, arg.ID, arg.Cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UserOffboarding{}
+	for rows.Next() {
+		var i UserOffboarding
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrganizationID,
+			&i.UserID,
+			&i.Username,
+			&i.Reason,
+			&i.State,
+			&i.Steps,
+			&i.RequestedBy,
+			&i.RequestedByName,
+			&i.CorrelationID,
+			&i.CreatedAt,
+			&i.RunStartedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockUserOffboarding = `-- name: LockUserOffboarding :one
-SELECT id, organization_id, user_id, username, reason, state, steps, requested_by, requested_by_name, correlation_id, created_at, finished_at FROM user_offboarding WHERE id = $1 FOR UPDATE
+SELECT id, organization_id, user_id, username, reason, state, steps, requested_by, requested_by_name, correlation_id, created_at, run_started_at, finished_at FROM user_offboarding WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockUserOffboarding(ctx context.Context, id uuid.UUID) (UserOffboarding, error) {
@@ -545,13 +621,16 @@ func (q *Queries) LockUserOffboarding(ctx context.Context, id uuid.UUID) (UserOf
 		&i.RequestedByName,
 		&i.CorrelationID,
 		&i.CreatedAt,
+		&i.RunStartedAt,
 		&i.FinishedAt,
 	)
 	return i, err
 }
 
 const restartUserOffboarding = `-- name: RestartUserOffboarding :one
-UPDATE user_offboarding SET state = 'running', steps = $1, finished_at = NULL WHERE id = $2 RETURNING id, organization_id, user_id, username, reason, state, steps, requested_by, requested_by_name, correlation_id, created_at, finished_at
+UPDATE user_offboarding SET state = 'running', steps = $1, finished_at = NULL, run_started_at = now()
+WHERE id = $2 AND state <> 'running'
+RETURNING id, organization_id, user_id, username, reason, state, steps, requested_by, requested_by_name, correlation_id, created_at, run_started_at, finished_at
 `
 
 type RestartUserOffboardingParams struct {
@@ -574,21 +653,29 @@ func (q *Queries) RestartUserOffboarding(ctx context.Context, arg RestartUserOff
 		&i.RequestedByName,
 		&i.CorrelationID,
 		&i.CreatedAt,
+		&i.RunStartedAt,
 		&i.FinishedAt,
 	)
 	return i, err
 }
 
-const setUserOffboardingSteps = `-- name: SetUserOffboardingSteps :exec
-UPDATE user_offboarding SET steps = $1 WHERE id = $2
+const setUserOffboardingSteps = `-- name: SetUserOffboardingSteps :execrows
+UPDATE user_offboarding SET steps = $1
+WHERE id = $2 AND state = 'running' AND run_started_at = $3
 `
 
 type SetUserOffboardingStepsParams struct {
-	Steps json.RawMessage
-	ID    uuid.UUID
+	Steps        json.RawMessage
+	ID           uuid.UUID
+	RunStartedAt time.Time
 }
 
-func (q *Queries) SetUserOffboardingSteps(ctx context.Context, arg SetUserOffboardingStepsParams) error {
-	_, err := q.db.Exec(ctx, setUserOffboardingSteps, arg.Steps, arg.ID)
-	return err
+// The steps of a run, written only while that run is the current one (plan M20 decision 24): no row changes once the
+// worker closed the run or a retry started a new one.
+func (q *Queries) SetUserOffboardingSteps(ctx context.Context, arg SetUserOffboardingStepsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setUserOffboardingSteps, arg.Steps, arg.ID, arg.RunStartedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

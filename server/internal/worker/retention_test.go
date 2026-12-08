@@ -235,14 +235,29 @@ func TestRetentionRoundUserOffboardings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	interrupted := uuid.Must(uuid.NewV7())
+	if _, err := f.super.Exec(ctx, `INSERT INTO user_offboarding (id, organization_id, user_id, username, reason, state,
+		steps, requested_by, requested_by_name, correlation_id, run_started_at)
+		VALUES ($1, $2, $3, 'gone@x.test', 'left', 'running', '[{"step":"lock_user","status":"pending","count":0}]', $3,
+		'alice', 'corr-interrupted', now() - interval '61 minutes')`, interrupted, f.org, uuid.Must(uuid.NewV7())); err != nil {
+		t.Fatal(err)
+	}
 	lastSuccess := metricRetentionLastSuccess.WithLabelValues(app.StoreUserOffboarding)
 	lastSuccess.Set(0)
 
 	if err := r.Round(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.count(t, "SELECT count(*) FROM user_offboarding WHERE organization_id = $1", f.org); n != 2 {
-		t.Fatalf("%d records left, want the younger and the running one", n)
+	if n := f.count(t, "SELECT count(*) FROM user_offboarding WHERE organization_id = $1", f.org); n != 3 {
+		t.Fatalf("%d records left, want the younger, the running and the closed one", n)
+	}
+	if n := f.count(t, `SELECT count(*) FROM user_offboarding WHERE id = $1 AND state = 'completed_with_errors'
+		AND steps->0->>'detail' = 'interrupted'`, interrupted); n != 1 {
+		t.Fatal("the round did not close the interrupted run")
+	}
+	if n := f.count(t, `SELECT count(*) FROM action WHERE organization_id = $1 AND code = 'user.offboarding_completed'
+		AND correlation_id = 'corr-interrupted' AND (params->>'interrupted')::bool`, f.org); n != 1 {
+		t.Fatalf("%d interrupted user.offboarding_completed actions, want 1", n)
 	}
 	if n := f.count(t, `SELECT count(*) FROM action WHERE organization_id = $1 AND code = 'retention.purged'
 		AND outcome = 'success' AND params->>'store' = 'user_offboarding' AND (params->>'deleted')::int = 1`, f.org); n != 1 {

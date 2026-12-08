@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
 	"github.com/phischl/paddock-mdm/server/internal/auditwriter"
 	"github.com/phischl/paddock-mdm/server/internal/domain/audit"
+	"github.com/phischl/paddock-mdm/server/internal/domain/user"
 	"github.com/phischl/paddock-mdm/server/internal/platform/db"
 	"github.com/phischl/paddock-mdm/server/internal/ports"
 	"github.com/phischl/paddock-mdm/server/internal/principal"
@@ -255,6 +257,69 @@ func (r *Retention) PurgeUserOffboardings(ctx context.Context, now time.Time) (i
 	return purgeBatches(ctx, r.runner, r.org, StoreUserOffboarding, cutoff, r.budget, r.lockTimeout, func(ctx context.Context, q *pgstore.Queries) (int64, error) {
 		return q.DeleteExpiredUserOffboardings(ctx, cutoff)
 	})
+}
+
+// CloseInterruptedOffboardings closes the context's organization's user offboarding runs that have been running for
+// more than OffboardingInterruptedAfter at now (system principal, plan M20 decision 28a): their pending steps fail
+// with interrupted, the state becomes completed_with_errors, and each closed run records user.offboarding_completed
+// with interrupted true under the run's correlation ID. A run that finished meanwhile is left alone. It returns the
+// number of closed runs.
+func (r *Retention) CloseInterruptedOffboardings(ctx context.Context, now time.Time) (int64, error) {
+	if p, ok := principal.From(ctx); !ok || p.Kind != principal.KindSystem {
+		return 0, problem.Unauthenticated
+	}
+	cutoff := now.Add(-OffboardingInterruptedAfter)
+	var runs []pgstore.ListInterruptedUserOffboardingsRow
+	err := r.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+		var err error
+		runs, err = q.ListInterruptedUserOffboardings(ctx, cutoff)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	var closed int64
+	for _, run := range runs {
+		id := run.ID
+		spec := specUserOffboardingDone
+		spec.CorrelationID = run.CorrelationID
+		spec.Target = &audit.Target{Type: "user_offboarding", ID: id.String(), Display: run.Username}
+		ok, err := r.runner.RecordOnceWith(ctx, spec, func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error) {
+			rows, err := q.LockInterruptedUserOffboarding(ctx, pgstore.LockInterruptedUserOffboardingParams{ID: id, Cutoff: cutoff})
+			if err != nil || len(rows) == 0 {
+				return false, err
+			}
+			cur, err := decodeOffboarding(rows[0])
+			if err != nil {
+				return false, err
+			}
+			user.InterruptPending(cur.Results)
+			state := user.OffboardingState(cur.Results)
+			raw, err := json.Marshal(cur.Results)
+			if err != nil {
+				return false, err
+			}
+			done, err := q.FinishUserOffboarding(ctx, pgstore.FinishUserOffboardingParams{
+				ID: id, State: state, Steps: raw, RunStartedAt: cur.RunStartedAt,
+			})
+			if err != nil || len(done) == 0 {
+				return false, err
+			}
+			rec.SetParam("offboarding_id", id.String())
+			rec.SetParam("username", cur.Username)
+			rec.SetParam("state", state)
+			rec.SetParam("results", user.ResultsByStep(cur.Results))
+			rec.SetParam("interrupted", true)
+			return true, nil
+		})
+		if err != nil {
+			return closed, fmt.Errorf("offboarding %s: %w", id, err)
+		}
+		if ok {
+			closed++
+		}
+	}
+	return closed, nil
 }
 
 // PurgeReadWindows deletes the coalescing keys of the context's organization's read-access events whose window started

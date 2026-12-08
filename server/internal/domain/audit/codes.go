@@ -2362,9 +2362,9 @@ var registry = map[Code]Definition{
 	CodeUserOffboardingCompleted: {
 		Code: CodeUserOffboardingCompleted, Emitted: true,
 		Description: "The steps of a user offboarding, or of its retry, have run (plan M20 decision 24); the record is completed, or completed_with_errors when a step failed.",
-		Params:      []string{"offboarding_id", "username", "state", "results"},
+		Params:      []string{"offboarding_id", "username", "state", "results", "interrupted"},
 		Outcomes:    adminOutcomes,
-		Note:        "results maps each step of the record to done, failed or skipped; the record itself names the reason of every failed or skipped step. Recorded under the correlation ID of the user.offboarding_started or user.offboarding_retried it concludes.",
+		Note:        "results maps each step of the record to done, failed or skipped; the record itself names the reason of every failed or skipped step. Recorded under the correlation ID of the user.offboarding_started or user.offboarding_retried it concludes. A run still running 60 minutes after it started (a server restart) is closed by the worker's retention round: actor system, interrupted true, its unfinished steps failed with interrupted; the request that started the run then records nothing more.",
 	},
 	CodeUserOffboardingRetried: {
 		Code: CodeUserOffboardingRetried, Emitted: true,

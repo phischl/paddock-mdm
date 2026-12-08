@@ -401,6 +401,36 @@ func (r *ActionRunner) RunTx(ctx context.Context, scope Scope, spec ActionSpec,
 	return nil
 }
 
+// RunTxIf is RunTx for an action that may find itself superseded: when fn reports false (a conditional update that
+// changed no row, such as the final update of a user offboarding run the worker already closed, plan M20 decision
+// 24), nothing is recorded and RunTxIf returns false. Authorization, failures and errors are recorded as in RunTx.
+func (r *ActionRunner) RunTxIf(ctx context.Context, scope Scope, spec ActionSpec,
+	fn func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error)) (bool, error) {
+	ctx = op.With(ctx, string(spec.Code))
+	p, ok := principal.From(ctx)
+	if !ok {
+		return false, problem.Unauthenticated
+	}
+	rec := r.newRecorder(ctx, p, scope, spec)
+	if err := r.authorize(p, scope, spec, rec); err != nil {
+		return false, r.recordFinal(ctx, p, scope, rec, err)
+	}
+	defer r.recordPanic(ctx, p, scope, rec)
+	applied := false
+	err := r.inScope(ctx, p, scope, func(ctx context.Context, q *pgstore.Queries) error {
+		ok, err := fn(ctx, q, rec)
+		if err != nil || !ok {
+			return err
+		}
+		applied = true
+		return r.insertFinished(ctx, q, rec, nil)
+	})
+	if err != nil {
+		return false, r.recordFinal(ctx, p, scope, rec, err)
+	}
+	return applied, nil
+}
+
 // RunTxRefusal records an action that was refused, with the outcome of refusal (denied or failure), in the same
 // transaction as the changes fn makes because of the refusal, e.g. a revocation request the issuer rejects together
 // with its rejected state (plan M4c decision 8). fn's own error rolls everything back and is recorded instead.

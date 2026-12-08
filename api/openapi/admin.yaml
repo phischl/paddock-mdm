@@ -2677,7 +2677,9 @@ paths:
         skipped (owned_upstream). Offboarding never locks, retires or uninstalls a device, issues no device command
         other than rotate_admin_password, deletes no data on devices and never changes portal role groups. 422
         invalid_request unless confirm_username is the user's name and the reason has 2 to 500 characters; 409
-        invalid_state while an offboarding of the user is running.
+        invalid_state while an offboarding of the user is running. A run interrupted by a server restart is closed by
+        the worker's retention round once it has been running for 60 minutes (completed_with_errors, unfinished steps
+        failed with interrupted); a retry or a new run is possible afterwards.
       x-paddock-audit: user.offboarding_started
       parameters:
         - $ref: "#/components/parameters/Csrf"

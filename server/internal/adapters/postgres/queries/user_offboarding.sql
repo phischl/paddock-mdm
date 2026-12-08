@@ -13,17 +13,29 @@ SELECT * FROM user_offboarding WHERE id = @id;
 -- name: LockUserOffboarding :one
 SELECT * FROM user_offboarding WHERE id = @id FOR UPDATE;
 
--- name: LockRunningUserOffboardingOfUser :one
-SELECT * FROM user_offboarding WHERE user_id = @user_id AND state = 'running' FOR UPDATE;
+-- name: SetUserOffboardingSteps :execrows
+-- The steps of a run, written only while that run is the current one (plan M20 decision 24): no row changes once the
+-- worker closed the run or a retry started a new one.
+UPDATE user_offboarding SET steps = @steps
+WHERE id = @id AND state = 'running' AND run_started_at = @run_started_at;
 
--- name: SetUserOffboardingSteps :exec
-UPDATE user_offboarding SET steps = @steps WHERE id = @id;
-
--- name: FinishUserOffboarding :one
-UPDATE user_offboarding SET state = @state, steps = @steps, finished_at = now() WHERE id = @id RETURNING *;
+-- name: FinishUserOffboarding :many
+-- The final state of a run, under the same condition as SetUserOffboardingSteps; no row means the run was closed.
+UPDATE user_offboarding SET state = @state, steps = @steps, finished_at = now()
+WHERE id = @id AND state = 'running' AND run_started_at = @run_started_at
+RETURNING *;
 
 -- name: RestartUserOffboarding :one
-UPDATE user_offboarding SET state = 'running', steps = @steps, finished_at = NULL WHERE id = @id RETURNING *;
+UPDATE user_offboarding SET state = 'running', steps = @steps, finished_at = NULL, run_started_at = now()
+WHERE id = @id AND state <> 'running'
+RETURNING *;
+
+-- name: ListInterruptedUserOffboardings :many
+-- The runs the worker closes (plan M20 decision 28a).
+SELECT id, username, correlation_id FROM user_offboarding WHERE state = 'running' AND run_started_at < @cutoff::timestamptz ORDER BY id;
+
+-- name: LockInterruptedUserOffboarding :many
+SELECT * FROM user_offboarding WHERE id = @id AND state = 'running' AND run_started_at < @cutoff::timestamptz FOR UPDATE;
 
 -- name: ListUserOffboardings :many
 SELECT * FROM user_offboarding

@@ -56,8 +56,8 @@ const (
 	DetailNoAdminAccount     = "no_admin_account"
 	DetailLimitReached       = "limit_reached"
 	DetailAlreadyDeleted     = "already_deleted"
-	// DetailInterrupted marks the steps an offboarding left pending when it stopped without finishing (a restart of
-	// the server); the next offboarding or retry of the user finds it.
+	// DetailInterrupted marks the steps a run left pending when it stopped without finishing (a restart of the
+	// server); the worker's retention round closes such a run (plan M20 decision 28a).
 	DetailInterrupted = "interrupted"
 )
 

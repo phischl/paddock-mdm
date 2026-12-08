@@ -1359,6 +1359,7 @@ type UserOffboarding struct {
 	RequestedByName string
 	CorrelationID   string
 	CreatedAt       time.Time
+	RunStartedAt    time.Time
 	FinishedAt      *time.Time
 }
 

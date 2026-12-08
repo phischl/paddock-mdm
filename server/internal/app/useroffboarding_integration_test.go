@@ -7,29 +7,36 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/phischl/paddock-mdm/server/internal/app"
+	"github.com/phischl/paddock-mdm/server/internal/domain/audit"
 	"github.com/phischl/paddock-mdm/server/internal/domain/user"
 	"github.com/phischl/paddock-mdm/server/internal/platform/db"
+	"github.com/phischl/paddock-mdm/server/internal/platform/httpx"
 	"github.com/phischl/paddock-mdm/server/internal/ports"
 	"github.com/phischl/paddock-mdm/server/internal/principal"
 	"github.com/phischl/paddock-mdm/server/internal/problem"
 	"github.com/phischl/paddock-mdm/server/internal/testsupport/pgtest"
 )
 
-// lockFailDir is the in-memory identity provider whose user lock fails while lockErr is set.
+// lockFailDir is the in-memory identity provider whose user lock fails while lockErr is set and calls onLock first.
 type lockFailDir struct {
 	*directory
 	mu      sync.Mutex
 	lockErr error
+	onLock  func()
 }
 
 func (d *lockFailDir) LockUser(context.Context, string, string, bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.onLock != nil {
+		d.onLock()
+	}
 	return d.lockErr
 }
 
@@ -239,26 +246,56 @@ func TestUserOffboardingRefusals(t *testing.T) {
 		t.Fatal("a refused attempt locked the user")
 	}
 
+	old := uuid.Must(uuid.NewV7())
 	if _, err := w.super.Exec(context.Background(), `INSERT INTO user_offboarding (id, organization_id, user_id, username, reason,
 		state, steps, requested_by, requested_by_name, correlation_id) VALUES ($1, $2, $3, $4, 'left', 'running',
 		'[{"step":"lock_user","status":"pending","count":0}]', $5, 'alice', 'corr-old')`,
-		uuid.Must(uuid.NewV7()), w.org, w.dave, w.username, w.adminID); err != nil {
+		old, w.org, w.dave, w.username, w.adminID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.uc.Offboard(w.as(principal.RoleOrgAdmin), w.dave, good); !errors.Is(err, problem.InvalidState) ||
 		problem.From(err).Status != http.StatusConflict {
 		t.Fatalf("second offboarding while one runs: %v", err)
 	}
-	// A running offboarding older than an hour was interrupted: the next one ends it and starts.
-	if _, err := w.super.Exec(context.Background(), "UPDATE user_offboarding SET created_at = now() - interval '2 hours'"); err != nil {
+	retention := app.NewRetention(app.NewActionRunner(w.orgPool, nil, httpx.RequestID), w.orgPool, nil, nil, time.Second, 400)
+	if n, err := retention.CloseInterruptedOffboardings(systemCtx(w.org), time.Now()); err != nil || n != 0 {
+		t.Fatalf("a run younger than an hour was closed: %d, %v", n, err)
+	}
+	if _, err := w.super.Exec(context.Background(),
+		"UPDATE user_offboarding SET run_started_at = now() - interval '61 minutes' WHERE id = $1", old); err != nil {
 		t.Fatal(err)
 	}
-	if rec, err := w.uc.Offboard(w.as(principal.RoleOrgAdmin), w.dave, good); err != nil || rec.State != user.OffboardingCompleted {
-		t.Fatalf("offboarding after a stale one: %+v, %v", rec, err)
+	if _, err := w.uc.Offboard(w.as(principal.RoleOrgAdmin), w.dave, good); !errors.Is(err, problem.InvalidState) {
+		t.Fatalf("an offboarding started while an unclosed one runs: %v", err)
 	}
-	if n := w.count(t, `SELECT count(*) FROM user_offboarding WHERE correlation_id = 'corr-old' AND state = 'completed_with_errors'
-		AND steps->0->>'detail' = 'interrupted'`); n != 1 {
-		t.Fatal("the stale offboarding was not ended as interrupted")
+	if _, err := retention.CloseInterruptedOffboardings(w.as(principal.RoleOrgAdmin), time.Now()); !errors.Is(err, problem.Unauthenticated) {
+		t.Fatalf("an admin closed interrupted runs: %v", err)
+	}
+	if n, err := retention.CloseInterruptedOffboardings(systemCtx(w.org), time.Now()); err != nil || n != 1 {
+		t.Fatalf("closed interrupted runs: %d, %v", n, err)
+	}
+	if n := w.count(t, `SELECT count(*) FROM user_offboarding WHERE id = $1 AND state = 'completed_with_errors'
+		AND finished_at IS NOT NULL AND steps->0->>'status' = 'failed' AND steps->0->>'detail' = 'interrupted'`, old); n != 1 {
+		t.Fatal("the interrupted run was not closed with its pending step failed as interrupted")
+	}
+	var done []audit.Event
+	for _, ev := range w.events(t, w.org, audit.CodeUserOffboardingCompleted) {
+		if ev.CorrelationID == "corr-old" {
+			done = append(done, ev)
+		}
+	}
+	if len(done) != 1 || done[0].Actor.Type != audit.ActorSystem || done[0].Params["interrupted"] != true ||
+		done[0].Params["offboarding_id"] != old.String() {
+		t.Fatalf("interrupted completion events: %+v", done)
+	}
+	if n, err := retention.CloseInterruptedOffboardings(systemCtx(w.org), time.Now()); err != nil || n != 0 {
+		t.Fatalf("a closed run was closed again: %d, %v", n, err)
+	}
+	if rec, err := w.uc.Offboard(w.as(principal.RoleOrgAdmin), w.dave, good); err != nil || rec.State != user.OffboardingCompleted {
+		t.Fatalf("offboarding after a closed one: %+v, %v", rec, err)
+	}
+	if rec, err := w.uc.Retry(w.as(principal.RoleOrgAdmin), old); err != nil || rec.State == user.OffboardingRunning {
+		t.Fatalf("retrying the interrupted run: %+v, %v", rec, err)
 	}
 }
 
@@ -342,6 +379,31 @@ func TestUserOffboardingRun(t *testing.T) {
 
 // TestUserOffboardingRetry (AC4): a failing identity provider fails lock_user, the later steps still run; the retry
 // runs only the failed step, under the retry request's correlation ID.
+// TestUserOffboardingClosedWhileRunning (plan M20 decision 28): a run that the worker closed while it was still
+// running writes no further step and records no completion; the closed record stays as the worker left it.
+func TestUserOffboardingClosedWhileRunning(t *testing.T) {
+	w := newOffboardUserWorld(t)
+	w.dir.onLock = func() {
+		if _, err := w.super.Exec(context.Background(), `UPDATE user_offboarding SET state = 'completed_with_errors',
+			finished_at = now() WHERE organization_id = $1 AND state = 'running'`, w.org); err != nil {
+			t.Error(err)
+		}
+	}
+	rec, err := w.uc.Offboard(w.as(principal.RoleOrgAdmin), w.dave, app.OffboardRequest{
+		Steps: allStepsBut(user.StepDeleteUser), Reason: "left the company", ConfirmUsername: w.username,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.State != user.OffboardingCompletedWithErrors || rec.Results[0].Status != user.StepPending {
+		t.Fatalf("record %+v, want it as the worker closed it", rec)
+	}
+	want := []string{"user.offboarding_started:success", "user.locked:success"}
+	if got := w.actions(t, rec.CorrelationID); !slices.Equal(got, want) {
+		t.Fatalf("actions\n got %v\nwant %v", got, want)
+	}
+}
+
 func TestUserOffboardingRetry(t *testing.T) {
 	w := newOffboardUserWorld(t)
 	w.dir.failLock(problem.UpstreamUnavailable)

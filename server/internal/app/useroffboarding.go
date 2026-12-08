@@ -61,9 +61,9 @@ const OffboardingRotationLimit = 500
 // offboardingSeenWindow is how far back rotate_local_admin and the plan look at the devices the user signed in on.
 const offboardingSeenWindow = SeenWindow
 
-// offboardingStale is how long a running offboarding may take before the next offboarding or retry of its user takes
-// it for interrupted (a server restart mid-run): its steps run in one request, which never takes that long.
-const offboardingStale = time.Hour
+// OffboardingInterruptedAfter is how long a run may stay running before the worker's retention round closes it as
+// interrupted (plan M20 decision 28a): its steps run in one request, which never takes that long.
+const OffboardingInterruptedAfter = 60 * time.Minute
 
 // offboardingItems bounds the devices one step reads at once; device ownership and login assignments per user stay
 // far below it.
@@ -242,9 +242,6 @@ func (o *UserOffboardings) Offboard(ctx context.Context, id uuid.UUID, in Offboa
 		if err := user.ConfirmOffboarding(in.ConfirmUsername, u.Username); err != nil {
 			return problem.InvalidRequestUnprocessed.WithDetail(err.Error())
 		}
-		if err := o.endStale(ctx, q, id); err != nil {
-			return err
-		}
 		raw, err := json.Marshal(user.PendingResults(steps))
 		if err != nil {
 			return err
@@ -278,36 +275,6 @@ func (o *UserOffboardings) correlation(ctx context.Context) string {
 	return newCorrelationID()
 }
 
-// endStale finishes a running offboarding of the user that stopped without finishing (its pending steps fail with
-// interrupted, so a retry runs them); a running one that is not stale refuses the new attempt.
-func (o *UserOffboardings) endStale(ctx context.Context, q *pgstore.Queries, userID uuid.UUID) error {
-	cur, err := q.LockRunningUserOffboardingOfUser(ctx, userID)
-	if db.IsNoRows(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return o.endIfStale(ctx, q, cur)
-}
-
-func (o *UserOffboardings) endIfStale(ctx context.Context, q *pgstore.Queries, cur pgstore.UserOffboarding) error {
-	if o.now().Sub(cur.CreatedAt) < offboardingStale {
-		return problem.InvalidState.WithDetail("an offboarding of this user is running")
-	}
-	rec, err := decodeOffboarding(cur)
-	if err != nil {
-		return err
-	}
-	user.InterruptPending(rec.Results)
-	raw, err := json.Marshal(rec.Results)
-	if err != nil {
-		return err
-	}
-	_, err = q.FinishUserOffboarding(ctx, pgstore.FinishUserOffboardingParams{ID: cur.ID, State: user.OffboardingState(rec.Results), Steps: raw})
-	return err
-}
-
 // Retry runs the failed steps of a finished offboarding again (plan M20 decision 27, audited: user.offboarding_retried,
 // then user.offboarding_completed). The retry is a request of its own: its events, those of its steps included, share
 // the retry's correlation ID, while the record keeps the one of the offboarding.
@@ -326,12 +293,7 @@ func (o *UserOffboardings) Retry(ctx context.Context, id uuid.UUID) (UserOffboar
 		r.SetParam("offboarding_id", id.String())
 		r.SetParam("username", cur.Username)
 		if cur.State == user.OffboardingRunning {
-			if err := o.endIfStale(ctx, q, cur); err != nil {
-				return err
-			}
-			if cur, err = q.GetUserOffboarding(ctx, id); err != nil {
-				return err
-			}
+			return problem.InvalidState.WithDetail("the offboarding is running")
 		}
 		if rec, err = decodeOffboarding(cur); err != nil {
 			return err
@@ -423,8 +385,9 @@ func decodeOffboarding(row pgstore.UserOffboarding) (UserOffboarding, error) {
 }
 
 // run executes the pending steps of rec in order under correlation, stores each outcome as it is known and finishes
-// the record with user.offboarding_completed. It does not end with the request: once started, the steps and the
-// record complete.
+// the record with user.offboarding_completed. It does not end with the request. It stops without further steps or
+// events once the run is no longer the record's current one (the worker closed it, plan M20 decision 28a) and returns
+// the record as it is then.
 func (o *UserOffboardings) run(ctx context.Context, rec UserOffboarding, correlation string) (UserOffboarding, error) {
 	ctx = withCorrelation(context.WithoutCancel(ctx), correlation)
 	targets, err := o.rotationTargets(ctx, rec)
@@ -437,8 +400,12 @@ func (o *UserOffboardings) run(ctx context.Context, rec UserOffboarding, correla
 			continue
 		}
 		*r = o.step(ctx, rec, r.Step, r.Retry, targets)
-		if err := o.saveSteps(ctx, rec); err != nil {
+		current, err := o.saveSteps(ctx, rec)
+		if err != nil {
 			return rec, err
+		}
+		if !current {
+			return o.Get(ctx, rec.ID)
 		}
 	}
 	return o.finish(ctx, rec, correlation)
@@ -478,14 +445,20 @@ type rotation struct {
 	skipped int
 }
 
-func (o *UserOffboardings) saveSteps(ctx context.Context, rec UserOffboarding) error {
+// saveSteps writes the steps of the run in a transaction of their own; false means the run is no longer current.
+func (o *UserOffboardings) saveSteps(ctx context.Context, rec UserOffboarding) (bool, error) {
 	raw, err := json.Marshal(rec.Results)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return o.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
-		return q.SetUserOffboardingSteps(ctx, pgstore.SetUserOffboardingStepsParams{ID: rec.ID, Steps: raw})
+	var n int64
+	err = o.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+		n, err = q.SetUserOffboardingSteps(ctx, pgstore.SetUserOffboardingStepsParams{
+			ID: rec.ID, Steps: raw, RunStartedAt: rec.RunStartedAt,
+		})
+		return err
 	})
+	return n == 1, err
 }
 
 func (o *UserOffboardings) finish(ctx context.Context, rec UserOffboarding, correlation string) (UserOffboarding, error) {
@@ -499,12 +472,20 @@ func (o *UserOffboardings) finish(ctx context.Context, rec UserOffboarding, corr
 	if err != nil {
 		return rec, err
 	}
-	err = o.runner.RunTx(ctx, ScopeOrg, spec, func(ctx context.Context, q *pgstore.Queries, _ Recorder) error {
-		row, err := q.FinishUserOffboarding(ctx, pgstore.FinishUserOffboardingParams{ID: rec.ID, State: state, Steps: raw})
-		rec.UserOffboarding = row
-		return err
+	finished, err := o.runner.RunTxIf(ctx, ScopeOrg, spec, func(ctx context.Context, q *pgstore.Queries, _ Recorder) (bool, error) {
+		rows, err := q.FinishUserOffboarding(ctx, pgstore.FinishUserOffboardingParams{
+			ID: rec.ID, State: state, Steps: raw, RunStartedAt: rec.RunStartedAt,
+		})
+		if err != nil || len(rows) == 0 {
+			return false, err
+		}
+		rec.UserOffboarding = rows[0]
+		return true, nil
 	})
-	return rec, err
+	if err != nil || finished {
+		return rec, err
+	}
+	return o.Get(ctx, rec.ID)
 }
 
 // step runs one step and returns its outcome; the use cases it calls record their own events.
