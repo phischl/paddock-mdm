@@ -94,10 +94,11 @@ cached="$(make -s -C "$root" --no-print-directory release-images RELEASE_VERSION
   RELEASE_DIR="$dry_dir" PADDOCK_CI_GOMODCACHE=/x)"
 for image in paddock-server paddock-compiler; do
   check "release-images gives $image the module cache context" \
-    "$(grep -c -- "--build-context 'gomodcache=/x'.* -t ghcr.io/phischl/$image:" <<<"$cached")" 1
+    "$(grep -c -- "--build-context gomodcache=/x .* -t ghcr.io/phischl/$image:" <<<"$cached")" 1
 done
 check "release-images gives pgbackrest no module cache context" \
   "$(grep -- '-t ghcr.io/phischl/paddock-pgbackrest:' <<<"$cached" | grep -c -- '--build-context')" 0
+check "release-images passes the context unquoted" "$(grep -c "'gomodcache" <<<"$cached")" 0
 check "release-images without the module cache has no build context" "$(grep -c -- '--build-context' <<<"$recipe")" 0
 
 # The printed cosign commands: every index recursively, one attestation per image and platform, both blobs.

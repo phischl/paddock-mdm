@@ -816,3 +816,4 @@ fail the tag build, possibly after the server image has already been pushed by d
   fail on every run.
 - The `|direct` fallback cannot fetch `github.com/google/cel-go` v0.31.0 (the tag is missing upstream; follow-up
   PDK-1200), so the step fails closed when proxy.golang.org is unavailable.
+- Point 4 corrected: the argument is passed unquoted; the quoted form fails in buildx (review of PR #763).

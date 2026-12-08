@@ -31,7 +31,8 @@ jobs:
         # One download per run, before any image is pushed: a proxy error falls back to the module's origin (`|`, not
         # `,`), and Go checks every module against go.sum. The cache starts empty, so no content of other runs feeds
         # signed bytes (PDK-055, PDK-1144). The guard fails the step if the download wrote a sum, because the agent
-        # packages built later read the same checkout; no registry credential exists yet.
+        # packages built later read the same checkout; no registry credential exists yet. The `|direct` fallback cannot
+        # succeed at present (cel-go v0.31.0 has no upstream tag, PDK-1200): a proxy outage fails the step, closed.
         env:
           GOFLAGS: -mod=readonly
           GOPROXY: "https://proxy.golang.org|direct"
