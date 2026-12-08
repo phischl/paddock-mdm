@@ -431,7 +431,9 @@
       "updated": "{actor} hat die Gerätegruppe {name} geändert",
       "deleted": "{actor} hat die Gerätegruppe {name} gelöscht",
       "maintenance_window_changed": "{actor} hat das Wartungsfenster der Gerätegruppe {name} gesetzt",
-      "maintenance_window_removed": "{actor} hat das Wartungsfenster der Gerätegruppe {name} entfernt"
+      "maintenance_window_removed": "{actor} hat das Wartungsfenster der Gerätegruppe {name} entfernt",
+      "reboot_policy_changed": "{actor} hat die Neustart-Richtlinie der Gerätegruppe {name} gesetzt: {mode, select, off {es passiert nichts} notify {Benutzer werden benachrichtigt} other {Geräte starten nach {deadline_days, number} Tagen neu}}",
+      "reboot_policy_removed": "{actor} hat die Neustart-Richtlinie der Gerätegruppe {name} entfernt"
     },
     "enrollment_token": {
       "created": "{actor} hat das Registrierungstoken {name} angelegt",
@@ -648,6 +650,7 @@
     "settings": {
       "login_changed": "{actor} hat die Anmeldeeinstellungen geändert",
       "dms_changed": "{actor} hat {enabled, select, true {den Totmannschalter mit einer Frist von {period_days, number} Tagen eingeschaltet} other {den Totmannschalter ausgeschaltet}}",
+      "reboot_changed": "{actor} hat die Neustart-Richtlinie geändert: {mode, select, off {es passiert nichts} notify {Benutzer werden benachrichtigt} other {Geräte starten nach {deadline_days, number} Tagen neu}}, wenn ein Neustart aussteht",
       "updates_changed": "{actor} hat die Update-Einstellungen geändert",
       "managed_files_changed": "{actor} hat die freigegebenen Verzeichnisse für Operatoren der verwalteten Dateien geändert",
       "watched_units_changed": "{actor} hat die überwachten Dienste der Präsenzrichtlinie geändert",

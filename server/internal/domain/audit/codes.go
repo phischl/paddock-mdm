@@ -19,6 +19,11 @@ const (
 	CodeDeviceGroupMaintenanceWindowChanged Code = "device_group.maintenance_window_changed"
 	CodeDeviceGroupMaintenanceWindowRemoved Code = "device_group.maintenance_window_removed"
 
+	// Reboot policy (PDK-1165, ADR 0058).
+	CodeSettingsRebootChanged          Code = "settings.reboot_changed"
+	CodeDeviceGroupRebootPolicyChanged Code = "device_group.reboot_policy_changed"
+	CodeDeviceGroupRebootPolicyRemoved Code = "device_group.reboot_policy_removed"
+
 	CodeEnrollmentTokenCreated   Code = "enrollment_token.created"
 	CodeEnrollmentTokenRevoked   Code = "enrollment_token.revoked"
 	CodeDeviceEnrolled           Code = "device.enrolled"
@@ -430,6 +435,17 @@ var backupRunParams = []string{"run_id", "kind", "label", "bytes", "duration_s",
 // adminOutcomes are the outcomes of database-only administrator actions.
 var adminOutcomes = []Outcome{OutcomeSuccess, OutcomeFailure, OutcomeDenied}
 
+// rebootParams are the settings of a reboot policy, with the old_ values when withOld.
+func rebootParams(withOld bool) []string {
+	params := []string{"mode", "notify_after_days", "deadline_days", "max_deferrals", "deferral_hours"}
+	if withOld {
+		for _, p := range slices.Clone(params) {
+			params = append(params, "old_"+p)
+		}
+	}
+	return params
+}
+
 // withChangeSetParams appends the params of the audit events of configuration writes that record a change set (plan
 // M11 decisions 19, 26 and 31): rollout is immediate, staged or urgent, rollout_id names the rollout a staged change
 // set started, urgent_reason is the reason of the urgent opt-out.
@@ -512,6 +528,27 @@ var registry = map[Code]Definition{
 		Params:      withChangeSetParams([]string{"name", "days", "start_minute", "duration_minutes", "timezone"}),
 		Outcomes:    adminOutcomes,
 		Note:        "The params are the removed window. Failure with not_found when the group has no window.",
+	},
+	CodeSettingsRebootChanged: {
+		Code: CodeSettingsRebootChanged, Emitted: true,
+		Description: "An organization administrator or operator changed the reboot policy of the organization: what devices do once a restart is pending (nothing, tell the user, or restart after a deadline).",
+		Params:      rebootParams(true),
+		Outcomes:    adminOutcomes,
+		Note:        "Mode is off, notify or enforce; the old_ params are the settings before the change (the defaults without a stored row). Failure with invalid_request for a value out of range or a deadline that is not greater than notify_after_days.",
+	},
+	CodeDeviceGroupRebootPolicyChanged: {
+		Code: CodeDeviceGroupRebootPolicyChanged, Emitted: true,
+		Description: "The reboot policy of a device group was set or changed: it replaces the organization's policy for the group's devices; a device in several groups with a policy takes the least intrusive mode and the largest value of each number.",
+		Params:      append([]string{"name"}, rebootParams(true)...),
+		Outcomes:    adminOutcomes,
+		Note:        "The old_ params are null when the group had no policy of its own. Failure with invalid_request for a value out of range or a deadline that is not greater than notify_after_days.",
+	},
+	CodeDeviceGroupRebootPolicyRemoved: {
+		Code: CodeDeviceGroupRebootPolicyRemoved, Emitted: true,
+		Description: "The reboot policy of a device group was removed: its devices follow the organization's policy again.",
+		Params:      append([]string{"name"}, rebootParams(false)...),
+		Outcomes:    adminOutcomes,
+		Note:        "The params are the removed policy. Failure with not_found when the group has no policy.",
 	},
 	CodeEnrollmentTokenCreated: {
 		Code: CodeEnrollmentTokenCreated, Emitted: true,

@@ -998,6 +998,21 @@ var isolationFixtures = map[string]isolationFixture{
 	"PUT /api/v1/settings/updates": {kind: isoOwn, request: func(t *testing.T, w *isolationWorld) (string, any) {
 		return "/api/v1/settings/updates", currentUpdateSettings(t, w.alice)
 	}},
+	"GET /api/v1/settings/reboot": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return rebootSettingsPath, nil
+	}},
+	"PUT /api/v1/settings/reboot": {kind: isoOwn, request: func(t *testing.T, w *isolationWorld) (string, any) {
+		return rebootSettingsPath, currentRebootSettings(t, w.alice)
+	}},
+	"GET /api/v1/device-groups/{id}/reboot-policy": itemFixture(func(w *isolationWorld) string {
+		return rebootGroupPath(w.globexRequestGroup)
+	}, nil),
+	"PUT /api/v1/device-groups/{id}/reboot-policy": itemFixture(func(w *isolationWorld) string {
+		return rebootGroupPath(w.globexRequestGroup)
+	}, rebootBody("notify", 7)),
+	"DELETE /api/v1/device-groups/{id}/reboot-policy": itemFixture(func(w *isolationWorld) string {
+		return rebootGroupPath(w.globexRequestGroup)
+	}, nil),
 	"GET /api/v1/settings/rollout": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/settings/rollout", nil
 	}},
