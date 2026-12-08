@@ -304,6 +304,7 @@ test: ## Unit and integration tests (requires Docker)
 	bash test/vms/virtualbox/lib_test.sh
 	bash packaging/release_test.sh
 	bash packaging/maintainer-scripts_test.sh
+	bash packaging/systemd-units_test.sh
 	bash deploy/bundle/bundle_test.sh
 	bash deploy/bundle/upgrade-check_test.sh
 	bash deploy/bundle/upgrade_test.sh
