@@ -1,0 +1,449 @@
+# Implementierungsplan: M21 — Compliance baseline: baseline checks, dated compliance snapshots, four-eyes approval
+
+Status: Ready for implementation · 2026-12-08 · Author: architect
+Basis: ADR 0060 (baseline checks and compliance snapshots; **Accepted** 2026-12-08) and ADR 0061 (four-eyes
+approval; **Accepted** 2026-12-08); ADR 0009
+(Fleet integration depth); ADR 0010 and ADR 0030 (audit pipeline, evidence integrity); ADR 0018 (lists and
+dialogs); ADR 0031 (notifications, security preset); ADR 0032 (retention); ADR 0034 (step-up); ADR 0052
+(`offboarding_table`); `docs/compliance/privacy.md` (policies only, negative list).
+
+Binding language: **MUST** / **MUST NOT** / **SHOULD** / **MAY**.
+
+This plan is written against `main` at `3466f843` (release 0.1.0-alpha.11). §11 names what to do when the code
+differs. Tickets: PDK-1174 to PDK-1182 (§7). Roadmap items: F-23 / AUD-12, AUD-13, AUD-15.
+
+## 1. Goal
+
+After M21 an organization switches on a baseline of 20 hardening checks and sees per device and per check what
+passes and fails, with documented exceptions; auditors, operators and administrators see the organization's
+compliance numbers for any past day of the last three years and can verify each day against the audit chain; and an
+organization can require that a second administrator approves every change that grants root in effect or writes a
+sensitive path.
+
+## 2. Context (verified in the code on 2026-12-08)
+
+- **Policies.** `server/internal/inventory/inventory.go::Policies` embeds `policies/*.sql` (key = file name,
+  description = leading comment) and `AgentBinaryPolicy` builds one more; the worker pushes them with
+  `ports.Inventory.ApplyPolicies` (`server/internal/worker/inventory.go::RunSettings`) and copies results into
+  `inventory_policy_result` (`passing`, `failing_since`; migrations `00024`, `00161`, `00162`) in `Round`.
+  `ports.InventoryHost.UnansweredPolicies` names policies without an answer. Existing keys: `disk_encrypted`,
+  `paddock_agent_running`, `paddock_agent_binary_known`.
+- **Attention and findings.** View `attention_condition` (newest: `00130_patch_sla.sql`); the worker's findings
+  round turns attention rows into findings (`server/internal/worker/findings.go`).
+- **Daily claim.** `vulnerability_sla_summary` is the precedent of "one record per organization and UTC day" claimed
+  by the worker (`00130`, `server/internal/app/slasummary.go`).
+- **Numbers that exist live.** `server/internal/app/overview.go::Get`, `patchcompliance.go`, `accessreview.go`,
+  `findings.go`, `configstatus.go`.
+- **Gate functions.** `server/internal/app/rootgrant.go::requireRootGrant` (called from `privileges.go`,
+  `usergroups.go`, `users.go`, `devices.go`, `enrollmenttokens.go`, `declarative_exec.go` directly or through
+  `grantGuard.check`, `subjectGuard.check`, `requireTokenGroups`), `managedconfig.go::requireSensitiveFile`,
+  `dms.go` (`rec.RequireStepUp()` when enabling), `softwaresources.go` and `managedfilesettings.go`
+  (`RequiresStepUp` in the spec). `Recorder.RequireStepUp` and `ActionSpec.RequiresStepUp` are in `action.go`.
+- **Role snapshot.** `server/internal/app/rolemembership.go` keeps the members of `paddock.<slug>.admins`.
+- **Portal.** Vuetify 4 (`server/web/package.json`); no chart library. `KpiStrip.vue`, `DataList.vue`,
+  `ConfirmDialog.vue` exist.
+- **Canonical JSON.** `pkg/canonicaljson`.
+
+## 3. Binding decisions
+
+### 3.1 Baseline catalog (PDK-1174)
+
+1. New directory `server/internal/inventory/policies/baseline/`, one file per check of §6.1, name `<key>.sql`.
+   Each file starts with exactly these comment lines, in this order, then the query:
+   `-- title: …`, `-- severity: high|medium|low`, `-- iso: …`, `-- cis: …`, `-- bsi: …`, `-- sets: …`.
+   `inventory.Baseline() ([]BaselineCheck, error)` parses them (§6.2); a missing or misordered line is an error that
+   fails the server start and a unit test.
+2. A baseline query MUST be a single `SELECT 1 …` that returns a row when the host passes; it MUST read only the
+   osquery tables `augeas`, `apparmor_profiles`, `deb_packages`, `disk_encryption`, `file`, `kernel_modules`,
+   `mounts`, `secureboot`, `shadow`, `sshd_config`, `system_controls`, `systemd_units`; a `file` or `augeas`
+   constraint MUST be a literal path outside `/home`, `/root` and `/var/lib/paddock`. A unit test enforces the
+   table list and the path rule on the embedded SQL text.
+3. The `iso` reference is binding as listed in §6.1. The `cis` and `bsi` references MUST be taken from the published
+   sources (CIS Ubuntu Linux 24.04 LTS Benchmark; BSI IT-Grundschutz-Kompendium, module SYS.2.3) and listed in
+   `docs/compliance/baseline.md`; a reference that cannot be confirmed in the source is written `-`, never guessed.
+4. The worker pushes the baseline checks together with the existing policies. The existing three policies and their
+   keys are unchanged; `disk_encrypted` is shown as a member of the baseline without a second policy.
+5. Wording everywhere: "CIS- and BSI-oriented baseline checks". The strings "CIS compliant", "CIS certified" and
+   "BSI certified" MUST NOT appear in the portal, the API or the documents.
+
+### 3.2 Selection, storage, API (PDK-1175)
+
+6. Tables `organization_baseline` and `organization_baseline_exception` (§6.3), RLS, `offboarding_table` rows.
+7. `GET /api/v1/settings/baseline` (every organization role) and `PUT` (`org_admin`; body `{enabled,
+   exceptions: [{check_key, reason}]}`; `reason` 2–500 characters; unknown key → 422; audit
+   `settings.baseline_changed` with `enabled`, the added and the removed exception keys and their reasons).
+8. The worker's inventory round stores a `bl_*` result only when the device's organization has `enabled = true` and
+   no exception for the key, and deletes stored `bl_*` rows that no longer qualify, in the same round.
+   `disk_encrypted` is stored as today.
+9. Read endpoints (roles `org_admin`, `org_operator`, `org_auditor`):
+   - `GET /api/v1/baseline` → `{enabled, checks: [{key, title, severity, iso, cis, bsi, sets, excepted,
+     exception_reason, passing, failing, unanswered}]}` (counts over active devices; zeros while disabled).
+   - `GET /api/v1/baseline/{key}/devices` (list contract; filter `result=failing|passing|unanswered`, default
+     `failing`; sort `hostname`, `failing_since`; `q` on hostname).
+   - `GET /api/v1/devices/{id}/baseline` (list contract; items `{key, title, severity, result, failing_since}`;
+     sort `key`, `severity`, `failing_since`).
+10. Attention kind `baseline_failed`: one row per active device with at least one stored `bl_*` result that has
+    `passing = false` and `failing_since < now() − interval '24 hours'`; `detail` = the number of such checks. The
+    migration recreates `attention_condition` with every branch of the newest definition unchanged plus this one.
+11. No remediation: M21 changes nothing on a device.
+
+### 3.3 Baseline in the portal (PDK-1176)
+
+12. Page *Baseline* (route `/compliance/baseline`): the switch (administrators), one `DataList` of checks with
+    counts, severity, references and the *sets* hint; an exception is added in a `ConfirmDialog` with a reason
+    field; a click on a failing count opens the device list of that check. Device page: tab *Baseline* with the
+    device's results. The attention page shows `baseline_failed` with message key `attention.baseline_failed`.
+13. Every check has the message keys `baseline.<key>.title` and `baseline.<key>.help` (what it checks, how to fix
+    it) in both locales.
+
+### 3.4 Compliance snapshots (PDK-1177)
+
+14. Table `compliance_snapshot` (§6.3). The worker gains a round `compliance` (every 15 minutes): for each active
+    organization without a row for the current UTC day it computes the metrics of §6.4, inserts the row and records
+    `compliance.snapshot_recorded` (actor system; params `day`, `schema`, `metrics_sha256` and the headline numbers
+    named in §6.4) with `ActionRunner.RecordOnce` keyed by organization and day, in one transaction with the insert.
+15. `metrics_sha256` is the SHA-256 of `canonicaljson` of `metrics`. The row is never updated.
+16. Metrics are aggregates only. They MUST NOT contain a device ID, hostname, user name, serial number or any list
+    of devices or people.
+17. Rows older than 1095 days are deleted by the retention round (store `compliance_snapshot`, `retention.purged`).
+18. `paddock_api` gets `SELECT` only on `compliance_snapshot`.
+
+### 3.5 Compliance dashboard (PDK-1178)
+
+19. `GET /api/v1/compliance/current` computes the same metrics live (not stored).
+    `GET /api/v1/compliance/snapshots` (list contract: sort `day`, `-day` default; filters `from`, `to` as dates;
+    items `{day, taken_at, metrics_sha256, sealed_event_id, metrics}`); `GET /api/v1/compliance/snapshots/{day}`;
+    `GET /api/v1/compliance/snapshots/export?from=&to=&format=csv|json` (at most 400 days per request, audit
+    `compliance.exported` with the range and format). Roles: `org_admin`, `org_operator`, `org_auditor`.
+20. Portal page *Compliance* (route `/compliance`): a date picker (default today = live), a `KpiStrip` of the
+    headline numbers for the chosen day, one trend per headline number over 30, 90 or 365 days drawn with Vuetify's
+    `v-sparkline`, a table of the baseline checks with their counts on that day, the snapshot's hash with the link
+    to its audit event, and the export. No new npm package.
+21. The page shows the sentence of §6.6 about what the numbers prove.
+
+### 3.6 Four-eyes: setting, gate, change requests (PDK-1179)
+
+22. Tables `organization_approval_settings` and `change_request` (§6.3), RLS, `offboarding_table` rows.
+23. `problem.ApprovalRequired = &Error{Code: "approval_required", Status: 409}`.
+24. `app.Approvals` with `Gate(ctx context.Context, q *pgstore.Queries, rec Recorder) error`: nil when the
+    organization's `four_eyes_enabled` is false, when the principal is the system, or when `ctx` carries the marker
+    of an executing change request (then it calls `rec.SetParam("change_request_id", …)` and
+    `rec.SetParam("requested_by", …)`); otherwise `problem.ApprovalRequired`. `Gate` is called **after** the
+    existing role and step-up checks at exactly these places: `requireRootGrant`, `requireSensitiveFile`, the
+    enable branch of the dead man's switch settings, the software-source create and update, the managed-file
+    settings change, and the approval settings change that sets `four_eyes_enabled` to false.
+25. `GET /api/v1/settings/approvals` (every organization role), `PUT` (`org_admin`, step-up; audit
+    `settings.approvals_changed`): enabling needs at least two members in the administrators role snapshot, else 409
+    `second_admin_required`; disabling passes `Gate`.
+26. `paddock-server admin four-eyes disable --org <slug> --reason <text>` (platform scope, on the control-plane
+    host): sets the flag to false, audit `organization.four_eyes_disabled_by_platform` in the organization's log.
+27. Change-request endpoints (§6.5): create (`org_admin`, step-up; API tokens refused by the step-up rule; 409
+    `invalid_state` when four-eyes is off; 422 for an unknown operation or a body the operation's decoder refuses),
+    list and detail (`org_admin`, `org_auditor`; list contract: sort `requested_at`, `-requested_at` default;
+    filters `state`, `operation`; `q` on reason and requester), approve (`org_admin`, step-up; 403 `self_approval`
+    when the caller is the requester; 409 `invalid_state` unless `requested`), reject (`org_admin` other than the
+    requester, reason 2–500), cancel (the requester).
+28. Approve, in this order: record `change_request.approved`; compare the stored fingerprint with the current one
+    (different → state `failed`, `result_code: stale_request`); execute the registry's executor with the approver's
+    context plus the marker; state `executed` (with the executed action's event ID) or `failed` (with the problem
+    code). The HTTP answer is 200 with the change request in both cases.
+29. The worker expires `requested` rows after 7 days (`change_request.expired`, actor system).
+30. `PUT /api/v1/config` (declarative): a plan that reaches `Gate` answers 409 `approval_required`; nothing is
+    applied (the gate runs inside the apply transaction, which rolls back).
+31. `change_request.requested` is added to the security preset of notification destinations.
+32. `change_request` rows are deleted 400 days after they left `requested` (retention round, store
+    `change_request`).
+
+### 3.7 Four-eyes: operation registry (PDK-1180)
+
+33. `server/internal/transport/http/admin/changerequests.go` holds `var operations = map[string]operation{…}` with
+    `Decode(pathParams map[string]string, body json.RawMessage) (any, error)` (strict: unknown fields refused),
+    `Fingerprint(ctx, input) (string, error)` (the target's `updated_at` or `""` for a create) and
+    `Execute(ctx, input) error` (calls the same use-case method as the HTTP handler of the operation).
+34. The registry MUST contain every admin API operation whose use case can reach `Approvals.Gate`. Starting set,
+    derived from the call sites of §2: create and update of permission profiles; create and update of profile
+    assignments; create of a user; create of a user group and adding a member; `PUT /devices/{id}/groups` and
+    `PUT /devices/{id}/owners`; create of an enrollment token; create and update of managed files; `PUT
+    /settings/dms`; create and update of software sources; `PUT /settings/managed-files`; `PUT
+    /settings/approvals`. The ticket verifies the list against the code and extends it where a call site is missing
+    here.
+35. A test (`changerequests_registry_test.go`) fails when a use case reaches `Gate` under an operation ID that has
+    no registry entry: it runs every admin operation that needs a step-up in the role-matrix fixture with four-eyes
+    on and asserts that each 409 `approval_required` operation is a key of `operations`.
+36. A change request for device hand-over, user offboarding or any operation outside the registry is refused (422).
+
+### 3.8 Four-eyes in the portal (PDK-1181)
+
+37. When a save answers 409 `approval_required`, the portal opens the dialog *Request approval* (`ConfirmDialog`
+    with reason and optional reference) and creates the change request from the same operation, path parameters and
+    body. This is implemented once, in the API client layer, for every operation of the registry.
+38. Page *Approvals* (route `/approvals`, `DataList`): tabs *Waiting for me*, *My requests*, *All*; detail with the
+    operation, a readable summary of the body (key and value lines; managed-file content as a text block), reason,
+    reference, requester, state and result. *Approve* and *Reject* open a `ConfirmDialog`; *Approve* is disabled for
+    the requester with the explanation. The navigation shows the number of requests waiting for the signed-in
+    administrator.
+39. Settings page *Approvals* with the switch and the notice of §6.6.
+
+### 3.9 Gates and documents (PDK-1182)
+
+40. Gates of §8; `docs/compliance/baseline.md` (catalog with references), `docs/operations/compliance.md`,
+    `docs/operations/approvals.md`; amendments to `privacy.md` (policy table: one row per check with "passes when"),
+    `retention.md`, `audit-codes.md`, `iso27001-mapping.md` (A.8.9, A.8.1, clause 9.1, A.8.32, A.5.3),
+    `residual-risks.md`, `architecture.md` (§9.6, §15, §16.1, §17.1).
+
+## 4. Non-goals
+
+- No OpenSCAP, no SCAP content, no agent-side checks, no remediation, no scoring formula beyond counts.
+- No per-device-group baseline selection; exceptions are per organization.
+- No snapshot of anything personal; no per-user or per-device history; no backfill of days before the release.
+- No approval flow for Lock or Destroy (unchanged), platform actions, reveals, or the urgent rollout opt-out.
+- No approval through pull-request evidence; no change requests from API tokens or the MCP.
+- No chart library.
+
+## 5. Affected files
+
+| Path | Action | Purpose |
+| --- | --- | --- |
+| `server/internal/inventory/policies/baseline/*.sql` | new | 19 check files (`disk_encrypted` exists) |
+| `server/internal/inventory/baseline.go` | new | `Baseline`, `BaselineCheck`, header parser |
+| `server/internal/worker/inventory.go`, `compliance.go` (new), `retention.go`, `findings.go` | change | push, filter, snapshots, purge, expiry |
+| `server/migrations/paddock/<next>_baseline.sql`, `<next>_compliance_snapshot.sql`, `<next>_change_request.sql` | new | §6.3 |
+| `server/internal/domain/compliance/`, `server/internal/domain/changerequest/` | new | metrics schema, states |
+| `server/internal/app/baseline.go`, `compliance.go`, `approvals.go`, `changerequests.go` | new | use cases |
+| `server/internal/app/rootgrant.go`, `managedconfig.go`, `dms.go`, `softwaresources.go`, `managedfilesettings.go` | change | `Gate` calls only |
+| `server/internal/problem/problem.go`, `server/internal/domain/audit/codes.go` | change | code, audit codes |
+| `server/internal/transport/http/admin/handlers_baseline.go`, `handlers_compliance.go`, `handlers_approvals.go`, `changerequests.go` | new | handlers, registry |
+| `server/cmd/paddock-server/admin.go` | change | `admin four-eyes disable` |
+| `api/openapi/admin.yaml` | change | contracts |
+| `server/web/src/views/Baseline.vue`, `Compliance.vue`, `Approvals.vue`, `ApprovalSettings.vue`, `DeviceBaseline.vue`; `router.ts`; `locales/`; API client wrapper | new/change | portal |
+| `test/acceptance/baseline_test.go`, `compliance_snapshot_test.go`, `four_eyes_test.go` | new | gates |
+| `test/system/baseline_test.go`, `suites.txt` | new/change | VM gate |
+| `docs/compliance/*.md`, `docs/operations/*.md`, `docs/architecture.md`, `changelog.d/` | change | §3.9 |
+
+MUST NOT be touched: the three existing policy files and their keys; the logic of the gate functions other than the
+added `Gate` call; `agent/` (M21 has no agent change); existing migrations.
+
+## 6. Interfaces and data model
+
+### 6.1 Check catalog (binding keys, intent and `iso`; the SQL is written by PDK-1174 within decision 2)
+
+| Key | Passes when | Table | Severity | ISO 27001:2022 | Sets (Paddock feature) |
+| --- | --- | --- | --- | --- | --- |
+| `disk_encrypted` (existing) | the root file system is on dm-crypt | `mounts`, `disk_encryption` | high | A.8.24 | disk encryption |
+| `bl_firewall_enabled` | `ufw.service` is active and `/etc/ufw/ufw.conf` has `ENABLED=yes` | `systemd_units`, `augeas` | high | A.8.20 | managed file + unit |
+| `bl_ssh_root_login_disabled` | no SSH server is installed, or `PermitRootLogin` is `no` | `deb_packages`, `sshd_config` | high | A.8.2, A.8.5 | managed file |
+| `bl_ssh_password_auth_disabled` | no SSH server is installed, or `PasswordAuthentication` is `no` | `deb_packages`, `sshd_config` | medium | A.8.5 | managed file |
+| `bl_ssh_empty_passwords_disabled` | no SSH server is installed, or `PermitEmptyPasswords` is `no` | `deb_packages`, `sshd_config` | high | A.8.5 | managed file |
+| `bl_apparmor_enforcing` | at least one AppArmor profile is in enforce mode | `apparmor_profiles` | medium | A.8.7 | — |
+| `bl_secure_boot_enabled` | Secure Boot is on | `secureboot` | medium | A.8.1 | — |
+| `bl_root_account_locked` | the root account has no usable password | `shadow` | high | A.8.2 | — |
+| `bl_no_empty_passwords` | no local account has an empty password | `shadow` | high | A.5.17 | — |
+| `bl_auto_updates_active` | `apt-daily-upgrade.timer` is active and `unattended-upgrades` is installed | `systemd_units`, `deb_packages` | high | A.8.8 | updates |
+| `bl_time_sync_active` | `systemd-timesyncd.service` or `chrony.service` is active | `systemd_units` | low | A.8.17 | time |
+| `bl_no_reboot_pending` | `/var/run/reboot-required` does not exist | `file` | medium | A.8.8 | reboot policy (M20) |
+| `bl_core_dumps_restricted` | `fs.suid_dumpable` is `0` | `system_controls` | low | A.8.12 | — |
+| `bl_aslr_enabled` | `kernel.randomize_va_space` is `2` | `system_controls` | medium | A.8.7 | — |
+| `bl_ptrace_restricted` | `kernel.yama.ptrace_scope` is at least `1` | `system_controls` | low | A.8.7 | — |
+| `bl_dmesg_restricted` | `kernel.dmesg_restrict` is `1` | `system_controls` | low | A.8.12 | — |
+| `bl_ip_forwarding_disabled` | `net.ipv4.ip_forward` is `0` | `system_controls` | medium | A.8.20 | — |
+| `bl_shadow_permissions` | `/etc/shadow` is owned by root and not readable or writable by others | `file` | high | A.8.3 | — |
+| `bl_sudoers_permissions` | `/etc/sudoers` is owned by root with mode `0440` | `file` | high | A.8.2 | sudo |
+| `bl_legacy_services_absent` | none of `telnetd`, `rsh-server`, `nis`, `tftpd-hpa` is installed | `deb_packages` | medium | A.8.9 | software catalog (forbid) |
+
+### 6.2 Go signatures
+
+```go
+// server/internal/inventory/baseline.go
+type BaselineCheck struct {
+	Key, Title, Severity, ISO, CIS, BSI, Sets, Query string
+}
+func Baseline() ([]BaselineCheck, error)            // sorted by Key; includes disk_encrypted's metadata
+const BaselinePrefix = "bl_"
+
+// server/internal/domain/compliance
+const Schema = "paddock.compliance.v1"
+type Metrics struct { /* fields of §6.4, json tags as written there */ }
+func (m Metrics) SHA256() (string, error)           // over pkg/canonicaljson
+
+// server/internal/app
+func (a *Approvals) Gate(ctx context.Context, q *pgstore.Queries, rec Recorder) error
+func WithChangeRequest(ctx context.Context, id uuid.UUID, requestedBy string) context.Context
+```
+
+### 6.3 Migrations (forward-only; RLS `ENABLE` + `FORCE`; each new table registered in `offboarding_table`)
+
+```sql
+CREATE TABLE organization_baseline (
+  organization_id uuid PRIMARY KEY REFERENCES organization(id),
+  enabled boolean NOT NULL DEFAULT false, updated_at timestamptz NOT NULL DEFAULT now(), updated_by uuid
+);  -- grants: paddock_api SELECT/INSERT/UPDATE; paddock_worker SELECT
+CREATE TABLE organization_baseline_exception (
+  organization_id uuid NOT NULL REFERENCES organization(id), check_key text NOT NULL,
+  reason text NOT NULL CHECK (char_length(reason) BETWEEN 2 AND 500),
+  created_at timestamptz NOT NULL DEFAULT now(), created_by uuid,
+  PRIMARY KEY (organization_id, check_key)
+);
+CREATE TABLE compliance_snapshot (
+  organization_id uuid NOT NULL REFERENCES organization(id), day date NOT NULL,
+  taken_at timestamptz NOT NULL DEFAULT now(), schema text NOT NULL,
+  metrics jsonb NOT NULL, metrics_sha256 text NOT NULL CHECK (metrics_sha256 ~ '^[0-9a-f]{64}$'),
+  sealed_event_id uuid NOT NULL,
+  PRIMARY KEY (organization_id, day)
+);  -- grants: paddock_worker SELECT/INSERT/DELETE; paddock_api SELECT
+CREATE TABLE organization_approval_settings (
+  organization_id uuid PRIMARY KEY REFERENCES organization(id),
+  four_eyes_enabled boolean NOT NULL DEFAULT false, updated_at timestamptz NOT NULL DEFAULT now(), updated_by uuid
+);
+CREATE TABLE change_request (
+  id uuid PRIMARY KEY, organization_id uuid NOT NULL REFERENCES organization(id),
+  operation text NOT NULL, path_params jsonb NOT NULL DEFAULT '{}', body jsonb NOT NULL,
+  fingerprint text NOT NULL DEFAULT '',
+  reason text NOT NULL CHECK (char_length(reason) BETWEEN 2 AND 500),
+  change_ref text CHECK (char_length(change_ref) <= 200),
+  state text NOT NULL CHECK (state IN ('requested','executed','failed','rejected','cancelled','expired')),
+  requested_by uuid NOT NULL, requested_by_name text NOT NULL, requested_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL,
+  decided_by uuid, decided_by_name text, decided_at timestamptz, decision_reason text,
+  result_code text, executed_event_id uuid
+);
+CREATE INDEX change_request_org_state_idx ON change_request (organization_id, state, requested_at DESC);
+```
+
+### 6.4 Snapshot metrics `paddock.compliance.v1` (all integers; headline numbers marked *)
+
+```json
+{
+  "devices":        {"active*": 0, "pending": 0, "quarantined": 0, "report_only": 0},
+  "encryption":     {"compliant*": 0, "managed": 0},
+  "agent":          {"current*": 0, "outdated": 0},
+  "contact":        {"stale_warning": 0, "stale_critical*": 0},
+  "updates":        {"security_overdue*": 0, "reboot_pending": 0},
+  "vulnerabilities": {"critical_open": 0, "high_open": 0, "devices_past_sla*": 0},
+  "baseline":       {"enabled": 0, "devices_evaluated": 0, "devices_all_passing*": 0,
+                     "checks": [{"key": "bl_firewall_enabled", "passing": 0, "failing": 0, "unanswered": 0}]},
+  "findings":       {"tamper_open*": 0, "tamper_open_older_7d": 0},
+  "configuration":  {"devices_failed": 0},
+  "access":         {"org_admins": 0, "org_operators": 0, "org_auditors": 0, "api_tokens_active": 0}
+}
+```
+
+Each number has the definition of the live view it comes from (`overview.go`, `patchcompliance.go`,
+`accessreview.go`, `findings.go`, `configstatus.go`); `updates.reboot_pending` counts `reboot_required` from the
+health report and does not depend on M20.
+
+### 6.5 Change-request API
+
+```
+POST /api/v1/change-requests                 {operation, path_params, body, reason, change_ref?}  → 201 ChangeRequest
+GET  /api/v1/change-requests                 list contract
+GET  /api/v1/change-requests/{id}            ChangeRequest
+POST /api/v1/change-requests/{id}/approve    {}                 → 200 ChangeRequest (state executed | failed)
+POST /api/v1/change-requests/{id}/reject     {reason}           → 200
+POST /api/v1/change-requests/{id}/cancel     {}                 → 200
+ChangeRequest: {id, operation, path_params, body, reason, change_ref, state, requested_by_name, requested_at,
+                expires_at, decided_by_name, decided_at, decision_reason, result_code, executed_event_id}
+```
+
+Problem codes: `approval_required` (409, new), `second_admin_required` (409, new), `self_approval` (403, new),
+`stale_request` (as `result_code` only), `invalid_state` (409), `invalid_request` (422), `step_up_required` (403),
+`not_found` (404; also across organizations).
+
+Audit codes (new): `settings.baseline_changed`, `compliance.snapshot_recorded`, `compliance.exported`,
+`settings.approvals_changed`, `organization.four_eyes_disabled_by_platform`, `change_request.requested`,
+`change_request.approved`, `change_request.rejected`, `change_request.cancelled`, `change_request.expired`.
+Audit params MUST NOT contain a change request's `body`; they carry `operation`, `reason`, `change_ref` and the
+SHA-256 of the canonical body.
+
+### 6.6 Binding texts (English; German complete, wording free)
+
+- Compliance page: `These numbers describe what the devices and Paddock reported on that day. A check on a device
+  can be falsified by someone with administrator rights on that device. Each day's numbers are sealed in the audit
+  log; the hash shown here must equal the hash in the linked audit event.`
+- Baseline page: `CIS- and BSI-oriented baseline checks. This is not a CIS benchmark assessment and not a BSI
+  certification.`
+- Approval setting: `With four-eyes approval, a change that grants administrator rights on devices or writes a
+  sensitive file takes effect only after a second organization administrator approved it. Requests expire after 7
+  days. If your organization loses its second administrator, the platform operator can switch this off.`
+
+## 7. Steps (tickets, in order)
+
+| # | Ticket | Content | Depends on | Risk |
+| --- | --- | --- | --- | --- |
+| 1 | PDK-1174 | §3.1 catalog, parser, push | — | medium |
+| 2 | PDK-1175 | §3.2 selection, storage filter, API, attention | 1174 | medium |
+| 3 | PDK-1176 | §3.3 baseline portal | 1175 | low |
+| 4 | PDK-1177 | §3.4 snapshots, sealing, retention | 1175 (baseline numbers) | high |
+| 5 | PDK-1178 | §3.5 dashboard API and portal | 1177 | medium |
+| 6 | PDK-1179 | §3.6 setting, gate, change requests | — | high |
+| 7 | PDK-1180 | §3.7 operation registry | 1179 | high |
+| 8 | PDK-1181 | §3.8 approvals portal | 1180 | medium |
+| 9 | PDK-1182 | §3.9 gates and documents | all | medium |
+
+Lanes: {1174 → 1175 → 1176, 1177 → 1178} and {1179 → 1180 → 1181} are independent. Result and check of each step
+are the acceptance criteria of its ticket; every step is verified with the Go tests of the touched packages and the
+gate named in §8, and leaves `make lint test` green.
+
+## 8. Tests and gates
+
+- **Unit:** header parser (missing, misordered, unknown severity); the table and path rule over every embedded
+  query; `Metrics.SHA256` stability; change-request state machine; registry decoders refuse unknown fields.
+- **Integration:** worker stores `bl_*` only for enabled organizations and deletes on disable and on exception;
+  attention branch after 24 hours; snapshot claimed once per day under two concurrent workers; snapshot row and
+  audit event in one transaction; `Gate` at each call site with four-eyes on and off; approve with a changed
+  fingerprint; expiry; RLS: a second organization gets 404 for every new resource.
+- **Acceptance:** `baseline_test.go` (settings, exceptions with reasons, counts, per-device list, auditor reads,
+  operator cannot write); `compliance_snapshot_test.go` (a snapshot exists after the round, its hash equals the
+  audit event's, export, range limit); `four_eyes_test.go` (enable needs two administrators; a root-granting
+  profile change answers 409; request, self-approval 403, approval by a second administrator executes it and the
+  profile's audit event names the change request; reject; cancel; expiry; declarative apply 409; API token refused;
+  platform CLI disables). Role-matrix and list-contract gates cover every new operation.
+- **System (`test/system/baseline_test.go`, both VMs, suite `misc`):** `TestBaselineGates`: every check of §6.1
+  returns an answer (none stays unanswered after two inventory cycles), and for each check the test puts the VM
+  into a failing state and back and sees fail and pass (checks that cannot be toggled on a VM — Secure Boot — are
+  asserted to answer consistently with `mokutil --sb-state`).
+
+## 9. Acceptance criteria
+
+- **AUD-12-1** Given an organization with the baseline on, then an operator sees per check how many devices pass,
+  fail and have not answered, and per device every check's result; an auditor sees the same and cannot change it.
+- **AUD-12-2** Given an exception with a reason, then the check no longer counts, no result of it is stored for the
+  organization, and the audit log shows who excepted it and why.
+- **AUD-12-3** Given an organization with the baseline off, then no `bl_*` result of its devices is stored.
+- **AUD-13-1** Given a day in the past with a snapshot, when an auditor picks that day, then the auditor sees that
+  day's numbers and a hash that equals the hash in `compliance.snapshot_recorded` of that day.
+- **AUD-13-2** A snapshot contains no device or user identifier (schema test over every key and value type).
+- **AUD-15-1** Given four-eyes on, when an administrator saves a change that grants root in effect, then nothing
+  changes, the administrator is offered to request approval, a second administrator sees the request with its
+  content and reason, and after approval the change is in force and three audit events exist (requested, approved,
+  the change itself naming the request).
+- **AUD-15-2** The requester cannot approve the own request (403); an operator and an API token can neither request
+  nor approve; an auditor can read requests.
+- **AUD-15-3** Given four-eyes off, every operation behaves exactly as before M21 (existing gates unchanged).
+
+## 10. Freedoms
+
+The SQL text of each check within decision 2 and the "passes when" column; internal names; query shapes; the layout
+of the pages within `DataList`, `KpiStrip`, `ConfirmDialog` and `v-sparkline`; the German texts; how the role-matrix
+fixture enumerates step-up operations for decision 35.
+
+## 11. Stop conditions
+
+Stop and report when: a check of §6.1 cannot be written with the allowed tables on one of the two test VMs (do not
+drop or weaken it silently); Fleet free refuses the number of policies; a metric of §6.4 has no existing live
+definition; a use case reaches a gate without passing through a function listed in decision 24; executing an
+operation from the registry would need a code path other than the use-case method the handler calls; a new npm
+package or Go module would be needed; the role snapshot is not readable from the api role.
+
+## 12. Risks and open points
+
+- A wrong query reports a compliant fleet as failing (or the reverse): the system gate toggles every check.
+- A gate call site is missed and a root grant bypasses four-eyes: decision 35's test, and the gate lives in the
+  shared functions.
+- Replay against a moved target: fingerprint and `stale_request`.
+- Settled by the maintainer on 2026-12-08: CIS and BSI section numbers are shown as references with the disclaimer
+  of §6.6; snapshots are aggregates and are kept 1095 days; a pull-request review does not count as approval and the
+  declarative path answers 409 while four-eyes is on; only administrators create change requests; the platform
+  switch-off is the audited operator command of decision 1 of ADR 0061. The new data of this plan (snapshot metrics,
+  baseline results, change requests) is approved for `privacy.md`.
+- Release fit: if 0.1.0-alpha.12 runs late, the four-eyes tickets (PDK-1179 to PDK-1181 and their part of PDK-1182)
+  move to 0.1.0-alpha.13 first.
