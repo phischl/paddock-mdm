@@ -780,6 +780,8 @@ outside (an administrator, a script, a package upgrade during other restarts) re
 **Tests.** A shell test `packaging/systemd-units_test.sh`, registered in the Makefile target `test` next to
 `packaging/maintainer-scripts_test.sh`, asserts on the unit file: `StartLimitIntervalSec=0` in `[Unit]`;
 `Restart=always`, `RestartSec=5`, `WatchdogSec=60` in `[Service]`. A system gate `TestSupervisorRestartStorm`
-(`test/system/supervisor_unit_test.go`, both VMs): eight `systemctl restart paddock-supervisor.service` within at most
-10 s (no `reset-failed`), then the unit is `active` within 30 s, `paddockd` runs as its child, and the journal of the
-unit since the storm contains no `start-limit-hit`. Gate F5 keeps its `reset-failed` (PDK-1134); it is not changed.
+(`test/system/supervisor_unit_test.go`, both VMs): eight `systemctl --no-block restart paddock-supervisor.service`
+(the unit is `Type=notify`, so a blocking restart would wait for readiness and could spread the storm beyond systemd's
+default 5 starts in 10 s); the gate fails if the eight restarts take more than 10 s (no `reset-failed`), then the unit is `active` within 30 s, `paddockd` runs as its child, and the journal of the
+unit since the storm contains no `start-limit-hit`. The result document records one run of the gate against the unchanged unit that
+shows `start-limit-hit` (the regression test fails without the fix). Gate F5 keeps its `reset-failed` (PDK-1134); it is not changed.

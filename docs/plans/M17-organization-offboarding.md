@@ -3258,11 +3258,17 @@ migration, no change to the device API's routes, status codes or bodies, no new 
 6. **Not changed.** Amendments n, u and v; `markUninstalled` (decision 2 removes the race instead of widening the
    retire rule); the 365-day purge; the command registry; the device API contract (`api/openapi/device.yaml`: the
    status codes of `POST /v1/commands/{command_id}/result` are unchanged, only which `failed` results are claimed).
+7. **Upgrade transition (accepted).** A `failed` result that a gateway before this change already claimed keeps its
+   `cres:` entry for its TTL (30 days); a later `succeeded` result of that command is answered 409 and the agent
+   withdraws the removal. A device whose agent refused a removal before its update keeps that command ID (60-day
+   retention) and does not retry it. Both cases are accepted without migration: alpha releases have no upgrade path
+   and no production fleet; such a device stays offboarded until the
+   365-day purge, as before this amendment.
 
 ### y-3 Interfaces
 
 ```go
-// server/internal/devicecache/commands.go (new)
+// server/internal/devicecache/commands.go (existing file, new method)
 // Claimed reports which of ids have a claimed result (cres:<id>), in one pipelined round trip of GET.
 func (c *Cache) Claimed(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error)
 
@@ -3302,7 +3308,7 @@ type CommandResult struct {
 | `TestClaimed` | integration, devicecache (real Valkey as the existing devicecache tests) | claimed and unclaimed IDs in one call; empty input makes no request |
 | `TestRefusedUninstallRetriedAfterAck` | unit, agent | offboarded flow with the fake client: refusal `revocation_pending` → result posted, 2xx → ID dropped; same command served again with the window passed → accepted; `invalid_params` → ID kept; a 404/409 answer → ID kept; a 5xx → result kept, ID kept |
 | `TestRefusalNeverMarksPendingReported` | unit, agent | a `failed` result with the same command ID as `PendingUninstall` leaves `Reported` false |
-| `TestRetryKeepsTheRevocationGate` | unit, agent (required by main §9 Q3) | table over Lock and Destroy, each handed over 1 h ago: the served uninstall is refused at every retry check-in (at least three), the helper never starts, the self-lock token is untouched; just before 24 h still refused; after 24 h the next check-in accepts it |
+| `TestRetryKeepsTheRevocationGate` | unit, agent (required by main §9 Q3) | table over Lock and Destroy, each handed over 1 h ago (handed revocations, not only entries in `StoredRevocations`: a stored-only self-lock token does not block the uninstall, PDK-1145): the served uninstall is refused at every retry check-in (at least three), the helper never starts, the self-lock token is untouched; just before 24 h still refused; after 24 h the next check-in accepts it |
 | `TestFailedDisarmRetried` | unit, agent | `delete_self_lock` with an undeletable token (read-only directory in the test layout) → `failed`/`remove_failed`, 2xx → ID dropped; next check-in deletes the token |
 | `TestOldResultEntryWithoutType` | unit, agent | a state file entry without `type` is posted and never dropped from `ExecutedCommands` |
 | `alerts_test.yml` | promtool | `PaddockOffboardedDisarmFailing` fires after one increase, not without |

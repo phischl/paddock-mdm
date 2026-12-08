@@ -771,9 +771,10 @@ fail the tag build, possibly after the server image has already been pushed by d
 
 **Decision: (e).** Binding:
 1. `.github/workflows/release.yml`, job `build`, after `actions/setup-go` (which keeps `cache: false`) and before
-   "Images (multi-platform, pushed by digest)", a step "Go modules (downloaded in this run, verified against go.sum)":
+   "Log in to ghcr.io" (and so before "Images (multi-platform, pushed by digest)"), a step "Go modules (downloaded in this run, verified against go.sum)":
    `env: GOPROXY: "https://proxy.golang.org|direct"`; `run:` `go mod download` in `server/` and in `agent/` (the
-   workspace of `go.work` resolves `pkg/`), then `echo "PADDOCK_CI_GOMODCACHE=$(go env GOMODCACHE)/cache/download"
+   workspace of `go.work` resolves `pkg/`), then the guard `git diff --exit-code -- go.work.sum '*/go.mod' '*/go.sum'`
+   (fails the step if the download changed a module file; see point 6), then `echo "PADDOCK_CI_GOMODCACHE=$(go env GOMODCACHE)/cache/download"
    >> "$GITHUB_ENV"`. A why-comment names PDK-055 and PDK-1144. No `continue-on-error`, no loop.
 2. `Makefile`, target `release-images`: the `docker buildx build` of the entries `server` and `compiler` (the ones
    built from `$(COMPOSE_DIR)/Dockerfile`) carries `$(CI_GOMODCACHE_BUILD)`; the `pgbackrest` entry does not. Without
@@ -791,11 +792,17 @@ fail the tag build, possibly after the server image has already been pushed by d
      back on an error;
    - completeness: with a second empty `GOMODCACHE` and `GOPROXY=file://<cache of the first run>/cache/download`,
      `cd server && go mod download` (the Dockerfile's command) succeeds, so the image build needs no proxy;
-   - `make release-images DRY_RUN=1 PADDOCK_CI_GOMODCACHE=<that path>` prints the context for server and compiler.
+   - `make release-images DRY_RUN=1 PADDOCK_CI_GOMODCACHE=<that path>` prints the context for server and compiler;
+   - the guard: on a clean checkout the step's commands followed by the guard exit 0; after appending a line to
+     `go.work.sum` (standing in for a sum the download wrote) the guard exits non-zero.
 
 6. **Conditions (main §9 Q2).**
-   - The download step's environment sets `GOFLAGS: -mod=readonly` explicitly (not only relying on the default), so a
-     download can never rewrite `go.mod` or `go.sum`.
+   - The download step's environment sets `GOFLAGS: -mod=readonly` explicitly, for the module-aware commands the step
+     may run. It does not protect `go mod download` itself: that command takes no `-mod` flag and ignores the entry,
+     and in workspace mode it can write `go.work.sum`. The binding protection is the guard of point 1:
+     `git diff --exit-code -- go.work.sum '*/go.mod' '*/go.sum'` after the download fails the step when any module
+     file in the checkout changed, so the signed agent packages built later in the job never read a sum the download
+     wrote.
    - `GOSUMDB` stays at its default: the step and the job set none of `GOSUMDB`, `GONOSUMDB`, `GONOSUMCHECK`,
      `GOPRIVATE`, `GONOPROXY`, `GOINSECURE`, and the reviewer checks the whole job for them.
    - No registry or push credential is in the download step's environment: the step runs before "Log in to ghcr.io",
