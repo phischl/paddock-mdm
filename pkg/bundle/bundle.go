@@ -355,6 +355,9 @@ func ValidPackage(name string) bool {
 }
 
 // ValidPackageVersion reports whether v is a Debian package version.
+// ValidFlatpakRef reports whether s is a Flatpak application ID, the same rule a software package's flatpak_ref obeys.
+func ValidFlatpakRef(s string) bool { return len(s) <= maxFlatpakRef && flatpakRef.MatchString(s) }
+
 func ValidPackageVersion(v string) bool {
 	return len(v) <= maxPackageField && packageVersion.MatchString(v)
 }
