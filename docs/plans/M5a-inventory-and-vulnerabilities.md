@@ -5574,3 +5574,201 @@ last seen at 0.
   becomes about **480**. That is about 10 above the cap of F-11, so main needs to raise the cap to about 485 for this
   addendum.
 - Tests about +110 lines.
+
+## Amendment 2026-12-08 g (architect, PDK-1122i) — a device that has not named its inventory host and shares its hardware UUID
+
+Status: Accepted (main, 2026-12-08, decisions-alpha12 §5; main chose to include a group with a named member, G-2).
+Binding. It implements the second follow-up of ADR 0057 ("a report when two devices claim one hardware UUID and
+neither is bound"), extended to an unnamed device whose group has a named member, and changes nothing of amendment
+e's mapping rules.
+
+### G-1 Goal
+
+`paddock_inventory_devices` maps a hardware UUID to a device only if exactly one active or quarantined device holds
+it (ADR 0057 amendment, decisions 3 and 4). When two or more devices report one hardware UUID and none of them has
+named its inventory host over its device connection (agents before 0.1.0-alpha.11, or a device that keeps an older
+agent), none of them is mapped, and the inventory, vulnerability findings, hardware facts and policy results of all
+of them stop updating. When one of them has named its host, that one keeps its inventory and the others' stops.
+Nobody is told in either case. After this amendment each unnamed device of such a group gets a tamper finding in its
+own organization, so its administrators see why its inventory stopped.
+
+### G-2 Terms
+
+- **Holder**: a device in state `active` or `quarantined` whose `lower(hardware_uuid)` is non-empty.
+- **Shared group**: two or more holders with one `lower(hardware_uuid)`, across all organizations.
+- **Named**: the device has a `device_fleet_binding` row with `host_id IS NOT NULL` (amendment e; a suspended
+  binding still counts as named).
+- **Affected device**: a member of a shared group that is not named itself, whose organization's status is neither
+  `deleting` nor `deleted`. This covers both cases in which an unnamed member is mapped to no host: every member is
+  unnamed (nothing is stored for any of them), and another member is named (the named one keeps its inventory through
+  its binding, ADR 0057 amendment decision 3; the unnamed ones get none). A named member is never affected.
+
+### G-3 Binding decisions
+
+1. **Every affected device is reported, not only the older one.** Reason: the enrollment order does not show which
+   record is the current one, and every member of the group loses its inventory, so every member's administrators
+   need to know (typical causes: a cloned image, a reinstalled machine whose old record was not retired, firmware
+   with a constant UUID). It costs one finding per member.
+2. **Pure database condition.** The condition is evaluated from Paddock's tables only, once per inventory round, at
+   the start of `worker.Inventory.Round` (before the first Fleet call), so it works while Fleet is unreachable and
+   does not depend on which hosts Fleet lists.
+3. **Confirmation window.** A device is reported when it has been affected for `inventory.HardwareUUIDSharedConfirm`
+   (60 minutes, the same length as `ClaimQuiet`). Reason: a machine re-enrolled with a current agent names its host
+   within that time (ADR 0057, announced reset), which ends the condition without a report.
+4. **One report per episode.** An episode starts when a device becomes affected
+   (`device.hardware_uuid_shared_since = now`), is reported once (`hardware_uuid_shared_reported_at`), and ends when
+   the device is no longer affected (both columns cleared, no event). A later episode is reported again. The tamper
+   finding stays open until an administrator closes it (plan M9 decision 31).
+5. **New audit code `device.tamper_hardware_uuid_shared`** (closed registry), actor system, outcome `success`, target
+   the device, recorded in the device's organization through `ActionRunner.RecordOnce` with the mark as the claim and
+   `UpsertTamperFinding` (subject `""`) as the after-function, as `ApplyClaimWatch` does it. The only param is
+   `shared_since` (`hardware_uuid_shared_since`, RFC 3339). There is no count, neither of the whole group nor of the
+   device's own organization: beyond "another enrolled device", the event reveals nothing about where the other
+   holders are (an administrator can count the own organization's devices in its device list). The event and every
+   log line and metric carry no identifier of a device, host or organization other
+   than the reported device and its own organization. Registry Description: "Another enrolled device reports the same
+   hardware UUID as this device, and this device has not named its inventory host yet (actor: system). The inventory
+   system's data of this device is not stored until it is the only active device with this hardware UUID, or it runs
+   an agent that names its host. shared_since is when the worker first saw the condition." Note:
+   "Recorded once per episode, after the condition has lasted 60 minutes; the episode ends when the device no longer
+   shares its hardware UUID with another device or names its host." Messages: en "{target} shares its hardware
+   identity with another enrolled device; its inventory is paused", de "{target} teilt seine Hardware-Kennung mit
+   einem anderen registrierten Gerät; sein Inventar ist angehalten".
+6. **Operator view.** Gauge `paddock_inventory_hardware_uuid_shared_devices` (no labels): devices in an open episode,
+   set every round. No alert rule: the findings are the signal. `docs/operations/monitoring.md` names the gauge.
+7. **Not covered (explicit).** A retired device that still holds the UUID (ADR 0057 amendment, decision 4) and a
+   named device (it keeps its inventory) are not reported by this amendment. A group with a named member IS covered
+   for its unnamed members (G-2).
+
+### G-4 Data model
+
+Migration `server/migrations/paddock/<next free>_hardware_uuid_shared.sql`, forward-only:
+
+```sql
+ALTER TABLE device
+  ADD COLUMN hardware_uuid_shared_since timestamptz,
+  ADD COLUMN hardware_uuid_shared_reported_at timestamptz,
+  ADD CONSTRAINT device_hardware_uuid_shared_consistent
+    CHECK (hardware_uuid_shared_reported_at IS NULL OR hardware_uuid_shared_since IS NOT NULL);
+
+-- Every device that is affected (G-2) or still carries an episode, across organizations; platform pool only.
+CREATE FUNCTION paddock_inventory_shared_uuids()
+  RETURNS TABLE (device_id uuid, organization_id uuid, affected boolean,
+                 shared_since timestamptz, reported_at timestamptz)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+  WITH holder AS (
+    SELECT d.id, d.organization_id, lower(d.hardware_uuid) AS hw,
+           EXISTS (SELECT 1 FROM public.device_fleet_binding b WHERE b.device_id = d.id AND b.host_id IS NOT NULL) AS named
+    FROM public.device d
+    WHERE d.state IN ('active', 'quarantined') AND coalesce(d.hardware_uuid, '') <> ''),
+  counted AS (
+    SELECT h.*, (count(*) OVER (PARTITION BY h.hw))::int AS n FROM holder h),
+  affected AS (
+    SELECT c.id, c.organization_id
+    FROM counted c JOIN public.organization o ON o.id = c.organization_id
+    WHERE c.n >= 2 AND NOT c.named AND o.status NOT IN ('deleting', 'deleted'))
+  SELECT d.id, d.organization_id, a.id IS NOT NULL,
+         d.hardware_uuid_shared_since, d.hardware_uuid_shared_reported_at
+  FROM public.device d LEFT JOIN affected a ON a.id = d.id
+  WHERE a.id IS NOT NULL OR d.hardware_uuid_shared_since IS NOT NULL $$;
+REVOKE ALL ON FUNCTION paddock_inventory_shared_uuids() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION paddock_inventory_shared_uuids() TO paddock_platform;
+```
+
+`n` counts every holder of the group (named ones included); the window function MUST be computed over `holder`
+before the `named` and organization-status filters. The implementer MAY restructure the SQL as long as the result is
+exactly G-2 and this paragraph; the function returns no count.
+The paddock_worker already has `UPDATE` on `device` (00003); no grant is added.
+
+### G-5 Interfaces
+
+```sql
+-- queries/inventory.sql
+-- name: InventorySharedUUIDs :many           (platform pool)
+SELECT * FROM paddock_inventory_shared_uuids();
+-- name: StartHardwareUUIDShared :exec         (organization pool, worker)
+UPDATE device SET hardware_uuid_shared_since = @at::timestamptz
+WHERE id = ANY(@device_ids::uuid[]) AND hardware_uuid_shared_since IS NULL;
+-- name: ClearHardwareUUIDShared :exec
+UPDATE device SET hardware_uuid_shared_since = NULL, hardware_uuid_shared_reported_at = NULL
+WHERE id = ANY(@device_ids::uuid[]) AND hardware_uuid_shared_since IS NOT NULL;
+-- name: MarkHardwareUUIDSharedReported :execrows
+UPDATE device SET hardware_uuid_shared_reported_at = @at::timestamptz
+WHERE id = @device_id AND hardware_uuid_shared_since IS NOT NULL AND hardware_uuid_shared_reported_at IS NULL;
+```
+
+```go
+// server/internal/inventory/shared.go (new)
+const HardwareUUIDSharedConfirm = 60 * time.Minute
+
+type SharedDevice struct {
+    DeviceID, OrganizationID uuid.UUID
+    Affected                 bool
+    Since, ReportedAt        *time.Time
+}
+
+// SharedWatch is one round's decision per organization: Start (affected, no episode), Clear (episode, no longer
+// affected), Report (affected, episode since at least HardwareUUIDSharedConfirm, not reported).
+type SharedWatch struct {
+    Start, Clear []uuid.UUID
+    Report       []SharedDevice
+}
+
+func DecideShared(devices []SharedDevice, now time.Time) map[uuid.UUID]SharedWatch // keyed by organization
+
+// server/internal/app/inventory.go
+func (s *InventorySync) InventorySharedUUIDs(ctx context.Context) ([]inventory.SharedDevice, error) // platform pool
+// ApplySharedWatch applies Start and Clear in one organization transaction, then records
+// device.tamper_hardware_uuid_shared with its tamper finding per Report device (RecordOnce, claim =
+// MarkHardwareUUIDSharedReported returning 1). It returns the reported devices.
+func (s *InventorySync) ApplySharedWatch(ctx context.Context, w inventory.SharedWatch, now time.Time) ([]uuid.UUID, error)
+
+// server/internal/worker/inventory.go: Round calls i.watchSharedUUIDs(ctx, start) first; per organization it uses
+// systemContext(ctx, org, "inventory-sync"); it sets paddock_inventory_hardware_uuid_shared_devices.
+```
+
+`DecideShared` reports a device in the same round that starts its episode only if `Since` was already set (it never
+is on Start), so the earliest report is one full confirmation window after the first observation. The `now` used for
+Start, for the window and for the mark is the round's `start`.
+
+### G-6 Tests
+
+| Test | Level | Asserts |
+| --- | --- | --- |
+| `TestDecideShared` | unit (`inventory`) | Start for affected without episode; no Report before 60 min, Report at 60 min; Clear when no longer affected; a reported device is not reported again in the same episode; a new episode after Clear is reported again |
+| `TestInventorySharedUUIDs` | integration (`app`) | two unnamed active devices in org A and B with one UUID (case differs): both affected; three in one org: all three affected; one named and one unnamed member: only the unnamed one affected; a retired or pending device does not count; empty or NULL UUID never matches; a device of a deleting organization is not affected but still makes the other a member of a shared group; the function returns no column with the size of the whole group |
+| `TestSharedUUIDReportedOncePerEpisode` | integration | after 60 min of rounds (clock injected) one event and one tamper finding per affected device, each in its own organization; the params are exactly `shared_since` (no count, no other device's or organization's ID); retiring one device clears the other's episode without an event; a new duplicate later reports again |
+| `TestSharedUUIDNamedEndsEpisode` | integration | two unnamed members; a binding with `host_id` set on one of them before 60 min: no event for that member, its episode is cleared; the other member is reported at 60 min (bound case) |
+| `TestSharedUUIDBoundDuplicate` | integration | a named device in org A and an unnamed device with the same UUID in org B: B's device is reported after 60 min (params only `shared_since`); A's device is never reported and keeps its stored inventory |
+| negative isolation | integration | the event and finding of org A's device are invisible in org B (`TestOrganizationIsolation` style query) |
+| worker round | unit | `watchSharedUUIDs` runs before `ApplyPolicies`; a Fleet error later in the round does not undo it; the gauge is set |
+| registry | unit | `device.tamper_hardware_uuid_shared` is in `tamperFindingCodes` with subject `""`; msgid/i18n tests pass |
+
+### G-7 Files
+
+| Path | Action |
+| --- | --- |
+| `server/migrations/paddock/<next free>_hardware_uuid_shared.sql` | new |
+| `server/internal/adapters/postgres/queries/inventory.sql` | change (G-5) |
+| `server/internal/inventory/shared.go`, `shared_test.go` | new |
+| `server/internal/app/inventory.go`, `findings.go` | change |
+| `server/internal/app/inventory_shared_integration_test.go` | new |
+| `server/internal/worker/inventory.go`, `inventory_shared_test.go` | change / new |
+| `server/internal/domain/audit/codes.go`, `server/web/src/locales/{en,de}.json` | change |
+| `docs/operations/monitoring.md`, `changelog.d/PDK-1122i.added.md` | change / new |
+| generated (`make gen`): pgstore, `auditCodes.gen.ts`, `docs/compliance/audit-codes.md` | change |
+
+Not touched: `paddock_inventory_devices` and every mapping rule of amendment e; the claim watch and the fleetd silence
+watch; the device API; `agent/`; `docs/adr/`; `docs/architecture.md` (its event table gets the new code with the next
+architect-approved edit of that file; until then `docs/compliance/audit-codes.md` is the reference).
+
+### G-8 Texts (neutral)
+
+Public texts (changelog, commit, PR, docs) say: "A device that reports the same hardware identity as another device and has
+not yet named its inventory host is now reported, because its inventory pauses." They MUST NOT describe how a duplicate
+can be produced or what it can be used for.
+
+### G-9 Size
+
+About 170 production lines (migration 45, queries 15, `shared.go` 50, app 40, worker 20) and about 300 test lines.
+Risk medium. Stop at more than 250 production lines.
