@@ -35,7 +35,7 @@ CREATE TABLE device_group_reboot_policy (
   updated_at timestamptz NOT NULL DEFAULT now(),
   updated_by uuid,
   CHECK (deadline_days > notify_after_days),
-  FOREIGN KEY (organization_id, device_group_id) REFERENCES device_group (organization_id, id) ON DELETE CASCADE
+  FOREIGN KEY (organization_id, device_group_id) REFERENCES device_group_org_key (organization_id, id) ON DELETE CASCADE
 );
 CREATE INDEX device_group_reboot_policy_org_idx ON device_group_reboot_policy (organization_id);
 ALTER TABLE device_group_reboot_policy ENABLE ROW LEVEL SECURITY;

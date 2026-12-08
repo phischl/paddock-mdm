@@ -435,9 +435,6 @@ var backupRunParams = []string{"run_id", "kind", "label", "bytes", "duration_s",
 // adminOutcomes are the outcomes of database-only administrator actions.
 var adminOutcomes = []Outcome{OutcomeSuccess, OutcomeFailure, OutcomeDenied}
 
-// withChangeSetParams appends the params of the audit events of configuration writes that record a change set (plan
-// M11 decisions 19, 26 and 31): rollout is immediate, staged or urgent, rollout_id names the rollout a staged change
-// set started, urgent_reason is the reason of the urgent opt-out.
 // rebootParams are the settings of a reboot policy, with the old_ values when withOld.
 func rebootParams(withOld bool) []string {
 	params := []string{"mode", "notify_after_days", "deadline_days", "max_deferrals", "deferral_hours"}
@@ -448,6 +445,10 @@ func rebootParams(withOld bool) []string {
 	}
 	return params
 }
+
+// withChangeSetParams appends the params of the audit events of configuration writes that record a change set (plan
+// M11 decisions 19, 26 and 31): rollout is immediate, staged or urgent, rollout_id names the rollout a staged change
+// set started, urgent_reason is the reason of the urgent opt-out.
 
 func withChangeSetParams(params []string) []string {
 	for _, p := range []string{"change_set_id", "rollout", "rollout_id", "urgent_reason"} {
