@@ -736,3 +736,50 @@ and the supervisor and its line budget stay unchanged. The baseline moves at two
 
 While the update is not quiescent (a request, `probation.json`, or an unprocessed `update-result.json`), slots and
 `current` are not checked. A regular update or rollback therefore never raises `device.tamper_protected_file_changed`.
+
+## Amendment 2026-12-08 (architect, PDK-1137) — the supervisor unit has no start limit
+
+Status: Accepted (architect, 2026-12-08). Binding. It amends decision 15 (the unit's directives). Protected area 3
+(the supervisor's systemd unit); design contract 1 (the supervisor is simple and needs no updates) is kept: the
+supervisor binary and its line budget do not change.
+
+**Finding (VM run 2, PDK-1134).** `paddock-supervisor.service` sets no start limit, so systemd's default applies (5
+starts within 10 s, `DefaultStartLimitIntervalSec`/`DefaultStartLimitBurst`). Every start counts, also a manual
+`systemctl restart`. After the sixth start inside the window the unit fails with `start-limit-hit`, and
+`Restart=always` no longer applies: the supervisor and with it the agent stay down until someone starts the unit or
+the device reboots. Fleet's agent-running policy (F2) and `device.tamper_agent_not_running` (F6) still report it.
+`RestartSec=5` already keeps systemd's own restarts below the default limit (at most 2 per 10 s), so only restarts from
+outside (an administrator, a script, a package upgrade during other restarts) reach it.
+
+**Options.**
+- (a) **`StartLimitIntervalSec=0`** in `[Unit]`: systemd never stops restarting. + One directive, no new unit, no code;
+  `Restart=always` with `RestartSec=5` keeps a crash loop at one start per 5 s (the churn of today below the limit).
+  − A permanently crashing supervisor restarts every 5 s forever instead of stopping after the burst; the journal's
+  rate limit bounds the log volume, and F2 reports the outage either way.
+- (b) A higher burst (`StartLimitBurst=20`, `StartLimitIntervalSec=60`). − Only moves the threshold: a restart storm
+  of 21 starts still leaves the device without Paddock until reboot.
+- (c) A recovery timer (`paddock-supervisor-recover.timer`) that runs `systemctl reset-failed` and `start`. − A new
+  unit in protected area 3 to install, watch and remove (the integrity check of plan M5a C6, the uninstall's unit
+  list); a second moving part next to a supervisor that must stay simple; a root user can stop or mask it as easily
+  as the supervisor itself.
+- (d) Increasing back-off (`RestartSteps`, `RestartMaxDelaySec`, systemd 254 and later). − Changes nothing for
+  manual restarts, which are what hits the limit.
+
+**Decision: (a).**
+1. `packaging/systemd/paddock-supervisor.service` gains, in `[Unit]` after `After=`, the line
+   `StartLimitIntervalSec=0`, preceded by a why-comment (start-limit-hit would leave the device without the agent
+   until reboot; RestartSec bounds systemd's own restarts; PDK-1137). `Restart=always`, `RestartSec=5`,
+   `WatchdogSec=60` and every other directive stay unchanged.
+2. The change reaches installed devices with the next `paddock-supervisor` package through the existing supervisor
+   upgrade (plan M8d decisions 31 and 32); the integrity check reads the unit's checksum from the package's
+   `md5sums`, so the new content is not a tamper event. No other unit changes; no drop-in.
+3. A root user who wants Paddock down can still stop, disable or mask the unit; that stays reported by F2 and F6.
+   This amendment removes the case in which an accidental or provoked series of restarts does it silently and for
+   good.
+
+**Tests.** A shell test `packaging/systemd-units_test.sh`, registered in the Makefile target `test` next to
+`packaging/maintainer-scripts_test.sh`, asserts on the unit file: `StartLimitIntervalSec=0` in `[Unit]`;
+`Restart=always`, `RestartSec=5`, `WatchdogSec=60` in `[Service]`. A system gate `TestSupervisorRestartStorm`
+(`test/system/supervisor_unit_test.go`, both VMs): eight `systemctl restart paddock-supervisor.service` within at most
+10 s (no `reset-failed`), then the unit is `active` within 30 s, `paddockd` runs as its child, and the journal of the
+unit since the storm contains no `start-limit-hit`. Gate F5 keeps its `reset-failed` (PDK-1134); it is not changed.
