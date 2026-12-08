@@ -78,6 +78,11 @@ var metricFleetSilentSuppressed = prometheus.NewGauge(prometheus.GaugeOpts{
 	Help: "Devices whose silent fleetd the last sync round held back because no or too few live devices reached the inventory system (plan M5a amendment 2026-11-16 c).",
 })
 
+var metricHardwareUUIDShared = prometheus.NewGauge(prometheus.GaugeOpts{
+	Name: "paddock_inventory_hardware_uuid_shared_devices",
+	Help: "Devices in an open episode of sharing their hardware UUID with another device without having named their inventory host (plan M5a amendment 2026-12-08 g).",
+})
+
 var metricPolicyUnanswered = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "paddock_inventory_policy_unanswered_hosts",
 	Help: "Mapped hosts of the last full sync round that evaluated a Paddock policy's current definition without an answer: the query failed there.",
@@ -209,6 +214,7 @@ func (i *Inventory) RunSync(ctx context.Context) error {
 			metricClaimWatchSuppressed.WithLabelValues(inventory.BindingFirst).Set(0)
 			metricBindingsSuspended.Set(0)
 			metricFleetSilentSuppressed.Set(0)
+			metricHardwareUUIDShared.Set(0)
 		}
 		if err != nil && ctx.Err() == nil {
 			slog.WarnContext(ctx, "inventory sync round failed; retrying next round", "error", err)
@@ -228,6 +234,10 @@ func (i *Inventory) RunSync(ctx context.Context) error {
 // its hardware UUID; other hosts claiming it are reported (ADR 0057).
 func (i *Inventory) Round(ctx context.Context) error {
 	start := i.now()
+	// First, because it reads Paddock's tables only and must not depend on Fleet being reachable.
+	if err := i.watchSharedUUIDs(ctx, start); err != nil {
+		return err
+	}
 	policies, err := inventory.Policies()
 	if err != nil {
 		return err
@@ -671,6 +681,32 @@ func (i *Inventory) watchClaims(ctx context.Context, devices []inventory.ClaimDe
 		metricClaimWatchSuppressed.WithLabelValues(mode).Set(float64(g.Held))
 	}
 	return reported, nil
+}
+
+// watchSharedUUIDs runs the shared hardware UUID watch (plan M5a amendment 2026-12-08 g) and sets the gauge to the devices
+// in an open episode.
+func (i *Inventory) watchSharedUUIDs(ctx context.Context, now time.Time) error {
+	devices, err := i.sync.InventorySharedUUIDs(ctx)
+	if err != nil {
+		return err
+	}
+	open := 0
+	for _, d := range devices {
+		if d.Affected {
+			open++
+		}
+	}
+	for org, part := range inventory.DecideShared(devices, now) {
+		ids, err := i.sync.ApplySharedWatch(systemContext(ctx, org, "inventory-sync"), part, now)
+		if err != nil {
+			return fmt.Errorf("organization %s: %w", org, err)
+		}
+		for _, id := range ids {
+			slog.WarnContext(ctx, "a device shares its hardware identity with another enrolled device", "organization_id", org, "device_id", id)
+		}
+	}
+	metricHardwareUUIDShared.Set(float64(open))
+	return nil
 }
 
 // watchFleet runs the fleetd silence watch over the round's complete host list (plan M5a amendments 2026-11-16 c and

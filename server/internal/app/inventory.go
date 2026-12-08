@@ -462,6 +462,56 @@ func (s *InventorySync) ApplyClaimWatch(ctx context.Context, w inventory.ClaimWa
 	return reported, nil
 }
 
+// InventorySharedUUIDs returns the devices that share their hardware UUID without having named their inventory host,
+// and those that still carry an episode, across organizations (platform pool; plan M5a amendment 2026-12-08 g).
+func (s *InventorySync) InventorySharedUUIDs(ctx context.Context) ([]inventory.SharedDevice, error) {
+	var out []inventory.SharedDevice
+	err := s.platform.InPlatform(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+		rows, err := q.InventorySharedUUIDs(ctx)
+		for _, r := range rows {
+			out = append(out, inventory.SharedDevice{DeviceID: r.DeviceID, OrganizationID: r.OrganizationID,
+				Affected: r.Affected, Since: nullTime(r.SharedSince), ReportedAt: nullTime(r.ReportedAt)})
+		}
+		return err
+	})
+	return out, err
+}
+
+// ApplySharedWatch applies the organization's Start and Clear in one transaction, then records
+// device.tamper_hardware_uuid_shared with a tamper finding per Report device, once per episode: the mark and the event
+// are one transaction. The only param is shared_since. It returns the reported devices.
+func (s *InventorySync) ApplySharedWatch(ctx context.Context, w inventory.SharedWatch, now time.Time) ([]uuid.UUID, error) {
+	err := s.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+		if err := q.StartHardwareUUIDShared(ctx, pgstore.StartHardwareUUIDSharedParams{At: now, DeviceIds: nonNilIDs(w.Start)}); err != nil {
+			return err
+		}
+		return q.ClearHardwareUUIDShared(ctx, nonNilIDs(w.Clear))
+	})
+	if err != nil {
+		return nil, err
+	}
+	var reported []uuid.UUID
+	for _, d := range w.Report {
+		device := d.DeviceID
+		spec := ActionSpec{Code: audit.CodeDeviceTamperHardwareUUIDShared,
+			Target: &audit.Target{Type: "device", ID: device.String()},
+			Params: map[string]any{"shared_since": audit.Timestamp(*d.Since).Format(time.RFC3339Nano)}}
+		recorded, err := s.runner.RecordOnce(ctx, spec, func(ctx context.Context, q *pgstore.Queries) (bool, error) {
+			n, err := q.MarkHardwareUUIDSharedReported(ctx, pgstore.MarkHardwareUUIDSharedReportedParams{At: now, DeviceID: device})
+			return n == 1, err
+		}, func(ctx context.Context, q *pgstore.Queries, eventID uuid.UUID) error {
+			return UpsertTamperFinding(ctx, q, mustOrg(ctx), device, audit.CodeDeviceTamperHardwareUUIDShared, "", eventID, now)
+		})
+		if err != nil {
+			return reported, err
+		}
+		if recorded {
+			reported = append(reported, device)
+		}
+	}
+	return reported, nil
+}
+
 // FleetWatchDevices reads every active device with an inventory reference across organizations (platform pool; plan
 // M5a amendment 2026-11-16 c).
 func (s *InventorySync) FleetWatchDevices(ctx context.Context) ([]inventory.WatchedDevice, error) {

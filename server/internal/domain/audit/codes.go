@@ -168,6 +168,9 @@ const (
 	// CodeDeviceTamperFleetdSilent: fleetd stopped working with the inventory system while the device kept checking in
 	// (plan M5a amendments 2026-11-16 c and d, ADR 0056).
 	CodeDeviceTamperFleetdSilent Code = "device.tamper_fleetd_silent"
+	// CodeDeviceTamperHardwareUUIDShared: another enrolled device reports the same hardware UUID and this device has not
+	// named its inventory host (plan M5a amendment 2026-12-08 g).
+	CodeDeviceTamperHardwareUUIDShared Code = "device.tamper_hardware_uuid_shared"
 	// CodeDeviceTamperInventoryRejected: the inventory round could not store a device's inventory (PDK-1122k).
 	CodeDeviceTamperInventoryRejected Code = "device.tamper_inventory_rejected"
 	// CodeDeviceInventoryHostRemoved: a host the device no longer speaks from was removed from the inventory system (ADR 0057).
@@ -1334,6 +1337,13 @@ var registry = map[Code]Definition{
 		Params:      []string{"hostname", "fleet_host", "reason", "left_at", "fleet_host_deleted"},
 		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure},
 		Note:        "Deletion evidence (ISO/IEC 27001 A.8.10); ADR 0057.",
+	},
+	CodeDeviceTamperHardwareUUIDShared: {
+		Code: CodeDeviceTamperHardwareUUIDShared, Emitted: true,
+		Description: "Another enrolled device reports the same hardware UUID as this device, and this device has not named its inventory host yet (actor: system). The inventory system's data of this device is not stored until it is the only active device with this hardware UUID, or it runs an agent that names its host. shared_since is when the worker first saw the condition.",
+		Params:      []string{"shared_since"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Recorded once per episode, after the condition has lasted 60 minutes; the episode ends when the device no longer shares its hardware UUID with another device or names its host.",
 	},
 	CodeDeviceTamperFleetHostClaimed: {
 		Code: CodeDeviceTamperFleetHostClaimed, Emitted: true,
