@@ -475,9 +475,12 @@ fixture enumerates step-up operations for decision 35.
 ## 11. Stop conditions
 
 Stop and report when: a check of §6.1 cannot be written with the allowed tables on one of the two test VMs (do not drop
-or weaken it silently); `fleetd_sshd_config` does not exist in the fleetd that `make fleetd-deb` packages for the test
-VMs (do not fall back to osquery's `sshd_config` or `augeas`: the architect then decides whether the three SSH checks
-leave the first catalog); a registry operation's body carries a secret (decision 35a); Fleet free refuses the number of
+or weaken it silently); `fleetd_sshd_config` is not a released fleetd table yet (fleetd 1.64.0 shipped it as `sshd_config`; the
+rename is merged upstream but unreleased, and on osquery ≥ 5.25 osquery's own `sshd_config` shadows the old name). This
+is not a stop: when the fleetd that `make fleetd-deb` packages for the test VMs has no `fleetd_sshd_config`, PDK-1174
+ships the catalog without the three `bl_ssh_*` checks and the lead opens a follow-up ticket that adds them once a
+released fleetd carries the table; `docs/compliance/baseline.md` names that minimum fleetd version. Never fall back to
+osquery's `sshd_config` or `augeas`; a registry operation's body carries a secret (decision 35a); Fleet free refuses the number of
 policies; a metric of §6.4 has no existing live definition; a use case reaches a gate without passing through a function
 listed in decision 24; executing an operation from the registry would need a code path other than the use-case method
 the handler calls; a new npm package or Go module would be needed; the role snapshot is not readable from the api role.

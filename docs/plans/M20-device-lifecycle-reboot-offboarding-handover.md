@@ -187,7 +187,9 @@ reach the server with a signed release file.
     use case with the request's principal. Every audit event of the run carries the same correlation ID (the
     request's, stored in `user_offboarding.correlation_id`); each step's events are recorded by its own use case
     (one per affected object, for example one `device.owners_changed` per device). After each step the row's
-    `steps` entry is written in its own transaction. A failed step does not stop the following steps, except that
+    `steps` entry is written in its own transaction, conditional on `state = 'running' AND run_started_at = <this
+    run's start>`; a write that changes no row (decision 28a closed the run, or a retry started a new one) ends the
+    run without further steps or events. A failed step does not stop the following steps, except that
     `delete_user` runs only when every other chosen step succeeded. After the last step it sets the final state with
     `UPDATE … WHERE state = 'running'` and records `user.offboarding_completed` (params: `offboarding_id`, per step
     `done|failed|skipped`); when that update changes no row (decision 28a closed the run), it records nothing
@@ -562,7 +564,8 @@ verified with the Go tests of the touched packages and the gate named in §8.
 - **F-20-2** An organization operator calling the offboarding endpoints gets 403; an administrator of another
   organization gets 404.
 - **F-20-3** Given an offboarding run interrupted by a server restart, then after at most 60 minutes plus one
-  retention round an administrator sees it as completed with errors (unfinished steps `interrupted`) and can start
+  retention round (every 6 hours by default, so up to about 7 hours; the gate shortens the interval or backdates
+  `run_started_at`) an administrator sees it as completed with errors (unfinished steps `interrupted`) and can start
   a retry or a new run.
 - **F-21-1** Given an active device, when an operator hands it over, then the new owner is shown, the previous
   owner can no longer sign in through a direct assignment, a password rotation is issued, and the hand-over with its
