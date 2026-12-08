@@ -32,8 +32,9 @@ Facts that bound the design (checked 2026-12-08, `main` at `3466f843`):
 - **A2 — One server-side action that deletes the user with everything attached.** − Deleting first removes the
   device-side lock entry; synced users cannot be deleted in Paddock at all; one audit event would hide the steps.
 - **A3 — A plan endpoint and an offboarding record: the administrator sees what is attached to the user, chooses
-  steps from a closed list, and the server runs each step through its existing use case (one audit event per step,
-  one correlation ID), stores the outcome per step and offers a retry of failed steps.** + Nothing new is privileged;
+  steps from a closed list, and the server runs each step through its existing use case (each step's own audit
+  events, all of the run under one correlation ID), stores the outcome per step and offers a retry of failed
+  steps.** + Nothing new is privileged;
   the record is the evidence; partial failure is visible. **Chosen.**
 
 ### B. Device hand-over

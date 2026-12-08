@@ -1,6 +1,8 @@
 # Implementierungsplan: M20 — Device lifecycle: reboot management, user offboarding, device hand-over and offline release
 
-Status: Ready for implementation · 2026-12-08 · Author: architect
+Status: Ready for implementation · 2026-12-08 · Author: architect · Revised 2026-12-08 after the design review:
+decisions 5, 8, 8a, 9, 10, 11, 13, 15, 18, 20, 22, 24, 28a, 30, 31, 42–44, §6.1, §6.2, §6.4, §8, §9, §11, §12
+(tickets affected: PDK-1165, PDK-1166, PDK-1167, PDK-1168, PDK-1169, PDK-1171, PDK-1172, PDK-1173).
 Basis: ADR 0058 (reboot management; **Accepted** 2026-12-08) and ADR 0059 (user offboarding, hand-over, offline
 release; **Accepted** 2026-12-08); ADR 0013
 (additive protocol changes); ADR 0018 (lists and dialogs); ADR 0024 with ADR 0033 amendment 2026-11-11 (new event
@@ -75,38 +77,71 @@ reach the server with a signed release file.
 ### 3.2 Reboot manager in the agent (PDK-1166)
 
 5. New package `agent/internal/reboot` with the state file `/var/lib/paddock/state/reboot.json`
-   (`{pending_since, deferrals_used, warned[], inhibited_since, last_notified{uid: time}}`), written atomically. It
-   is evaluated once per agent loop tick after `refreshRebootRequired`.
+   (`{pending_since, deferrals_used, deferred_until, warned{target, levels[]}, final_warned_at, inhibited_since,
+   inhibit_reason, restart_boot_id, restart_requested_at, last_notified{uid: time}}`), written atomically. The
+   manager loads it at agent start and evaluates once per agent loop tick after `refreshRebootRequired`.
 6. `pending_since` is set when the flag file is first seen and cleared (with the whole state) when the flag is
    gone. Without a `reboot` section in the applied bundle the manager only tracks `pending_since`.
 7. Mode `notify` and `enforce`: from `pending_since + notify_after_days` the agent notifies each graphical session
    at most once per 24 hours (texts §6.5).
-8. Mode `enforce`: `due = pending_since + deadline_days*24h + deferrals_used*deferral_hours`. The restart moment is
-   the first tick with `now ≥ due` that lies inside one of `windows` (no windows: any time). Warnings at 24 h, 1 h
-   and 15 min before `due` (each once per `due` value). The restart is carried out with
-   `systemctl reboot --check-inhibitors=yes` through `reconcile.System.Systemctl`. The agent MUST NOT pass
-   `--force`, `-f` or `-i`.
+8. Mode `enforce` (design review 2026-12-08: a device that slept or was off across its deadline MUST still be warned
+   15 minutes ahead). Terms: `deadline = pending_since + deadline_days·24h`; `target = max(deadline,
+   deferred_until)` (`deferred_until` is zero until the first deferral, decision 15), moved to the start of the next
+   window when `windows` is not empty and `target` lies outside every window or `now` is past `target` outside every
+   window; warning levels `24h`, `1h`, `15m` before `target`, each shown at most once per `target` value (`warned`).
+   `warned` and `final_warned_at` belong to one `target` value and are reset when `target` changes.
+   At each tick, in this order:
+   1. Let L be the levels with `now ≥ target − level` that were not shown for this `target`. When L is not empty
+      the agent shows only the smallest level of L and marks every level of L as shown (missed warnings collapse
+      into one; a device resumed after `target` shows the `15m` warning at once). Showing `15m` sets
+      `final_warned_at = now`.
+   2. When `final_warned_at` is set and `now > final_warned_at + 60 min` (the device slept or the restart was
+      blocked), the agent shows the `15m` warning again and sets `final_warned_at = now` (so at most one warning
+      per hour while a restart is blocked).
+   3. The restart moment is the first tick with `final_warned_at` set, `now ≥ max(target, final_warned_at + 15 min)`,
+      `now ≤ final_warned_at + 60 min` and `now` inside one of `windows` (no windows: any time).
+   The `15m` warning names the time `max(target, final_warned_at + 15 min)`; the other warnings name `target`. The
+   restart is carried out by decision 8a. The agent MUST NOT pass `--force`, `-f`, `-i` or
+   `--check-inhibitors=yes`.
+8a. Restart. The agent lists logind's inhibitors with `org.freedesktop.login1.Manager.ListInhibitors` on the system
+   bus through `github.com/godbus/dbus/v5` (already in `agent/go.mod`; reply `a(ssssuu)`: what, who, why, mode, uid,
+   pid). An inhibitor blocks when its `mode` is `block` or `block-weak` and its colon-separated `what` contains
+   `shutdown`; `delay` inhibitors are ignored. A blocking inhibitor → decision 10. A failed D-Bus call → no restart
+   at this tick (state `blocked`). Otherwise the agent writes `restart_boot_id` (the content of
+   `/proc/sys/kernel/random/boot_id`) and `restart_requested_at` to the state file (synced) and runs
+   `systemctl reboot --check-inhibitors=no` through `reconcile.System.Systemctl`. Reason for `=no`: systemctl's own
+   check also refuses while any session of another UID is signed in, and the agent runs as root, so a signed-in
+   laptop would never restart; the agent's own check replaces it for inhibitors.
 9. The restart is skipped at this tick (state `blocked`, retried next tick, no event) while any of these holds: a
    disk conversion is prepared or running; an agent update is on probation; an uninstall preparation exists; a
    revocation token was handed to `paddock-revoke` in the last 24 hours; `reconcile.PackageTimeout` work is running
-   or the dpkg lock is held; the applied bundle has `mode: report_only`; `CLOCK_BOOTTIME` is below 10 minutes.
-10. A non-zero exit of the `systemctl reboot` call sets `inhibited_since` (first time) and retries every 15
-    minutes. After 24 hours the agent emits `reboot.failed{reason: "inhibited"}`, clears `inhibited_since` and adds
-    24 hours to `due` (not counted as a user deferral).
-11. Before calling `systemctl reboot` the agent appends `reboot.performed{pending_since, deferrals_used}` to the
-    event spool and syncs it, so the event is delivered after the restart when it was not sent before.
+   or the dpkg lock is held; the applied bundle has `mode: report_only`; `CLOCK_BOOTTIME` is below 10 minutes (time
+   since boot; a resume from suspend is covered by decision 8 steps 2 and 3, not by this guard).
+10. A blocking inhibitor at the restart moment, or a non-zero exit of `systemctl reboot` (then `restart_boot_id` and
+    `restart_requested_at` are cleared), sets `inhibited_since` (first time) and `inhibit_reason` (`inhibited` or
+    `command_failed`, the latest cause) and retries every 15 minutes. After 24 hours the agent emits
+    `reboot.failed{reason: <inhibit_reason>}`, clears `inhibited_since` and sets `deferred_until = now + 24h` (not
+    counted as a user deferral).
+11. `reboot.performed` is emitted after the restart, never before: when the manager loads its state at agent start
+    and `restart_boot_id` is set and differs from the current boot ID, it emits
+    `reboot.performed{pending_since, deferrals_used}` with the values of the state and clears `restart_boot_id` and
+    `restart_requested_at`; only after that does decision 6 clear the state because the flag is gone. When the boot
+    ID is unchanged, the two fields are cleared without an event.
 12. Events are emitted only while the applied bundle carries a `reboot` section (ADR 0024 sender rule).
-13. Health gains `reboot` (§6.2). The agent's package comment in `agent/internal/agent/agent.go` and the comment in
-    `osupdates.go` are changed to the wording of ADR 0058 decision 6.
+13. Health gains `reboot` (§6.2, wire type `protocol.RebootStatus` from PDK-1165). The agent's package comment in
+    `agent/internal/agent/agent.go` and the comment in `osupdates.go` are changed to the wording of ADR 0058
+    decision 6.
 
 ### 3.3 Deferral (PDK-1167)
 
 14. Socket endpoints (§6.3) on the self-service socket. The socket MUST be served whenever the applied bundle has a
     `software` section with self-service **or** a `reboot` section. A caller may defer when its peer UID owns a
     logind session on the device (`sessions.List`); other callers get 403 `forbidden`.
-15. A deferral is accepted only in mode `enforce`, while a restart is pending, `now ≥ due − 24h`, and
-    `deferrals_used < max_deferrals`. It increments `deferrals_used`, emits `reboot.deferred{deferrals_used,
-    max_deferrals}` (no user name, no UID) and returns the new state.
+15. A deferral is accepted only in mode `enforce`, while a restart is pending, when a warning for the current
+    `target` was shown or `now ≥ target − 24h`, and `deferrals_used < max_deferrals`. It increments
+    `deferrals_used`, sets `deferred_until = max(target, now) + deferral_hours`, clears `warned` and
+    `final_warned_at`, emits `reboot.deferred{deferrals_used, max_deferrals}` (no user name, no UID) and returns the
+    new state.
 16. The warnings of decision 8 are sent with `notify-send --wait --action=defer=<label>` (new function
     `desktop.NotifyUserAction(ctx, sys, uid, summary, body, actions map[string]string, wait time.Duration) (action
     string, err error)`), one waiting call per session, ended after 10 minutes. The answer `defer` calls the same
@@ -117,20 +152,29 @@ reach the server with a signed release file.
 
 ### 3.4 Reboot status in the server and portal (PDK-1168)
 
-18. `device_status` gains `reboot_pending_since timestamptz` and `reboot_due_at timestamptz`. `RecordStatus` sets
-    `reboot_pending_since` to the agent's `reboot.pending_since` when present; else to the heartbeat time when
-    `reboot_required` is true and the column is NULL; and to NULL when `reboot_required` is false.
-    `reboot_due_at` is the agent's `reboot.due_at` or NULL.
+18. `device_status` gains `reboot_pending_since timestamptz`, `reboot_due_at timestamptz` and
+    `reboot_deferrals_used int` (§6.1). `RecordStatus` parses the health object `reboot` with
+    `protocol.RebootStatus` and sets `reboot_pending_since` to its `pending_since` when present; else to the heartbeat
+    time when `reboot_required` is true and the column is NULL; and to NULL when `reboot_required` is false.
+    `reboot_due_at` is `reboot.due_at` or NULL; `reboot_deferrals_used` is `reboot.deferrals_used` when the object is
+    present, else NULL. When `reboot_required` is false all three are NULL.
 19. Device list (`GET /api/v1/devices`): filter `reboot_pending` (boolean), sort key `reboot_pending_since`; `Device`
     gains `reboot_pending_since`, `reboot_due_at`, `reboot_deferrals_used`. Both documented in `x-paddock-list`.
-20. Attention kind `reboot_overdue`: active devices with `reboot_pending_since < now() − deadline_days` of the
-    organization's settings row (default 7 without a row); detail = whole days pending. The migration recreates
-    `attention_condition` with every existing branch of `00130_patch_sla.sql` unchanged plus this one.
+20. Attention kind `reboot_overdue`: active devices with `reboot_pending_since < now() − d days`, where `d` is the
+    device's resolved deadline: the maximum `deadline_days` over the `device_group_reboot_policy` rows of the
+    device's groups; without such a row the organization's `deadline_days`; without a settings row 7 (the deadline
+    rule of `reboot.Resolve`, decision 3); detail = whole days pending. The migration recreates
+    `attention_condition` from the newest definition in `server/migrations/paddock/` at implementation time (as of
+    this plan `00130_patch_sla.sql`; plan M21 PDK-1175 adds a branch in parallel) with every existing branch
+    unchanged plus this one.
 21. The worker records `reboot.deferred`, `reboot.performed`, `reboot.failed` as `device.reboot_deferred`,
     `device.reboot_performed`, `device.reboot_failed` (actor the device) through the existing event path.
 22. Portal: settings page *Restarts* (route `/settings/reboot`) with the mode, the four numbers and the notice of
-    §6.5; the device-group form gains the override; the device list gains the column *Restart pending since* and the
-    filter; the device overview shows pending since, due time and deferrals used.
+    §6.5; saving a mode `enforce` where the stored mode is not `enforce` (organization or group override) first
+    opens a `ConfirmDialog` with the setting notice and the number of devices with a pending restart
+    (`GET /api/v1/devices?reboot_pending=true`, `total`); the device-group form gains the override; the device
+    list gains the column *Restart pending since* and the filter; the device overview shows pending since, due
+    time and deferrals used.
 
 ### 3.5 User offboarding (PDK-1169, PDK-1170)
 
@@ -140,9 +184,14 @@ reach the server with a signed release file.
     `confirm_username` equals the user's name and `reason` has 2–500 characters; 409 `invalid_state` while an
     offboarding of this user is `running`. It records `user.offboarding_started` (params `steps`, `reason`), inserts
     a `user_offboarding` row and runs the chosen steps **in the fixed order of §6.4**, each by calling the existing
-    use case with the request's principal and one shared correlation ID (`ActionSpec.CorrelationID`). A failed step
-    does not stop the following steps, except that `delete_user` runs only when every other chosen step succeeded.
-    After the last step it records `user.offboarding_completed` (params: per step `done|failed|skipped`).
+    use case with the request's principal. Every audit event of the run carries the same correlation ID (the
+    request's, stored in `user_offboarding.correlation_id`); each step's events are recorded by its own use case
+    (one per affected object, for example one `device.owners_changed` per device). After each step the row's
+    `steps` entry is written in its own transaction. A failed step does not stop the following steps, except that
+    `delete_user` runs only when every other chosen step succeeded. After the last step it sets the final state with
+    `UPDATE … WHERE state = 'running'` and records `user.offboarding_completed` (params: `offboarding_id`, per step
+    `done|failed|skipped`); when that update changes no row (decision 28a closed the run), it records nothing
+    more.
 25. Step semantics (binding):
     - `lock_user`: `app.Users.Lock`. Already locked and complete → `skipped`.
     - `remove_group_memberships`: every membership in a **local** user group; memberships owned upstream are
@@ -162,11 +211,18 @@ reach the server with a signed release file.
 26. Offboarding MUST NOT lock, destroy, suspend, retire or uninstall a device, and MUST NOT change portal role
     groups (the plan lists them as information: "remove in the identity provider").
 27. `POST /api/v1/user-offboardings/{id}/retry` runs the `failed` steps again (same rules, audit
-    `user.offboarding_retried`); `GET /api/v1/user-offboardings` (list contract: sort `created_at`, `-created_at`
-    default; filter `state`; `q` on the user name) and `GET /api/v1/user-offboardings/{id}`. Read roles:
-    `org_admin`, `org_auditor`.
+    `user.offboarding_retried`; the retry's events carry the retry request's correlation ID, and
+    `user.offboarding_retried` and the following `user.offboarding_completed` carry `offboarding_id`); `GET
+    /api/v1/user-offboardings` (list contract: sort `created_at`, `-created_at` default; filter `state`; `q` on the user
+    name) and `GET /api/v1/user-offboardings/{id}`. Read roles: `org_admin`, `org_auditor`.
 28. `user_offboarding` rows are deleted 400 days after `finished_at` by the worker's retention round (store
     `user_offboarding`, audited `retention.purged`).
+28a. A run that ends without its final update (server crash, restart, request cancelled) MUST NOT block a new run or
+    a retry. The worker's retention round closes every row with `state = 'running'` and `run_started_at < now() −
+    interval '60 minutes'`: state `completed_with_errors`, every step with status `pending` becomes `failed` with
+    detail `interrupted`, `finished_at = now()`, and it records
+    `user.offboarding_completed` (actor system, params `offboarding_id`, per-step outcome, `interrupted: true`)
+    through `ActionRunner`. A retry (decision 27) sets `state = 'running'` and `run_started_at = now()` again.
 29. Portal: *Offboard user* on the user page opens a `ConfirmDialog` (typed user name) that shows the plan with one
     checkbox per step (all checked except `delete_user`), the list of owned devices with a link to each device's
     hand-over, and the portal-role notice; afterwards the result per step with *Retry failed steps*. A list page
@@ -181,10 +237,15 @@ reach the server with a signed release file.
     replace `device_owner`; when `move_login_assignments` is true remove the previous owners' direct login
     assignments and add the new owners' (group assignments untouched; Authentik sync as `Logins.SetAssignment`);
     when `rotate_local_admin` is true issue `rotate_admin_password` (`rec.CommandIssued`); insert `device_handover`.
-    The root-grant guard (`beginSubjectGuard`) applies as for `SetOwners`.
-31. `PUT /api/v1/device-handovers/{id}/checklist` (`org_admin`, `org_operator`; body `{boot_pin_changed,
-    previous_user_data_handled}`; audit `device.handover_checklist_changed`), `GET
-    /api/v1/devices/{id}/handovers` (list contract, sort `-created_at`).
+    The hand-over MUST NOT call a root-grant guard (`beginSubjectGuard`, `requireRootGrant`): like
+    `Devices.SetOwners` and `Logins.SetAssignment` today it changes owners (no login or sudo rights, ADR 0037
+    decision 5) and login assignments, which the root-grant guards do not evaluate (`loadGuardIdentity`). It
+    therefore needs no step-up, is open to `org_operator`, never reaches `Approvals.Gate` of plan M21 and behaves
+    the same with four-eyes on. The OpenAPI description says so.
+31. `PUT /api/v1/devices/{id}/handovers/{handover_id}/checklist` (`org_admin`, `org_operator`; body
+    `{boot_pin_changed, previous_user_data_handled}`; audit `device.handover_checklist_changed`; 404 when the
+    hand-over does not belong to the device), `GET /api/v1/devices/{id}/handovers` (list contract, sort
+    `-created_at`).
 32. A hand-over MUST NOT delete, move or change any file on the device and issues no command other than
     `rotate_admin_password`.
 33. Portal: *Hand over* on the device page (`ConfirmDialog`, typed hostname) with the user picker, the two
@@ -216,9 +277,22 @@ reach the server with a signed release file.
 
 ### 3.8 Gates and documents (PDK-1173)
 
-41. Acceptance and system gates of §8; runbooks `docs/operations/reboots.md`, `user-offboarding.md`,
-    `device-handover.md`; amendments to `uninstall.md`, `privacy.md`, `retention.md`, `audit-codes.md`,
-    `iso27001-mapping.md`, `residual-risks.md` and `architecture.md` with the binding texts of §6.6.
+41. Acceptance and system gates of §8 (time is never scaled: gates backdate database rows and the agent's state file,
+    §8); runbooks `docs/operations/reboots.md`, `user-offboarding.md`, `device-handover.md`; amendments to
+    `uninstall.md`, `privacy.md`, `retention.md`, `audit-codes.md`, `iso27001-mapping.md`, `residual-risks.md` and
+    `architecture.md` with the binding texts of §6.6.
+
+### 3.9 Every ticket of this plan
+
+42. Every ticket with a change an operator, administrator or user can see adds its fragment
+    `changelog.d/<ticket-id>.<section>.md` in the same commit (not only PDK-1173).
+43. The ticket that adds an audit code to `server/internal/domain/audit/codes.go` adds the message key
+    `audit.<code>` to `server/web/src/locales/en.json` and `de.json` in the same change (the web catalog check
+    `server/web/src/lib/catalogCheck.ts` fails otherwise).
+44. Every new organization table is registered in `offboarding_table` with a free `delete_order` that is smaller
+    than the order of every table it references: `device_release_file` < 610 (`device_command`); `device_handover`
+    < 690 (`device`); `device_group_reboot_policy` < 730 (`device_group`); `organization_reboot_settings` and
+    `user_offboarding` have no such bound.
 
 ## 4. Non-goals
 
@@ -240,11 +314,11 @@ reach the server with a signed release file.
 | `server/internal/app/rebootsettings.go`, `useroffboarding.go`, `devicehandover.go` | new | use cases |
 | `server/internal/app/uninstall.go`, `devicereports.go`, `devices.go` | change | delivery, status columns, list filter |
 | `server/internal/compiler/` (`reboot.go` new, `compiler.go`) | change | render `reboot` |
-| `server/internal/worker/commands.go`, `retention.go` | change | store the envelope, purge |
+| `server/internal/worker/commands.go`, `retention.go` | change | store the envelope, purge, close stale offboarding runs (decision 28a) |
 | `server/internal/transport/http/admin/handlers_reboot.go`, `handlers_useroffboarding.go`, `handlers_handover.go` | new | handlers |
 | `server/internal/domain/audit/codes.go`, `api/openapi/admin.yaml`, `api/openapi/device.yaml` | change | codes, contracts |
-| `pkg/bundle/bundle.go`, `pkg/protocol/types.go` | change | `Reboot`, events, health |
-| `agent/internal/reboot/` | new | manager |
+| `pkg/bundle/bundle.go`, `pkg/protocol/types.go` | change | `Reboot`, `RebootStatus`, event constants (all PDK-1165) |
+| `agent/internal/reboot/` | new | manager, logind inhibitor check over D-Bus (decision 8a) |
 | `agent/internal/agent/` (`agent.go`, `osupdates.go`, `uninstall.go`), `agent/internal/desktop/notify.go`, `agent/internal/selfservice/server.go`, `agent/internal/health/health.go`, `agent/cmd/paddockd/main.go` | change | wiring, action notification, endpoints, `unenroll` |
 | `selfservice/paddock_self_service/` (`client.py`, `ui.py`, `presenter.py`), `selfservice/po/de.po` | change | banner |
 | `server/web/src/views/RebootSettings.vue`, `UserOffboardings.vue`; components for the dialogs; `router.ts`; `locales/` | new/change | portal |
@@ -287,8 +361,9 @@ CREATE TABLE user_offboarding (
   state text NOT NULL CHECK (state IN ('running','completed','completed_with_errors')),
   steps jsonb NOT NULL,              -- [{step, status: pending|done|failed|skipped, detail, count}]
   requested_by uuid NOT NULL, requested_by_name text NOT NULL, correlation_id text NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now(), finished_at timestamptz
-);
+  created_at timestamptz NOT NULL DEFAULT now(), run_started_at timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz
+);  -- grants: paddock_api SELECT/INSERT/UPDATE; paddock_worker SELECT/UPDATE/DELETE (decisions 28, 28a)
 CREATE UNIQUE INDEX user_offboarding_running_idx ON user_offboarding (organization_id, user_id) WHERE state = 'running';
 
 CREATE TABLE device_handover (
@@ -305,7 +380,7 @@ CREATE TABLE device_release_file (
   organization_id uuid NOT NULL, device_id uuid NOT NULL, envelope bytea NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(), downloads int NOT NULL DEFAULT 0, last_downloaded_at timestamptz
 );  -- grants: paddock_worker SELECT/INSERT/DELETE; paddock_api SELECT/UPDATE
--- every new table: INSERT INTO offboarding_table (...) in the same migration
+-- every new table: INSERT INTO offboarding_table (...) in the same migration, delete_order bounds of decision 44
 ```
 
 ### 6.2 Bundle, health, events (additive, ADR 0013)
@@ -322,19 +397,19 @@ type Reboot struct {
 }
 // Bundle gains: Reboot *Reboot `json:"reboot,omitempty"`;  func ValidateReboot(Reboot) error (the ranges of §6.1)
 
-// agent/internal/health
-type Reboot struct {
+// pkg/protocol (added by PDK-1165, so that PDK-1166 and PDK-1168 build on the same wire type)
+type RebootStatus struct {
 	PendingSince  time.Time  `json:"pending_since"`
-	DueAt         *time.Time `json:"due_at,omitempty"`
+	DueAt         *time.Time `json:"due_at,omitempty"` // restart moment of decision 8: target or final warning + 15 min
 	DeferralsUsed int        `json:"deferrals_used"`
 	State         string     `json:"state"` // pending | notified | scheduled | blocked | inhibited
 }
-// Report gains: Reboot *Reboot `json:"reboot,omitempty"`
-
-// pkg/protocol
 EventRebootDeferred  = "reboot.deferred"  // data: {deferrals_used, max_deferrals}
-EventRebootPerformed = "reboot.performed" // data: {pending_since, deferrals_used}
-EventRebootFailed    = "reboot.failed"    // data: {reason: "inhibited"}
+EventRebootPerformed = "reboot.performed" // data: {pending_since, deferrals_used}; after the restart (dec. 11)
+EventRebootFailed    = "reboot.failed"    // data: {reason: "inhibited" | "command_failed"}
+
+// agent/internal/health (PDK-1166)
+// Report gains: Reboot *protocol.RebootStatus `json:"reboot,omitempty"`
 ```
 
 ### 6.3 Self-service socket
@@ -367,6 +442,10 @@ DeviceHandOverRequest:
    move_login_assignments: boolean (default true), rotate_local_admin: boolean (default true)}
 DeviceHandover: {id, device_id, previous_owners[], new_owners[], reason, moved_login_assignments,
                  rotated_local_admin, boot_pin_changed, previous_user_data_handled, created_by_name, created_at}
+DeviceHandoverChecklist: {boot_pin_changed: boolean, previous_user_data_handled: boolean}
+# POST /api/v1/devices/{id}/hand-over                                → 201 DeviceHandover
+# GET  /api/v1/devices/{id}/handovers                                 → list contract of DeviceHandover
+# PUT  /api/v1/devices/{id}/handovers/{handover_id}/checklist         → 200 DeviceHandover
 RebootSettings: {mode, notify_after_days, deadline_days, max_deferrals, deferral_hours}
 ```
 
@@ -401,17 +480,19 @@ Audit codes (new, `server/internal/domain/audit/codes.go`; descriptions in `audi
   hand-over records*: the user name of the offboarded user and of previous and new owners, kept as §3.5 and §3.6 say.
 - `retention.md` / ADR 0032 matrix (amendment section, dated): `user_offboarding` 400 days after completion;
   `device_handover` with the device row; `device_release_file` until the command ends.
-- `residual-risks.md` (next free numbers): a restart under `enforce` can lose unsaved work; a hand-over leaves the
-  previous user's data and boot PIN; a downloaded release file cannot be recalled before it expires.
+- `residual-risks.md` (next free numbers): a restart under `enforce` can lose unsaved work; an inhibitor taken
+  between the agent's inhibitor check and its `systemctl reboot --check-inhibitors=no` call is not honoured; a
+  hand-over leaves the previous user's data and boot PIN; a downloaded release file cannot be recalled before it
+  expires.
 
 ## 7. Steps (tickets, in order)
 
 | # | Ticket | Content | Depends on | Risk |
 | --- | --- | --- | --- | --- |
 | 1 | PDK-1165 | §3.1 server reboot policy, bundle section, compiler | — | medium |
-| 2 | PDK-1166 | §3.2 agent reboot manager | 1165 (bundle type) | high |
+| 2 | PDK-1166 | §3.2 agent reboot manager | 1165 (bundle type, `protocol.RebootStatus`, event constants) | high |
 | 3 | PDK-1167 | §3.3 deferral: socket, notification action, app banner | 1166 | medium |
-| 4 | PDK-1168 | §3.4 status ingest, list, attention, portal | 1165 | medium |
+| 4 | PDK-1168 | §3.4 status ingest, list, attention, portal | 1165 (`protocol.RebootStatus`) | medium |
 | 5 | PDK-1169 | §3.5 offboarding server | — | high |
 | 6 | PDK-1170 | §3.5 offboarding portal | 1169 | low |
 | 7 | PDK-1171 | §3.6 hand-over server and portal | — | medium |
@@ -425,23 +506,39 @@ verified with the Go tests of the touched packages and the gate named in §8.
 ## 8. Tests and gates
 
 - **Unit:** `reboot.Resolve` (override order, maxima); agent reboot state machine with a fake clock (pending,
-  notify once per 24 h, due inside and outside a window, every block condition of decision 9, inhibitor retry and
-  give-up, deferral limits, spool-before-restart); `ValidateReboot`; release-file verification (wrong device, wrong
+  notify once per 24 h, target inside and outside a window, every block condition of decision 9, inhibitor retry
+  and give-up for both reasons, deferral limits, deferral after `target` passed); **resume after `target`**: the
+  clock jumps from `target − 2h` (24 h warning shown) to `target + 3h` → exactly one `15m` warning at once, no
+  restart before 15 minutes later; a jump of more than 60 minutes after the final warning → the warning is shown
+  again before any restart; inhibitor filter (`block` and `block-weak` with `shutdown` block; `delay`, `sleep`
+  only, `idle` do not); `reboot.performed` only at a start with a different boot ID, none with the same boot ID
+  and none before the `systemctl` call; `ValidateReboot`; release-file verification (wrong device, wrong
   type, expired, replayed, bad signature); offboarding step ordering and `delete_user` refusal.
 - **Integration (`server/internal/app`, real PostgreSQL):** settings and overrides with RLS (second organization
-  sees 404); `RecordStatus` column transitions; offboarding with a failing Authentik fake (step `failed`, retry
-  succeeds); hand-over with and without login move; release file stored by the publisher and deleted with the
+  sees 404); `RecordStatus` column transitions including `reboot_deferrals_used`; `reboot_overdue` against
+  `reboot.Resolve` for a device in two groups with overrides (3 and 14 days) and for a device without an override;
+  offboarding with a failing Authentik fake (step `failed`, retry succeeds); a `running` row with `run_started_at`
+  backdated by 61 minutes is closed by the worker (pending steps `failed`/`interrupted`, one
+  `user.offboarding_completed`) and a new run of the same user is then accepted; hand-over with and without login
+  move, and by an `org_operator` without step-up; release file stored by the publisher and deleted with the
   command.
-- **Acceptance (`test/acceptance/`):** `reboot_policy_test.go` (settings round trip, bundle carries `reboot` only for
-  a current agent and a mode other than `off`, attention `reboot_overdue`, list filter and sort);
-  `user_offboarding_test.go` (plan, run, one audit event per step with one correlation ID, auditor reads, operator
-  403); `device_handover_test.go`; `release_file_test.go` (step-up required, API token refused, download audited,
-  409 before the envelope exists). The role-matrix and list-contract gates cover every new operation.
-- **System (`test/system/`, both VMs):** `TestRebootGates` in suite `lifecycle`: flag file → notice reaches a
-  session; `enforce` with a deadline in the past restarts the VM inside the window and not outside; a deferral over
-  the socket moves the time; a block inhibitor (`systemd-inhibit --what=shutdown --mode=block sleep`) prevents the
-  restart and is reported. `TestReleaseFile`: a device with the server unreachable removes Paddock with the file;
-  a file for the other VM is refused.
+- **Acceptance (`test/acceptance/`):** `reboot_policy_test.go` (settings round trip, bundle carries `reboot` only for a
+  current agent and a mode other than `off`, attention `reboot_overdue`, list filter and sort);
+  `user_offboarding_test.go` (plan, run; every audit event of the run, from `user.offboarding_started` to
+  `user.offboarding_completed`, carries the run's correlation ID, and each chosen step's own codes are among them;
+  auditor reads, operator 403); `device_handover_test.go`; `release_file_test.go` (step-up required, API token refused,
+  download audited, 409 before the envelope exists). The role-matrix and list-contract gates cover every new operation.
+- **System (`test/system/`, both VMs):** `TestRebootGates` in suite `lifecycle`, with a test user's graphical
+  session signed in throughout: flag file → notice reaches the session; `enforce` with a deadline in the past
+  restarts the VM inside the window and not outside, and `device.reboot_performed` arrives after the restart;
+  **resume case**: a state with the deadline passed and no warning shown → the `15m` warning reaches the session
+  and the boot ID is unchanged for the next 5 minutes; a deferral over the socket moves the time; a block inhibitor
+  (`systemd-inhibit --what=shutdown --mode=block sleep`) prevents the restart, and with `inhibited_since`
+  backdated by 24 hours `device.reboot_failed` is reported. Time is never scaled: the gate stops `paddockd`,
+  rewrites `reboot.json` (`pending_since`, `final_warned_at`, `inhibited_since`) and starts it again; acceptance
+  gates backdate database rows as `test/acceptance/overview_test.go` does. No clock hook is added.
+  `TestReleaseFile`: a device with the server unreachable removes Paddock with the file; a file for the other VM is
+  refused.
 - Never weaken an existing gate; `TestSuitesComplete` must list the new tests.
 
 ## 9. Acceptance criteria
@@ -455,12 +552,18 @@ verified with the Go tests of the touched packages and the gate named in §8.
   device does not restart for `deferral_hours` and the operator sees one deferral on the device; with no deferral
   left the device restarts in its window and the audit log shows `device.reboot_performed`.
 - **F-07-4** Given a block inhibitor, then the device does not restart and after 24 hours an operator sees
-  `device.reboot_failed`.
+  `device.reboot_failed`. Given no inhibitor and a user signed in, the device restarts at the restart moment.
+- **F-07-5** Given mode `enforce` and a device that was asleep when its deadline passed, when it resumes, then its
+  signed-in user sees the restart warning at least 15 minutes before the device restarts.
 - **F-20-1** Given a user with devices, memberships and assignments, when an organization administrator opens
   *Offboard user*, then the administrator sees all of them and the steps; after running, an auditor sees one record
-  with the outcome per step and one audit event per step.
+  with the outcome per step and finds every audit event of the run (start, the steps' own events, completion) under
+  one correlation ID.
 - **F-20-2** An organization operator calling the offboarding endpoints gets 403; an administrator of another
   organization gets 404.
+- **F-20-3** Given an offboarding run interrupted by a server restart, then after at most 60 minutes plus one
+  retention round an administrator sees it as completed with errors (unfinished steps `interrupted`) and can start
+  a retry or a new run.
 - **F-21-1** Given an active device, when an operator hands it over, then the new owner is shown, the previous
   owner can no longer sign in through a direct assignment, a password rotation is issued, and the hand-over with its
   checklist is visible on the device.
@@ -479,13 +582,22 @@ agent detects "package work is running".
 Stop and report instead of deciding when: the worker does not hold the signed envelope at publish time (decision 36);
 the check-in command verification cannot be called for a file without changing `pkg/command` semantics;
 `notify-send` on a test VM does not support `--action` with `--wait`; a step of §3.5 has no existing audited use
-case to call; the `attention_condition` view at implementation time differs from `00130` in a way this plan does
-not cover; any change to the revocation path would be needed; a new dependency would be needed.
+case to call; the newest `attention_condition` definition at implementation time has a branch this plan does not
+know how to keep; `ListInhibitors` on a test VM does not list an inhibitor taken with `systemd-inhibit
+--what=shutdown --mode=block`, or `systemctl reboot --check-inhibitors=no` run as root does not restart a VM while
+another user's graphical session is signed in; any change to the revocation path would be needed; a new dependency
+would be needed.
 
 ## 12. Risks and open points
 
-- A restart at the wrong moment: mitigated by default `off`, windows, three warnings, deferrals and inhibitors
-  (residual risk recorded).
+- A restart at the wrong moment: mitigated by default `off`, windows, three warnings (re-armed after sleep),
+  deferrals and inhibitors (residual risk recorded). An inhibitor taken between the agent's `ListInhibitors` and
+  its `systemctl reboot --check-inhibitors=no` is not honoured (milliseconds; residual risk recorded in
+  `residual-risks.md` by PDK-1173).
+- Switching to `enforce` stays open to `org_operator` (operators already set update settings and maintenance
+  windows with fleet-wide effect); the portal confirms it in a `ConfirmDialog` with the number of affected devices
+  (decision 22), and the deadline of at least one day, the warnings and the deferrals delay every restart. No
+  rollout wave (§4).
 - Settled by the maintainer on 2026-12-08: `enforce` is offered as an opt-in (modes `off`, `notify`, `enforce`,
   default `off`, never past an inhibitor, user deferral); the hand-over deletes no user data, its dialog and the
   runbook point to re-imaging, and changing the boot PIN stays a manual checklist item; a deferral is reported as a

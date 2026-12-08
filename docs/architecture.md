@@ -1569,8 +1569,10 @@ them; any change it made is reverted and reported as `config.playbook_touched_pr
 > `hostname → time → file → (file triggers) → network → systemd_unit → updates → software → desktop → login → sudo`.
 > `network` owns `/etc/NetworkManager/system-connections/paddock-*.nmconnection`, the CA files `net-*.crt` and the
 > device's WireGuard keys, never touches a connection it did not write, and switches a Paddock WireGuard connection
-> off when three check-ins in a row fail after it came up. `desktop` owns a dconf system database with locks
-> (`/etc/dconf/db/local.d/00-paddock`, its lock file, `/etc/dconf/profile/user`).
+> off when three check-ins in a row fail after it came up and a probe check-in with the tunnel down succeeds (a
+> failed probe means the server is down: the tunnel comes back up). `desktop` owns a dconf system database with
+> locks (`/etc/dconf/db/local.d/00-paddock`, its lock file, `/etc/dconf/profile/user`) and the login-screen file
+> `/etc/dconf/db/gdm.d/91-paddock-desktop`.
 
 ### 11.4 Commands
 
@@ -1880,8 +1882,9 @@ test is replaced by the pilot feedback of the reference deployment.
   *(Planned for 0.1.0-alpha.12: plan M20, ADR 0058 — Accepted: the server keeps since when a restart is pending; an organization chooses
   per organization and device group between `off` (default, as today), `notify` and `enforce`. Under `enforce` the
   agent restarts the device after the deadline plus the user's deferrals, inside the device's maintenance window,
-  with `systemctl reboot --check-inhibitors=yes` and never with force, only for a restart the operating system asked
-  for. Design contract 8 is unchanged: a restart is not a lock, wipe or block.)*
+  at least 15 minutes after a fresh final warning, never while logind holds a block inhibitor for shutdown (checked
+  by the agent, then `systemctl reboot --check-inhibitors=no`) and never with force, only for a restart the
+  operating system asked for. Design contract 8 is unchanged: a restart is not a lock, wipe or block.)*
 
 Software catalog (M13a, ADR 0042): catalog entries with package names per distribution, release and architecture,
 assigned per device group with the intents required, uninstall, hold and forbid; `required latest` is installed and

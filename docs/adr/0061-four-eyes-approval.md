@@ -60,7 +60,8 @@ Facts that bound the design (checked 2026-12-08, `main` at `3466f843`):
 ## Decision
 
 1. **Setting.** `organization_approval_settings.four_eyes_enabled` (default false). Switching it on needs a step-up
-   and at least two organization administrators in the role snapshot (409 `second_admin_required`). Switching it
+   and at least two active organization administrators, counted at the request from the identity provider; a
+   deactivated account does not count (409 `second_admin_required`). Switching it
    off is itself a gated operation. A platform administrator can switch it off for an organization that lost its
    second administrator (`paddock-server admin four-eyes disable --org <slug> --reason …`, audited
    `organization.four_eyes_disabled_by_platform`).
@@ -78,7 +79,8 @@ Facts that bound the design (checked 2026-12-08, `main` at `3466f843`):
    records its own code with params `change_request_id` and `requested_by`. `change_request.requested` joins the
    security preset of notifications, so the second administrator is told.
 5. **Registry.** `changerequest.Operations` maps each gated operation ID to its decoder, target fingerprint and
-   executor. A test fails when a use case that reaches the gate has no registry entry.
+   executor. A test fails when a use case that reaches the gate has no registry entry. No operation whose request
+   body carries a secret value enters the registry (the stored body would keep it).
 6. **Not covered.** Lock and Destroy (own two-person path), platform-scope actions, reads and reveals, the urgent
    opt-out of a rollout. They keep their step-up rules.
 
@@ -92,3 +94,10 @@ Facts that bound the design (checked 2026-12-08, `main` at `3466f843`):
   four-eyes is on.
 Follow-ups: plan M21 tickets PDK-1179 to PDK-1182; `docs/operations/approvals.md`; `iso27001-mapping.md` rows A.8.32
 and A.5.3; retention matrix entry for `change_request`; no new dependency.
+
+## Amendment 2026-12-08 (architect, design review of plan M21)
+
+Corrections within the accepted direction: decision 1 counts only active administrators (a locked or deactivated
+second administrator cannot approve, so it must not satisfy the precondition); decision 5 keeps secrets out of
+stored request bodies. Device hand-over and user offboarding do not reach the gate (plan M20 decision 30, plan M21
+decision 36). Details: plan M21 decisions 25, 33, 35a and 36.

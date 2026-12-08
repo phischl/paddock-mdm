@@ -55,7 +55,10 @@ Facts that bound the design (checked 2026-12-08, `main` at `3466f843`):
 - **E1 — Trust the administrator.** − A WireGuard profile that routes everything to a dead endpoint makes the device
   unreachable for its own correction.
 - **E2 — The server refuses a default-route profile with autoconnect, and the agent switches a Paddock WireGuard
-  connection off when three check-ins in a row fail after it came up.** **Chosen** (fail safe).
+  connection off when three check-ins in a row fail after it came up and a probe check-in with the tunnel down
+  succeeds; when the probe also fails the server is down, not the tunnel, and the agent brings the tunnel back up
+  (next probe at the earliest after 60 minutes).** + A server outage does not switch tunnels off for good.
+  **Chosen** (fail safe; probe added in the design review of 2026-12-08).
 
 ## Decision
 

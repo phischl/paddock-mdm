@@ -1,7 +1,8 @@
 # Implementierungsplan: M22 — Extended configuration: change triggers and richer files, per-device secrets, network profiles, GNOME desktop policy
 
 Status: Ready for implementation, **scheduled for 0.1.0-alpha.13** (maintainer, 2026-12-08; see §12) · 2026-12-08 ·
-Author: architect
+Author: architect · Revised 2026-12-08 after the design review: decisions 24, 33, 46–48, §8 (tickets affected:
+PDK-1186, PDK-1187, PDK-1188 and every ticket for decisions 46–48).
 Basis: ADR 0062 (change triggers, binary files, desktop policy; **Accepted** 2026-12-08) and ADR 0063 (per-device secrets and
 network profiles; **Proposed**; its decision 3 gives the compiler role a decrypt capability in OpenBao and **needs
 the maintainer's approval before PDK-1186 starts**); ADR 0005 and ADR 0013 (bundle format, additive changes);
@@ -132,7 +133,8 @@ its devices from one form.
     references a secret and a compile warning `secrets_unsupported` (resource ID).
 24. Plaintext secrets MUST NOT appear in logs, audit params, change sets, compile warnings, problem details or
     `change_request.body` (plan M21): API bodies carry a secret's ID, never its value, except the two write
-    endpoints of decision 20, whose bodies are not stored.
+    endpoints of decision 20, whose bodies are not stored and which MUST NOT enter the change-request registry
+    (plan M21 decision 35a).
 
 ### 3.5 Network profiles on the server (PDK-1187)
 
@@ -171,10 +173,16 @@ its devices from one form.
 32. WireGuard private keys are generated on the device (`crypto/ecdh` X25519), stored in
     `/var/lib/paddock/network/wg-<profile id>.key` (0600 root) and never sent; the public key is reported in
     `health.Report.Network.WireGuard[]{profile_id, public_key}`.
-33. Fail safe: after the agent brought up or reloaded a Paddock WireGuard connection, three consecutive failed
-    check-ins make it run `nmcli connection down` for that connection, set `autoconnect=false` in its keyfile,
-    emit `network.profile_disabled{profile_id, reason: "server_unreachable"}` and leave it off until the profile's
-    content changes. Wi-Fi profiles are never brought up or down by the agent.
+33. Fail safe, with a probe so that a server outage does not switch tunnels off for good (design review
+    2026-12-08): when three consecutive check-ins failed while a Paddock WireGuard connection was active, the agent
+    runs `nmcli connection down` for every active Paddock WireGuard connection and makes one probe check-in at once.
+    - Probe succeeds → the tunnel cut the device off: the agent sets `autoconnect=false` in those keyfiles, keeps
+      them down, emits `network.profile_disabled{profile_id, reason: "server_unreachable"}` per connection and
+      leaves them off until the profile's content changes.
+    - Probe fails → the server is unreachable for another reason: the agent brings the same connections up again
+      (`nmcli connection up`), emits nothing, and probes again only after three more consecutive failed check-ins
+      and no earlier than 60 minutes after this probe.
+    Wi-Fi profiles are never brought up or down by the agent.
 34. A local change of a Paddock keyfile or certificate is drift (`config.drift_corrected`, resource `network`), not
     a tamper event. Report-only mode plans only. Secrets are opened with `secretbox.Open` at apply time; plaintext
     exists only in memory and in the 0600 keyfile.
@@ -220,6 +228,19 @@ its devices from one form.
     `desktop-policy.md`; amendments to `openbao.md`, `upgrade.md`, `privacy.md`, `residual-risks.md`,
     `audit-codes.md`, `iso27001-mapping.md` (A.7.7, A.8.1, A.8.20, A.8.24) and `architecture.md` (§6.2, §7.2,
     §11.3, §11.6, §13, §16.1, §17.1).
+
+### 3.11 Every ticket of this plan
+
+46. Every ticket with a change an operator, administrator or user can see adds its fragment
+    `changelog.d/<ticket-id>.<section>.md` in the same commit (not only PDK-1192).
+47. The ticket that adds an audit code to `server/internal/domain/audit/codes.go` adds the message key
+    `audit.<code>` to `server/web/src/locales/en.json` and `de.json` in the same change (the web catalog check
+    `server/web/src/lib/catalogCheck.ts` fails otherwise).
+48. Every new organization table is registered in `offboarding_table` with a free `delete_order` that is smaller
+    than the order of every table it references: `device_sealed_secret`, `network_wifi_profile` and
+    `network_wireguard_profile` < the order of `config_secret`; `network_wireguard_peer` < the order of
+    `network_wireguard_profile` and < 690 (`device`); `device_sealed_secret` < 690; `device_group_desktop_policy`
+    < 730 (`device_group`). `config_secret` itself has no lower bound.
 
 ## 4. Non-goals
 
@@ -515,7 +536,9 @@ touched packages and the gate named in §8, and leaves `make lint test` green.
   trigger is reported and retried. `TestNetworkGates` (suite `misc`): `nmcli connection show paddock-<name>`
   lists Wi-Fi and WireGuard profiles with the expected properties; the PSK in the keyfile equals the secret; a
   WireGuard profile with an unreachable server endpoint and full-tunnel routes is switched off after three failed
-  check-ins and the device recovers its check-in. `TestDesktopGates`: as a logged-in test user, `gsettings get
+  check-ins and the device recovers its check-in; with the server stopped instead (tunnel healthy), the tunnel is
+  brought up again after the failed probe, stays configured with its `autoconnect`, and no
+  `network.profile_disabled` is reported. `TestDesktopGates`: as a logged-in test user, `gsettings get
   org.gnome.desktop.session idle-delay` shows the value and `gsettings set` is refused for a locked key; removing
   the policy removes the lock.
 - Wi-Fi association is not testable on VirtualBox; the lab checklist in `network-profiles.md` covers it.

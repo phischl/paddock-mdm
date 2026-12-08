@@ -1,6 +1,8 @@
 # Implementierungsplan: M21 — Compliance baseline: baseline checks, dated compliance snapshots, four-eyes approval
 
-Status: Ready for implementation · 2026-12-08 · Author: architect
+Status: Ready for implementation · 2026-12-08 · Author: architect · Revised 2026-12-08 after the design review:
+decisions 2, 2a, 10, 25, 33, 35a, 36, 40, 41–43, §6.1, §7, §8, §11, §12 (tickets affected: PDK-1174, PDK-1175,
+PDK-1177, PDK-1179, PDK-1180, PDK-1182).
 Basis: ADR 0060 (baseline checks and compliance snapshots; **Accepted** 2026-12-08) and ADR 0061 (four-eyes
 approval; **Accepted** 2026-12-08); ADR 0009
 (Fleet integration depth); ADR 0010 and ADR 0030 (audit pipeline, evidence integrity); ADR 0018 (lists and
@@ -55,9 +57,17 @@ sensitive path.
    fails the server start and a unit test.
 2. A baseline query MUST be a single `SELECT 1 …` that returns a row when the host passes; it MUST read only the
    osquery tables `augeas`, `apparmor_profiles`, `deb_packages`, `disk_encryption`, `file`, `kernel_modules`,
-   `mounts`, `secureboot`, `shadow`, `sshd_config`, `system_controls`, `systemd_units`; a `file` or `augeas`
-   constraint MUST be a literal path outside `/home`, `/root` and `/var/lib/paddock`. A unit test enforces the
-   table list and the path rule on the embedded SQL text.
+   `mounts`, `secureboot`, `shadow`, `system_controls`, `systemd_units` and the fleetd table `fleetd_sshd_config`;
+   a `file` or `augeas` constraint MUST be a literal path outside `/home`, `/root`, `/var/lib/paddock` and
+   `/etc/ssh/`. A unit test enforces the table list and the path rule on the embedded SQL text.
+2a. SSH server settings are read only from `fleetd_sshd_config` (columns `connection_spec`, `keyword`, `value`):
+   fleetd runs `sshd -G` (OpenSSH ≥ 9.3; `sshd -T` before) and returns the **effective** configuration, with the
+   compiled-in defaults and every `Include`d file (`/etc/ssh/sshd_config.d/*.conf`, where cloud-init writes
+   `50-cloud-init.conf`); keywords are lower case. A query uses only rows with `connection_spec = ''` and compares
+   `lower(value)`. osquery's built-in `sshd_config` table (osquery ≥ 5.25: one file as written, no `Include`, no
+   defaults) and `augeas` on `/etc/ssh/` MUST NOT be used: both report a pass while a drop-in overrides the main
+   file. Reason: design review 2026-12-08. Where fleetd lacks the table, the query fails and the check stays
+   unanswered, never passing.
 3. The `iso` reference is binding as listed in §6.1. The `cis` and `bsi` references MUST be taken from the published
    sources (CIS Ubuntu Linux 24.04 LTS Benchmark; BSI IT-Grundschutz-Kompendium, module SYS.2.3) and listed in
    `docs/compliance/baseline.md`; a reference that cannot be confirmed in the source is written `-`, never guessed.
@@ -84,7 +94,9 @@ sensitive path.
      sort `key`, `severity`, `failing_since`).
 10. Attention kind `baseline_failed`: one row per active device with at least one stored `bl_*` result that has
     `passing = false` and `failing_since < now() − interval '24 hours'`; `detail` = the number of such checks. The
-    migration recreates `attention_condition` with every branch of the newest definition unchanged plus this one.
+    migration recreates `attention_condition` from the newest definition in `server/migrations/paddock/` at
+    implementation time (as of this plan `00130_patch_sla.sql`; plan M20 PDK-1168 adds `reboot_overdue` in
+    parallel) with every existing branch unchanged plus this one.
 11. No remediation: M21 changes nothing on a device.
 
 ### 3.3 Baseline in the portal (PDK-1176)
@@ -133,8 +145,11 @@ sensitive path.
     enable branch of the dead man's switch settings, the software-source create and update, the managed-file
     settings change, and the approval settings change that sets `four_eyes_enabled` to false.
 25. `GET /api/v1/settings/approvals` (every organization role), `PUT` (`org_admin`, step-up; audit
-    `settings.approvals_changed`): enabling needs at least two members in the administrators role snapshot, else 409
-    `second_admin_required`; disabling passes `Gate`.
+    `settings.approvals_changed`): enabling needs at least two **active** organization administrators, else 409
+    `second_admin_required`. The count is taken at the request from the identity provider: the members of
+    `paddock.<slug>.admins` listed through `ports.UserDirectory.RoleGroupsMembers` with `IdentityUser.Active = true`
+    (a deactivated or locked account does not count; the worker's role snapshot has no active flag and is not
+    used). A failing listing → 502 `upstream_unavailable`, nothing changes. Disabling passes `Gate`.
 26. `paddock-server admin four-eyes disable --org <slug> --reason <text>` (platform scope, on the control-plane
     host): sets the flag to false, audit `organization.four_eyes_disabled_by_platform` in the organization's log.
 27. Change-request endpoints (§6.5): create (`org_admin`, step-up; API tokens refused by the step-up rule; 409
@@ -156,21 +171,31 @@ sensitive path.
 
 ### 3.7 Four-eyes: operation registry (PDK-1180)
 
-33. `server/internal/transport/http/admin/changerequests.go` holds `var operations = map[string]operation{…}` with
+33. `server/internal/transport/http/admin/changerequests.go` holds `var operations = map[string]operation{…}` (the type,
+    the map and one reference entry, `updatePermissionProfile`, are built by PDK-1179, so that its create, approve and
+    execute path is testable end to end; PDK-1180 adds every other entry and the test of decision 35) with
     `Decode(pathParams map[string]string, body json.RawMessage) (any, error)` (strict: unknown fields refused),
-    `Fingerprint(ctx, input) (string, error)` (the target's `updated_at` or `""` for a create) and
-    `Execute(ctx, input) error` (calls the same use-case method as the HTTP handler of the operation).
+    `Fingerprint(ctx, input) (string, error)` (the target's `updated_at` or `""` for a create) and `Execute(ctx, input)
+    error` (calls the same use-case method as the HTTP handler of the operation).
 34. The registry MUST contain every admin API operation whose use case can reach `Approvals.Gate`. Starting set,
     derived from the call sites of §2: create and update of permission profiles; create and update of profile
-    assignments; create of a user; create of a user group and adding a member; `PUT /devices/{id}/groups` and
-    `PUT /devices/{id}/owners`; create of an enrollment token; create and update of managed files; `PUT
+    assignments; create of a user; create of a user group and adding a member; `PUT /devices/{id}/groups`,
+    `POST /devices/{id}/approve` and `POST /devices/{id}/release-quarantine` (`Devices.transition` runs
+    `subjectGuard`; `PUT /devices/{id}/owners` has no guard and is not in the set); create of an enrollment token; create and update of managed files; `PUT
     /settings/dms`; create and update of software sources; `PUT /settings/managed-files`; `PUT
     /settings/approvals`. The ticket verifies the list against the code and extends it where a call site is missing
     here.
 35. A test (`changerequests_registry_test.go`) fails when a use case reaches `Gate` under an operation ID that has
     no registry entry: it runs every admin operation that needs a step-up in the role-matrix fixture with four-eyes
     on and asserts that each 409 `approval_required` operation is a key of `operations`.
+35a. No operation whose request body carries a secret value enters the registry: the stored `body` would keep it
+    for the organization's retention. A unit test fails when the request schema of a registered operation in
+    `api/openapi/admin.yaml` has a property with `writeOnly: true`. If such an operation reaches `Gate`, stop
+    (§11).
 36. A change request for device hand-over, user offboarding or any operation outside the registry is refused (422).
+    Hand-over and offboarding never need one: the hand-over has no root-grant guard (plan M20 decision 30) and the
+    offboarding steps only remove rights, so neither reaches `Gate`; with four-eyes on they behave as with it off
+    (tested in `four_eyes_test.go`).
 
 ### 3.8 Four-eyes in the portal (PDK-1181)
 
@@ -187,9 +212,23 @@ sensitive path.
 ### 3.9 Gates and documents (PDK-1182)
 
 40. Gates of §8; `docs/compliance/baseline.md` (catalog with references), `docs/operations/compliance.md`,
-    `docs/operations/approvals.md`; amendments to `privacy.md` (policy table: one row per check with "passes when"),
+    `docs/operations/approvals.md`; amendments to `privacy.md` (policy table: one row per check with "passes when";
+    the sentence "There is no time synchronization policy: …" is replaced, because `bl_time_sync_active` is one,
+    by a sentence that names it and keeps the drift measurement from the check-in; and the statement that Fleet
+    evaluates and keeps the `bl_*` results of every host, also of organizations that did not switch the baseline
+    on, because Fleet policies are global, while Paddock stores them only for organizations that did),
     `retention.md`, `audit-codes.md`, `iso27001-mapping.md` (A.8.9, A.8.1, clause 9.1, A.8.32, A.5.3),
     `residual-risks.md`, `architecture.md` (§9.6, §15, §16.1, §17.1).
+
+### 3.10 Every ticket of this plan
+
+41. Every ticket with a change an operator, administrator or auditor can see adds its fragment
+    `changelog.d/<ticket-id>.<section>.md` in the same commit (not only PDK-1182).
+42. The ticket that adds an audit code to `server/internal/domain/audit/codes.go` adds the message key
+    `audit.<code>` to `server/web/src/locales/en.json` and `de.json` in the same change (the web catalog check
+    `server/web/src/lib/catalogCheck.ts` fails otherwise).
+43. Every new organization table is registered in `offboarding_table` with a free `delete_order`; the tables of
+    §6.3 reference only `organization`, so no lower bound applies.
 
 ## 4. Non-goals
 
@@ -231,9 +270,9 @@ added `Gate` call; `agent/` (M21 has no agent change); existing migrations.
 | --- | --- | --- | --- | --- | --- |
 | `disk_encrypted` (existing) | the root file system is on dm-crypt | `mounts`, `disk_encryption` | high | A.8.24 | disk encryption |
 | `bl_firewall_enabled` | `ufw.service` is active and `/etc/ufw/ufw.conf` has `ENABLED=yes` | `systemd_units`, `augeas` | high | A.8.20 | managed file + unit |
-| `bl_ssh_root_login_disabled` | no SSH server is installed, or `PermitRootLogin` is `no` | `deb_packages`, `sshd_config` | high | A.8.2, A.8.5 | managed file |
-| `bl_ssh_password_auth_disabled` | no SSH server is installed, or `PasswordAuthentication` is `no` | `deb_packages`, `sshd_config` | medium | A.8.5 | managed file |
-| `bl_ssh_empty_passwords_disabled` | no SSH server is installed, or `PermitEmptyPasswords` is `no` | `deb_packages`, `sshd_config` | high | A.8.5 | managed file |
+| `bl_ssh_root_login_disabled` | `openssh-server` is not installed, or the effective `permitrootlogin` is `no` | `deb_packages`, `fleetd_sshd_config` | high | A.8.2, A.8.5 | managed file |
+| `bl_ssh_password_auth_disabled` | `openssh-server` is not installed, or the effective `passwordauthentication` is `no` | `deb_packages`, `fleetd_sshd_config` | medium | A.8.5 | managed file |
+| `bl_ssh_empty_passwords_disabled` | `openssh-server` is not installed, or the effective `permitemptypasswords` is `no` | `deb_packages`, `fleetd_sshd_config` | high | A.8.5 | managed file |
 | `bl_apparmor_enforcing` | at least one AppArmor profile is in enforce mode | `apparmor_profiles` | medium | A.8.7 | — |
 | `bl_secure_boot_enabled` | Secure Boot is on | `secureboot` | medium | A.8.1 | — |
 | `bl_root_account_locked` | the root account has no usable password | `shadow` | high | A.8.2 | — |
@@ -374,33 +413,40 @@ SHA-256 of the canonical body.
 | 3 | PDK-1176 | §3.3 baseline portal | 1175 | low |
 | 4 | PDK-1177 | §3.4 snapshots, sealing, retention | 1175 (baseline numbers) | high |
 | 5 | PDK-1178 | §3.5 dashboard API and portal | 1177 | medium |
-| 6 | PDK-1179 | §3.6 setting, gate, change requests | — | high |
-| 7 | PDK-1180 | §3.7 operation registry | 1179 | high |
+| 6 | PDK-1179 | §3.6 setting, gate, change requests; registry type and the reference entry `updatePermissionProfile` (decision 33) | — | high |
+| 7 | PDK-1180 | §3.7 every other registry entry, decisions 35 and 35a | 1179 | high |
 | 8 | PDK-1181 | §3.8 approvals portal | 1180 | medium |
 | 9 | PDK-1182 | §3.9 gates and documents | all | medium |
 
-Lanes: {1174 → 1175 → 1176, 1177 → 1178} and {1179 → 1180 → 1181} are independent. Result and check of each step
-are the acceptance criteria of its ticket; every step is verified with the Go tests of the touched packages and the
+Lanes: {1174 → 1175 → 1176, 1177 → 1178} and {1179 → 1180 → 1181} are independent. PDK-1179 MUST NOT ship in a release
+without PDK-1180: between the two, a gated operation answers 409 that cannot yet be requested. Result and check of each
+step are the acceptance criteria of its ticket; every step is verified with the Go tests of the touched packages and the
 gate named in §8, and leaves `make lint test` green.
 
 ## 8. Tests and gates
 
 - **Unit:** header parser (missing, misordered, unknown severity); the table and path rule over every embedded
-  query; `Metrics.SHA256` stability; change-request state machine; registry decoders refuse unknown fields.
+  query (osquery `sshd_config` and `augeas` on `/etc/ssh/` refused); decision 35a's `writeOnly` rule;
+  `Metrics.SHA256` stability; change-request state machine; registry decoders refuse unknown fields.
 - **Integration:** worker stores `bl_*` only for enabled organizations and deletes on disable and on exception;
-  attention branch after 24 hours; snapshot claimed once per day under two concurrent workers; snapshot row and
-  audit event in one transaction; `Gate` at each call site with four-eyes on and off; approve with a changed
-  fingerprint; expiry; RLS: a second organization gets 404 for every new resource.
+  attention branch after 24 hours (`failing_since` backdated); enabling four-eyes with two administrators of whom one is
+  deactivated in the directory fake → 409 `second_admin_required`; snapshot claimed once per day under two concurrent
+  workers; snapshot row and audit event in one transaction; `Gate` at each call site with four-eyes on and off; approve
+  with a changed fingerprint; expiry; RLS: a second organization gets 404 for every new resource.
 - **Acceptance:** `baseline_test.go` (settings, exceptions with reasons, counts, per-device list, auditor reads,
-  operator cannot write); `compliance_snapshot_test.go` (a snapshot exists after the round, its hash equals the
-  audit event's, export, range limit); `four_eyes_test.go` (enable needs two administrators; a root-granting
-  profile change answers 409; request, self-approval 403, approval by a second administrator executes it and the
-  profile's audit event names the change request; reject; cancel; expiry; declarative apply 409; API token refused;
-  platform CLI disables). Role-matrix and list-contract gates cover every new operation.
+  operator cannot write); `compliance_snapshot_test.go` (a snapshot exists after the round, its hash equals the audit
+  event's, export, range limit); `four_eyes_test.go` (enable needs two administrators; a root-granting profile change
+  answers 409; request, self-approval 403, approval by a second administrator executes it and the profile's audit event
+  names the change request; reject; cancel; expiry with `expires_at` backdated; declarative apply 409; API token
+  refused; platform CLI disables; with four-eyes on, a hand-over by an operator succeeds). Time is never scaled: gates
+  backdate rows as `test/acceptance/inventory_test.go` does; no clock hook is added. Role-matrix and list-contract gates
+  cover every new operation.
 - **System (`test/system/baseline_test.go`, both VMs, suite `misc`):** `TestBaselineGates`: every check of §6.1
   returns an answer (none stays unanswered after two inventory cycles), and for each check the test puts the VM
   into a failing state and back and sees fail and pass (checks that cannot be toggled on a VM — Secure Boot — are
-  asserted to answer consistently with `mokutil --sb-state`).
+  asserted to answer consistently with `mokutil --sb-state`). For the SSH checks the failing state is set **only**
+  by a drop-in `/etc/ssh/sshd_config.d/00-paddock-gate.conf` (for example `PasswordAuthentication yes`) while
+  `/etc/ssh/sshd_config` says `no`; the check MUST fail.
 
 ## 9. Acceptance criteria
 
@@ -428,11 +474,13 @@ fixture enumerates step-up operations for decision 35.
 
 ## 11. Stop conditions
 
-Stop and report when: a check of §6.1 cannot be written with the allowed tables on one of the two test VMs (do not
-drop or weaken it silently); Fleet free refuses the number of policies; a metric of §6.4 has no existing live
-definition; a use case reaches a gate without passing through a function listed in decision 24; executing an
-operation from the registry would need a code path other than the use-case method the handler calls; a new npm
-package or Go module would be needed; the role snapshot is not readable from the api role.
+Stop and report when: a check of §6.1 cannot be written with the allowed tables on one of the two test VMs (do not drop
+or weaken it silently); `fleetd_sshd_config` does not exist in the fleetd that `make fleetd-deb` packages for the test
+VMs (do not fall back to osquery's `sshd_config` or `augeas`: the architect then decides whether the three SSH checks
+leave the first catalog); a registry operation's body carries a secret (decision 35a); Fleet free refuses the number of
+policies; a metric of §6.4 has no existing live definition; a use case reaches a gate without passing through a function
+listed in decision 24; executing an operation from the registry would need a code path other than the use-case method
+the handler calls; a new npm package or Go module would be needed; the role snapshot is not readable from the api role.
 
 ## 12. Risks and open points
 
@@ -440,6 +488,9 @@ package or Go module would be needed; the role snapshot is not readable from the
 - A gate call site is missed and a root grant bypasses four-eyes: decision 35's test, and the gate lives in the
   shared functions.
 - Replay against a moved target: fingerprint and `stale_request`.
+- Fleet policies are global: every host evaluates the `bl_*` queries and Fleet keeps their results, also for
+  organizations that left the baseline off; Paddock filters at storage (decision 8). `privacy.md` says so
+  (decision 40). Evaluating only opted-in hosts would need Fleet team policies, which this plan does not use.
 - Settled by the maintainer on 2026-12-08: CIS and BSI section numbers are shown as references with the disclaimer
   of §6.6; snapshots are aggregates and are kept 1095 days; a pull-request review does not count as approval and the
   declarative path answers 409 while four-eyes is on; only administrators create change requests; the platform
