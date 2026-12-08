@@ -550,6 +550,10 @@ PR #762) on 2026-12-08.
    time-dependent number below. Where a source below is the body of an app method that opens its own transaction
    (`Baseline.Overview`), PDK-1177 MUST move that body into a function taking `(ctx, q)` and let the method call it,
    with no change of behaviour.
+   Sources that use the database's `now()` (the contact buckets of `OverviewDevices`, the security-overdue count of
+   `CountDevices`, the `api_token_listed` view) share the transaction's `now()`, which may differ from `now` by the
+   transaction's age; tests build their fixtures relative to the database time for those numbers and pin `now` only
+   for the numbers computed from it (the 168-hour tamper count, patch SLA).
 4. **Capped counts.** A number whose source is a list's count query passes `CountLimit: countLimit`
    (`server/internal/app/app.go`, `ListMaxRows + 1` = 10001), exactly as `Overview.Get` and the lists do, so the
    number equals the list total. A stored 10001 means "more than 10000". This applies to `updates.security_overdue`,
