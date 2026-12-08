@@ -223,6 +223,54 @@ rc_require_successor() {
   fi
 }
 
+# rc_ensure_policies <rc function> <alias> <access key variable> <policy>…: attaches the named policies the user lacks
+# and keeps every policy it holds, in both modes of the bucket bootstrap, so that an upgrade gives an existing user a
+# grant that ships as a new policy (plan M17 amendment w point 2). rc admin policy attach replaces a user's policies
+# with the ones it names, hence one attach of the union. Nothing when the user holds them all. Aborts on every rc error
+# and on an answer without a policy list, which would otherwise drop the user's other policies; prints policy names
+# only, never a key.
+rc_ensure_policies() {
+  local rcf="$1" alias="$2" key="$3" info p held missing=() union
+  shift 3
+  info="$("$rcf" "rc admin user info --json -- $alias \"\$$key\"" </dev/null)" || {
+    echo "rc admin user info failed for the bundles user for $1" >&2
+    exit 1
+  }
+  if [[ "$info" != *'"policies":'* ]]; then
+    echo "rc admin user info returned no policy list for the bundles user for $1" >&2
+    exit 1
+  fi
+  held="$(awk '
+    /"policies":/ && !index($0, "[") { print ""; exit }
+    /"policies":/ { collecting = 1; text = substr($0, index($0, "[") + 1) }
+    collecting && !/"policies":/ { text = text " " $0 }
+    collecting && /\]/ {
+      collecting = 0
+      sub(/\].*/, "", text)
+      n = split(text, names, ",")
+      for (i = 1; i <= n; i++) {
+        gsub(/[ \t\r\n"]/, "", names[i])
+        if (names[i] != "") out = out (out == "" ? "" : ",") names[i]
+      }
+      print out
+    }
+  ' <<<"$info")"
+  for p in "$@"; do
+    [[ ",$held," == *",$p,"* ]] || missing+=("$p")
+  done
+  if ((${#missing[@]} == 0)); then
+    echo "bundles user for $1 holds $(IFS=,; echo "$*"), left as it is"
+    return 0
+  fi
+  union="$held"
+  for p in "${missing[@]}"; do union+="${union:+,}$p"; done
+  "$rcf" "rc admin policy attach $alias $union --user=\"\$$key\" >/dev/null" </dev/null || {
+    echo "rc admin policy attach failed for the bundles user for $1" >&2
+    exit 1
+  }
+  echo "attached $(IFS=,; echo "${missing[*]}") to the bundles user for $1"
+}
+
 # rc_remove_policy <rc function> <alias> <policy> <access key variable>: detaches the policy from the user, if attached,
 # and removes it; nothing when the policy is absent, so a rerun after a partial removal completes it. RustFS refuses
 # to remove a policy still attached ("policy in use"), and every rc error aborts the script.

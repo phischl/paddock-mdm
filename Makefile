@@ -153,6 +153,7 @@ lint-shell:
 		deploy/bundle/rollback_test.sh deploy/compose/scripts/legacy-alpha8.sh
 	shellcheck -x -P SCRIPTDIR -s bash deploy/compose/scripts/offboard-users-check.sh deploy/compose/scripts/offboard-prune_test.sh
 	shellcheck -x -P SCRIPTDIR -s bash deploy/compose/scripts/bundles-prune.sh deploy/compose/scripts/bundles-prune_test.sh
+	shellcheck -x -P SCRIPTDIR -s bash deploy/compose/scripts/rustfs-compiler-prune_test.sh
 	shellcheck -x -P SCRIPTDIR -s bash deploy/compose/scripts/authentik-apply-blueprints.sh \
 		deploy/compose/scripts/authentik-apply-blueprints_test.sh
 	shellcheck -s bash deploy/compose/scripts/openbao-configure-guards_test.sh
@@ -292,6 +293,7 @@ test: ## Unit and integration tests (requires Docker)
 	bash $(COMPOSE_DIR)/scripts/offboard-prune_test.sh
 	bash $(COMPOSE_DIR)/scripts/bundles-prune_test.sh
 	bash $(COMPOSE_DIR)/scripts/rustfs-offboard_test.sh
+	bash $(COMPOSE_DIR)/scripts/rustfs-compiler-prune_test.sh
 	bash $(COMPOSE_DIR)/scripts/gen-secrets-upgrade_test.sh
 	bash $(COMPOSE_DIR)/scripts/secrets-argv_test.sh
 	bash $(COMPOSE_DIR)/scripts/provision-roles_test.sh
