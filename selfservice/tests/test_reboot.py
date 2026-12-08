@@ -47,13 +47,25 @@ class RebootBannerTest(unittest.TestCase):
         self.controller = Controller(client, self.view, self.sched, NoticeState(os.path.join(config, "ss")))
 
     def test_banner_only_for_a_scheduled_restart(self) -> None:
-        for state in ("none", "pending", "notified", "blocked", "inhibited"):
+        for state in ("none", "pending", "notified", "blocked"):
             self.agent.reboot = {"state": state, "due_at": "2026-12-08T22:30:00Z"}
             self.controller.refresh_reboot()
             self.assertIsNone(self.view.reboot, state)
         self.agent.reboot = scheduled()
         self.controller.refresh_reboot()
         self.assertIsNotNone(self.view.reboot)
+
+    def test_inhibited_restart_keeps_the_banner(self) -> None:
+        self.agent.reboot = scheduled(state="inhibited")
+        self.controller.refresh_reboot()
+        banner = self.view.reboot
+        self.assertTrue(banner.can_defer)
+        self.assertIn("waiting to restart", banner.text)
+        self.assertNotIn("2026-12", banner.text)
+        self.agent.reboot = scheduled(state="inhibited", deferrals_used=2, can_defer=False)
+        self.controller.refresh_reboot()
+        self.assertFalse(self.view.reboot.can_defer)
+        self.assertNotIn("postpone", self.view.reboot.text)
 
     def test_banner_shows_the_time_and_the_button(self) -> None:
         self.agent.reboot = scheduled()

@@ -295,3 +295,6 @@ msgstr "Später"
 
 msgid "The restart was postponed"
 msgstr "Der Neustart wurde verschoben"
+
+msgid "This device is waiting to restart to finish installing updates. Save your work."
+msgstr "Dieses Gerät wartet auf den Neustart, um die Installation von Updates abzuschließen. Speichern Sie Ihre Arbeit."

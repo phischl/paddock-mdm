@@ -257,10 +257,16 @@ class RebootBanner:
 
 
 def reboot_banner(view: RebootView, tz: tzinfo | None = None) -> RebootBanner | None:
-    """The banner for a restart the agent has scheduled, None for any other state. The time is shown in the user's
+    """The banner for a restart the agent has scheduled or a program holds off, None for any other state. The time is shown in the user's
     zone (tz, the local one by default) like the notification's."""
-    if view.state != "scheduled" or view.due_at is None:
+    if view.state not in ("scheduled", "inhibited") or view.due_at is None:
         return None
+    if view.state == "inhibited":
+        # A program holds the restart off (a meeting, a long job): the time has passed or is unknown, so none is named.
+        text = _("This device is waiting to restart to finish installing updates. Save your work.")
+        if view.can_defer:
+            text += " " + _("You can postpone it {count} more time(s).").format(count=view.max_deferrals - view.deferrals_used)
+        return RebootBanner(text=text, can_defer=view.can_defer, button=_("Later"))
     when = view.due_at.astimezone(tz).strftime("%Y-%m-%d %H:%M")
     text = _("This device restarts on {time} to finish installing updates. Save your work.").format(time=when)
     left = view.max_deferrals - view.deferrals_used

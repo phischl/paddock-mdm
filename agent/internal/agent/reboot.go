@@ -72,7 +72,7 @@ func (a *Agent) newRebootManager() *reboot.Manager {
 			return err == nil && res.Reached > 0
 		}
 		c.NotifyLater = func(ctx context.Context, uid int, summary, body, label string, onLater func()) bool {
-			return notifyLater(ctx, sys, uid, summary, body, label, onLater)
+			return notifyLater(ctx, sys, rebootNotifySettle, uid, summary, body, label, onLater)
 		}
 		c.Language = func() string { return desktop.Language(sys) }
 	}
@@ -81,7 +81,7 @@ func (a *Agent) newRebootManager() *reboot.Manager {
 
 // notifyLater shows the warning with a button and returns once it is shown; the answer comes later, in a goroutine of
 // its own that ends with RebootNotifyWait. The button is the same deferral as the socket's.
-func notifyLater(ctx context.Context, sys reconcile.System, uid int, summary, body, label string, onLater func()) bool {
+func notifyLater(ctx context.Context, sys reconcile.System, settle time.Duration, uid int, summary, body, label string, onLater func()) bool {
 	shown := make(chan bool, 1)
 	go func() {
 		action, err := desktop.NotifyUserAction(ctx, sys, uid, summary, body, map[string]string{rebootActionDefer: label}, RebootNotifyWait)
@@ -93,7 +93,7 @@ func notifyLater(ctx context.Context, sys reconcile.System, uid int, summary, bo
 	select {
 	case ok := <-shown:
 		return ok
-	case <-time.After(rebootNotifySettle):
+	case <-time.After(settle):
 		return true
 	case <-ctx.Done():
 		return false

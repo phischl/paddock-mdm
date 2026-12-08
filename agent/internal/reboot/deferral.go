@@ -46,11 +46,18 @@ func (m *Manager) warnUser(ctx context.Context, uid int, t catalog, body string,
 	if m.c.NotifyLater == nil || m.st.DeferralsUsed >= p.MaxDeferrals {
 		return m.c.Notify(ctx, uid, t.warningSummary, body)
 	}
-	return m.c.NotifyLater(ctx, uid, t.warningSummary, body, t.laterLabel, func() {
-		if _, err := m.Defer(ctx); err != nil {
+	// A button answers for the target it was shown for: once a deferral moved it, an older notification's button
+	// must not spend another deferral.
+	target := m.st.Warned.Target
+	if m.c.NotifyLater(ctx, uid, t.warningSummary, body, t.laterLabel, func() {
+		if _, err := m.deferFor(ctx, &target); err != nil {
 			slog.InfoContext(ctx, "the restart was not deferred from the notification", "error", err)
 		}
-	})
+	}) {
+		return true
+	}
+	// notify-send without --action support (libnotify before 0.8) fails; the warning must still reach the user.
+	return m.c.Notify(ctx, uid, t.warningSummary, body)
 }
 
 // deferrable returns the restart target a deferral would move, or why none can be deferred: only in mode enforce,
@@ -77,6 +84,11 @@ func (m *Manager) deferrable(now time.Time, p *bundle.Reboot) (time.Time, error)
 // the old target is void; the manager shows the warnings of the new one. It returns the new View. Any caller counts,
 // and who it was is not recorded.
 func (m *Manager) Defer(ctx context.Context) (View, error) {
+	return m.deferFor(ctx, nil)
+}
+
+// deferFor is Defer; with bound set it refuses once the restart target is no longer bound (a notification's button).
+func (m *Manager) deferFor(ctx context.Context, bound *time.Time) (View, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p := m.c.Policy()
@@ -84,6 +96,9 @@ func (m *Manager) Defer(ctx context.Context) (View, error) {
 	target, err := m.deferrable(now, p)
 	if err != nil {
 		return View{}, err
+	}
+	if bound != nil && !target.Equal(*bound) {
+		return View{}, ErrNotScheduled
 	}
 	from := target
 	if now.After(from) {

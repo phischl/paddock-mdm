@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -199,5 +202,103 @@ func TestNoButtonWithoutDeferralsLeft(t *testing.T) {
 func TestGermanLaterLabel(t *testing.T) {
 	if texts("de").laterLabel != "Später" || texts("en").laterLabel != "Later" {
 		t.Fatal("labels")
+	}
+}
+
+// TestDeferSaveFailsChangesNothing: a deferral that cannot be recorded leaves the counter, the moment, the warnings
+// and the events as they were.
+func TestDeferSaveFailsChangesNothing(t *testing.T) {
+	d, m, _ := deferDevice(t)
+	before := d.state()
+	dir := filepath.Dir(d.path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if f, err := os.CreateTemp(dir, "probe"); err == nil {
+		_ = f.Close()
+		t.Skip("the state directory stays writable (running as root)")
+	}
+	if _, err := m.Defer(context.Background()); err == nil || errors.Is(err, ErrNotScheduled) || errors.Is(err, ErrNoDeferralsLeft) {
+		t.Fatalf("Defer = %v", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	after := d.state()
+	if after.DeferralsUsed != 0 || !after.DeferredUntil.Equal(before.DeferredUntil) || len(after.Warned.Levels) != len(before.Warned.Levels) {
+		t.Fatalf("state changed: %+v", after)
+	}
+	for _, e := range d.events {
+		if e.typ == protocol.EventRebootDeferred {
+			t.Fatal("an event for a deferral that was not recorded")
+		}
+	}
+	if v := m.View(); v.DeferralsUsed != 0 || !v.CanDefer {
+		t.Fatalf("view %+v", v)
+	}
+}
+
+// TestDeferDueAtFollowsTheWindow: the deferred moment is moved to the next opening of the window.
+func TestDeferDueAtFollowsTheWindow(t *testing.T) {
+	window := bundle.SoftwareWindow{Days: []int{1}, StartMinute: 120, DurationMinutes: 60, Timezone: "UTC"}
+	d := newDevice(t, enforce(7, window))
+	d.pendingFor(monday.Add(-7 * 24 * time.Hour))
+	d.now = monday.Add(time.Hour)
+	m := d.manager()
+	m.Tick(context.Background())
+	v, err := m.Defer(context.Background())
+	want := monday.Add(7*24*time.Hour + 2*time.Hour)
+	if err != nil || v.DueAt == nil || !v.DueAt.Equal(want) {
+		t.Fatalf("Defer = %+v, %v; want due %v", v, err, want)
+	}
+}
+
+// TestNotificationFallsBackWithoutAction: a notify-send that does not know --action fails the button variant; the
+// warning is then shown without a button and counts as shown.
+func TestNotificationFallsBackWithoutAction(t *testing.T) {
+	d := newDevice(t, enforce(1))
+	m := d.manager()
+	m.c.NotifyLater = func(context.Context, int, string, string, string, func()) bool { return false }
+	d.now = monday.Add(23 * time.Hour)
+	m.Tick(context.Background())
+	if len(d.warnings()) != 1 {
+		t.Fatalf("warnings %d", len(d.warnings()))
+	}
+	d.run(m, monday.Add(24*time.Hour-14*time.Minute), time.Minute)
+	if st := d.state(); st.FinalWarnedAt == nil || !slices.Contains(st.FinalWarnedUIDs, 1000) {
+		t.Fatalf("the final warning did not count as shown: %+v", st)
+	}
+	d.run(m, monday.Add(24*time.Hour+time.Minute), time.Minute)
+	if len(d.calls) != 1 {
+		t.Fatalf("calls %q", d.calls)
+	}
+}
+
+// TestOldButtonsCannotSpendMoreDeferrals: a button is bound to the target of its warning; after one deferral the
+// buttons of earlier warnings are void, while the socket still defers.
+func TestOldButtonsCannotSpendMoreDeferrals(t *testing.T) {
+	d := newDevice(t, enforce(1))
+	m := d.manager()
+	target := monday.Add(24 * time.Hour)
+	d.now = target.Add(-23 * time.Hour)
+	m.Tick(context.Background())
+	d.now = target.Add(-time.Hour)
+	m.Tick(context.Background())
+	if len(d.later) < 2 {
+		t.Fatalf("buttons %d", len(d.later))
+	}
+	d.later[0]()
+	if st := d.state(); st.DeferralsUsed != 1 {
+		t.Fatalf("first button: %+v", st)
+	}
+	d.later[1]()
+	if st := d.state(); st.DeferralsUsed != 1 {
+		t.Fatalf("an old button spent a second deferral: %+v", st)
+	}
+	d.now = target.Add(time.Hour)
+	m.Tick(context.Background())
+	if _, err := m.Defer(context.Background()); err != nil {
+		t.Fatalf("the socket deferral: %v", err)
 	}
 }
