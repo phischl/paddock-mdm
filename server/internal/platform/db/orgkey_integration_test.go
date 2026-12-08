@@ -509,14 +509,22 @@ func TestOrganizationKeyCheckUnderStaleStatistics(t *testing.T) {
 	}
 	last := devices[0]
 
+	staleParent := 0
 	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 		keyBuffers := explainBuffers(ctx, t, super, "device_org_key", mode, large, last)
 		parentBuffers := explainBuffers(ctx, t, super, "device", mode, large, last)
 		t.Logf("%s: check on device_org_key %d shared buffers, the same check on device %d", mode, keyBuffers,
 			parentBuffers)
+		staleParent = max(staleParent, parentBuffers)
 		if keyBuffers > 10 {
 			t.Errorf("%s: the check on device_org_key read %d shared buffers, want at most 10", mode, keyBuffers)
 		}
+	}
+	// Without a slow check on device the seed no longer reproduces the stale statistics, and the bound above proves
+	// nothing.
+	if staleParent <= 10 {
+		t.Errorf("the check on device read at most %d shared buffers in both plan modes; the stale-statistics seed "+
+			"no longer reproduces the organization scan", staleParent)
 	}
 
 	inserter, err := pgx.Connect(ctx, env.Super)
