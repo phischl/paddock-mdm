@@ -453,6 +453,8 @@ var informational = map[audit.Code]bool{
 	"device.escrow_destroyed":                       true,
 	"device.event_gap_filled":                       true,
 	"device.groups_changed":                         true,
+	"device.handed_over":                            true,
+	"device.handover_checklist_changed":             true,
 	"device.install_now_requested":                  true,
 	"device.inventory_host_kept":                    true,
 	"device.inventory_host_removed":                 true,
