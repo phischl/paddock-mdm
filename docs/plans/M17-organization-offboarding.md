@@ -3346,12 +3346,18 @@ steps, their order, their idempotency, the audit events and the database are unc
 
 OF3L on the integration head of PDK-1095 measured the 20 000-device organization's step `devices` at 99 s against
 34 s in alpha.11. ADR 0055 amendment (6) shows that the database part of the step costs about 2–3 s at low load with and
-without the key tables, so migration 00165 is not the cause. The step's largest part outside PostgreSQL is the hand-over's
+without the key tables, so migration 00165 is excluded as the cause. The largest measured contributor outside PostgreSQL is the hand-over's
 Valkey loop: `PutOffboardedDevice` makes four sequential round trips per device (two `HSET cmd:`, `SET seq: NX`, one
 `MULTI`/`DEL`/`HSET dk:`/`EXEC`), 80 000 for 20 000 devices. Against a Valkey test container that loop took 3.6–3.9 s
-at one-minute load 6 and 8.4–20.3 s at load 19–48 (0.18 to 1.01 ms per device); the same commands pipelined per page
-took 0.25–0.29 s at load 6 and 0.68–0.90 s at load 43–48. On the devstack (AOF, ACL, the worker in its own container, a busy host) each round
-trip costs more, and the gate had no way to see which part of the step grew.
+at one-minute load 6 and 8.4–20.3 s under shared load (0.18 to 1.01 ms per device; the series spans load 13–57, the
+slowest loop ran at load 43); the same commands pipelined per page took 0.25–0.29 s at load 6 and 0.68–0.90 s under
+the same shared load. That is at most about 20 s of the 65 s by which the step exceeds alpha.11. The rest is
+unattributed: OpenBao, the cache sync and the round's interleaving were not measured; the interleaving is a real
+candidate (the small organization's steps `sessions` 29 s, `authentik` 17 s and `objects` 32 s shared the worker's
+rounds in the same run, and the large step yielded 8 times against 3 in alpha.11). The gate started at one-minute
+load 21.5. On the devstack (AOF, ACL, the worker in its own container, a busy host) each round trip costs more, and the
+gate had no way to see which part of the step grew. This amendment changes the loop and adds the measurement; the
+binding budget of z-2 point 4 settles what remains.
 
 ### z-2 Binding decisions
 
@@ -3397,7 +3403,12 @@ trip costs more, and the gate had no way to see which part of the step grew.
    with `list` the organization transaction that reads the page, `free` `DeleteHandedDeviceKeys`, `sign`
    `commandsign.SignAll`, `cache` `PutOffboardedDevices` plus the cancelled-uninstall deletes, `record`
    `InsertOffboardedDevices`; each a `time.Duration` measured with `time.Since`. A page without commands logs `sign`,
-   `cache` and `record` as 0. The existing log line of the reissue stays. No metric, no audit parameter: the line is
+   `cache` and `record` as 0. The existing log line of the reissue stays. Because the page line times only work inside
+   `handOver`, the step also logs once when it completes, with the same logger and the message
+   `organization deletion step devices finished`, the attributes `organization`, `duration` (the step's duration as
+   measured by the worker), `reissue`, `yields` (how often the step yielded the round) and `remainder`, with
+   `remainder = duration − reissue − Σ(list + free + sign + cache + record)` over all pages. The gaps between page
+   lines (round interleaving, waiting for the slice) are readable from the lines' timestamps. No metric, no audit parameter: the line is
    for the gate and for operators, not a contract.
 4. **OF3L step budget (binding for the release).** Measured as in §7 (devstack, `PADDOCK_VALKEY_MEM_LIMIT=2g`, seeding
    of §7 point 2 with 20 000 devices, the test started only while the host's one-minute load is below 16, the test
@@ -3410,9 +3421,9 @@ trip costs more, and the gate had no way to see which part of the step grew.
 
    The runner samples the one-minute load every 10 s from the start of the test to the large organization's
    tombstone and records the samples, the per-page log lines of the large organization (sum of each of `list`,
-   `free`, `sign`, `cache`, `record`) and the step durations. A run that misses a bound while a load sample during that
+   `free`, `sign`, `cache`, `record`), the step's `reissue`, `yields` and `remainder` of point 3 and the step durations. A run that misses a bound while a load sample during that
    step exceeded 16 is repeated once; a second miss, or a miss without such a sample, is a failed gate. The release
-   does not ship with a failed gate; the per-page sums go to the architect with the failure.
+   does not ship with a failed gate; the per-page sums and the remainder go to the architect with the failure.
 5. **Nothing else changes.** No change to `paddock_offboard_reissue_uninstalls`, the key tables (ADR 0055 decisions 14
    to 21), the page size `offboardingDevicePage = 500`, `commandsign.SignAll`, `DeleteHandedDeviceKeys`, the round's
    budget, the slice or the yields.
@@ -3430,9 +3441,12 @@ trip costs more, and the gate had no way to see which part of the step grew.
 | `TestOffboardingDevicesStepTwentyThousandDevices` (new, same file; skipped with `-short`) | integration | the statistics seed of ADR 0055 amendment (6) (20 000 one-device organizations analyzed, `device` autovacuum off, then 20 000 devices of the deleting organization with `device_status`, `device_identity_key` and one `bundle` row each, not analyzed); the whole step `devices` through `Advance` with the fakes: `device` rows read (`deletionWorld.deviceReads`) during the step at most 3 000 000 (measured 1 720 041 on goose 165 at load 4.9; goose 164 and earlier read 201 730 125); wall time logged (measured 1.83 s); fails above 60 s |
 
 The device-read bound is the regression guard: with checks against `device` instead of `device_org_key`
-(goose 164 and earlier) the reissue's 40 000 checks each read the organization's rows (201 730 125 rows in
-the step); with the key tables the step reads 1 720 041 under stale statistics (most of them the 41 page queries,
-which are unchanged by this amendment) and 120 004 with current statistics.
+(goose 164 and earlier) the 20 000 checks of the `device` rows each read a growing prefix of the organization's rows
+(quadratic): 201 730 125 = 1 720 041 + 20 000 × 20 001 / 2, within 84 rows. With the key tables the step reads
+1 720 041 under stale statistics (most of them the 41 page queries, which are unchanged by this amendment). With
+current statistics the step reads 140 004 rows on goose 164 and 120 004 on goose 165, a difference of 20 000; ADR 0055
+amendment (6) lists 40 000 composite checks that move to the key table, and only 20 000 of them show up in this
+counter. This is stated as observed; the guard rests on the stale-statistics figure.
 
 Gates: OF3L with the bounds of z-2 point 4, then OF1–OF9 (lead, devstack). `make lint test` green.
 

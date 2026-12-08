@@ -648,18 +648,24 @@ Earlier runs under shared load (one-minute load 13–57, other agents' suites) g
 spread: step `devices` 4.0 s (164) / 4.3 s (165) at load 15–19 and 7.7 s / 5.2 s at load 50–56; step `database`
 15.1 s / 15.8 s and 25.8 s / 22.5 s; with stale statistics step `database` of goose 164 was stopped after 529 s with
 4 000 of 20 000 devices deleted, goose 165 finished in 49.6 s; the Valkey loop took 8.4–20.3 s (0.42–1.01 ms per
-device, no version effect), pipelined 0.68–0.90 s.
+device, no version effect), pipelined 0.68–0.90 s. The load of each single Valkey run was not recorded; the series
+spans one-minute load 13–57, and the slowest loop (1.01 ms per device) ran at load 43.
 
 So the database part of the step costs about 2–3 s at 20 000 devices with or without the key tables, and the key
 tables remove the quadratic behaviour of the stale-statistics case (amendment 4's purpose: 201 730 125 against
-1 720 041 rows read). The rest of the gate's 99 s is outside PostgreSQL: OpenBao signs 40 000 commands (160 batch
+1 720 041 rows read). The rest of the gate's 99 s is outside PostgreSQL; the gate itself started at a one-minute load
+of 21.5. Candidates are: OpenBao signs 40 000 commands (160 batch
 calls), the hand-over writes Valkey with four sequential round trips per device (two `HSET cmd:`, `SET seq: NX`, one
 `MULTI`/`DEL`/`HSET dk:`/`EXEC` pipeline), the cache sync reacts to 20 000 `device_cache` notifications, and the round
 (45 s budget, 60 s interval) interleaves the small organization (3 yields of the step in alpha.11, 8 in this run).
-The Valkey loop is the part that grows most with load (0.18 ms per device at load 6, up to 1.01 ms at load 43, on a
-test container without AOF and ACL); OpenBao, the cache sync and the round were not measured separately. Plan M17
-amendment z removes the loop and makes the gate attribute every part of the step; its OF3L budget is the absolute
-proof.
+Of these, only the Valkey loop was measured: 3.6–3.9 s at load 6 and 8.4–20.3 s under shared load (0.18 ms per device
+at load 6, up to 1.01 ms at load 43), on a test container without AOF and ACL. That is the largest measured
+contributor, but it explains at most about 20 s of the 65 s by which the step exceeds alpha.11's 34 s; the remaining
+roughly 45 s and the step's other parts are unattributed. OpenBao, the cache sync and the round's interleaving were
+not measured; the interleaving is a real candidate (in the same run the small organization's steps `sessions` 29 s,
+`authentik` 17 s and `objects` 32 s shared the worker's rounds, and the step yielded 8 times against 3 in alpha.11).
+Plan M17 amendment z removes the loop and makes the gate attribute every part of the step, including the remainder;
+its OF3L budget is the absolute proof.
 
 **The parent lookup at key deletion (PDK-1095's open question).** When step `database` deletes parent rows, their
 keys are deleted by the statement trigger, and at commit PostgreSQL checks the deferred foreign key `<p> →
@@ -692,9 +698,10 @@ covered"), and goose 165 finishes it in 49.6 s (both under shared load, see abov
 ### Consequences
 
 - + No change to the isolation model, the policies or the grants; nothing for main to countersign.
-- + The OF3L regression is attributed: not the key tables, but sequential Valkey round trips that grow with the
-  host's load; plan M17 amendment z fixes them and adds a per-page timing log so the next gate can attribute each
-  part.
+- + The OF3L regression is partly attributed: migration 00165 is excluded as the cause, and the sequential Valkey round
+  trips are the largest measured contributor (3.6–20 s on a test container). The rest of the regression stays
+  unattributed until plan M17 amendment z's per-page log, its per-step remainder and its binding budget (step
+  `devices` at most 41 s, step `database` at most 51 s) settle it; the gate started at one-minute load 21.5.
 - − Step `database` remains slower while a just bulk-loaded organization's statistics are stale (bounded by
   decision 17).
 - Follow-up: plan M17 amendment z (PDK-1193).
