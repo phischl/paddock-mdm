@@ -2083,6 +2083,96 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/baseline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. Whether the organization uses the compliance baseline and the checks that do not apply to it, with their reasons (plan M21 decisions 6 and 7). Off without exceptions until chosen. */
+        get: operations["getBaselineSettings"];
+        /**
+         * @description Roles: org_admin. Replaces the selection: enabled and the exceptions, each a check_key of the baseline catalog
+         *     with a reason of 2 to 500 characters (listed once). 422 invalid_request for an unknown check_key, a reason
+         *     outside the bounds or a repeated check_key. The worker keeps the result of a check only while the baseline is on
+         *     and the check has no exception, and deletes the stored results that no longer qualify in its next inventory
+         *     round.
+         */
+        put: operations["updateBaselineSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/baseline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description Roles: org_admin, org_operator, org_auditor. The baseline checks with the organization's exceptions and, over its
+         *     active devices, how many pass, fail or have not answered each check (plan M21 decision 9). The counts are zero
+         *     while the baseline is off and for an excepted check.
+         */
+        get: operations["getBaseline"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/baseline/{key}/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * @description Roles: org_admin, org_operator, org_auditor. The organization's active devices by result of one check; result
+         *     defaults to failing. An unknown key is 404; the list is empty while the baseline is off and for an excepted
+         *     check.
+         */
+        get: operations["listBaselineCheckDevices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{id}/baseline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /**
+         * @description Roles: org_admin, org_operator, org_auditor. The baseline checks that apply to the organization with the
+         *     device's result of each: passing, failing or unanswered. Empty while the baseline is off.
+         */
+        get: operations["listDeviceBaseline"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/package-holds": {
         parameters: {
             query?: never;
@@ -8033,7 +8123,7 @@ export interface components {
             conflicts: components["schemas"]["DeviceUpdateConflict"][];
         };
         /** @enum {string} */
-        AttentionKind: "stale_warning" | "stale_critical" | "presumed_lost" | "quarantined" | "disk_not_compliant" | "agent_outdated" | "login_apply_failed" | "sudo_apply_failed" | "revocation_pending" | "revocation_expired" | "agent_rollback_pending" | "agent_not_running" | "uninstall_pending" | "config_behind" | "disk_conversion_failed" | "clock_drift" | "event_gap" | "report_only" | "software_requests_open" | "patch_sla_breached";
+        AttentionKind: "stale_warning" | "stale_critical" | "presumed_lost" | "quarantined" | "disk_not_compliant" | "agent_outdated" | "login_apply_failed" | "sudo_apply_failed" | "revocation_pending" | "revocation_expired" | "agent_rollback_pending" | "agent_not_running" | "uninstall_pending" | "config_behind" | "disk_conversion_failed" | "clock_drift" | "event_gap" | "report_only" | "software_requests_open" | "patch_sla_breached" | "baseline_failed";
         Attention: {
             /** @description The live finding of the condition (plan M9 decision 34); null until the findings round created it. */
             finding: components["schemas"]["AttentionFinding"] | null;
@@ -8045,10 +8135,10 @@ export interface components {
             hostname: string;
             /**
              * Format: date-time
-             * @description When the condition began (for disk and agent the last contact; for a pending rollback the first rollback_failed report; for agent_not_running when the stopped agent was reported; for config_behind when the newest bundle was compiled; for clock_drift when the drift was first measured; for event_gap when the gap was reported; for report_only when the device enrolled; for software_requests_open when the oldest open request was made; for patch_sla_breached when the first of the device's findings exceeded its severity's SLA).
+             * @description When the condition began (for disk and agent the last contact; for a pending rollback the first rollback_failed report; for agent_not_running when the stopped agent was reported; for config_behind when the newest bundle was compiled; for clock_drift when the drift was first measured; for event_gap when the gap was reported; for report_only when the device enrolled; for software_requests_open when the oldest open request was made; for patch_sla_breached when the first of the device's findings exceeded its severity's SLA; for baseline_failed when the first of the device's baseline results had failed for 24 hours).
              */
             since: string;
-            /** @description disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as "<applied> < <newest>"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as "<seconds> s" (server time minus device time); event_gap: the missing event sequence numbers as "<from>-<to>"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; otherwise empty. */
+            /** @description disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as "<applied> < <newest>"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as "<seconds> s" (server time minus device time); event_gap: the missing event sequence numbers as "<from>-<to>"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; baseline_failed: the number of the device's baseline checks failing for more than 24 hours; otherwise empty. */
             detail: string;
         };
         /** @enum {string} */
@@ -9338,6 +9428,98 @@ export interface components {
             /** @description Applied sort. */
             sort: string;
         };
+        BaselineException: {
+            check_key: string;
+            /** @description Why the check does not apply; 2 to 500 characters. */
+            reason: string;
+            /** Format: date-time */
+            created_at?: string;
+        };
+        BaselineSettings: {
+            enabled: boolean;
+            exceptions: components["schemas"]["BaselineException"][];
+            /**
+             * Format: date-time
+             * @description Null until the baseline was chosen once.
+             */
+            updated_at: string | null;
+        };
+        BaselineSettingsUpdate: {
+            enabled: boolean;
+            exceptions: {
+                check_key: string;
+                reason: string;
+            }[];
+        };
+        BaselineCheck: {
+            key: string;
+            title: string;
+            /** @enum {string} */
+            severity: "high" | "medium" | "low";
+            /** @description The ISO/IEC 27001 Annex A control. */
+            iso: string;
+            /** @description The CIS reference, or - where none is confirmed. */
+            cis: string;
+            /** @description The BSI reference, or - where none is confirmed. */
+            bsi: string;
+            /** @description The Paddock feature that sets the state, or -. */
+            sets: string;
+            excepted: boolean;
+            /** @description The reason of the exception; empty without one. */
+            exception_reason: string;
+            passing: number;
+            failing: number;
+            /** @description Active devices without a stored result of the check. */
+            unanswered: number;
+        };
+        Baseline: {
+            enabled: boolean;
+            checks: components["schemas"]["BaselineCheck"][];
+        };
+        BaselineDevice: {
+            /** Format: uuid */
+            device_id: string;
+            hostname: string;
+            /** @enum {string} */
+            result: "failing" | "passing" | "unanswered";
+            /**
+             * Format: date-time
+             * @description When the current failure was first seen; null while passing or unanswered.
+             */
+            failing_since: string | null;
+        };
+        BaselineDevicePage: {
+            items: components["schemas"]["BaselineDevice"][];
+            page: number;
+            page_size: number;
+            /** @description Matching items, counted up to 10000. */
+            total: number;
+            /** @description More than 10000 items match; total is 10000. */
+            total_capped: boolean;
+            /** @description Applied sort. */
+            sort: string;
+        };
+        DeviceBaselineResult: {
+            key: string;
+            title: string;
+            /** @enum {string} */
+            severity: "high" | "medium" | "low";
+            /** @enum {string} */
+            result: "failing" | "passing" | "unanswered";
+            /** Format: date-time */
+            failing_since: string | null;
+        };
+        DeviceBaselinePage: {
+            items: components["schemas"]["DeviceBaselineResult"][];
+            page: number;
+            page_size: number;
+            /** @description Matching items, counted up to 10000. */
+            total: number;
+            /** @description More than 10000 items match; total is 10000. */
+            total_capped: boolean;
+            /** @description Applied sort. */
+            sort: string;
+        };
         VulnerableDevice: {
             /** Format: uuid */
             device_id: string;
@@ -10024,6 +10206,10 @@ export interface components {
         SoftwareSort: "name" | "-name" | "version" | "-version" | "device_count" | "-device_count";
         /** @description Sort field; "-" prefix sorts descending. CVEs without score or severity sort last in both directions. The CVE is the tie-breaker. */
         VulnerabilitySort: "cvss_score" | "-cvss_score" | "severity" | "-severity" | "cve" | "-cve" | "device_count" | "-device_count";
+        /** @description Sort field; "-" prefix sorts descending. Hostname and device ID are the tie-breakers; devices without failing_since sort last in both directions. */
+        BaselineDeviceSort: "hostname" | "-hostname" | "failing_since" | "-failing_since";
+        /** @description Sort field; "-" prefix sorts descending. The check key is the tie-breaker; severity sorts high before medium before low, checks without failing_since sort last in both directions. */
+        DeviceBaselineSort: "key" | "-key" | "severity" | "-severity" | "failing_since" | "-failing_since";
         /** @description Sort field; "-" prefix sorts descending. Device ID, package name and version are the tie-breakers. */
         VulnerableDeviceSort: "hostname" | "-hostname";
         /** @description Repeatable. unknown selects findings without severity (no Ubuntu priority and no score). */
@@ -13852,6 +14038,149 @@ export interface operations {
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+        };
+    };
+    getBaselineSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The baseline selection. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BaselineSettings"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    updateBaselineSettings: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BaselineSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BaselineSettings"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    getBaseline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The baseline. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Baseline"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    listBaselineCheckDevices: {
+        parameters: {
+            query?: {
+                /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+                /** @description Sort field; "-" prefix sorts descending. Hostname and device ID are the tie-breakers; devices without failing_since sort last in both directions. */
+                sort?: components["parameters"]["BaselineDeviceSort"];
+                /** @description Case-insensitive substring search over the fields listed in x-paddock-list.search. */
+                q?: components["parameters"]["Search"];
+                /** @description Which devices to list; failing unless given. */
+                result?: "failing" | "passing" | "unanswered";
+            };
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of devices. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BaselineDevicePage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    listDeviceBaseline: {
+        parameters: {
+            query?: {
+                /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+                /** @description Sort field; "-" prefix sorts descending. The check key is the tie-breaker; severity sorts high before medium before low, checks without failing_since sort last in both directions. */
+                sort?: components["parameters"]["DeviceBaselineSort"];
+                /** @description Case-insensitive substring search over the fields listed in x-paddock-list.search. */
+                q?: components["parameters"]["Search"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of check results. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBaselinePage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
         };
     };
     listPackageHolds: {

@@ -114,7 +114,10 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 
 | Tool | Class | Destructive | Summary |
 | --- | --- | --- | --- |
+| `getBaseline` | read | no | The baseline checks with the organization's exceptions and, over its active devices, how many pass, fail or have not answered each check (plan M21 decision 9). |
 | `getVulnerabilitySummary` | read | no | The numbers of the start page tile (plan M5a decision 10). |
+| `listBaselineCheckDevices` | read | no | The organization's active devices by result of one check; result defaults to failing. |
+| `listDeviceBaseline` | read | no | The baseline checks that apply to the organization with the device's result of each: passing, failing or unanswered. |
 | `listDeviceSoftware` | read | no | The packages installed on the device as the inventory system reported them at the last sync (plan M5a decision 9). |
 | `listDeviceVulnerabilities` | read | no | The CVEs matched to the device's packages, with Ubuntu's priority, fixed version and CVSS vector for the device's release (ADR 0020). |
 | `listSoftware` | read | no | The organization's packages per name and version. |
@@ -219,6 +222,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 
 | Tool | Class | Destructive | Summary |
 | --- | --- | --- | --- |
+| `getBaselineSettings` | read | no | Whether the organization uses the compliance baseline and the checks that do not apply to it, with their reasons (plan M21 decisions 6 and 7). |
 | `getDMSSettings` | read | no | The dead man's switch; off with the defaults until changed. |
 | `getLoginSettings` | read | no | GET /api/v1/settings/login |
 | `getManagedFileSettings` | read | no | The operator roots of the managed files (ADR 0034 amendment 2026-10-16); empty until changed. |
@@ -227,6 +231,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `getRolloutSettings` | read | no | The settings of staged configuration rollouts (plan M11 decision 24); the defaults (rollouts off) until changed. |
 | `getUpdateSettings` | read | no | The update settings (plan M5b decisions 1 and 9); the defaults until changed. |
 | `getWatchedUnits` | read | no | The third-party systemd services of the presence policy: the agents report when one of them stops. |
+| `updateBaselineSettings` | write | no | Replaces the selection: enabled and the exceptions, each a check_key of the baseline catalog with a reason of 2 to 500 characters (listed once). |
 | `updateDMSSettings` | write | no | Replaces the dead man's switch settings (plan M4c decision 15): period_days 7–365 (the portal warns below 30), distinct warn_days below the period. |
 | `updateLoginSettings` | write | no | Replaces the login settings; every device is recompiled. |
 | `updatePatchSlaSettings` | write | no | Replaces the patch SLA: critical_days, high_days, medium_days and low_days, each 0 to 365 (0 = the severity has no SLA). |

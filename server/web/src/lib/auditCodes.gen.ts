@@ -239,6 +239,7 @@ export const auditCodes = [
   'revocation.limit_exceeded',
   'revocation.rejected',
   'revocation.requested',
+  'settings.baseline_changed',
   'settings.dms_changed',
   'settings.login_changed',
   'settings.managed_files_changed',
