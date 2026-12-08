@@ -14,6 +14,7 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
 	"github.com/phischl/paddock-mdm/server/internal/auditwriter"
 	"github.com/phischl/paddock-mdm/server/internal/domain/audit"
+	"github.com/phischl/paddock-mdm/server/internal/domain/changerequest"
 	"github.com/phischl/paddock-mdm/server/internal/platform/db"
 	"github.com/phischl/paddock-mdm/server/internal/ports"
 	"github.com/phischl/paddock-mdm/server/internal/principal"
@@ -55,6 +56,10 @@ const StoreAction = "action"
 // StoreChangeSetBefore is the store name of the before-states of change sets in retention.purged (plan M11 amendment
 // 2026-10-29, PDK-154).
 const StoreChangeSetBefore = "change_set_before"
+
+// StoreChangeRequest is the store name of the decided four-eyes change requests in retention.purged (plan M21
+// decision 32).
+const StoreChangeRequest = "change_request"
 
 // ChangeSetBeforeDays is how long a change set keeps its before-state after it was applied (ADR 0032 §1): managed
 // file contents may hold personal data. The change set itself stays.
@@ -225,6 +230,28 @@ func (r *Retention) PurgeChangeSetBefore(ctx context.Context, now time.Time) (in
 	}
 	return purgeBatches(ctx, r.runner, r.org, StoreChangeSetBefore, cutoff, r.budget, r.lockTimeout, func(ctx context.Context, q *pgstore.Queries) (int64, error) {
 		return q.PurgeExpiredChangeSetBefore(ctx, cutoff)
+	})
+}
+
+// PurgeChangeRequests deletes the context organization's change requests decided more than
+// changerequest.RetentionDays before now (system principal, plan M21 decision 32); open requests stay. Without expired
+// rows it records nothing. It returns the number of deleted rows (purgeBatches).
+func (r *Retention) PurgeChangeRequests(ctx context.Context, now time.Time) (int64, error) {
+	if p, ok := principal.From(ctx); !ok || p.Kind != principal.KindSystem {
+		return 0, problem.Unauthenticated
+	}
+	cutoff := now.Add(-changerequest.RetentionDays * r.unit)
+	var expired bool
+	err := r.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+		var err error
+		expired, err = q.HasExpiredChangeRequests(ctx, cutoff)
+		return err
+	})
+	if err != nil || !expired {
+		return 0, err
+	}
+	return purgeBatches(ctx, r.runner, r.org, StoreChangeRequest, cutoff, r.budget, r.lockTimeout, func(ctx context.Context, q *pgstore.Queries) (int64, error) {
+		return q.DeleteExpiredChangeRequests(ctx, cutoff)
 	})
 }
 

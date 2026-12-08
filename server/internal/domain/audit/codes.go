@@ -355,6 +355,15 @@ const (
 	// Baseline per organization (plan M21 decisions 6 and 7).
 	CodeSettingsBaselineChanged Code = "settings.baseline_changed"
 
+	// Four-eyes approval (plan M21 §6.5, ADR 0061).
+	CodeSettingsApprovalsChanged               Code = "settings.approvals_changed"
+	CodeOrganizationFourEyesDisabledByPlatform Code = "organization.four_eyes_disabled_by_platform"
+	CodeChangeRequestRequested                 Code = "change_request.requested"
+	CodeChangeRequestApproved                  Code = "change_request.approved"
+	CodeChangeRequestRejected                  Code = "change_request.rejected"
+	CodeChangeRequestCancelled                 Code = "change_request.cancelled"
+	CodeChangeRequestExpired                   Code = "change_request.expired"
+
 	// The backup key (plan M15 §6.4).
 	CodePlatformBackupKeyGenerated Code = "platform.backup_key_generated"
 	CodePlatformBackupKeyConfirmed Code = "platform.backup_key_confirmed"
@@ -1050,7 +1059,7 @@ var registry = map[Code]Definition{
 	},
 	CodeRetentionPurged: {
 		Code: CodeRetentionPurged, Emitted: true,
-		Description: "A retention job deleted expired rows of one store (actor: system). store is device_login_event (recorded in the organization, only when rows were deleted), device_user_seen, read_audit_window (recorded in the organization, only when rows were deleted), device_command (finished commands no disk conversion or uninstall still references), device_alert (cleared alerts), device_event_gap (filled event gaps), device_diagnostics (with cutoff the round's time: stored diagnostics bundles whose 7-day retention ended, their objects deleted and their key material cleared, counted in deleted; with index_days: the rows of ended bundles), offboarded_device (platform pseudo-organization, once per round with expired records: the records of devices of deleted organizations older than 365 days, with the keys they kept in Valkey) or action (finished actions), each recorded in the organization only when rows were deleted (action also once per round in the platform pseudo-organization), with index_days the audit index retention their cutoff follows, audit_index (one event per dropped partition, platform pseudo-organization), audit_exports (one event per expired export, in its organization) or retired_inventory (only as failure, once per organization and round: upstream_unavailable when the round skipped the organization's retired devices because the Fleet step failed three times in a row with upstream_unavailable, or the error of loading the privacy settings or listing the first page of retired devices; their evidence is otherwise device.inventory_purged).",
+		Description: "A retention job deleted expired rows of one store (actor: system). store is device_login_event (recorded in the organization, only when rows were deleted), device_user_seen, read_audit_window (recorded in the organization, only when rows were deleted), device_command (finished commands no disk conversion or uninstall still references), device_alert (cleared alerts), device_event_gap (filled event gaps), device_diagnostics (with cutoff the round's time: stored diagnostics bundles whose 7-day retention ended, their objects deleted and their key material cleared, counted in deleted; with index_days: the rows of ended bundles), change_request (decided change requests 400 days after their decision, recorded in the organization only when rows were deleted), offboarded_device (platform pseudo-organization, once per round with expired records: the records of devices of deleted organizations older than 365 days, with the keys they kept in Valkey) or action (finished actions), each recorded in the organization only when rows were deleted (action also once per round in the platform pseudo-organization), with index_days the audit index retention their cutoff follows, audit_index (one event per dropped partition, platform pseudo-organization), audit_exports (one event per expired export, in its organization) or retired_inventory (only as failure, once per organization and round: upstream_unavailable when the round skipped the organization's retired devices because the Fleet step failed three times in a row with upstream_unavailable, or the error of loading the privacy settings or listing the first page of retired devices; their evidence is otherwise device.inventory_purged).",
 		Params:      []string{"store", "deleted", "cutoff", "index_days", "partition", "export_id", "organization_id"},
 		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure},
 		Note:        "Deletion evidence (ISO/IEC 27001 A.8.10); ADR 0032. store audit_exports of an organization whose log was closed for its deletion is recorded in the platform pseudo-organization with organization_id (plan M17 decision 16).",
@@ -1098,8 +1107,10 @@ var registry = map[Code]Definition{
 	CodePermissionProfileUpdated: {
 		Code: CodePermissionProfileUpdated, Emitted: true,
 		Description: "A permission profile was changed.",
-		Params:      withChangeSetParams([]string{"name", "class", "old_class", "commands", "root_equivalent", "effective_class"}),
-		Outcomes:    adminOutcomes,
+		Params: withChangeSetParams([]string{"name", "class", "old_class", "commands", "root_equivalent", "effective_class",
+			"change_request_id", "requested_by"}),
+		Outcomes: adminOutcomes,
+		Note:     "change_request_id and requested_by when a second administrator's approval of a change request executed the change while four-eyes is on (ADR 0061 decision 4); approval_required (409) when the change needs one.",
 	},
 	CodePermissionProfileDeleted: {
 		Code: CodePermissionProfileDeleted, Emitted: true,
@@ -2146,6 +2157,54 @@ var registry = map[Code]Definition{
 		Params:      []string{"enabled", "exceptions_added", "exceptions_removed"},
 		Outcomes:    adminOutcomes,
 		Note:        "Failure with invalid_request (422) for an unknown check_key, a reason outside 2 to 500 characters or a repeated check_key. Target is the organization. Results of a check that is off or excepted are deleted by the worker's next inventory round.",
+	},
+	CodeSettingsApprovalsChanged: {
+		Code: CodeSettingsApprovalsChanged, Emitted: true,
+		Description: "An organization administrator switched four-eyes approval on or off with a step-up. Switching it on needs at least two active organization administrators in the identity provider; switching it off is itself a change that needs a second administrator's approval while four-eyes is on.",
+		Params:      []string{"four_eyes_enabled", "active_admins", "change_request_id", "requested_by"},
+		Outcomes:    adminOutcomes,
+		Note:        "active_admins is the number of active members of the organization's administrators group counted when switching on. Failure with second_admin_required (409) below two, upstream_unavailable (502) when the identity provider could not list them, approval_required (409) when switching off while four-eyes is on outside an approved change request. Target is the organization.",
+	},
+	CodeOrganizationFourEyesDisabledByPlatform: {
+		Code: CodeOrganizationFourEyesDisabledByPlatform, Emitted: true,
+		Description: "The platform operator switched four-eyes approval off for the organization with paddock-server admin four-eyes disable (actor: system), for example because the organization lost its second administrator.",
+		Params:      []string{"reason", "was_enabled"},
+		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure},
+		Note:        "Recorded in the organization's log. Open change requests stay; their approval no longer needs four-eyes but still runs the stored operation.",
+	},
+	CodeChangeRequestRequested: {
+		Code: CodeChangeRequestRequested, Emitted: true,
+		Description: "An organization administrator requested, with a step-up, a change that needs a second administrator's approval while four-eyes is on: the operation, its reason and optional change reference. The request expires after 7 days.",
+		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256"},
+		Outcomes:    adminOutcomes,
+		Note:        "body_sha256 is the SHA-256 of the canonical request body; the body itself is never in the event. Failure with invalid_state (409) while four-eyes is off, invalid_request (422) for an unknown operation or a body the operation refuses. Target is the change request.",
+	},
+	CodeChangeRequestApproved: {
+		Code: CodeChangeRequestApproved, Emitted: true,
+		Description: "A second organization administrator approved a change request with a step-up; the server executes the stored operation at once under the approver's session, and that change records its own event with change_request_id and requested_by.",
+		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by"},
+		Outcomes:    adminOutcomes,
+		Note:        "Denied with self_approval (403) for the requester. Failure with invalid_state (409) unless the request is open. The request ends executed, or failed with stale_request when its target changed since the request or with the problem code of the executed operation.",
+	},
+	CodeChangeRequestRejected: {
+		Code: CodeChangeRequestRejected, Emitted: true,
+		Description: "An organization administrator other than the requester rejected an open change request with a reason.",
+		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by", "decision_reason"},
+		Outcomes:    adminOutcomes,
+		Note:        "Denied with forbidden (403) for the requester, who cancels instead. Failure with invalid_state (409) unless the request is open, invalid_request (422) for a reason outside 2 to 500 characters.",
+	},
+	CodeChangeRequestCancelled: {
+		Code: CodeChangeRequestCancelled, Emitted: true,
+		Description: "The requester cancelled the own open change request.",
+		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256"},
+		Outcomes:    adminOutcomes,
+		Note:        "Denied with forbidden (403) for anyone but the requester. Failure with invalid_state (409) unless the request is open.",
+	},
+	CodeChangeRequestExpired: {
+		Code: CodeChangeRequestExpired, Emitted: true,
+		Description: "A change request expired 7 days after it was requested without a decision (actor: system; the worker's change request round).",
+		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by"},
+		Outcomes:    []Outcome{OutcomeSuccess},
 	},
 	CodePatchComplianceViewed: {
 		Code: CodePatchComplianceViewed, Emitted: true,

@@ -11,6 +11,16 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `getApiToken` | read | no | GET /api/v1/api-tokens/{id} |
 | `listApiTokens` | read | no | GET /api/v1/api-tokens |
 
+## approvals
+
+| Tool | Class | Destructive | Summary |
+| --- | --- | --- | --- |
+| `cancelChangeRequest` | write | yes | POST /api/v1/change-requests/{id}/cancel |
+| `getApprovalSettings` | read | no | Whether a second organization administrator must approve every change that grants administrator rights on devices in effect or writes a sensitive file (four-eyes approval, ADR 0061). |
+| `getChangeRequest` | read | no | One change request. |
+| `listChangeRequests` | read | no | The organization's change requests of four-eyes approval with their stored operation, path parameters and body, reason and decision. |
+| `rejectChangeRequest` | write | yes | POST /api/v1/change-requests/{id}/reject |
+
 ## audit
 
 | Tool | Class | Destructive | Summary |
@@ -313,6 +323,7 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | Operation | Tag | Summary |
 | --- | --- | --- |
 | `abandonBackupRestorePlan` | platform | Marks a running plan as abandoned when the host never reported its end (the host crashed, or the database was unreachable when the restore stopped): the plan no longer blocks a new one, its outcome_detail names the administrator, and the host's later report for it is refused (409). |
+| `approveChangeRequest` | approvals | POST /api/v1/change-requests/{id}/approve |
 | `approveRevocationRequest` | revocation | POST /api/v1/revocation-requests/{id}/approve |
 | `cancelBackupRestorePlan` | platform | Cancels an approved plan: it is expired and the host refuses it. |
 | `cancelDeviceEncryption` | devices | Cancels the open in-place encryption before the device restarts (plan M8e decision 8): while the encrypt_disk command has not reached the device (pending, failed or expired) it is withdrawn and the conversion is cancelled at once; once the device received it, or while the conversion is prepared, the device is sent the signed command encrypt_disk_abort and the conversion keeps its phase until the device reports the abort (cancelled) or refuses it (abort_refused_reason). |
@@ -324,6 +335,7 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `createAuditExport` | audit | Requests a signed evidence package for the recording days from_day..to_day (both sealed: 422 day_not_sealed otherwise; to_day at most 400 days after from_day: 400 range_too_large; a missing day, from_day after to_day, or an empty purpose or one with control characters other than tab, newline and carriage return, C1 controls (U+0080–U+009F) or bidi controls (U+202A–U+202E, U+2066–U+2069): 400 invalid_request). |
 | `createBackupRestorePlan` | platform | Approves a restore plan, which the host executes within 24 hours with ./paddock restore --plan <id> (host_command). |
 | `createBackupTarget` | platform | Adds a target. |
+| `createChangeRequest` | approvals | Stores an operation that four-eyes approval refused (409 approval_required) for a second administrator's approval: operation is the operation ID of the admin API, path_params its path parameters, body its request body, decoded strictly with the operation's own request type. |
 | `createDeletedOrganizationAuditExport` | platform | Requests the signed evidence package of a deleted organization for its auditors, with the body, checks and answers of POST /api/v1/audit/exports; the package verifies offline with paddockctl audit verify-export. |
 | `createIpAllowlistEntry` | platform | Adds a range. |
 | `createNotificationDestination` | notifications | Creates a destination. |
@@ -369,6 +381,7 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `testNotificationDestination` | notifications | Requests a test delivery. |
 | `testPlatformNotificationDestination` | platform | Requests a test delivery. |
 | `uninstallDevice` | devices | Issues the signed command uninstall (lifetime 7 days, plan M8d decision 37): the device removes Paddock at its next check-in and is retired by its report. |
+| `updateApprovalSettings` | approvals | Switching four-eyes on needs at least two active members of the organization's administrators group in the identity provider, counted at the request (409 second_admin_required; 502 upstream_unavailable when the identity provider does not list them, nothing changes). |
 | `updateBackupTarget` | platform | Replaces the settings; the type cannot change (400 invalid_request). |
 | `updateIpAllowlistEntry` | platform | Changes the range and/or the label (at least one). |
 | `updateManagedFileSettings` | settings | Replaces the operator roots: directories of the form /etc/<name>/, /usr/local/etc/<name>/ or /opt/<name>/ (trailing slash), outside the denied and sensitive paths and the never-operator directories (422 path_not_allowed naming the root), at most 50. |

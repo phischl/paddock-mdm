@@ -78,6 +78,14 @@ func (ex *configExec) run(ctx context.Context, plan declarative.Plan) error {
 			return atPath("/"+declarative.SectionSoftwareSources, err)
 		}
 	}
+	// The per-resource use cases gate the create and update of a source, not its deletion (plan M21 decision 24).
+	if !ex.planOnly && slices.ContainsFunc(plan.Changes, func(c declarative.Change) bool {
+		return c.Section == declarative.SectionSoftwareSources && c.Action != declarative.ActionDelete
+	}) {
+		if err := approvalGate(ctx, ex.q, nil); err != nil {
+			return atPath("/"+declarative.SectionSoftwareSources, err)
+		}
+	}
 	for _, c := range plan.Changes {
 		path := ex.path(c)
 		if err := ex.change(ctx, c); err != nil {
@@ -90,7 +98,7 @@ func (ex *configExec) run(ctx context.Context, plan declarative.Plan) error {
 			return err
 		}
 		if grows {
-			return ex.requireAdminStepUp("may grant root")
+			return ex.requireAdminApproval(ctx, "may grant root")
 		}
 	}
 	return nil
@@ -134,6 +142,16 @@ func (ex *configExec) requireAdminStepUp(what string) error {
 		return err
 	}
 	return ex.requireStepUp()
+}
+
+// requireAdminApproval is requireAdminStepUp followed by the four-eyes gate of the per-resource use cases (ADR 0061
+// decision 2, plan M21 decision 30): while four-eyes is on the document answers 409 approval_required and the apply
+// transaction rolls back, because a document is never executed from a change request.
+func (ex *configExec) requireAdminApproval(ctx context.Context, what string) error {
+	if err := ex.requireAdminStepUp(what); err != nil {
+		return err
+	}
+	return approvalGate(ctx, ex.q, nil)
 }
 
 func (ex *configExec) item(c declarative.Change) int { return ex.index[c.Section][c.Key] }
@@ -269,7 +287,7 @@ func (ex *configExec) profile(ctx context.Context, c declarative.Change) error {
 	var row pgstore.PermissionProfile
 	if c.Action == declarative.ActionCreate {
 		if privilege.RequiresStepUp(in) {
-			if err := ex.requireAdminStepUp("may grant root"); err != nil {
+			if err := ex.requireAdminApproval(ctx, "may grant root"); err != nil {
 				return err
 			}
 		}
@@ -288,7 +306,7 @@ func (ex *configExec) profile(ctx context.Context, c declarative.Change) error {
 		}
 		steppedUp := profileChangeNeedsStepUp(cur, in)
 		if steppedUp {
-			if err := ex.requireAdminStepUp("may grant root"); err != nil {
+			if err := ex.requireAdminApproval(ctx, "may grant root"); err != nil {
 				return err
 			}
 		}
@@ -335,7 +353,7 @@ func (ex *configExec) file(ctx context.Context, c declarative.Change) error {
 		sensitive = sensitive || (oldTier == policy.TierSensitive && fileChanged(old, next))
 	}
 	if sensitive {
-		if err := ex.requireAdminStepUp("may manage files on sensitive paths"); err != nil {
+		if err := ex.requireAdminApproval(ctx, "may manage files on sensitive paths"); err != nil {
 			return err
 		}
 	}
@@ -433,7 +451,7 @@ func (ex *configExec) assignment(ctx context.Context, c declarative.Change) erro
 		return err
 	}
 	if privilege.RequiresStepUp(profileOf(profile)) {
-		if err := ex.requireAdminStepUp("may grant root"); err != nil {
+		if err := ex.requireAdminApproval(ctx, "may grant root"); err != nil {
 			return err
 		}
 	}
@@ -528,7 +546,7 @@ func (ex *configExec) patchSLA(ctx context.Context) error {
 // managedFileSettings replaces the operator roots with the rule of SetOperatorRoots: an organization administrator
 // with a step-up (ADR 0034 amendment 2026-10-16).
 func (ex *configExec) managedFileSettings(ctx context.Context) error {
-	if err := ex.requireAdminStepUp("may change the operator roots"); err != nil {
+	if err := ex.requireAdminApproval(ctx, "may change the operator roots"); err != nil {
 		return err
 	}
 	roots, err := normalizeOperatorRoots(ex.desired.Settings.ManagedFiles.OperatorRoots)

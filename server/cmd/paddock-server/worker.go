@@ -321,6 +321,7 @@ func serveWorker(ctx context.Context, l *config.Loader, common config.Common) er
 		rollouts := worker.NewRollouts(app.NewAgentReleases(runner, platformPool, nil, nil, nil, common.Development()), platformPool, cache)
 		configRollouts := worker.NewConfigRollouts(app.NewConfigRollouts(runner, pool), pool, platformPool)
 		softwareRequests := worker.NewSoftwareRequests(app.NewSoftwareRequests(runner, pool), pool, platformPool, worker.SoftwareRequestInterval)
+		changeRequests := worker.NewChangeRequests(app.NewChangeRequests(runner, pool), pool, platformPool, worker.ChangeRequestInterval)
 		softwareRepositories := worker.NewSoftwareRepositories(app.NewSoftwareRepositoryBuilds(runner, pool, signer,
 			aptsign.Signer{}, s.repositoryIndex, s.bundlesURL), pool, platformPool)
 		ak := authentik.New(s.authentikURL, s.authentikToken)
@@ -351,6 +352,7 @@ func serveWorker(ctx context.Context, l *config.Loader, common config.Common) er
 			named("rollouts", rollouts.Run),
 			named("config-rollouts", configRollouts.Run),
 			named("software-requests", softwareRequests.Run),
+			named("change-requests", changeRequests.Run),
 			named("software-repositories", softwareRepositories.Run),
 			named("identity-sync", identity.RunSync),
 			named("identity-reconcile", identity.RunReconcile),
