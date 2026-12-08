@@ -10,6 +10,7 @@ import (
 
 	"github.com/phischl/paddock-mdm/server/internal/app"
 	"github.com/phischl/paddock-mdm/server/internal/domain/reboot"
+	"github.com/phischl/paddock-mdm/server/internal/domain/statechange"
 	"github.com/phischl/paddock-mdm/server/internal/platform/db"
 	"github.com/phischl/paddock-mdm/server/internal/principal"
 	"github.com/phischl/paddock-mdm/server/internal/problem"
@@ -182,5 +183,65 @@ func TestRebootGroupPolicy(t *testing.T) {
 	}
 	if _, err := policies.GroupPolicy(ctx(auditor), group); !errors.Is(err, problem.NotFound) {
 		t.Fatalf("get after delete = %v", err)
+	}
+}
+
+// recompiles counts the state changes queued for the compiler in scope for id.
+func recompiles(t *testing.T, h privilegesHarness, scope string, id uuid.UUID) int {
+	t.Helper()
+	var n int
+	if err := h.super.QueryRow(context.Background(), "SELECT count(*) FROM outbox WHERE payload->>'scope' = $1 AND payload->>'id' = $2",
+		scope, id.String()).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestRebootWritesQueueRecompile (PDK-1165): a settings write queues a state change for the organization, a group
+// override write and its removal queue one for the group, and a refused write queues none.
+func TestRebootWritesQueueRecompile(t *testing.T) {
+	h := newPrivilegesHarness(t)
+	pool, err := db.NewOrgPool(context.Background(), pgtest.SharedPaddock(t).API, db.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	policies := app.NewRebootPolicies(h.runner, pool)
+	ctx := principal.With(context.Background(), h.account(t, principal.RoleOrgOperator, false))
+	group := uuid.Must(uuid.NewV7())
+	if _, err := h.super.Exec(context.Background(), `INSERT INTO device_group (id, organization_id, name) VALUES ($1, $2, 'queue')`, group, h.org); err != nil {
+		t.Fatal(err)
+	}
+	valid := reboot.Settings{Mode: reboot.ModeNotify, NotifyAfterDays: 1, DeadlineDays: 7, MaxDeferrals: 3, DeferralHours: 24}
+	invalid := valid
+	invalid.DeadlineDays = invalid.NotifyAfterDays
+
+	orgBefore := recompiles(t, h, statechange.ScopeOrg, h.org)
+	if _, err := policies.UpdateSettings(ctx, invalid); err == nil {
+		t.Fatal("invalid settings accepted")
+	}
+	if _, err := policies.SetGroupPolicy(ctx, group, invalid); err == nil {
+		t.Fatal("invalid override accepted")
+	}
+	if n := recompiles(t, h, statechange.ScopeOrg, h.org) - orgBefore; n != 0 || recompiles(t, h, statechange.ScopeDeviceGroup, group) != 0 {
+		t.Fatalf("refused writes queued recompiles (%d for the organization)", n)
+	}
+	if _, err := policies.UpdateSettings(ctx, valid); err != nil {
+		t.Fatal(err)
+	}
+	if n := recompiles(t, h, statechange.ScopeOrg, h.org) - orgBefore; n != 1 {
+		t.Fatalf("settings write queued %d organization recompiles, want 1", n)
+	}
+	if _, err := policies.SetGroupPolicy(ctx, group, valid); err != nil {
+		t.Fatal(err)
+	}
+	if n := recompiles(t, h, statechange.ScopeDeviceGroup, group); n != 1 {
+		t.Fatalf("override write queued %d group recompiles, want 1", n)
+	}
+	if err := policies.DeleteGroupPolicy(ctx, group); err != nil {
+		t.Fatal(err)
+	}
+	if n := recompiles(t, h, statechange.ScopeDeviceGroup, group); n != 2 {
+		t.Fatalf("override removal: %d group recompiles in total, want 2", n)
 	}
 }

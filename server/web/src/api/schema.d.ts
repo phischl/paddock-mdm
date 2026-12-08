@@ -7280,17 +7280,17 @@ export interface components {
             /** @description Agent update policy (ADR 0037 decision 1); absent keeps the stored policy. Device groups can override it. */
             agent_update_policy?: components["schemas"]["AgentUpdatePolicy"];
         };
-        /** @description The ranges are checked by the server and answered with 422 invalid_request. */
+        /** @description The server checks the ranges and answers a violation with 422 invalid_request. */
         RebootSettingsInput: {
-            /** @description off, notify or enforce. */
-            mode: string;
-            /** @description 0–30. Days after the restart was first pending until the user is told. */
+            /** @enum {string} */
+            mode: "off" | "notify" | "enforce";
+            /** @description Days after the restart was first pending until the user is told. */
             notify_after_days: number;
-            /** @description 1–60, greater than notify_after_days. Days after which an enforcing device restarts. */
+            /** @description Greater than notify_after_days. Days after which an enforcing device restarts. */
             deadline_days: number;
-            /** @description 0–10. How often users may postpone one pending restart. */
+            /** @description How often users may postpone one pending restart. */
             max_deferrals: number;
-            /** @description 1–72. Hours each deferral adds. */
+            /** @description Hours each deferral adds. */
             deferral_hours: number;
         };
         RebootSettings: {

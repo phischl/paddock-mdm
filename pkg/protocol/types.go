@@ -279,7 +279,21 @@ const (
 	// its bundle's software section sets RequestWithdraw: a server before it rejected an unknown type with the whole
 	// batch (ADR 0024).
 	EventSoftwareRequestWithdrawn = "software.request_withdrawn" // data: SoftwareRequestWithdrawn
+	// Reboot management (ADR 0058, plan M20): the agent emits them only in answer to a bundle with a reboot section,
+	// which only a server that knows the section renders (ADR 0024).
+	EventRebootDeferred  = "reboot.deferred"  // data: {deferrals_used, max_deferrals}
+	EventRebootPerformed = "reboot.performed" // data: {pending_since, deferrals_used}; after the restart
+	EventRebootFailed    = "reboot.failed"    // data: {reason: "inhibited" | "command_failed"}
 )
+
+// RebootStatus is the reboot object of the health report (ADR 0058 decision 5). DueAt is the moment the agent
+// restarts the device; State is pending, notified, scheduled, blocked or inhibited. Who deferred is not part of it.
+type RebootStatus struct {
+	PendingSince  time.Time  `json:"pending_since"`
+	DueAt         *time.Time `json:"due_at,omitempty"`
+	DeferralsUsed int        `json:"deferrals_used"`
+	State         string     `json:"state"`
+}
 
 // Outcomes of EventAgentUninstalled: completed when every step is done or skipped, else partial; helper_failed when
 // the removal did not start.

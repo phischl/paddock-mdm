@@ -10915,13 +10915,13 @@ components:
       type: object
       required: [mode, notify_after_days, deadline_days, max_deferrals, deferral_hours]
       additionalProperties: false
-      description: The ranges are checked by the server and answered with 422 invalid_request.
+      description: The server checks the ranges and answers a violation with 422 invalid_request.
       properties:
-        mode: { type: string, description: "off, notify or enforce." }
-        notify_after_days: { type: integer, description: "0–30. Days after the restart was first pending until the user is told." }
-        deadline_days: { type: integer, description: "1–60, greater than notify_after_days. Days after which an enforcing device restarts." }
-        max_deferrals: { type: integer, description: "0–10. How often users may postpone one pending restart." }
-        deferral_hours: { type: integer, description: "1–72. Hours each deferral adds." }
+        mode: { type: string, enum: [off, notify, enforce] }
+        notify_after_days: { type: integer, minimum: 0, maximum: 30, description: Days after the restart was first pending until the user is told. }
+        deadline_days: { type: integer, minimum: 1, maximum: 60, description: Greater than notify_after_days. Days after which an enforcing device restarts. }
+        max_deferrals: { type: integer, minimum: 0, maximum: 10, description: How often users may postpone one pending restart. }
+        deferral_hours: { type: integer, minimum: 1, maximum: 72, description: Hours each deferral adds. }
     RebootSettings:
       type: object
       required: [mode, notify_after_days, deadline_days, max_deferrals, deferral_hours]

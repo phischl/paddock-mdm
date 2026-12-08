@@ -48,7 +48,7 @@ func (h *handlers) DeleteDeviceGroupRebootPolicy(ctx context.Context, req admina
 }
 
 func rebootInput(b adminapi.RebootSettingsInput) reboot.Settings {
-	return reboot.Settings{Mode: b.Mode, NotifyAfterDays: b.NotifyAfterDays, DeadlineDays: b.DeadlineDays,
+	return reboot.Settings{Mode: string(b.Mode), NotifyAfterDays: b.NotifyAfterDays, DeadlineDays: b.DeadlineDays,
 		MaxDeferrals: b.MaxDeferrals, DeferralHours: b.DeferralHours}
 }
 
