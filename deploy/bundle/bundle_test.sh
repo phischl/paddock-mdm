@@ -520,10 +520,9 @@ done
 : >"$FAKE_DOCKER_LOG"
 enable_with ok "$(printf '%s\n' "${shares[@]}")"
 f="$work/u/.secrets/openbao/auto-unseal-shares"
-# shellcheck disable=SC2144 # the glob is meant: no temporary file of the .env rewrite is left behind
 if [[ $rc -eq 0 && "$(cat "$f" 2>/dev/null)" == "$(printf '%s\n' "${shares[@]}")" && "$(stat -c %a "$f")" == 644 &&
   "$(stat -c %a "$work/u/.secrets/openbao")" == 700 && "$(stat -c %a "$work/u/.secrets")" == 700 &&
-  "$(grep -c '^PADDOCK_AUTO_UNSEAL=yes$' "$work/u/.env")" == 1 && ! -e "$work/u/.env".?????? ]]; then
+  "$(grep -c '^PADDOCK_AUTO_UNSEAL=yes$' "$work/u/.env")" == 1 && -z "$(compgen -G "$work/u/.env.??????")" ]]; then
   pass "enable writes the three shares (0644 in the 0700 directory) and sets PADDOCK_AUTO_UNSEAL=yes"
 else
   fail "enable: exit $rc, $out; mode $(stat -c %a "$f" 2>/dev/null)"
