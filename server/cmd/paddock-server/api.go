@@ -237,14 +237,20 @@ func serveAPI(ctx context.Context, l *config.Loader, common config.Common) error
 		objectstore.NewPresigner(bundlesURL, bundlesAccessKey, bundlesSecretKey, bundlesBucket), bundlesURL)
 	uninstalls := app.NewUninstalls(runner, orgPool, devicecache.New(vk))
 	handler := admin.NewHandler(admin.Deps{
-		DeviceGroups:     app.NewDeviceGroups(runner, orgPool),
-		Tokens:           app.NewEnrollmentTokens(runner, orgPool, bundleKeys, revocationKeys, devicecache.New(vk), deviceURL),
-		APITokens:        app.NewAPITokens(runner, orgPool),
-		Declarative:      app.NewDeclarative(runner, orgPool),
-		Devices:          app.NewDevices(runner, orgPool, devicecache.New(vk)),
-		Managed:          app.NewManagedConfig(runner, orgPool),
-		Organizations:    app.NewOrganizations(runner, platformPool, ak, uninstalls, common.Development()),
-		Users:            app.NewUsers(runner, orgPool, ak),
+		DeviceGroups:  app.NewDeviceGroups(runner, orgPool),
+		Tokens:        app.NewEnrollmentTokens(runner, orgPool, bundleKeys, revocationKeys, devicecache.New(vk), deviceURL),
+		APITokens:     app.NewAPITokens(runner, orgPool),
+		Declarative:   app.NewDeclarative(runner, orgPool),
+		Devices:       app.NewDevices(runner, orgPool, devicecache.New(vk)),
+		Managed:       app.NewManagedConfig(runner, orgPool),
+		Organizations: app.NewOrganizations(runner, platformPool, ak, uninstalls, common.Development()),
+		Users:         app.NewUsers(runner, orgPool, ak),
+		UserOffboardings: app.NewUserOffboardings(runner, orgPool, ak, app.UserOffboardingSteps{
+			Users: app.NewUsers(runner, orgPool, ak), UserGroups: app.NewUserGroups(runner, orgPool, ak),
+			Logins: app.NewLogins(runner, orgPool, ak), Privileges: app.NewPrivileges(runner, orgPool),
+			Devices: app.NewDevices(runner, orgPool, devicecache.New(vk)), LocalAdmin: app.NewLocalAdmin(runner, orgPool, escrowAccess),
+			APITokens: app.NewAPITokens(runner, orgPool),
+		}),
 		UserGroups:       app.NewUserGroups(runner, orgPool, ak),
 		Logins:           app.NewLogins(runner, orgPool, ak),
 		LoginSettings:    app.NewLoginSettings(runner, orgPool),

@@ -175,6 +175,57 @@ var identityAuditCases = map[string][]auditCase{
 	"DELETE /api/v1/users/{id}":      itemCases(http.MethodDelete, "/api/v1/users", "", "user.deleted", http.StatusNoContent, localUser, nil),
 	"POST /api/v1/users/{id}/lock":   itemCases(http.MethodPost, "/api/v1/users", "/lock", "user.locked", http.StatusOK, localUser, nil),
 	"POST /api/v1/users/{id}/unlock": itemCases(http.MethodPost, "/api/v1/users", "/unlock", "user.unlocked", http.StatusOK, localUser, nil),
+	"POST /api/v1/users/{id}/offboard": {
+		{"success", func(t *testing.T, w *auditWorld) {
+			id, username := localUserIn(t, w.alice, "a3-off", "acme.test")
+			res := call(t, w.alice, http.MethodPost, "/api/v1/users/"+id+"/offboard", offboardBody(username, "revoke_api_tokens"))
+			expectStatus(t, res, http.StatusOK, "")
+			expectOneEvent(t, w.alice, res.RequestID, "user.offboarding_started", "success")
+		}},
+		{"validation failure", func(t *testing.T, w *auditWorld) {
+			id, username := localUserIn(t, w.alice, "a3-off", "acme.test")
+			body := offboardBody(username, "revoke_api_tokens")
+			body["reason"] = "x"
+			res := call(t, w.alice, http.MethodPost, "/api/v1/users/"+id+"/offboard", body)
+			expectStatus(t, res, http.StatusUnprocessableEntity, "invalid_request")
+			expectOneEvent(t, w.alice, res.RequestID, "user.offboarding_started", "failure")
+		}},
+		{"wrong role", func(t *testing.T, w *auditWorld) {
+			id, username := localUserIn(t, w.alice, "a3-off", "acme.test")
+			res := call(t, w.bob, http.MethodPost, "/api/v1/users/"+id+"/offboard", offboardBody(username, "revoke_api_tokens"))
+			expectStatus(t, res, http.StatusForbidden, "forbidden")
+			expectOneEvent(t, w.alice, res.RequestID, "user.offboarding_started", "denied")
+		}},
+		{"not found", func(t *testing.T, w *auditWorld) {
+			res := call(t, w.alice, http.MethodPost, "/api/v1/users/"+uuid.NewString()+"/offboard", offboardBody("ghost@acme.test", "lock_user"))
+			expectStatus(t, res, http.StatusNotFound, "not_found")
+			expectOneEvent(t, w.alice, res.RequestID, "user.offboarding_started", "failure")
+		}},
+	},
+	// A retry that succeeds needs a step that failed and then recovers (the integration test TestUserOffboardingRetry);
+	// the gate covers the attempts every installation can produce.
+	"POST /api/v1/user-offboardings/{id}/retry": {
+		{"validation failure", func(t *testing.T, w *auditWorld) {
+			res := call(t, w.alice, http.MethodPost, "/api/v1/user-offboardings/not-a-uuid/retry", nil)
+			expectStatus(t, res, http.StatusBadRequest, "invalid_request")
+			expectOneEvent(t, w.alice, res.RequestID, "user.offboarding_retried", "failure")
+		}},
+		{"wrong role", func(t *testing.T, w *auditWorld) {
+			res := call(t, w.bob, http.MethodPost, "/api/v1/user-offboardings/"+finishedOffboarding(t, w.alice)+"/retry", nil)
+			expectStatus(t, res, http.StatusForbidden, "forbidden")
+			expectOneEvent(t, w.alice, res.RequestID, "user.offboarding_retried", "denied")
+		}},
+		{"not found", func(t *testing.T, w *auditWorld) {
+			res := call(t, w.alice, http.MethodPost, "/api/v1/user-offboardings/"+uuid.NewString()+"/retry", nil)
+			expectStatus(t, res, http.StatusNotFound, "not_found")
+			expectOneEvent(t, w.alice, res.RequestID, "user.offboarding_retried", "failure")
+		}},
+		{"conflict", func(t *testing.T, w *auditWorld) {
+			res := call(t, w.alice, http.MethodPost, "/api/v1/user-offboardings/"+finishedOffboarding(t, w.alice)+"/retry", nil)
+			expectStatus(t, res, http.StatusConflict, "invalid_state")
+			expectOneEvent(t, w.alice, res.RequestID, "user.offboarding_retried", "failure")
+		}},
+	},
 	"POST /api/v1/users/{id}/enrolment-link": {
 		{"success", func(t *testing.T, w *auditWorld) {
 			user := w.admins.take()

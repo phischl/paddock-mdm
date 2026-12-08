@@ -228,6 +228,52 @@ func TestRunTxDenied(t *testing.T) {
 	expectOne(t, h, audit.OutcomeDenied, "forbidden")
 }
 
+// TestRunTxIf (plan M20 decision 24): fn reporting true records like RunTx, false records nothing, an error records a
+// failure, and a denied principal records a denial without running fn.
+func TestRunTxIf(t *testing.T) {
+	t.Run("applied", func(t *testing.T) {
+		h := newHarness(t)
+		applied, err := h.runner.RunTxIf(h.admin(principal.RoleOrgAdmin), app.ScopeOrg, createSpec,
+			func(ctx context.Context, q *pgstore.Queries, rec app.Recorder) (bool, error) {
+				return true, createGroup("if-applied")(ctx, q, rec)
+			})
+		if err != nil || !applied {
+			t.Fatalf("RunTxIf = %v, %v; want applied", applied, err)
+		}
+		expectOne(t, h, audit.OutcomeSuccess, "")
+	})
+	t.Run("superseded", func(t *testing.T) {
+		h := newHarness(t)
+		applied, err := h.runner.RunTxIf(h.admin(principal.RoleOrgAdmin), app.ScopeOrg, createSpec,
+			func(context.Context, *pgstore.Queries, app.Recorder) (bool, error) { return false, nil })
+		if err != nil || applied {
+			t.Fatalf("RunTxIf = %v, %v; want not applied", applied, err)
+		}
+		if actions, events := h.recorded(t, "corr-"+t.Name()); len(actions) != 0 || len(events) != 0 {
+			t.Fatalf("a superseded action recorded %d actions, %d events", len(actions), len(events))
+		}
+	})
+	t.Run("error", func(t *testing.T) {
+		h := newHarness(t)
+		applied, err := h.runner.RunTxIf(h.admin(principal.RoleOrgAdmin), app.ScopeOrg, createSpec,
+			func(context.Context, *pgstore.Queries, app.Recorder) (bool, error) { return true, problem.NameTaken })
+		if !errors.Is(err, problem.NameTaken) || applied {
+			t.Fatalf("RunTxIf = %v, %v; want name_taken", applied, err)
+		}
+		expectOne(t, h, audit.OutcomeFailure, "name_taken")
+	})
+	t.Run("denied", func(t *testing.T) {
+		h := newHarness(t)
+		called := false
+		applied, err := h.runner.RunTxIf(h.admin(principal.RoleOrgAuditor), app.ScopeOrg, createSpec,
+			func(context.Context, *pgstore.Queries, app.Recorder) (bool, error) { called = true; return true, nil })
+		if !errors.Is(err, app.ErrForbidden) || applied || called {
+			t.Fatalf("RunTxIf = %v, %v, fn ran %v; want forbidden without fn", applied, err, called)
+		}
+		expectOne(t, h, audit.OutcomeDenied, "forbidden")
+	})
+}
+
 // TestRunTxStepUp (plan M4a decision 7): an action that requires a step-up is denied with step_up_required without a
 // step-up or with one older than 300 s; a fresh step-up runs it and marks the actor. RequireStepUp inside the action
 // behaves alike.

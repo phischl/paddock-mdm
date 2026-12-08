@@ -1763,6 +1763,124 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/users/{id}/offboarding-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /**
+         * @description Roles: org_admin. What is attached to the user and the offboarding steps in their fixed order (plan M20 decision
+         *     23): owned devices (at most 500 listed, owned_devices_count counts all), the devices the user signed in on in
+         *     the last 365 days, direct login and profile assignments, group memberships (owned_upstream for groups mirrored
+         *     from an upstream directory, which the offboarding cannot change), the portal roles (information only: remove
+         *     them in the identity provider) and the live API tokens of administrator accounts named like the user. A step
+         *     that has nothing to do is available false with its reason. A read; not audited.
+         */
+        get: operations["getUserOffboardingPlan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{id}/offboard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description Roles: org_admin. Offboards the user (plan M20 decisions 24–26, ADR 0059 decision 1): runs the chosen steps in
+         *     the fixed order lock_user, remove_group_memberships, remove_login_assignments, remove_profile_assignments,
+         *     remove_device_ownership, rotate_local_admin, revoke_api_tokens, delete_user, each through its own audited
+         *     action under the correlation ID of user.offboarding_started, and returns the finished record. A failed step
+         *     does not stop the following ones; delete_user runs only when every other chosen step succeeded and is refused
+         *     (failed, still_attached) while the user owns a device or holds a direct login assignment; a synced user is
+         *     skipped (owned_upstream). Offboarding never locks, retires or uninstalls a device, issues no device command
+         *     other than rotate_admin_password, deletes no data on devices and never changes portal role groups. 422
+         *     invalid_request unless confirm_username is the user's name and the reason has 2 to 500 characters; 409
+         *     invalid_state while an offboarding of the user is running. A run interrupted by a server restart is closed by
+         *     the worker's retention round once it has been running for 60 minutes (completed_with_errors, unfinished steps
+         *     failed with interrupted); a retry or a new run is possible afterwards.
+         */
+        post: operations["offboardUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user-offboardings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_auditor. The user offboardings of the organization (plan M20 decision 27); kept 400 days after they finished. */
+        get: operations["listUserOffboardings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user-offboardings/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_auditor. */
+        get: operations["getUserOffboarding"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user-offboardings/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description Roles: org_admin. Runs the failed steps of the offboarding again with the same rules (plan M20 decision 27) and
+         *     returns the finished record. The retry's own events and those of its steps share the retry request's correlation
+         *     ID; the record keeps the offboarding's. 409 invalid_state while it is running or when no step
+         *     failed.
+         */
+        post: operations["retryUserOffboarding"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/users/{id}/effective-profile": {
         parameters: {
             query?: never;
@@ -5573,6 +5691,108 @@ export interface components {
             name: string;
             /** @description DNS domains of the organization's users; the first is the primary domain of the device login. */
             domains: string[];
+        };
+        /**
+         * @description A step of the user offboarding (plan M20 decision 25), listed here in the order the steps run.
+         * @enum {string}
+         */
+        OffboardingStep: "lock_user" | "remove_group_memberships" | "remove_login_assignments" | "remove_profile_assignments" | "remove_device_ownership" | "rotate_local_admin" | "revoke_api_tokens" | "delete_user";
+        OffboardingPlan: {
+            user: components["schemas"]["OffboardingPlanUser"];
+            /** @description The devices the user owns, at most 500, by hostname. */
+            owned_devices: components["schemas"]["OffboardingPlanDevice"][];
+            owned_devices_count: number;
+            /** @description Devices the user signed in on in the last 365 days. */
+            seen_devices_count: number;
+            /** @description Devices with a direct login assignment of the user. */
+            login_assignments_count: number;
+            /** @description Direct profile assignments of the user. */
+            profile_assignments_count: number;
+            group_memberships: components["schemas"]["OffboardingPlanGroup"][];
+            /** @description Information only; portal roles are removed in the identity provider. */
+            portal_roles: string[];
+            /** @description Live API tokens of administrator accounts named like the user. */
+            api_tokens_count: number;
+            steps: components["schemas"]["OffboardingPlanStep"][];
+        };
+        OffboardingPlanUser: {
+            /** Format: uuid */
+            id: string;
+            username: string;
+            source: components["schemas"]["IdentitySource"];
+            locked: boolean;
+        };
+        OffboardingPlanDevice: {
+            /** Format: uuid */
+            id: string;
+            hostname: string;
+            status: components["schemas"]["DeviceState"];
+        };
+        OffboardingPlanGroup: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** @description The group is mirrored from an upstream directory. */
+            owned_upstream: boolean;
+        };
+        OffboardingPlanStep: {
+            step: components["schemas"]["OffboardingStep"];
+            available: boolean;
+            /** @description Why an unavailable step has nothing to do (nothing_attached, already_locked, owned_upstream). */
+            reason?: string;
+        };
+        UserOffboardRequest: {
+            steps: components["schemas"]["OffboardingStep"][];
+            /** @description 2 to 500 characters. */
+            reason: string;
+            /** @description The user's name, typed to confirm. */
+            confirm_username: string;
+        };
+        /** @enum {string} */
+        UserOffboardingState: "running" | "completed" | "completed_with_errors";
+        UserOffboardingStepResult: {
+            step: components["schemas"]["OffboardingStep"];
+            /** @enum {string} */
+            status: "pending" | "done" | "failed" | "skipped";
+            /**
+             * @description Why a step was skipped or failed: nothing_attached, already_locked, owned_upstream, still_attached,
+             *     previous_step_failed, no_admin_account, unconfirmed_admin_account (an administrator account named like the
+             *     user whose identity the identity provider cannot confirm; its API tokens are left alone), limit_reached,
+             *     already_deleted, interrupted, or the problem code of the failed action (e.g. upstream_unavailable).
+             */
+            detail?: string;
+            /** @description What the step changed: memberships, assignments, devices or tokens. */
+            count: number;
+            /** @description Devices rotate_local_admin left out beyond its limit of 500. */
+            skipped?: number;
+        };
+        UserOffboarding: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            user_id: string;
+            username: string;
+            reason: string;
+            state: components["schemas"]["UserOffboardingState"];
+            steps: components["schemas"]["UserOffboardingStepResult"][];
+            requested_by_name: string;
+            /** @description Shared by the events of the offboarding and its steps; a retry has its own. */
+            correlation_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            finished_at?: string;
+        };
+        UserOffboardingPage: {
+            items: components["schemas"]["UserOffboarding"][];
+            page: number;
+            page_size: number;
+            /** @description Matching items, counted up to 10000. */
+            total: number;
+            /** @description More than 10000 items match; total is 10000. */
+            total_capped: boolean;
+            /** @description Applied sort. */
+            sort: string;
         };
         UserEnrolmentLink: {
             /**
@@ -10535,6 +10755,8 @@ export interface components {
         ConfigRolloutDeviceSort: "hostname" | "-hostname" | "in_wave" | "-in_wave" | "report_outcome" | "-report_outcome";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
         ChangeSetSort: "applied_at" | "-applied_at";
+        /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+        UserOffboardingSort: "created_at" | "-created_at";
         /** @description Sort field; "-" prefix sorts descending. Tokens never used sort last. The id is the tie-breaker. */
         ApiTokenSort: "name" | "-name" | "created_at" | "-created_at" | "expires_at" | "-expires_at" | "last_used_at" | "-last_used_at";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
@@ -13643,6 +13865,152 @@ export interface operations {
             404: components["responses"]["Problem"];
             409: components["responses"]["Problem"];
             502: components["responses"]["Problem"];
+        };
+    };
+    getUserOffboardingPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plan. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OffboardingPlan"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    offboardUser: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserOffboardRequest"];
+            };
+        };
+        responses: {
+            /** @description The finished offboarding. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOffboarding"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    listUserOffboardings: {
+        parameters: {
+            query?: {
+                /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+                /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+                sort?: components["parameters"]["UserOffboardingSort"];
+                /** @description Case-insensitive substring search over the fields listed in x-paddock-list.search. */
+                q?: components["parameters"]["Search"];
+                /** @description Repeatable. */
+                state?: components["schemas"]["UserOffboardingState"][];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of user offboardings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOffboardingPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    getUserOffboarding: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The offboarding. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOffboarding"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    retryUserOffboarding: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The finished offboarding. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOffboarding"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
         };
     };
     getUserEffectiveProfile: {

@@ -638,6 +638,9 @@
       "locked": "{actor} hat den Benutzer {username} gesperrt",
       "unlocked": "{actor} hat den Benutzer {username} entsperrt",
       "enrolment_link_created": "{actor} hat einen Link zur Einrichtung der Anmeldung für den Benutzer {username} erstellt",
+      "offboarding_started": "{actor} hat das Offboarding des Benutzers {username} gestartet",
+      "offboarding_completed": "Das Offboarding des Benutzers {username} ist abgeschlossen ({state})",
+      "offboarding_retried": "{actor} hat die fehlgeschlagenen Offboarding-Schritte des Benutzers {username} wiederholt",
       "synced_added": "Der synchronisierte Benutzer {username} wurde hinzugefügt",
       "synced_removed": "Der synchronisierte Benutzer {username} wurde entfernt"
     },

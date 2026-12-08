@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile/fakesys"
 )
@@ -121,5 +122,67 @@ func TestNotifyFailureIsWarned(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("log %q lacks %q", out, want)
 		}
+	}
+}
+
+// TestGraphicalUIDs: the UIDs of the sessions Notify reaches, each once (the reboot notice counts per UID, plan M20
+// decision 7).
+func TestGraphicalUIDs(t *testing.T) {
+	sys := fakesys.New()
+	sys.Sessions = []fakesys.Session{
+		{ID: "2", UID: 811622788, User: "dave@acme.test", Class: "user", Type: "wayland", State: "active"},
+		{ID: "3", UID: 1000, User: "paddock", Class: "user", Type: "x11", State: "active"},
+		{ID: "4", UID: 1000, User: "paddock", Class: "user", Type: "wayland", State: "active"},
+		{ID: "5", UID: 1001, User: "erin", Class: "user", Type: "tty", State: "active"},
+		{ID: "c2", UID: 120, User: "gdm", Class: "greeter", Type: "wayland", State: "active"},
+	}
+	uids, err := GraphicalUIDs(context.Background(), sys)
+	if err != nil || !slices.Equal(uids, []int{811622788, 1000}) {
+		t.Fatalf("GraphicalUIDs = %v, %v", uids, err)
+	}
+}
+
+func actionLine(uid string) string {
+	return "systemd-run --machine=" + uid + "@.host --user --quiet --collect --pipe --property=RuntimeMaxSec=600 notify-send " +
+		"--app-name=Paddock --urgency=critical --wait --action=defer=Later -- Summary -body"
+}
+
+// TestNotifyUserActionAnswer: the name of the pressed button is the answer; any other output, a dismissed
+// notification and a failed one are no answer.
+func TestNotifyUserActionAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reply  fakesys.OutputReply
+		want   string
+		wantOK bool
+	}{
+		{"pressed", fakesys.OutputReply{Data: []byte("defer\n")}, "defer", true},
+		{"dismissed", fakesys.OutputReply{}, "", true},
+		{"other output", fakesys.OutputReply{Data: []byte("2\n")}, "", true},
+		{"failed", fakesys.OutputReply{Exit: 1}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := fakesys.New()
+			sys.Sessions = []fakesys.Session{
+				{ID: "2", UID: 1000, User: "paddock", Class: "user", Type: "wayland", State: "active"},
+				{ID: "3", UID: 1001, User: "erin", Class: "user", Type: "wayland", State: "active"},
+			}
+			sys.FlatpakScript = map[string]fakesys.OutputReply{"systemd-run " + strings.TrimPrefix(actionLine("1000"), "systemd-run "): tc.reply}
+			got, err := NotifyUserAction(context.Background(), sys, 1000, "Summary", "-body", map[string]string{"defer": "Later"}, 10*time.Minute)
+			if (err == nil) != tc.wantOK || got != tc.want {
+				t.Fatalf("NotifyUserAction = %q, %v", got, err)
+			}
+			if !slices.Equal(sys.FlatpakCalls, []string{actionLine("1000")}) {
+				t.Fatalf("calls %q", sys.FlatpakCalls)
+			}
+		})
+	}
+}
+
+func TestNotifyUserActionNoSession(t *testing.T) {
+	sys := fakesys.New()
+	sys.Sessions = []fakesys.Session{{ID: "4", UID: 1000, User: "paddock", Class: "user", Type: "tty", State: "active"}}
+	if got, err := NotifyUserAction(context.Background(), sys, 1000, "Summary", "-body", map[string]string{"defer": "Later"}, time.Minute); err == nil || got != "" {
+		t.Fatalf("NotifyUserAction = %q, %v", got, err)
 	}
 }

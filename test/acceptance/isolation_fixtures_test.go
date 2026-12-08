@@ -41,6 +41,8 @@ type isolationWorld struct {
 	globexEnrollment protocol.EnrollmentConfig
 	// Globex identity resources (seedGlobexIdentity).
 	globexUser, globexUserGroup, globexProfile, globexAssignment string
+	// globexOffboarding is an offboarding of globexUser (seedGlobexIdentity).
+	globexOffboarding string
 	// globexUpstream is the Authentik pk of an upstream group whose only member is a globex user (seedGlobexUpstream).
 	globexUpstream string
 	// globexRevocation is a Destroy request of globexDevice that waits for its approval (seedGlobexDevices).
@@ -315,8 +317,9 @@ func settingsOnlyConfig(t *testing.T, p *env.Portal) map[string]any {
 // group — all named "globex-iso…" so the list searches find them. They are deleted when the gate ends.
 func seedGlobexIdentity(t *testing.T, w *isolationWorld) {
 	t.Helper()
+	username := "globex-iso-" + uniqueSuffix() + "@globex.test"
 	res := call(t, w.carol, http.MethodPost, "/api/v1/users", map[string]string{
-		"username": "globex-iso-" + uniqueSuffix() + "@globex.test", "display_name": "globex-iso user",
+		"username": username, "display_name": "globex-iso user",
 	})
 	expectStatus(t, res, http.StatusCreated, "")
 	var created struct {
@@ -344,7 +347,19 @@ func seedGlobexIdentity(t *testing.T, w *isolationWorld) {
 	})
 	expectStatus(t, res, http.StatusCreated, "")
 	w.globexAssignment = createdID(w.top, w.carol, "/api/v1/profile-assignments", res)
-	w.globexIDs = append(w.globexIDs, w.globexUser, w.globexUserGroup, w.globexProfile, w.globexAssignment)
+	// An offboarding that touches nothing in the identity provider: the user has no administrator account.
+	res = call(t, w.carol, http.MethodPost, "/api/v1/users/"+w.globexUser+"/offboard", map[string]any{
+		"steps": []string{"revoke_api_tokens"}, "reason": "isolation gate", "confirm_username": username,
+	})
+	expectStatus(t, res, http.StatusOK, "")
+	var offboarding struct {
+		ID string `json:"id"`
+	}
+	if err := res.JSON(&offboarding); err != nil {
+		t.Fatal(err)
+	}
+	w.globexOffboarding = offboarding.ID
+	w.globexIDs = append(w.globexIDs, w.globexUser, w.globexUserGroup, w.globexProfile, w.globexAssignment, w.globexOffboarding)
 }
 
 // seedGlobexOwnersAndLogins makes, as carol, globexUser the owner of globexDevice and switches login history on
@@ -855,6 +870,14 @@ var isolationFixtures = map[string]isolationFixture{
 	"POST /api/v1/users/{id}/enrolment-link":   itemFixture(func(w *isolationWorld) string { return "/api/v1/users/" + w.globexUser + "/enrolment-link" }, nil),
 	"GET /api/v1/users/{id}/devices":           itemFixture(func(w *isolationWorld) string { return "/api/v1/users/" + w.globexUser + "/devices" }, nil),
 	"GET /api/v1/users/{id}/effective-profile": itemFixture(func(w *isolationWorld) string { return "/api/v1/users/" + w.globexUser + "/effective-profile" }, nil),
+	"GET /api/v1/users/{id}/offboarding-plan":  itemFixture(func(w *isolationWorld) string { return "/api/v1/users/" + w.globexUser + "/offboarding-plan" }, nil),
+	"POST /api/v1/users/{id}/offboard": itemFixture(func(w *isolationWorld) string { return "/api/v1/users/" + w.globexUser + "/offboard" },
+		map[string]any{"steps": []string{"lock_user"}, "reason": "taken over by acme", "confirm_username": "x@globex.test"}),
+	"GET /api/v1/user-offboardings": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/user-offboardings?page_size=100", nil
+	}},
+	"GET /api/v1/user-offboardings/{id}":        itemFixture(func(w *isolationWorld) string { return "/api/v1/user-offboardings/" + w.globexOffboarding }, nil),
+	"POST /api/v1/user-offboardings/{id}/retry": itemFixture(func(w *isolationWorld) string { return "/api/v1/user-offboardings/" + w.globexOffboarding + "/retry" }, nil),
 
 	"GET /api/v1/user-groups": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/user-groups?page_size=100", nil
