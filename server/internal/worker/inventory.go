@@ -238,6 +238,16 @@ func (i *Inventory) Round(ctx context.Context) error {
 	}
 	known := inventory.KnownAgentHashes(raw)
 	policies = append(policies, inventory.AgentBinaryPolicy(known))
+	baseline, err := inventory.Baseline()
+	if err != nil {
+		return err
+	}
+	for _, check := range baseline {
+		// disk_encrypted is already one of Policies; the baseline only adds its metadata.
+		if strings.HasPrefix(check.Key, inventory.BaselinePrefix) {
+			policies = append(policies, baselinePolicy(check))
+		}
+	}
 	if err := i.source.ApplyPolicies(ctx, policies); err != nil {
 		return err
 	}
@@ -771,6 +781,13 @@ func (i *Inventory) noteDefinitions(policies []ports.PolicyDefinition) {
 			i.defined[p.Key] = definedPolicy{query: p.Query, at: i.now()}
 		}
 	}
+}
+
+// baselinePolicy turns a baseline check into the policy Fleet evaluates; the description names the check's title and
+// the oriented wording of plan M21 §3.1 decision 5.
+func baselinePolicy(c inventory.BaselineCheck) ports.PolicyDefinition {
+	return ports.PolicyDefinition{Key: c.Key, Query: c.Query,
+		Description: "CIS- and BSI-oriented baseline check: " + c.Title + ". The policy returns pass or fail only."}
 }
 
 // countUnanswered counts, per Paddock policy, a host that lists it without an answer although it evaluated its
