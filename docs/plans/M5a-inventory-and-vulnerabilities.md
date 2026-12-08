@@ -5835,8 +5835,8 @@ that state; the watch is a once-per-round read and its delay does not block the 
    as before; `InOrg` admits it.
 4. **The worker skips an organization that turned unavailable between the read and the write.** In
    `server/internal/worker/inventory.go::watchSharedUUIDs`, an error from `ApplySharedWatch` for which
-   `db.IsOrganizationUnavailable(err)` is true MUST be logged at `info` with only the attribute `organization` (the
-   organization's ID) and the message `inventory: shared hardware UUID watch skips an unavailable organization`, and
+   `db.IsOrganizationUnavailable(err)` is true MUST be logged at `info` with only the attribute `organization_id` (the
+   organization's ID, the attribute name the worker uses elsewhere) and the message `inventory: shared hardware UUID watch skips an unavailable organization`, and
    the loop MUST continue with the next organization; the gauge counts the other organizations' open episodes. Any
    other error keeps G-5's behaviour (returned, the round stops). Reason: decision 3 removes the steady-state case; the
    race between the function read and the organization's status change remains, and this is the worker's existing
@@ -5849,7 +5849,7 @@ that state; the watch is a once-per-round read and its delay does not block the 
    `Seq Scan` and no `Parallel Seq Scan` on `device`, no `Sort` node, an `Index Only Scan using
    device_hardware_uuid_holder_idx` below the `WindowAgg`, and `jit = 'off'` in its settings. This is measured once
    by the implementer on a throwaway container (never the devstack) and recorded in the result document with the
-   host load; the integration test of H-6 pins the structure in CI.
+   host load; the integration test of H-6 (`TestSharedUUIDsIndexOnly`) guards the structure in CI.
 
 ### H-4 Data model (replaces the function of G-4; same migration file)
 
@@ -5922,7 +5922,7 @@ No signature of G-5 changes. `watchSharedUUIDs` changes as H-3 decision 4.
 | `TestInventorySharedUUIDs` | integration (`app`) | the case "a device of a deleting organization is not affected but still makes the other a member" now asserts that the deleting organization's device is **not returned at all** and the other holder is affected; new case: a device with an open episode in a `deleted` organization is not returned; a device with an open episode in a `suspended` organization is returned with `affected` as G-2 says |
 | `TestSharedUUIDClearInDeletingOrganization` | integration (`app`) | MUST call `OrgPool.RefreshOrganizationStatus` after the status `UPDATE` and before the round; asserts that the round returns no error, that no `Clear` reaches the deleting organization (its row keeps `hardware_uuid_shared_since`), and that a second organization's device in the same round is still started or reported |
 | `TestInventoryRoundSharedUnavailableOrganization` (new) | unit (`worker`) | `ApplySharedWatch` fake returns `db.OrganizationUnavailable(org, "deleting")` for one organization: the round continues to the next organization and to `ApplyPolicies`, returns no error, and logs one info line with only that organization's ID; any other error from `ApplySharedWatch` still stops the round |
-| `TestSharedUUIDsIndexOnly` (new) | integration (`app`) | in one transaction as the superuser, rolled back: seed three holders with one UUID and 20 unrelated devices, `SET LOCAL enable_seqscan = off`, `SET LOCAL track_counts = on`, run `SELECT * FROM paddock_inventory_shared_uuids()`, then assert that `pg_stat_xact_user_tables.seq_scan` for `device` did not increase across the call (read before and after in the same transaction). Reason: a small test database prefers table scans, so the test proves the function **can** run without scanning `device`; a body that needs a table scan (an `OR` over two row sets, a join on `member`) still increases the counter under `enable_seqscan = off` |
+| `TestSharedUUIDsIndexOnly` (new) | integration (`app`) | in one transaction as the superuser, rolled back: seed three holders with one UUID and at least 200 non-holder devices (retired, or with an empty UUID), `SET LOCAL enable_seqscan = off`, `SET LOCAL track_counts = on`, run `SELECT * FROM paddock_inventory_shared_uuids()`, then assert, reading `pg_stat_xact_user_tables` for `device` before and after the call in the same transaction, that (1) `seq_scan` did not increase and (2) the `idx_tup_fetch` delta stays below the number of non-holders. Reason: a small test database prefers table scans, so the test proves the function **can** run without reading `device` as a whole. Under `enable_seqscan = off` a body that needs a table scan (an `OR` over two row sets, a join on `member`) is planned as an unqualified full `Index Scan` on `device_pkey`, which does not count as `seq_scan` (review of PR #760, measured); it does fetch every row, which assertion (2) catches |
 | `TestInventoryRoundNotLeaderResetsClaimGauge` | unit (`worker`) | also asserts that `paddock_inventory_hardware_uuid_shared_devices` is reset (review 1 minor 3) |
 
 The budget of H-3 decision 5 is a manual measurement recorded in the result document, not a CI test.

@@ -375,7 +375,7 @@ release accordingly.
    rule "the `tstamp` of the newest applied `goose_db_version` row" is replaced, because it fails open: in an upgrade
    that applies several migrations, a restore point after the first new migration committed and before the last one
    was reported with the old schema; the old release's restore then starts on a partly newer schema, and goose
-   (v3.29, `gooseutil.UpVersions`) ignores database versions above its own, so nothing stops it later. The binding
+   (v3.30.2 as pinned, `gooseutil.UpVersions`) ignores database versions above its own, so nothing stops it later. The binding
    rule, applied by the backup role when the current `schema_versions` differ from the last entry `L` of the history
    (`backupset.HistoryOf`, so a manifest from alpha.10 contributes its one migrated entry):
    - For every database name `k` in the current `schema_versions` (today only `paddock`) whose version `cur` differs
@@ -394,7 +394,8 @@ release accordingly.
    ```sql
    -- The apply time of the earliest migration newer than the previous schema_history entry's version, the start of
    -- the entry the backup role appends when the schema changed (plan M19 D2, amendment 2026-12-08 point 2). goose
-   -- stores tstamp without a time zone from now() in the server's default time zone.
+   -- stores tstamp without a time zone from now() in the server's default time zone; the conversion assumes the
+   -- migrating and the reading session both use that default (no pool sets TimeZone; the image default is UTC).
    -- name: BackupSchemaSince :one
    SELECT (min(tstamp) AT TIME ZONE current_setting('TimeZone'))::timestamptz AS since
    FROM goose_db_version WHERE is_applied AND version_id > @previous_version::bigint;
@@ -415,4 +416,4 @@ release accordingly.
    release is unknown is refused rather than guessed. The same holds for the existing "schema newer than this
    bundle" refusal. The refusal message names the way out (a later point, or the bundle of the release that ran
    then); `docs/operations/restore.md` says that the check applies to every component.
-5. ADR 0046 gets an amendment with points 1 and 2 (same PR as this amendment).
+5. ADR 0046 gets an amendment with points 1, 2 and 4 (same PR as this amendment).
