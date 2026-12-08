@@ -731,3 +731,81 @@ here (`docker/setup-qemu-action` and `docker/setup-buildx-action`, used by the a
 11. **Upgrade smoke from the previous release** — default: not in M7b (needs a published previous release);
     `migrate-from` is covered by the drift test and the documented procedure only.
 12. **`PADDOCK_HOST` in `.env`** — default: yes (one setting per host instead of `--host` on every call).
+
+## Amendment 2026-12-08 (architect, PDK-1144) — Go modules of the release build are downloaded once per run, before any image is pushed
+
+Status: **Accepted** (architect, 2026-12-08; main, decisions-alpha12 §9 Q2: option (e) with three binding conditions,
+point 6). Option (a) is rejected.
+
+**Context.** `release.yml` (job `build`, tag push) runs `make release-images PUSH=1`: one `docker buildx build
+--platform linux/amd64,linux/arm64 --push` per image, in a loop, server first, then compiler, then pgBackRest. The
+build stage of `deploy/compose/Dockerfile` runs `cd server && go mod download` with
+`GOPROXY=file:///gomodcache,https://proxy.golang.org,direct`; in the release the named context `gomodcache` is not
+set, so every module comes from proxy.golang.org inside BuildKit. `actions/setup-go` runs with `cache: false`, and
+there is no `--cache-from type=gha`: *no cache content of other runs may feed signed bytes* (PDK-055). CI's image
+builds have read the runner's restored module cache since PDK-540/PDK-1139; the proxy's `stream error:
+INTERNAL_ERROR` has failed CI twice in alpha.11 (decisions-alpha11 §204, §209). In the release, the same error would
+fail the tag build, possibly after the server image has already been pushed by digest and tagged. No retry loops
+(project flake rule).
+
+**Options.**
+- (a) **Stay on the proxy inside the build, deliberately.** + No change in a signed path. − A proxy error fails the
+  tag build, possibly between two image pushes; the maintainer then decides about a re-run of the release job.
+  Rejected (main §9 Q2).
+- (b) **The PDK-1139 pattern: the runner's restored module cache as the named context.** − Breaks PDK-055: the cache
+  is written by other runs (other branches' workflows can seed the default branch's cache scope). Go verifies every
+  module against `go.sum`, so the bytes would be the same, but the rule exists so that nobody has to make that
+  argument for a signed artifact. Rejected.
+- (c) **A `GOPROXY` fallback in the Dockerfile only** (`https://proxy.golang.org|direct`). + Falls back to the
+  module's origin on any proxy error, still verified against `go.sum`. − Changes every image build (CI and local)
+  for a release problem; still one download per image build inside BuildKit.
+- (d) **A retry around the build.** − Excluded by the flake rule.
+- (e) **One download in this run, on the runner, before the image loop; the images read it as the named context.**
+  A new step after `setup-go` runs `go mod download` with `GOPROXY=https://proxy.golang.org|direct` and the default
+  `GOFLAGS=-mod=readonly`, so a proxy error falls back to the module's origin and every module is verified against
+  `go.sum` either way; its module cache (`$(go env GOMODCACHE)/cache/download`) becomes the named context
+  `gomodcache` of the server and compiler images. + PDK-055 holds: nothing from another run, the cache is empty at the
+  start of the job. + A failure happens before the first push. + The agent packages built later in the same job read
+  the same cache. − The fallback to `direct` contacts the modules' origin hosts (github.com, go.googlesource.com,
+  …) when the proxy fails; `git` is on the runner. − A few lines more in the release path.
+
+**Decision: (e).** Binding:
+1. `.github/workflows/release.yml`, job `build`, after `actions/setup-go` (which keeps `cache: false`) and before
+   "Log in to ghcr.io" (and so before "Images (multi-platform, pushed by digest)"), a step "Go modules (downloaded in this run, verified against go.sum)":
+   `env: GOPROXY: "https://proxy.golang.org|direct"`; `run:` `go mod download` in `server/` and in `agent/` (the
+   workspace of `go.work` resolves `pkg/`), then the guard `git diff --exit-code -- go.work.sum '*/go.mod' '*/go.sum'`
+   (fails the step if the download changed a module file; see point 6), then `echo "PADDOCK_CI_GOMODCACHE=$(go env GOMODCACHE)/cache/download"
+   >> "$GITHUB_ENV"`. A why-comment names PDK-055 and PDK-1144. No `continue-on-error`, no loop.
+2. `Makefile`, target `release-images`: the `docker buildx build` of the entries `server` and `compiler` (the ones
+   built from `$(COMPOSE_DIR)/Dockerfile`) carries `$(CI_GOMODCACHE_BUILD)`; the `pgbackrest` entry does not. Without
+   `PADDOCK_CI_GOMODCACHE` the command is unchanged (local release dry runs, `make release-images DRY_RUN=1`).
+3. `deploy/compose/Dockerfile`, the `go.sum` files, `ci.yml`, the sign job and the other jobs of `release.yml` do not
+   change. The Dockerfile's `GOPROXY` stays `file:///gomodcache,https://proxy.golang.org,direct`: with the context set,
+   every module is found in `/gomodcache`.
+4. Test: `packaging/release_test.sh` gains two cases on `make release-images DRY_RUN=1`: with
+   `PADDOCK_CI_GOMODCACHE=/x` the server and compiler commands contain `--build-context 'gomodcache=/x'` and the
+   pgBackRest command does not; without the variable no command contains `--build-context`.
+5. Verification before merge, recorded in the result document (the release workflow runs only on tags, so it is
+   checked locally):
+   - with an empty `GOMODCACHE` and `GOPROXY='http://127.0.0.1:9|direct'` (a closed port) the step's commands
+     succeed through `direct`; with `GOPROXY='http://127.0.0.1:9,direct'` they fail. This shows that only `|` falls
+     back on an error;
+   - completeness: with a second empty `GOMODCACHE` and `GOPROXY=file://<cache of the first run>/cache/download`,
+     `cd server && go mod download` (the Dockerfile's command) succeeds, so the image build needs no proxy;
+   - `make release-images DRY_RUN=1 PADDOCK_CI_GOMODCACHE=<that path>` prints the context for server and compiler;
+   - the guard: on a clean checkout the step's commands followed by the guard exit 0; after appending a line to
+     `go.work.sum` (standing in for a sum the download wrote) the guard exits non-zero.
+
+6. **Conditions (main §9 Q2).**
+   - The download step's environment sets `GOFLAGS: -mod=readonly` explicitly, for the module-aware commands the step
+     may run. It does not protect `go mod download` itself: that command takes no `-mod` flag and ignores the entry,
+     and in workspace mode it can write `go.work.sum`. The binding protection is the guard of point 1:
+     `git diff --exit-code -- go.work.sum '*/go.mod' '*/go.sum'` after the download fails the step when any module
+     file in the checkout changed, so the signed agent packages built later in the job never read a sum the download
+     wrote.
+   - `GOSUMDB` stays at its default: the step and the job set none of `GOSUMDB`, `GONOSUMDB`, `GONOSUMCHECK`,
+     `GOPRIVATE`, `GONOPROXY`, `GOINSECURE`, and the reviewer checks the whole job for them.
+   - No registry or push credential is in the download step's environment: the step runs before "Log in to ghcr.io",
+     has no `env` entry from `secrets.*` or `GITHUB_TOKEN`, and the job's `docker login` happens only afterwards.
+7. **Review.** An independent Opus reviewer checks the workflow and Makefile diff against PDK-055 and point 6; main
+   looks at the diff before the merge (the PR number goes to main).
