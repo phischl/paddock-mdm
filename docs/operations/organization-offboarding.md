@@ -111,6 +111,9 @@ round without any action; `organization.deletion_step_failed` is recorded once p
 succeeds, so a repeated identical failure does not flood the log. A finished step records
 `organization.deletion_step_completed` with its count. The last event is `organization.deleted` with the counts per
 store.
+For each page of devices the step `devices` hands over, the worker logs `organization deletion handed over a page of
+devices` with the time spent reading the page (`list`), freeing its live cache entries (`free`), signing (`sign`),
+caching (`cache`) and recording (`record`) (PDK-1193).
 
 | Error code | Step | Meaning | Operator action |
 | --- | --- | --- | --- |

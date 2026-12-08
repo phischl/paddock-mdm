@@ -71,8 +71,9 @@ func (f *fakeOffboardFleet) DeleteHost(_ context.Context, ref ports.HostRef) err
 // fakeOffboardCache is the device keys in Valkey, by organization; it records the devices of every deletion and the
 // devices handed over by the step devices. A call of DeleteOrganization deletes the organization's keys in keys, the
 // first time, and with perDevice one key per device it is given. Every DeleteHandedDeviceKeys call records its devices
-// in freed, and order records it ("free") and every PutOffboardedDevice ("put") in the order they ran; freeErr fails
-// DeleteHandedDeviceKeys only, and onFree runs after each of its calls.
+// in freed, and order records it ("free") and every device of a PutOffboardedDevices call ("put") in the order they
+// ran; puts holds the device count of each PutOffboardedDevices call. freeErr fails DeleteHandedDeviceKeys only, and
+// onFree runs after each of its calls.
 type fakeOffboardCache struct {
 	mu         sync.Mutex
 	keys       map[uuid.UUID]int
@@ -80,6 +81,7 @@ type fakeOffboardCache struct {
 	freeErr    error
 	freed      [][]uuid.UUID
 	order      []string
+	puts       []int
 	onFree     func()
 	devices    []devicecache.OffboardDevice
 	refs       devicecache.OffboardOrgKeys
@@ -106,7 +108,7 @@ func (f *fakeOffboardCache) DeleteCommand(_ context.Context, _, id uuid.UUID) er
 	return nil
 }
 
-func (f *fakeOffboardCache) PutOffboardedDevice(_ context.Context, d devicecache.OffboardedDevice, _ int64) error {
+func (f *fakeOffboardCache) PutOffboardedDevices(_ context.Context, devices []devicecache.OffboardedDevice, _ map[uuid.UUID]int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
@@ -115,8 +117,11 @@ func (f *fakeOffboardCache) PutOffboardedDevice(_ context.Context, d devicecache
 	if f.offboarded == nil {
 		f.offboarded = map[uuid.UUID]devicecache.OffboardedDevice{}
 	}
-	f.offboarded[d.ID] = d
-	f.order = append(f.order, "put")
+	f.puts = append(f.puts, len(devices))
+	for _, d := range devices {
+		f.offboarded[d.ID] = d
+		f.order = append(f.order, "put")
+	}
 	return nil
 }
 

@@ -84,7 +84,7 @@ type OffboardingInventory interface {
 
 // OffboardingCache hands devices over in Valkey and deletes the organization's device keys (devicecache.Cache).
 type OffboardingCache interface {
-	PutOffboardedDevice(ctx context.Context, d devicecache.OffboardedDevice, lastSeq int64) error
+	PutOffboardedDevices(ctx context.Context, devices []devicecache.OffboardedDevice, lastSeq map[uuid.UUID]int64) error
 	DeleteCommand(ctx context.Context, device, id uuid.UUID) error
 	DeleteOrganization(ctx context.Context, org uuid.UUID, devices []devicecache.OffboardDevice, refs devicecache.OffboardOrgKeys) (int64, error)
 	DeleteHandedDeviceKeys(ctx context.Context, devices []uuid.UUID) (int64, error)
@@ -421,9 +421,18 @@ func (o *Offboarding) devices(ctx context.Context, row pgstore.Organization, unt
 // commands it issued, re-adds them to the cache and adds only missing records, so the count never grows twice. The
 // cache is written before the record, so a device's final report, which deletes both, cannot run before the keys it
 // deletes exist. Nothing here waits for a device: a device that never comes back is purged with its record after
-// OffboardedDeviceRetention.
+// OffboardedDeviceRetention. Each page that had devices logs where its time went (plan M17 amendment z-2 point 3).
 func (o *Offboarding) handOver(ctx context.Context, row pgstore.Organization, after uuid.UUID) (n int, last uuid.UUID, more bool, err error) {
+	var list, free, sign, cache, record time.Duration
+	var added int64
 	var page []uuid.UUID
+	defer func() {
+		if err == nil && len(page) > 0 {
+			slog.InfoContext(ctx, "organization deletion handed over a page of devices", "organization", row.ID,
+				"devices", len(page), "records", added, "list", list, "free", free, "sign", sign, "cache", cache, "record", record)
+		}
+	}()
+	started := time.Now()
 	var cmds []pgstore.DeviceCommand
 	var keys []pgstore.ListOffboardingDeviceIdentitiesRow
 	var cancelled []pgstore.ListOffboardingCancelledUninstallsRow
@@ -449,10 +458,13 @@ func (o *Offboarding) handOver(ctx context.Context, row pgstore.Organization, af
 	if err != nil {
 		return 0, last, false, stepError(offboarding.ErrorDatabase, fmt.Errorf("list the devices to hand over: %w", err))
 	}
+	list = time.Since(started)
 	if len(page) > 0 {
+		started = time.Now()
 		if _, err := o.deps.Cache.DeleteHandedDeviceKeys(ctx, page); err != nil {
 			return 0, last, false, stepError(offboarding.ErrorValkeyUnavailable, err)
 		}
+		free = time.Since(started)
 	}
 	if len(cmds) == 0 {
 		return 0, last, more, nil
@@ -461,15 +473,19 @@ func (o *Offboarding) handOver(ctx context.Context, row pgstore.Organization, af
 	for i, c := range cmds {
 		payloads[i] = Payload(c)
 	}
+	started = time.Now()
 	envelopes, err := commandsign.SignAll(ctx, o.deps.Signer, payloads)
 	if err != nil {
 		return 0, last, false, stepError(offboarding.ErrorSigningUnavailable, err)
 	}
+	sign = time.Since(started)
 	byDevice := map[uuid.UUID][]pgstore.ListOffboardingDeviceIdentitiesRow{}
 	for _, k := range keys {
 		byDevice[k.DeviceID] = append(byDevice[k.DeviceID], k)
 	}
 	in := pgstore.InsertOffboardedDevicesParams{OrganizationID: row.ID}
+	var handed []devicecache.OffboardedDevice
+	lastSeqs := map[uuid.UUID]int64{}
 	// The commands are ordered by device, so a device's commands follow each other.
 	for start := 0; start < len(cmds); {
 		end := start
@@ -491,9 +507,8 @@ func (o *Offboarding) handOver(ctx context.Context, row pgstore.Organization, af
 			storedKeys = append(storedKeys, offboardedKey{KeyID: k.KeyID, PublicKey: k.PublicKey})
 			lastSeq = k.LastSeq
 		}
-		if err := o.deps.Cache.PutOffboardedDevice(ctx, d, lastSeq); err != nil {
-			return 0, last, false, stepError(offboarding.ErrorValkeyUnavailable, err)
-		}
+		handed = append(handed, d)
+		lastSeqs[dev] = lastSeq
 		rawKeys, err := json.Marshal(storedKeys)
 		if err != nil {
 			return 0, last, false, err
@@ -507,6 +522,10 @@ func (o *Offboarding) handOver(ctx context.Context, row pgstore.Organization, af
 		in.CommandEnvelopes = append(in.CommandEnvelopes, string(rawCmds))
 		start = end
 	}
+	started = time.Now()
+	if err := o.deps.Cache.PutOffboardedDevices(ctx, handed, lastSeqs); err != nil {
+		return 0, last, false, stepError(offboarding.ErrorValkeyUnavailable, err)
+	}
 	// A cancelled uninstall, such as the predecessor an administrator's renewed uninstall replaced (amendment m point 2),
 	// would otherwise still be served next to its replacement until it expires.
 	for _, c := range cancelled {
@@ -514,7 +533,8 @@ func (o *Offboarding) handOver(ctx context.Context, row pgstore.Organization, af
 			return 0, last, false, stepError(offboarding.ErrorValkeyUnavailable, err)
 		}
 	}
-	var added int64
+	cache = time.Since(started)
+	started = time.Now()
 	err = o.deps.Platform.InPlatform(offboardingSystem(ctx), func(ctx context.Context, q *pgstore.Queries) error {
 		var err error
 		added, err = q.InsertOffboardedDevices(ctx, in)
@@ -523,6 +543,7 @@ func (o *Offboarding) handOver(ctx context.Context, row pgstore.Organization, af
 	if err != nil {
 		return 0, last, false, stepError(offboarding.ErrorDatabase, fmt.Errorf("record the offboarded devices: %w", err))
 	}
+	record = time.Since(started)
 	return int(added), last, more, nil
 }
 
