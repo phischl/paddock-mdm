@@ -35,9 +35,10 @@ type Report struct {
 	SudoFlavor string `json:"sudo_flavor,omitempty"`
 	// Disk is the disk encryption of the device (nil until the first inventory).
 	Disk *protocol.DiskHealth `json:"disk,omitempty"`
-	// RebootRequired is set while a package asks for a reboot (/var/run/reboot-required, plan M5b decision 8);
-	// Paddock never reboots for updates.
+	// RebootRequired is set while a package asks for a reboot (/var/run/reboot-required, plan M5b decision 8).
 	RebootRequired bool `json:"reboot_required"`
+	// Reboot is the pending restart as the reboot manager sees it (plan M20 decision 13); nil while none is pending.
+	Reboot *protocol.RebootStatus `json:"reboot,omitempty"`
 	// RevokeCapabilities are the token features the installed paddock-revoke understands (`paddock-revoke
 	// capabilities`); nil — not reported — when the call failed (a build before PDK-009, no paddock-revoke, a
 	// timeout); the server then keeps the last reported value.
