@@ -145,3 +145,24 @@ func (c *Cache) Result(ctx context.Context, id uuid.UUID) (device uuid.UUID, sta
 	}
 	return device, status, true, nil
 }
+
+// Claimed reports which of ids have a claimed result (cres:<id>), in one pipelined round trip of GET: the gateway's
+// Valkey user may GET cres:, not MGET (deploy/compose/valkey/users.acl.tmpl, plan M17 amendment y decision 2).
+func (c *Cache) Claimed(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	out := make(map[uuid.UUID]bool, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	cmds := make(valkey.Commands, len(ids))
+	for i, id := range ids {
+		cmds[i] = c.c.B().Get().Key(resultKey(id)).Build()
+	}
+	for i, r := range c.c.DoMulti(ctx, cmds...) {
+		err := r.Error()
+		if err != nil && !valkey.IsValkeyNil(err) {
+			return nil, fmt.Errorf("devicecache: claimed: %w", err)
+		}
+		out[ids[i]] = err == nil
+	}
+	return out, nil
+}
