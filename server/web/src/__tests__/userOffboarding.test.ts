@@ -6,6 +6,8 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { VApp } from 'vuetify/components'
 import UserDetail from '../views/UserDetail.vue'
 import UserOffboardings from '../views/UserOffboardings.vue'
+import UserOffboardingDetail from '../views/UserOffboardingDetail.vue'
+import { visibleNavigation, type NavigationAccess } from '../lib/navigation'
 import type { OffboardingPlan, OffboardingStep, UserOffboarding } from '../api/client'
 import { createPortalI18n } from '../i18n'
 import { vuetify } from '../plugins/vuetify'
@@ -37,7 +39,7 @@ const failedRecord: UserOffboarding = {
 const doneRecord: UserOffboarding = { ...failedRecord, state: 'completed', steps: failedRecord.steps.filter((s) => s.status !== 'failed') }
 
 const calls = vi.hoisted(() => ({ offboard: [] as unknown[], retry: [] as string[], list: [] as Record<string, unknown>[] }))
-const results = vi.hoisted(() => ({ offboard: null as unknown, retry: null as unknown }))
+const results = vi.hoisted(() => ({ offboard: null as unknown, retry: null as unknown, get: null as unknown }))
 
 vi.mock('../lib/userOffboardings', async (original) => ({
   ...(await original<typeof import('../lib/userOffboardings')>()),
@@ -46,6 +48,7 @@ vi.mock('../lib/userOffboardings', async (original) => ({
     calls.offboard.push(body)
     return Promise.resolve(results.offboard)
   },
+  getUserOffboarding: () => Promise.resolve(results.get),
   retryUserOffboarding: (id: string) => {
     calls.retry.push(id)
     return Promise.resolve(results.retry)
@@ -94,7 +97,7 @@ async function mountAt(path: string, role: string) {
       { path: '/user-groups/:id', name: 'user-group', component: stub },
       { path: '/devices/:id', name: 'device', component: stub },
       { path: '/user-offboardings', name: 'user-offboardings', component: UserOffboardings },
-      { path: '/user-offboardings/:id', name: 'user-offboarding', component: stub },
+      { path: '/user-offboardings/:id', name: 'user-offboarding', component: UserOffboardingDetail },
     ],
   })
   await router.push(path)
@@ -218,6 +221,87 @@ describe('Offboard user on the user page (plan M20 decision 29)', () => {
     await flushPromises()
     expect(q('.form-error')?.textContent).toContain('not possible in the current state')
     expect(q('[data-testid="offboard-plan"]')).not.toBeNull()
+  })
+})
+
+describe('refusals and guards of the dialog', () => {
+  async function fillAndConfirm(): Promise<void> {
+    await typeInto('[data-testid="confirm-reason"] textarea', 'Left the company')
+    await typeInto('[data-testid="confirm-typed"] input', 'dave@acme.test')
+    button('confirm-accept')!.click()
+    await flushPromises()
+  }
+
+  it('keeps the typed name and the reason after a refusal', async () => {
+    results.offboard = 'invalid_state'
+    await openDialog()
+    await fillAndConfirm()
+    expect(q('.form-error')).not.toBeNull()
+    expect(q<HTMLInputElement>('[data-testid="confirm-typed"] input')?.value).toBe('dave@acme.test')
+    expect(q<HTMLTextAreaElement>('[data-testid="confirm-reason"] textarea')?.value).toBe('Left the company')
+    expect(button('confirm-accept')!.disabled).toBe(false)
+  })
+
+  it('refuses an empty step selection without calling the server', async () => {
+    await openDialog()
+    for (const box of document.body.querySelectorAll<HTMLInputElement>('[data-testid="offboard-plan"] input:checked')) box.click()
+    await flushPromises()
+    await fillAndConfirm()
+    expect(calls.offboard).toEqual([])
+    expect(q('.form-error')?.textContent).toContain('Choose at least one step')
+  })
+
+  it('shows the problem and keeps Retry when the retry fails', async () => {
+    results.offboard = failedRecord
+    results.retry = 'upstream_unavailable'
+    await openDialog()
+    await fillAndConfirm()
+    button('offboard-retry')!.click()
+    await flushPromises()
+    expect(q('.form-error')?.textContent).toContain('identity provider')
+    expect(button('offboard-retry')).not.toBeNull()
+    expect(q('[data-testid="offboarding-step-rotate_local_admin"]')?.textContent).toContain('Failed')
+  })
+})
+
+describe('the offboarding record page', () => {
+  it('offers the retry to an administrator when a step failed', async () => {
+    results.get = failedRecord
+    results.retry = doneRecord
+    await mountAt('/user-offboardings/o1', 'org_admin')
+    expect(q('[data-testid="offboarding-step-rotate_local_admin"]')?.textContent).toContain('Failed')
+    button('offboard-retry')!.click()
+    await flushPromises()
+    expect(calls.retry).toEqual(['o1'])
+    expect(button('offboard-retry')).toBeNull()
+  })
+
+  it('offers no retry to an auditor, or without a failed step', async () => {
+    results.get = failedRecord
+    await mountAt('/user-offboardings/o1', 'org_auditor')
+    expect(button('offboard-retry')).toBeNull()
+    wrapper?.unmount()
+    results.get = doneRecord
+    await mountAt('/user-offboardings/o1', 'org_admin')
+    expect(button('offboard-retry')).toBeNull()
+  })
+
+  it('shows the problem when the record cannot be loaded', async () => {
+    results.get = 'not_found'
+    await mountAt('/user-offboardings/o1', 'org_admin')
+    expect(q('.form-error')).not.toBeNull()
+  })
+})
+
+describe('the navigation entry', () => {
+  const access = (over: Partial<NavigationAccess>): NavigationAccess =>
+    ({ isPlatform: false, canWrite: false, canDelete: false, canReadAudit: false, canReadGroups: true, ...over })
+  const has = (a: NavigationAccess) => visibleNavigation(a).some((g) => g.items.some((i) => i.to === '/user-offboardings'))
+
+  it('is shown to administrators and auditors, not to operators', () => {
+    expect(has(access({ canWrite: true, canDelete: true, canReadAudit: true }))).toBe(true)
+    expect(has(access({ canReadAudit: true }))).toBe(true)
+    expect(has(access({ canWrite: true }))).toBe(false)
   })
 })
 

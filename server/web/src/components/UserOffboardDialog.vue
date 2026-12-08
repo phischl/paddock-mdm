@@ -25,6 +25,10 @@ const problem = ref('')
 const running = ref(false)
 const checked = ref<Set<OffboardingStep>>(new Set())
 
+// A stable object: ConfirmDialog clears the typed fields when the identity of this prop changes.
+const reasonField = computed(() => ({
+  label: t('userOffboarding.reason'), hint: t('userOffboarding.reasonHint'), required: true, minLength: 2, maxLength: 500,
+}))
 const loading = computed(() => plan.value === null && !problem.value)
 const planCounts = computed(() => ({
   groups: plan.value?.group_memberships.length ?? 0,
@@ -120,14 +124,14 @@ function problemMessage(code: string): string {
   </v-dialog>
 
   <ConfirmDialog
-    v-else-if="plan && !record && !running"
+    v-else-if="plan && !record"
     :model-value="true"
     :title="t('userOffboarding.title', { username })"
     :message="t('userOffboarding.message', { username })"
     :confirm-label="t('userOffboarding.confirm')"
     destructive
     :require-typed-text="username"
-    :reason="{ label: t('userOffboarding.reason'), hint: t('userOffboarding.reasonHint'), required: true, minLength: 2, maxLength: 500 }"
+    :reason="reasonField"
     @confirm="confirm"
     @cancel="emit('close')"
   >
@@ -196,7 +200,23 @@ function problemMessage(code: string): string {
   </ConfirmDialog>
 
   <v-dialog
-    v-else
+    :model-value="running && !record"
+    max-width="24rem"
+    persistent
+    :aria-label="t('userOffboarding.running')"
+  >
+    <v-card :title="t('userOffboarding.running')">
+      <v-card-text>
+        <v-progress-linear
+          indeterminate
+          :aria-label="t('userOffboarding.running')"
+        />
+      </v-card-text>
+    </v-card>
+  </v-dialog>
+
+  <v-dialog
+    v-if="record"
     :model-value="true"
     max-width="48rem"
     persistent
