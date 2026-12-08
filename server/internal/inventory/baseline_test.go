@@ -8,12 +8,12 @@ import (
 )
 
 var (
-	baselineTables   = []string{"augeas", "apparmor_profiles", "deb_packages", "disk_encryption", "file", "kernel_modules", "mounts", "secureboot", "shadow", "sshd_config", "system_controls", "systemd_units"}
+	baselineTables   = []string{"augeas", "apparmor_profiles", "deb_packages", "disk_encryption", "file", "kernel_modules", "mounts", "secureboot", "shadow", "system_controls", "systemd_units", "fleetd_sshd_config"}
 	tableRef         = regexp.MustCompile(`(?i)\b(?:from|join)\s+([a-z_]+)`)
 	pathLiteral      = regexp.MustCompile(`'(/[^']*)'`)
-	forbiddenRoots   = []string{"/home", "/root", "/var/lib/paddock"}
-	catalogKeys      = []string{"bl_apparmor_enforcing", "bl_aslr_enabled", "bl_auto_updates_active", "bl_core_dumps_restricted", "bl_dmesg_restricted", "bl_firewall_enabled", "bl_ip_forwarding_disabled", "bl_legacy_services_absent", "bl_no_empty_passwords", "bl_no_reboot_pending", "bl_ptrace_restricted", "bl_root_account_locked", "bl_secure_boot_enabled", "bl_shadow_permissions", "bl_ssh_empty_passwords_disabled", "bl_ssh_password_auth_disabled", "bl_ssh_root_login_disabled", "bl_sudoers_permissions", "bl_time_sync_active", "disk_encrypted"}
-	catalogISO       = map[string]string{"disk_encrypted": "A.8.24", "bl_firewall_enabled": "A.8.20", "bl_ssh_root_login_disabled": "A.8.2, A.8.5", "bl_ssh_password_auth_disabled": "A.8.5", "bl_ssh_empty_passwords_disabled": "A.8.5", "bl_apparmor_enforcing": "A.8.7", "bl_secure_boot_enabled": "A.8.1", "bl_root_account_locked": "A.8.2", "bl_no_empty_passwords": "A.5.17", "bl_auto_updates_active": "A.8.8", "bl_time_sync_active": "A.8.17", "bl_no_reboot_pending": "A.8.8", "bl_core_dumps_restricted": "A.8.12", "bl_aslr_enabled": "A.8.7", "bl_ptrace_restricted": "A.8.7", "bl_dmesg_restricted": "A.8.12", "bl_ip_forwarding_disabled": "A.8.20", "bl_shadow_permissions": "A.8.3", "bl_sudoers_permissions": "A.8.2", "bl_legacy_services_absent": "A.8.9"}
+	forbiddenRoots   = []string{"/home", "/root", "/var/lib/paddock", "/etc/ssh"}
+	catalogKeys      = []string{"bl_apparmor_enforcing", "bl_aslr_enabled", "bl_auto_updates_active", "bl_core_dumps_restricted", "bl_dmesg_restricted", "bl_firewall_enabled", "bl_ip_forwarding_disabled", "bl_legacy_services_absent", "bl_no_empty_passwords", "bl_no_reboot_pending", "bl_ptrace_restricted", "bl_root_account_locked", "bl_secure_boot_enabled", "bl_shadow_permissions", "bl_sudoers_permissions", "bl_time_sync_active", "disk_encrypted"}
+	catalogISO       = map[string]string{"disk_encrypted": "A.8.24", "bl_firewall_enabled": "A.8.20", "bl_apparmor_enforcing": "A.8.7", "bl_secure_boot_enabled": "A.8.1", "bl_root_account_locked": "A.8.2", "bl_no_empty_passwords": "A.5.17", "bl_auto_updates_active": "A.8.8", "bl_time_sync_active": "A.8.17", "bl_no_reboot_pending": "A.8.8", "bl_core_dumps_restricted": "A.8.12", "bl_aslr_enabled": "A.8.7", "bl_ptrace_restricted": "A.8.7", "bl_dmesg_restricted": "A.8.12", "bl_ip_forwarding_disabled": "A.8.20", "bl_shadow_permissions": "A.8.3", "bl_sudoers_permissions": "A.8.2", "bl_legacy_services_absent": "A.8.9"}
 	validHeaderLines = "-- title: T\n-- severity: low\n-- iso: A.8.1\n-- cis: -\n-- bsi: -\n-- sets: -\n"
 )
 
@@ -66,6 +66,8 @@ func TestCheckQueryRulesRejects(t *testing.T) {
 		"SELECT 1 FROM file WHERE path = '/var/lib/paddock/k'":     "/var/lib/paddock",
 		"SELECT 1 FROM file WHERE path LIKE '/etc/%'":              "literal path",
 		"SELECT 1 FROM augeas WHERE label = 'X'":                   "literal path",
+		"SELECT 1 FROM sshd_config WHERE option = 'x'":             "sshd_config",
+		"SELECT 1 FROM file WHERE path = '/etc/ssh/sshd_config'":   "/etc/ssh",
 	} {
 		if got := checkQueryRules(query); !strings.Contains(got, want) {
 			t.Errorf("%q: got %q, want it to mention %q", query, got, want)
