@@ -5624,7 +5624,8 @@ own organization, so its administrators see why its inventory stopped.
    `UpsertTamperFinding` (subject `""`) as the after-function, as `ApplyClaimWatch` does it. The only param is
    `shared_since` (`hardware_uuid_shared_since`, RFC 3339). There is no count, neither of the whole group nor of the
    device's own organization: beyond "another enrolled device", the event reveals nothing about where the other
-   holders are (an administrator can count the own organization's devices in its device list). The event and every log line and metric carry no identifier of a device, host or organization other
+   holders are (an administrator can count the own organization's devices in its device list). The event and every
+   log line and metric carry no identifier of a device, host or organization other
    than the reported device and its own organization. Registry Description: "Another enrolled device reports the same
    hardware UUID as this device, and this device has not named its inventory host yet (actor: system). The inventory
    system's data of this device is not stored until it is the only active device with this hardware UUID, or it runs
