@@ -142,6 +142,7 @@
     "platformMcp": "MCP policy",
     "users": "Users",
     "userGroups": "Groups",
+    "userOffboardings": "User offboardings",
     "permissionProfiles": "Permission profiles",
     "loginSettings": "Login & privileges",
     "revocations": "Revocations",
@@ -2274,6 +2275,82 @@
         "title": "No software for this user",
         "description": "No assignment targets this user or one of their groups."
       }
+    }
+  },
+  "userOffboarding": {
+    "action": "Offboard user",
+    "close": "Close",
+    "title": "Offboard {username}",
+    "message": "Runs the chosen steps in a fixed order and records each one in the audit log. Devices are not locked, retired or wiped; nothing on a device is deleted.",
+    "confirm": "Offboard user",
+    "reason": "Reason",
+    "reasonHint": "Why the user is leaving; kept in the audit log.",
+    "planSteps": "Steps to run",
+    "steps": {
+      "lock_user": "Lock the user",
+      "remove_group_memberships": "Remove group memberships",
+      "remove_login_assignments": "Remove device login assignments",
+      "remove_profile_assignments": "Remove profile assignments",
+      "remove_device_ownership": "Remove device ownership",
+      "rotate_local_admin": "Rotate the local administrator password on the user's devices",
+      "revoke_api_tokens": "Revoke the user's API tokens",
+      "delete_user": "Delete the user"
+    },
+    "stepHints": {
+      "lock_user": "The user can no longer sign in on devices.",
+      "remove_group_memberships": "{groups, plural, one {# group} other {# groups}}",
+      "remove_login_assignments": "{logins, plural, one {# device} other {# devices}} with a direct login assignment",
+      "remove_profile_assignments": "{profiles, plural, one {# direct assignment} other {# direct assignments}}",
+      "remove_device_ownership": "{owned, plural, one {# owned device} other {# owned devices}}",
+      "rotate_local_admin": "{owned, plural, one {# owned device} other {# owned devices}} and {seen, plural, one {# device} other {# devices}} the user signed in on",
+      "revoke_api_tokens": "{tokens, plural, one {# live token} other {# live tokens}} of administrator accounts named like the user",
+      "delete_user": "Cannot be undone. Only possible when nothing is attached to the user any more."
+    },
+    "ownedDevices": "Devices the user owns",
+    "noOwnedDevices": "The user owns no device.",
+    "moreDevices": "{count, plural, one {# more device} other {# more devices}} not listed.",
+    "devicesUntouched": "Open a device to hand it over to another owner before you offboard the user.",
+    "portalRoles": "The user holds the portal role {roles}. Portal roles are removed in the identity provider; Paddock does not change them.",
+    "noSteps": "Choose at least one step.",
+    "running": "Running the steps",
+    "resultTitle": "Offboarding of {username}",
+    "retry": "Retry failed steps",
+    "state": "State",
+    "states": {
+      "running": "Running",
+      "completed": "Completed",
+      "completed_with_errors": "Completed with errors"
+    },
+    "status": {
+      "pending": "Pending",
+      "done": "Done",
+      "failed": "Failed",
+      "skipped": "Skipped"
+    },
+    "step": "Step",
+    "result": "Result",
+    "changed": "Changed",
+    "skippedDevices": " ({count} left out)",
+    "requestedBy": "Requested by",
+    "listTitle": "User offboardings",
+    "listSummary": "Offboardings of leaving users and the result of each step. Records are kept for 400 days after they finish.",
+    "detailTitle": "Offboarding of {username}",
+    "back": "Back to the user offboardings",
+    "empty": {
+      "title": "No offboardings yet",
+      "description": "An administrator starts one from the page of a user."
+    },
+    "detail": {
+      "nothing_attached": "nothing attached",
+      "already_locked": "already locked",
+      "owned_upstream": "managed in the upstream directory",
+      "still_attached": "the user still owns a device or has a login assignment",
+      "previous_step_failed": "a previous step failed",
+      "no_admin_account": "no administrator account of this user",
+      "unconfirmed_admin_account": "an administrator account with this name could not be confirmed; its API tokens were left alone",
+      "limit_reached": "limit reached",
+      "already_deleted": "already deleted",
+      "interrupted": "interrupted; retry the step"
     }
   },
   "userGroups": {
