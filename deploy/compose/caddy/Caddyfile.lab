@@ -36,6 +36,7 @@ http://device.{$PADDOCK_DOMAIN} {
 # paddock-agent-artifacts.
 http://bundles.{$PADDOCK_DOMAIN} {
 	import hardening_headers
+	import clean_path_only
 	# Only the exact layout of PackageObjectKey is proxied: the raw path is matched, because the rewrite forwards the raw
 	# path while the other matchers see the cleaned one, so a deny list leaks through dot segments, escapes and extra
 	# slashes. Segments start with an alphanumeric character, which rules out ".", "..", "%" and empty segments. Anything

@@ -77,6 +77,17 @@
 	}
 }
 
+# clean_path_only refuses a request whose path differs from its cleaned form (PDK-1119). Caddy matches the cleaned path
+# but a proxy forwards the raw one, so the upstream would resolve dot segments (also encoded ones: the matched path is
+# decoded), or an empty segment, on its own. Only the path is looked at: a presigned query legitimately carries %2F. It
+# goes before the first handle of a site that proxies to the object store, and does not touch the signature.
+(clean_path_only) {
+	@unclean_path expression `{http.request.uri.path}.matches("(^|/)[.]{1,2}(/|$)|//")`
+	handle @unclean_path {
+		respond 400
+	}
+}
+
 (admin_site) {
 	@admin_denied not client_ip {$PADDOCK_ADMIN_ALLOWED_CIDRS}
 	handle @admin_denied {
