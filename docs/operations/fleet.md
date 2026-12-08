@@ -33,6 +33,68 @@ skips its once-a-day check when the CPE URL is set and downloads the database on
 the development period stays at 1 hour (see the round intervals below); if the pinned release is ever pruned, the
 inventory gates fail with Fleet's download error and the pin is moved as in the checklist below.
 
+An installation behind an egress address that stays over GitHub's limit, or without internet access, can switch Fleet's
+own download off and provide the data from another machine: see "Vulnerability data without GitHub" below.
+
+## Vulnerability data without GitHub
+
+Fleet downloads its Ubuntu OSV artifacts through GitHub's API without a token (see above). Use the offline mode when
+the installation is air-gapped, or when its egress address stays over GitHub's anonymous limit: Fleet's log then shows
+`updating OSV artifacts` with `github http status error: 403` and `no OSV artifact found for osv-ubuntu-<release>`, and
+the hosts report no Ubuntu package findings. In the offline mode Fleet skips all its downloads and still analyses the
+files in its volume `fleet-vulndb`; you provide the files.
+
+**`fleetctl`.** The files come from `fleetctl vulnerability-data-stream`. `fleetctl` is an operator tool, like `rc` in
+`docs/operations/audit-bucket.md`: Paddock neither ships nor runs it, and it runs only on a machine with GitHub access,
+never on a Paddock host. Use exactly the version of `FLEET_IMAGE` in `deploy/compose/versions.env`, today
+`fleet-v4.96.0`, from the assets of that release at
+`https://github.com/fleetdm/fleet/releases/tag/fleet-v4.96.0`:
+
+| Asset of release `fleet-v4.96.0` | SHA-256 |
+| --- | --- |
+| `fleetctl_v4.96.0_linux_amd64.tar.gz` | `77eb0a55e94874dbccaf5f77b3d0df9615cb24fe6c9942d427ae2471a3f43b33` |
+| `fleetctl_v4.96.0_linux_arm64.tar.gz` | `76bbeac2c7cd42909fd74089d063d71e07e94b63fc73c2ba9fdc1c324ed1701f` |
+
+Download the asset of your machine's architecture and the release's `checksums.txt`, then check both:
+
+```bash
+sha256sum -c --ignore-missing checksums.txt
+sha256sum fleetctl_v4.96.0_linux_amd64.tar.gz   # must equal the value in the table
+```
+
+A mismatch stops here: do not unpack or run the file.
+
+**Procedure.**
+
+1. On the machine with GitHub access:
+
+   ```bash
+   tar -xzf fleetctl_v4.96.0_linux_amd64.tar.gz
+   ./fleetctl_v4.96.0_linux_amd64/fleetctl vulnerability-data-stream --dir ./vulndata
+   ```
+
+   The download is several hundred MiB. This machine is itself subject to GitHub's anonymous limit from its own
+   address.
+2. Copy the directory `vulndata` to the control-plane host. `fleetctl` writes the files readable by their owner only,
+   and the Fleet image reads them as its own user: on the control-plane host run `chmod -R a+rX <dir>` (`<dir>` is the
+   absolute path of the copied directory).
+3. On the control-plane host set `FLEET_VULNERABILITIES_DISABLE_DATA_SYNC=true` in `.env`.
+4. Copy the files into the volume with the Fleet image itself:
+
+   ```bash
+   ./paddock compose run --rm --no-deps -v <dir>:/import:ro --entrypoint /bin/sh fleet -c 'cp -R /import/. /home/fleet/'
+   ```
+5. `./paddock up`.
+
+Fleet's next vulnerability run (every `FLEET_VULNERABILITIES_PERIODICITY`, default 1 hour) logs no
+`updating OSV artifacts`, and the Ubuntu hosts' package findings appear after the next inventory round.
+
+**Refresh.** Fleet publishes the OSV artifacts daily: repeat steps 1, 2 and 4 (with the `chmod`) at least once a day (steps 1 and 2 can be
+your own cron job). The findings age with the data, and Paddock does not see the age.
+
+**Going back.** Remove `FLEET_VULNERABILITIES_DISABLE_DATA_SYNC` from `.env` and run `./paddock up`; Fleet's next run
+downloads as before.
+
 ## Checklist for a `FLEET_IMAGE` upgrade
 
 Work through it for every change of `FLEET_IMAGE`, in addition to green inventory gates (F0–F4), and record the result
@@ -51,6 +113,10 @@ with the upgrade:
    have the fields the seed writes, artifacts are still named `osv-ubuntu-<release>-<date>.json.gz`, and Fleet still
    prefers the artifact of the current day, then the newest by name, and removes older ones after a successful lookup
    (`osv/artifact.go`), so that its own download keeps winning over the seed dated 2000-01-01.
+4. **Offline mode.** At the new tag, `disable_data_sync` still guards only the downloads and not the analysis
+   (`cmd/fleet/cron.go`), and `fleetctl vulnerability-data-stream` still fetches the OSV artifacts. Operators of the
+   offline mode need the `fleetctl` of the new version before they upgrade: move the version and the two SHA-256 values
+   in "Vulnerability data without GitHub" and name this in the upgrade notes.
 
 ## What is published
 
