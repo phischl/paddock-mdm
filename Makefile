@@ -217,11 +217,12 @@ lint-prometheus:
 
 # Edge entrypoint (plan M7a step 1): validation messages, the rendered servers block and `caddy validate` of both
 # Caddyfiles with that block, in the pinned Caddy image; then the slow-body regression test of the
-# device, admin and bundles sites (PDK-970).
+# device, admin and bundles sites (PDK-970) and the clean-path test of the bundles site (PDK-1119).
 .PHONY: lint-caddy
 lint-caddy:
 	docker run --rm -v $(CURDIR)/$(COMPOSE_DIR)/caddy:/test:ro --entrypoint sh $(CADDY_IMAGE) /test/entrypoint_test.sh
 	docker run --rm -v $(CURDIR)/$(COMPOSE_DIR)/caddy:/test:ro --entrypoint sh $(CADDY_IMAGE) /test/slowbody_test.sh
+	docker run --rm -v $(CURDIR)/$(COMPOSE_DIR)/caddy:/test:ro --entrypoint sh $(CADDY_IMAGE) /test/cleanpath_test.sh
 
 .PHONY: lint-go
 lint-go:
