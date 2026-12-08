@@ -48,16 +48,18 @@ type handlers struct {
 	// upgradeCheck is the report before an upgrade (plan M16 decision 4).
 	upgradeCheck *app.UpgradeCheck
 
-	users         *app.Users
-	userGroups    *app.UserGroups
-	logins        *app.Logins
-	loginSettings *app.LoginSettings
-	watchedUnits  *app.WatchedUnits
-	loginHistory  *app.LoginHistory
-	agentUpdates  *app.AgentUpdates
-	uninstalls    *app.Uninstalls
-	conversions   *app.DiskConversions
-	privileges    *app.Privileges
+	users *app.Users
+	// userOffboardings are the user offboarding plan and records (plan M20 decisions 23–27).
+	userOffboardings *app.UserOffboardings
+	userGroups       *app.UserGroups
+	logins           *app.Logins
+	loginSettings    *app.LoginSettings
+	watchedUnits     *app.WatchedUnits
+	loginHistory     *app.LoginHistory
+	agentUpdates     *app.AgentUpdates
+	uninstalls       *app.Uninstalls
+	conversions      *app.DiskConversions
+	privileges       *app.Privileges
 
 	commands        *app.DeviceCommands
 	localAdmin      *app.LocalAdmin
@@ -100,6 +102,7 @@ type handlers struct {
 	accessReview *app.AccessReview
 	// patchSLA and patchCompliance are the patch SLA and the report against it (plan M13c decisions 17 and 18).
 	patchSLA        *app.PatchSLA
+	baseline        *app.Baseline
 	patchCompliance *app.PatchCompliance
 	// diagnostics are the diagnostics bundles of devices (ADR 0048).
 	diagnostics *app.Diagnostics

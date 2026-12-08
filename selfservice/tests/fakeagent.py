@@ -10,6 +10,7 @@ import struct
 import tempfile
 import threading
 import zlib
+from datetime import datetime, timedelta
 
 
 def png(width: int, height: int) -> bytes:
@@ -55,6 +56,9 @@ class FakeAgent:
             "queue": 0,
         }
         self.apps: list[dict] = []
+        # GET /v1/reboot; the agent answers it whatever the bundle (plan M20 decision 14).
+        self.reboot: dict = {"state": "none"}
+        self.deferrals = 0
         self.icons: dict[str, tuple[str, bytes]] = {}
         self.refusals: dict[str, tuple[int, str]] = {}
         self.no_bundle = False
@@ -131,6 +135,20 @@ class FakeAgent:
         self._window[1] += 1
         return self._window[1] > self.rate_limit
 
+    def _defer(self, h) -> None:
+        """POST /v1/reboot/defer: one more deferral of 24 hours while the restart is scheduled and one is left."""
+        r = self.reboot
+        if r.get("state") != "scheduled":
+            self._problem(h, 409, "not_scheduled")
+        elif not r.get("can_defer"):
+            self._problem(h, 409, "no_deferrals_left")
+        else:
+            self.deferrals += 1
+            r["deferrals_used"] += 1
+            r["can_defer"] = r["deferrals_used"] < r["max_deferrals"]
+            r["due_at"] = (datetime.fromisoformat(r["due_at"]) + timedelta(hours=24)).isoformat()
+            self._reply(h, 200, r)
+
     def _handle(self, h, method: str) -> None:
         self.requests.append((method, h.path))
         if self._rate_limited():
@@ -142,6 +160,12 @@ class FakeAgent:
             return
         if self.raw is not None:
             self._reply(h, 200, self.raw)
+            return
+        if h.path == "/v1/reboot" and method == "GET":
+            self._reply(h, 200, self.reboot)
+            return
+        if h.path == "/v1/reboot/defer" and method == "POST":
+            self._defer(h)
             return
         if self.no_bundle:
             self._problem(h, 503, "no_bundle")

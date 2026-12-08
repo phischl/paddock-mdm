@@ -41,6 +41,8 @@ type isolationWorld struct {
 	globexEnrollment protocol.EnrollmentConfig
 	// Globex identity resources (seedGlobexIdentity).
 	globexUser, globexUserGroup, globexProfile, globexAssignment string
+	// globexOffboarding is an offboarding of globexUser (seedGlobexIdentity).
+	globexOffboarding string
 	// globexUpstream is the Authentik pk of an upstream group whose only member is a globex user (seedGlobexUpstream).
 	globexUpstream string
 	// globexRevocation is a Destroy request of globexDevice that waits for its approval (seedGlobexDevices).
@@ -313,8 +315,9 @@ func settingsOnlyConfig(t *testing.T, p *env.Portal) map[string]any {
 // group — all named "globex-iso…" so the list searches find them. They are deleted when the gate ends.
 func seedGlobexIdentity(t *testing.T, w *isolationWorld) {
 	t.Helper()
+	username := "globex-iso-" + uniqueSuffix() + "@globex.test"
 	res := call(t, w.carol, http.MethodPost, "/api/v1/users", map[string]string{
-		"username": "globex-iso-" + uniqueSuffix() + "@globex.test", "display_name": "globex-iso user",
+		"username": username, "display_name": "globex-iso user",
 	})
 	expectStatus(t, res, http.StatusCreated, "")
 	var created struct {
@@ -342,7 +345,19 @@ func seedGlobexIdentity(t *testing.T, w *isolationWorld) {
 	})
 	expectStatus(t, res, http.StatusCreated, "")
 	w.globexAssignment = createdID(w.top, w.carol, "/api/v1/profile-assignments", res)
-	w.globexIDs = append(w.globexIDs, w.globexUser, w.globexUserGroup, w.globexProfile, w.globexAssignment)
+	// An offboarding that touches nothing in the identity provider: the user has no administrator account.
+	res = call(t, w.carol, http.MethodPost, "/api/v1/users/"+w.globexUser+"/offboard", map[string]any{
+		"steps": []string{"revoke_api_tokens"}, "reason": "isolation gate", "confirm_username": username,
+	})
+	expectStatus(t, res, http.StatusOK, "")
+	var offboarding struct {
+		ID string `json:"id"`
+	}
+	if err := res.JSON(&offboarding); err != nil {
+		t.Fatal(err)
+	}
+	w.globexOffboarding = offboarding.ID
+	w.globexIDs = append(w.globexIDs, w.globexUser, w.globexUserGroup, w.globexProfile, w.globexAssignment, w.globexOffboarding)
 }
 
 // seedGlobexOwnersAndLogins makes, as carol, globexUser the owner of globexDevice and switches login history on
@@ -424,6 +439,7 @@ func seedGlobexDevices(t *testing.T, w *isolationWorld) {
 	pkg := "globex-iso-pkg-" + uniqueSuffix()
 	storeInventory(t, dev.DeviceID, [][2]string{{pkg, "1.0"}}, [][4]string{{w.globexCVE, pkg, "1.0", "7.5"}})
 	w.globexIDs = append(w.globexIDs, w.globexCVE)
+	seedGlobexBaseline(t, dev.DeviceID)
 	// A Destroy waits for its second approval forever: nothing is ever issued.
 	stepUp(t, w.carol, env.Carol, true)
 	hostname := getDevice(t, w.carol, dev.DeviceID).Hostname
@@ -850,6 +866,14 @@ var isolationFixtures = map[string]isolationFixture{
 	"POST /api/v1/users/{id}/enrolment-link":   itemFixture(func(w *isolationWorld) string { return "/api/v1/users/" + w.globexUser + "/enrolment-link" }, nil),
 	"GET /api/v1/users/{id}/devices":           itemFixture(func(w *isolationWorld) string { return "/api/v1/users/" + w.globexUser + "/devices" }, nil),
 	"GET /api/v1/users/{id}/effective-profile": itemFixture(func(w *isolationWorld) string { return "/api/v1/users/" + w.globexUser + "/effective-profile" }, nil),
+	"GET /api/v1/users/{id}/offboarding-plan":  itemFixture(func(w *isolationWorld) string { return "/api/v1/users/" + w.globexUser + "/offboarding-plan" }, nil),
+	"POST /api/v1/users/{id}/offboard": itemFixture(func(w *isolationWorld) string { return "/api/v1/users/" + w.globexUser + "/offboard" },
+		map[string]any{"steps": []string{"lock_user"}, "reason": "taken over by acme", "confirm_username": "x@globex.test"}),
+	"GET /api/v1/user-offboardings": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/user-offboardings?page_size=100", nil
+	}},
+	"GET /api/v1/user-offboardings/{id}":        itemFixture(func(w *isolationWorld) string { return "/api/v1/user-offboardings/" + w.globexOffboarding }, nil),
+	"POST /api/v1/user-offboardings/{id}/retry": itemFixture(func(w *isolationWorld) string { return "/api/v1/user-offboardings/" + w.globexOffboarding + "/retry" }, nil),
 
 	"GET /api/v1/user-groups": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/user-groups?page_size=100", nil
@@ -1031,6 +1055,19 @@ var isolationFixtures = map[string]isolationFixture{
 	"PUT /api/v1/settings/patch-sla": {kind: isoOwn, request: func(t *testing.T, w *isolationWorld) (string, any) {
 		return "/api/v1/settings/patch-sla", currentPatchSLA(t, w.alice)
 	}},
+	"GET /api/v1/settings/baseline": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/settings/baseline", nil
+	}},
+	"PUT /api/v1/settings/baseline": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/settings/baseline", map[string]any{"enabled": false, "exceptions": []any{}}
+	}},
+	"GET /api/v1/baseline": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/baseline", nil
+	}},
+	"GET /api/v1/baseline/{key}/devices": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/baseline/" + isolationBaselineKey + "/devices?page_size=100", nil
+	}},
+	"GET /api/v1/devices/{id}/baseline": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/baseline" }, nil),
 	"GET /api/v1/package-holds": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/package-holds?page_size=100", nil
 	}},
@@ -1100,7 +1137,15 @@ var listParents = map[string]func(w *isolationWorld) string{
 	"/api/v1/users/{id}/devices":            func(w *isolationWorld) string { return w.globexUser },
 	"/api/v1/devices/{id}/logins":           func(w *isolationWorld) string { return w.globexDevice },
 	"/api/v1/devices/{id}/diagnostics":      func(w *isolationWorld) string { return w.globexDevice },
+	"/api/v1/devices/{id}/baseline":         func(w *isolationWorld) string { return w.globexDevice },
 }
+
+// isolationBaselineKey is the baseline check of the gate's seeded results; the key is a catalog value, not an
+// organization's resource, so alice lists her own (empty) results for it.
+const isolationBaselineKey = "bl_secure_boot_enabled"
+
+// listCatalogParams resolve the catalog key of a collection GET that is not below a resource of an organization.
+var listCatalogParams = map[string]string{"/api/v1/baseline/{key}/devices": isolationBaselineKey}
 
 func fixtureKey(method, path string) string { return strings.ToUpper(method) + " " + path }
 
@@ -1200,6 +1245,9 @@ var listIsolationQueries = map[string][]url.Values{
 	"/api/v1/devices/{id}/bundles":          {{"outcome": {"applied", "none"}}},
 	"/api/v1/config-status":                 {{"q": {"globex-iso"}, "page_size": {"100"}}, {"status": {"failed"}, "page_size": {"100"}}},
 	"/api/v1/vulnerabilities/{cve}/devices": {{"q": {"globex-iso"}}},
+	// globex's baseline is on with one failing result on globexDevice (seedGlobexBaseline).
+	"/api/v1/baseline/{key}/devices": {{"result": {"failing"}, "page_size": {"100"}}, {"sort": {"-failing_since"}}},
+	"/api/v1/devices/{id}/baseline":  {{"q": {"secure"}}, {"sort": {"-severity"}}},
 	"/api/v1/revocation-requests": {
 		{"q": {"globex-iso"}},
 		{"action": {"destroy"}, "status": {"requested"}, "page_size": {"100"}},
@@ -1567,4 +1615,29 @@ func currentMCPPolicy(t *testing.T, p *env.Portal, path string) map[string]any {
 	}
 	return map[string]any{"enabled": cur["enabled"], "write_enabled": cur["write_enabled"], "mode": cur["mode"],
 		"allowed_operations": cur["allowed_operations"]}
+}
+
+// seedGlobexBaseline switches globex's baseline on and stores one failing result for its device, as the worker would
+// from Fleet; the lists of the baseline need data of their own to make the isolation checks non-vacuous.
+func seedGlobexBaseline(t *testing.T, device string) {
+	t.Helper()
+	dsn, err := stack.PaddockOwnerDSN()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testContext(t, time.Minute)
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(ctx, `INSERT INTO organization_baseline (organization_id, enabled)
+		SELECT organization_id, true FROM device WHERE id = $1 ON CONFLICT (organization_id) DO UPDATE SET enabled = true`, device); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO inventory_policy_result (device_id, organization_id, policy_key, passing, updated_at, failing_since)
+		SELECT id, organization_id, $2, false, now(), now() - interval '1 hour' FROM device WHERE id = $1
+		ON CONFLICT (device_id, policy_key) DO NOTHING`, device, isolationBaselineKey); err != nil {
+		t.Fatal(err)
+	}
 }

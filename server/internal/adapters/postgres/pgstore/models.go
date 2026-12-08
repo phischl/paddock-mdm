@@ -308,6 +308,16 @@ type CompileWarning struct {
 	CreatedAt      time.Time
 }
 
+type ComplianceSnapshot struct {
+	OrganizationID uuid.UUID
+	Day            time.Time
+	TakenAt        time.Time
+	Schema         string
+	Metrics        json.RawMessage
+	MetricsSha256  string
+	SealedEventID  uuid.UUID
+}
+
 type ComponentTarget struct {
 	Component string
 	Version   string
@@ -976,6 +986,21 @@ type Organization struct {
 	OffboardingFailuresRecorded []string
 }
 
+type OrganizationBaseline struct {
+	OrganizationID uuid.UUID
+	Enabled        bool
+	UpdatedAt      time.Time
+	UpdatedBy      uuid.NullUUID
+}
+
+type OrganizationBaselineException struct {
+	OrganizationID uuid.UUID
+	CheckKey       string
+	Reason         string
+	CreatedAt      time.Time
+	CreatedBy      uuid.NullUUID
+}
+
 type OrganizationDmsSetting struct {
 	OrganizationID uuid.UUID
 	Enabled        bool
@@ -1418,6 +1443,22 @@ type UserGroupMember struct {
 type UserGroupOrgKey struct {
 	OrganizationID uuid.UUID
 	ID             uuid.UUID
+}
+
+type UserOffboarding struct {
+	ID              uuid.UUID
+	OrganizationID  uuid.UUID
+	UserID          uuid.UUID
+	Username        string
+	Reason          string
+	State           string
+	Steps           json.RawMessage
+	RequestedBy     uuid.UUID
+	RequestedByName string
+	CorrelationID   string
+	CreatedAt       time.Time
+	RunStartedAt    time.Time
+	FinishedAt      *time.Time
 }
 
 type VulnerabilityFinding struct {

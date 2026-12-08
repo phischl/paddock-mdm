@@ -117,7 +117,10 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 
 | Tool | Class | Destructive | Summary |
 | --- | --- | --- | --- |
+| `getBaseline` | read | no | The baseline checks with the organization's exceptions and, over its active devices, how many pass, fail or have not answered each check (plan M21 decision 9). |
 | `getVulnerabilitySummary` | read | no | The numbers of the start page tile (plan M5a decision 10). |
+| `listBaselineCheckDevices` | read | no | The organization's active devices by result of one check; result defaults to failing. |
+| `listDeviceBaseline` | read | no | The baseline checks that apply to the organization with the device's result of each: passing, failing or unanswered. |
 | `listDeviceSoftware` | read | no | The packages installed on the device as the inventory system reported them at the last sync (plan M5a decision 9). |
 | `listDeviceVulnerabilities` | read | no | The CVEs matched to the device's packages, with Ubuntu's priority, fixed version and CVSS vector for the device's release (ADR 0020). |
 | `listSoftware` | read | no | The organization's packages per name and version. |
@@ -222,6 +225,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 
 | Tool | Class | Destructive | Summary |
 | --- | --- | --- | --- |
+| `getBaselineSettings` | read | no | Whether the organization uses the compliance baseline and the checks that do not apply to it, with their reasons (plan M21 decisions 6 and 7). |
 | `getDMSSettings` | read | no | The dead man's switch; off with the defaults until changed. |
 | `getLoginSettings` | read | no | GET /api/v1/settings/login |
 | `getManagedFileSettings` | read | no | The operator roots of the managed files (ADR 0034 amendment 2026-10-16); empty until changed. |
@@ -231,6 +235,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `getRolloutSettings` | read | no | The settings of staged configuration rollouts (plan M11 decision 24); the defaults (rollouts off) until changed. |
 | `getUpdateSettings` | read | no | The update settings (plan M5b decisions 1 and 9); the defaults until changed. |
 | `getWatchedUnits` | read | no | The third-party systemd services of the presence policy: the agents report when one of them stops. |
+| `updateBaselineSettings` | write | no | Replaces the selection: enabled and the exceptions, each a check_key of the baseline catalog with a reason of 2 to 500 characters (listed once). |
 | `updateDMSSettings` | write | no | Replaces the dead man's switch settings (plan M4c decision 15): period_days 7–365 (the portal warns below 30), distinct warn_days below the period. |
 | `updateLoginSettings` | write | no | Replaces the login settings; every device is recompiled. |
 | `updatePatchSlaSettings` | write | no | Replaces the patch SLA: critical_days, high_days, medium_days and low_days, each 0 to 365 (0 = the severity has no SLA). |
@@ -288,11 +293,14 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `deleteUserGroup` | write | yes | Deletes the group in Authentik and Paddock with its login and profile assignments. |
 | `getUser` | read | no | GET /api/v1/users/{id} |
 | `getUserGroup` | read | no | GET /api/v1/user-groups/{id} |
+| `getUserOffboarding` | read | no | GET /api/v1/user-offboardings/{id} |
+| `getUserOffboardingPlan` | read | no | What is attached to the user and the offboarding steps in their fixed order (plan M20 decision 23): owned devices (at most 500 listed, owned_devices_count counts all), the devices the user signed in on in the last 365 days, direct login and profile assignments, group memberships (owned_upstream for groups mirrored from an upstream directory, which the offboarding cannot change), the portal roles (information only: remove them in the identity provider) and the live API tokens of administrator accounts named like the user. |
 | `listAccounts` | read | no | The organization's administrator accounts that are not disabled (the assignee picker of findings, plan M9 decision 34). |
 | `listUpstreamGroups` | read | no | Authentik groups outside Paddock's namespace with at least one member of the organization; they can be imported. |
 | `listUserDevices` | read | no | The devices the user owns (plan M8d decision 4). |
 | `listUserGroupMembers` | read | no | The members of a user group. |
 | `listUserGroups` | read | no | Local groups and imported upstream groups. |
+| `listUserOffboardings` | read | no | The user offboardings of the organization (plan M20 decision 27); kept 400 days after they finished. |
 | `listUserSoftware` | read | no | The software assignments that target the user (plan M13b decision 6): directly (user_group_id null) or through a user group the user is a member of, with the intent. |
 | `listUsers` | read | no | Local and synced users of the organization. |
 | `lockUser` | write | yes | Locks the user: the affected devices get the lock in their next bundle (priority lane), and in Authentik the user joins paddock.<slug>.locked and loses its refresh tokens, access tokens and sessions. |
@@ -401,6 +409,8 @@ Revoking API tokens, the MCP settings and opt-in, uploads and downloads that are
 | `getSoftwareCatalogIcon` | software | The entry's icon as image/png (Cache-Control: private, max-age=300); 404 not_found without an icon or for another organization's entry. |
 | `listDeletedOrganizationAuditEvents` | platform | The retained audit log of a deleted organization (ADR 0052 decision 7), with the sort, search and filters of /api/v1/audit-events. |
 | `listDeletedOrganizationAuditExports` | platform | The evidence exports of a deleted organization, as /api/v1/audit/exports. |
+| `offboardUser` | users | Offboards the user (plan M20 decisions 24–26, ADR 0059 decision 1): runs the chosen steps in the fixed order lock_user, remove_group_memberships, remove_login_assignments, remove_profile_assignments, remove_device_ownership, rotate_local_admin, revoke_api_tokens, delete_user, each through its own audited action under the correlation ID of user.offboarding_started, and returns the finished record. |
+| `retryUserOffboarding` | users | Runs the failed steps of the offboarding again with the same rules (plan M20 decision 27) and returns the finished record. |
 | `revokeApiToken` | api-tokens | A request made with an API token cannot revoke (403 forbidden). |
 | `setSoftwareCatalogIcon` | software | Sets or replaces the entry's icon. |
 | `updateMe` | me | PATCH /api/v1/me |

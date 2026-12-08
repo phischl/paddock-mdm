@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import tzinfo
 
 from .i18n import _
-from .model import MAX_JUSTIFICATION, AppView, Operation, clean_justification, justification_ok
+from .model import MAX_JUSTIFICATION, AppView, Operation, RebootView, clean_justification, justification_ok
 
 
 def reason_text(reason: str) -> str:
@@ -38,6 +39,9 @@ def reason_text(reason: str) -> str:
         "already_requested": _("Already requested"),
         "denied": _("Your request was denied"),
         "invalid_request": _("The justification is not plain text of at most 500 characters"),
+        "not_scheduled": _("No restart is scheduled"),
+        "no_deferrals_left": _("The restart cannot be postponed any more"),
+        "forbidden": _("Only a user who is signed in on this device can postpone the restart"),
     }
     return texts.get(reason, reason)
 
@@ -241,3 +245,33 @@ class Activity:
             "update": _("Update {name}"),
         }
         return texts.get(self.action, "{name}").format(name=self.name)
+
+
+@dataclass(frozen=True)
+class RebootBanner:
+    """The banner of a scheduled restart: its text and whether the Later button is offered."""
+
+    text: str
+    can_defer: bool
+    button: str
+
+
+def reboot_banner(view: RebootView, tz: tzinfo | None = None) -> RebootBanner | None:
+    """The banner for a restart the agent has scheduled or a program holds off, None for any other state. The time is shown in the user's
+    zone (tz, the local one by default) like the notification's."""
+    if view.state not in ("scheduled", "inhibited") or view.due_at is None:
+        return None
+    if view.state == "inhibited":
+        # A program holds the restart off (a meeting, a long job): the time has passed or is unknown, so none is named.
+        text = _("This device is waiting to restart to finish installing updates. Save your work.")
+        if view.can_defer:
+            text += " " + _("You can postpone it {count} more time(s).").format(count=view.max_deferrals - view.deferrals_used)
+        return RebootBanner(text=text, can_defer=view.can_defer, button=_("Later"))
+    when = view.due_at.astimezone(tz).strftime("%Y-%m-%d %H:%M")
+    text = _("This device restarts on {time} to finish installing updates. Save your work.").format(time=when)
+    left = view.max_deferrals - view.deferrals_used
+    if view.can_defer and left > 0:
+        text += " " + _("You can postpone it {count} more time(s).").format(count=left)
+    elif not view.can_defer:
+        text += " " + _("It cannot be postponed now.")
+    return RebootBanner(text=text, can_defer=view.can_defer, button=_("Later"))

@@ -285,6 +285,7 @@ test: ## Unit and integration tests (requires Docker)
 	bash $(COMPOSE_DIR)/scripts/valkey-headroom_test.sh
 	VALKEY_IMAGE=$(VALKEY_IMAGE) bash $(COMPOSE_DIR)/valkey/entrypoint_test.sh
 	bash $(COMPOSE_DIR)/scripts/wait-healthy_test.sh
+	bash $(COMPOSE_DIR)/scripts/caddy-config-sync_test.sh
 	bash $(COMPOSE_DIR)/scripts/openbao-restore_test.sh
 	bash $(COMPOSE_DIR)/scripts/restore_test.sh
 	bash $(COMPOSE_DIR)/scripts/openbao-configure_test.sh
@@ -484,6 +485,7 @@ up: dev-secrets ## Start the full stack (infrastructure, OpenBao/bucket bootstra
 	$(COMPOSE_DIR)/scripts/fleet-bootstrap.sh
 	$(if $(BACKUP),$(COMPOSE_DIR)/scripts/rustfs-backup-bootstrap.sh,)
 	$(COMPOSE) --profile paddock --profile observability up -d --build
+	$(COMPOSE_DIR)/scripts/caddy-config-sync.sh
 	$(COMPOSE_DIR)/scripts/wait-healthy.sh --profile paddock
 
 .PHONY: authentik-blueprints-test
@@ -790,14 +792,14 @@ release-images: release-check ## Build and push the three images for RELEASE_PLA
 	@set -e; $(RELEASE_RUN); mkdir -p $(RELEASE_DIR); [ -n "$(DRY_RUN)" ] || : >$(RELEASE_DIR)/images.txt; \
 	meta=$$(mktemp); trap 'rm -f "$$meta"' EXIT; \
 	for entry in $(RELEASE_IMAGES); do \
-		key=$${entry%%=*}; repo=$${entry#*=}; repo=$${repo%:*}; target=; dockerfile=$(COMPOSE_DIR)/Dockerfile; \
+		key=$${entry%%=*}; repo=$${entry#*=}; repo=$${repo%:*}; target=; set -- $(CI_GOMODCACHE_BUILD); dockerfile=$(COMPOSE_DIR)/Dockerfile; \
 		case $$key in \
 			server) desc="Paddock server with the embedded portal: every role but the compiler, prod-check and the admin commands" ;; \
 			compiler) desc="Paddock compiler role: the server binary on Debian with visudo"; target="--target compiler" ;; \
-			pgbackrest) desc="pgBackRest for the backups of the Paddock databases"; dockerfile=$(COMPOSE_DIR)/pgbackrest/Dockerfile ;; \
+			pgbackrest) desc="pgBackRest for the backups of the Paddock databases"; dockerfile=$(COMPOSE_DIR)/pgbackrest/Dockerfile; set -- ;; \
 		esac; \
 		tags=; for t in $(RELEASE_TAGS); do tags="$$tags -t $$repo:$$t"; done; \
-		run docker buildx build --platform $(RELEASE_PLATFORMS) --push $$target -f $$dockerfile $(RELEASE_BUILDX_FLAGS) \
+		run docker buildx build --platform $(RELEASE_PLATFORMS) --push $$target -f $$dockerfile "$$@" $(RELEASE_BUILDX_FLAGS) \
 			--build-arg GO_BUILD_IMAGE=$(GO_BUILD_IMAGE) --build-arg NODE_IMAGE=$(NODE_IMAGE) \
 			--build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) --build-arg COMPILER_RUNTIME_IMAGE=$(COMPILER_RUNTIME_IMAGE) \
 			--build-arg PADDOCK_VERSION=$(RELEASE_VERSION) \

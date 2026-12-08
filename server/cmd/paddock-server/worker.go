@@ -320,6 +320,7 @@ func serveWorker(ctx context.Context, l *config.Loader, common config.Common) er
 		eventGaps := worker.NewEventGaps(app.NewEventGaps(runner, pool), pool, platformPool, min(worker.StalenessInterval, s.stalenessUnit/4))
 		rollouts := worker.NewRollouts(app.NewAgentReleases(runner, platformPool, nil, nil, nil, common.Development()), platformPool, cache)
 		configRollouts := worker.NewConfigRollouts(app.NewConfigRollouts(runner, pool), pool, platformPool)
+		compliance := worker.NewCompliance(app.NewComplianceSnapshots(runner), pool, platformPool, worker.ComplianceInterval)
 		softwareRequests := worker.NewSoftwareRequests(app.NewSoftwareRequests(runner, pool), pool, platformPool, worker.SoftwareRequestInterval)
 		softwareRepositories := worker.NewSoftwareRepositories(app.NewSoftwareRepositoryBuilds(runner, pool, signer,
 			aptsign.Signer{}, s.repositoryIndex, s.bundlesURL), pool, platformPool)
@@ -351,6 +352,7 @@ func serveWorker(ctx context.Context, l *config.Loader, common config.Common) er
 			named("rollouts", rollouts.Run),
 			named("config-rollouts", configRollouts.Run),
 			named("software-requests", softwareRequests.Run),
+			named("compliance", compliance.Run),
 			named("software-repositories", softwareRepositories.Run),
 			named("identity-sync", identity.RunSync),
 			named("identity-reconcile", identity.RunReconcile),
