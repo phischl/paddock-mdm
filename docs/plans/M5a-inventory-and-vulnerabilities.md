@@ -5621,17 +5621,14 @@ own organization, so its administrators see why its inventory stopped.
    finding stays open until an administrator closes it (plan M9 decision 31).
 5. **New audit code `device.tamper_hardware_uuid_shared`** (closed registry), actor system, outcome `success`, target
    the device, recorded in the device's organization through `ActionRunner.RecordOnce` with the mark as the claim and
-   `UpsertTamperFinding` (subject `""`) as the after-function, as `ApplyClaimWatch` does it. Params:
-   - `in_organization`: the number of holders of the shared group in this device's organization, this device
-     included (what an administrator of the organization can already see in its own device list);
-   - `shared_since`: `hardware_uuid_shared_since` (RFC 3339).
-   There is no count of the whole group: beyond "another enrolled device", the event reveals nothing about other
-   organizations. The event and every log line and metric carry no identifier of a device, host or organization other
+   `UpsertTamperFinding` (subject `""`) as the after-function, as `ApplyClaimWatch` does it. The only param is
+   `shared_since` (`hardware_uuid_shared_since`, RFC 3339). There is no count, neither of the whole group nor of the
+   device's own organization: beyond "another enrolled device", the event reveals nothing about where the other
+   holders are (an administrator can count the own organization's devices in its device list). The event and every log line and metric carry no identifier of a device, host or organization other
    than the reported device and its own organization. Registry Description: "Another enrolled device reports the same
    hardware UUID as this device, and this device has not named its inventory host yet (actor: system). The inventory
    system's data of this device is not stored until it is the only active device with this hardware UUID, or it runs
-   an agent that names its host. in_organization counts the active or quarantined devices with this hardware UUID in
-   this device's organization, this one included; shared_since is when the worker first saw the condition." Note:
+   an agent that names its host. shared_since is when the worker first saw the condition." Note:
    "Recorded once per episode, after the condition has lasted 60 minutes; the episode ends when the device no longer
    shares its hardware UUID with another device or names its host." Messages: en "{target} shares its hardware
    identity with another enrolled device; its inventory is paused", de "{target} teilt seine Hardware-Kennung mit
@@ -5655,7 +5652,7 @@ ALTER TABLE device
 
 -- Every device that is affected (G-2) or still carries an episode, across organizations; platform pool only.
 CREATE FUNCTION paddock_inventory_shared_uuids()
-  RETURNS TABLE (device_id uuid, organization_id uuid, affected boolean, in_organization int,
+  RETURNS TABLE (device_id uuid, organization_id uuid, affected boolean,
                  shared_since timestamptz, reported_at timestamptz)
   LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
   WITH holder AS (
@@ -5664,14 +5661,12 @@ CREATE FUNCTION paddock_inventory_shared_uuids()
     FROM public.device d
     WHERE d.state IN ('active', 'quarantined') AND coalesce(d.hardware_uuid, '') <> ''),
   counted AS (
-    SELECT h.*, (count(*) OVER (PARTITION BY h.hw))::int AS n,
-           (count(*) OVER (PARTITION BY h.hw, h.organization_id))::int AS n_org
-    FROM holder h),
+    SELECT h.*, (count(*) OVER (PARTITION BY h.hw))::int AS n FROM holder h),
   affected AS (
-    SELECT c.id, c.organization_id, c.n_org
+    SELECT c.id, c.organization_id
     FROM counted c JOIN public.organization o ON o.id = c.organization_id
     WHERE c.n >= 2 AND NOT c.named AND o.status NOT IN ('deleting', 'deleted'))
-  SELECT d.id, d.organization_id, a.id IS NOT NULL, coalesce(a.n_org, 0),
+  SELECT d.id, d.organization_id, a.id IS NOT NULL,
          d.hardware_uuid_shared_since, d.hardware_uuid_shared_reported_at
   FROM public.device d LEFT JOIN affected a ON a.id = d.id
   WHERE a.id IS NOT NULL OR d.hardware_uuid_shared_since IS NOT NULL $$;
@@ -5679,8 +5674,9 @@ REVOKE ALL ON FUNCTION paddock_inventory_shared_uuids() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION paddock_inventory_shared_uuids() TO paddock_platform;
 ```
 
-`n` and `n_org` count every holder of the group (named ones included) and those in the same organization; both
-window functions MUST be computed over `holder` before the `named` and organization-status filters. The implementer MAY restructure the SQL as long as the result is exactly G-2 and this paragraph.
+`n` counts every holder of the group (named ones included); the window function MUST be computed over `holder`
+before the `named` and organization-status filters. The implementer MAY restructure the SQL as long as the result is
+exactly G-2 and this paragraph; the function returns no count.
 The paddock_worker already has `UPDATE` on `device` (00003); no grant is added.
 
 ### G-5 Interfaces
@@ -5707,7 +5703,6 @@ const HardwareUUIDSharedConfirm = 60 * time.Minute
 type SharedDevice struct {
     DeviceID, OrganizationID uuid.UUID
     Affected                 bool
-    InOrganization           int
     Since, ReportedAt        *time.Time
 }
 
@@ -5740,10 +5735,10 @@ Start, for the window and for the mark is the round's `start`.
 | Test | Level | Asserts |
 | --- | --- | --- |
 | `TestDecideShared` | unit (`inventory`) | Start for affected without episode; no Report before 60 min, Report at 60 min; Clear when no longer affected; a reported device is not reported again in the same episode; a new episode after Clear is reported again |
-| `TestInventorySharedUUIDs` | integration (`app`) | two unnamed active devices in org A and B with one UUID (case differs): both affected, `in_organization = 1` each; three in one org: `in_organization = 3`; one named and one unnamed member: only the unnamed one affected; a retired or pending device does not count; empty or NULL UUID never matches; a device of a deleting organization is not affected but still makes the other a member of a shared group; the function returns no column with the size of the whole group |
-| `TestSharedUUIDReportedOncePerEpisode` | integration | after 60 min of rounds (clock injected) one event and one tamper finding per affected device, each in its own organization; params are exactly `in_organization` and `shared_since` and carry no other device's or organization's ID and no group size; retiring one device clears the other's episode without an event; a new duplicate later reports again |
+| `TestInventorySharedUUIDs` | integration (`app`) | two unnamed active devices in org A and B with one UUID (case differs): both affected; three in one org: all three affected; one named and one unnamed member: only the unnamed one affected; a retired or pending device does not count; empty or NULL UUID never matches; a device of a deleting organization is not affected but still makes the other a member of a shared group; the function returns no column with the size of the whole group |
+| `TestSharedUUIDReportedOncePerEpisode` | integration | after 60 min of rounds (clock injected) one event and one tamper finding per affected device, each in its own organization; the params are exactly `shared_since` (no count, no other device's or organization's ID); retiring one device clears the other's episode without an event; a new duplicate later reports again |
 | `TestSharedUUIDNamedEndsEpisode` | integration | two unnamed members; a binding with `host_id` set on one of them before 60 min: no event for that member, its episode is cleared; the other member is reported at 60 min (bound case) |
-| `TestSharedUUIDBoundDuplicate` | integration | a named device in org A and an unnamed device with the same UUID in org B: B's device is reported after 60 min with `in_organization = 1`; A's device is never reported and keeps its stored inventory |
+| `TestSharedUUIDBoundDuplicate` | integration | a named device in org A and an unnamed device with the same UUID in org B: B's device is reported after 60 min (params only `shared_since`); A's device is never reported and keeps its stored inventory |
 | negative isolation | integration | the event and finding of org A's device are invisible in org B (`TestOrganizationIsolation` style query) |
 | worker round | unit | `watchSharedUUIDs` runs before `ApplyPolicies`; a Fleet error later in the round does not undo it; the gauge is set |
 | registry | unit | `device.tamper_hardware_uuid_shared` is in `tamperFindingCodes` with subject `""`; msgid/i18n tests pass |
