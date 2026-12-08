@@ -228,6 +228,28 @@ func (r *Retention) PurgeChangeSetBefore(ctx context.Context, now time.Time) (in
 	})
 }
 
+// PurgeComplianceSnapshots deletes the context's organization's compliance snapshots of days more than
+// ComplianceSnapshotRetentionDays before the UTC day of now (system principal, plan M21 decision 17). Without expired
+// snapshots it records nothing. It returns the number of deleted rows (purgeBatches).
+func (r *Retention) PurgeComplianceSnapshots(ctx context.Context, now time.Time) (int64, error) {
+	if p, ok := principal.From(ctx); !ok || p.Kind != principal.KindSystem {
+		return 0, problem.Unauthenticated
+	}
+	cutoff := now.Add(-ComplianceSnapshotRetentionDays * r.unit).UTC()
+	var expired bool
+	err := r.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+		var err error
+		expired, err = q.HasExpiredComplianceSnapshots(ctx, cutoff)
+		return err
+	})
+	if err != nil || !expired {
+		return 0, err
+	}
+	return purgeBatches(ctx, r.runner, r.org, StoreComplianceSnapshot, cutoff, r.budget, r.lockTimeout, func(ctx context.Context, q *pgstore.Queries) (int64, error) {
+		return q.DeleteExpiredComplianceSnapshots(ctx, cutoff)
+	})
+}
+
 // PurgeReadWindows deletes the coalescing keys of the context's organization's read-access events whose window started
 // more than ReadWindowRetention before now (system principal, plan M10 decision 21). Without expired keys it records
 // nothing. It returns the number of deleted rows (purgeBatches).

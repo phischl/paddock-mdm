@@ -355,6 +355,9 @@ const (
 	// Baseline per organization (plan M21 decisions 6 and 7).
 	CodeSettingsBaselineChanged Code = "settings.baseline_changed"
 
+	// The daily compliance snapshot of an organization, sealed in the audit chain (plan M21 decision 14).
+	CodeComplianceSnapshotRecorded Code = "compliance.snapshot_recorded"
+
 	// The backup key (plan M15 §6.4).
 	CodePlatformBackupKeyGenerated Code = "platform.backup_key_generated"
 	CodePlatformBackupKeyConfirmed Code = "platform.backup_key_confirmed"
@@ -2146,6 +2149,15 @@ var registry = map[Code]Definition{
 		Params:      []string{"enabled", "exceptions_added", "exceptions_removed"},
 		Outcomes:    adminOutcomes,
 		Note:        "Failure with invalid_request (422) for an unknown check_key, a reason outside 2 to 500 characters or a repeated check_key. Target is the organization. Results of a check that is off or excepted are deleted by the worker's next inventory round.",
+	},
+	CodeComplianceSnapshotRecorded: {
+		Code: CodeComplianceSnapshotRecorded, Emitted: true,
+		Description: "The worker recorded the organization's compliance snapshot of a UTC day (actor: system): aggregate numbers only, no device or person. The event seals the snapshot: metrics_sha256 is the SHA-256 of the RFC 8785 canonical JSON of the stored metrics, so a later change of the row is detected by comparing both. day is the UTC date, schema the metrics schema (paddock.compliance.v1); the other params are the headline numbers of the snapshot.",
+		Params: []string{"day", "schema", "metrics_sha256", "devices_active", "encryption_compliant", "agent_current",
+			"contact_stale_critical", "updates_security_overdue", "vulnerabilities_devices_past_sla",
+			"baseline_devices_all_passing", "findings_tamper_open"},
+		Outcomes: []Outcome{OutcomeSuccess},
+		Note:     "Recorded at most once per organization and UTC day, in the transaction that stores the snapshot; the snapshot row names this event as sealed_event_id. Target is the organization. Counts that come from a list's count stop at 10001 (more than 10000). Snapshots are kept 1095 days.",
 	},
 	CodePatchComplianceViewed: {
 		Code: CodePatchComplianceViewed, Emitted: true,

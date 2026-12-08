@@ -96,3 +96,13 @@ SELECT count(*) FROM (SELECT (@keys::text[])[n] AS key, (@titles::text[])[n] AS 
                       FROM generate_series(1, cardinality(@keys::text[])) AS n) c
 WHERE sqlc.narg(q_pattern)::text IS NULL OR c.key ILIKE sqlc.narg(q_pattern)::text ESCAPE '\'
   OR c.title ILIKE sqlc.narg(q_pattern)::text ESCAPE '\';
+
+-- name: BaselineDeviceTotals :one
+-- Active devices with a stored result for every applicable check, and those of them whose every such result passes
+-- (plan M21 amendment 2026-12-08 a). @keys are the applicable checks, distinct and not empty.
+SELECT count(*) FILTER (WHERE t.answered = cardinality(@keys::text[]))::int AS evaluated,
+       count(*) FILTER (WHERE t.answered = cardinality(@keys::text[]) AND t.passed = t.answered)::int AS all_passing
+FROM (SELECT r.device_id, count(*) AS answered, count(*) FILTER (WHERE r.passing) AS passed
+      FROM inventory_policy_result r JOIN device d ON d.id = r.device_id AND d.state = 'active'
+      WHERE r.policy_key = ANY(@keys::text[])
+      GROUP BY r.device_id) t;
