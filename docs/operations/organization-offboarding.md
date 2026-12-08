@@ -113,7 +113,9 @@ succeeds, so a repeated identical failure does not flood the log. A finished ste
 store.
 For each page of devices the step `devices` hands over, the worker logs `organization deletion handed over a page of
 devices` with the time spent reading the page (`list`), freeing its live cache entries (`free`), signing (`sign`),
-caching (`cache`) and recording (`record`) (PDK-1193).
+caching (`cache`) and recording (`record`); when the step completes it logs `organization deletion step devices
+finished` with its `duration`, the `reissue`, the number of `yields` and the `remainder` no page line accounts for
+(PDK-1193).
 
 | Error code | Step | Meaning | Operator action |
 | --- | --- | --- | --- |

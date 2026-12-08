@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -200,6 +203,95 @@ func TestOffboardingHandOverOneCachePutPerPage(t *testing.T) {
 	}
 	if !slices.Equal(w.cache.order, want) {
 		t.Fatalf("cache calls in another order than one free and then the page's puts per page")
+	}
+}
+
+// deletionLog keeps the attributes of every log record whose message starts with "organization deletion".
+type deletionLog struct {
+	slog.Handler
+	mu      *sync.Mutex
+	records *[]map[string]slog.Value
+}
+
+func (h deletionLog) Handle(ctx context.Context, r slog.Record) error {
+	if strings.HasPrefix(r.Message, "organization deletion") {
+		attrs := map[string]slog.Value{"msg": slog.StringValue(r.Message)}
+		r.Attrs(func(a slog.Attr) bool {
+			attrs[a.Key] = a.Value
+			return true
+		})
+		h.mu.Lock()
+		*h.records = append(*h.records, attrs)
+		h.mu.Unlock()
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h deletionLog) WithAttrs(as []slog.Attr) slog.Handler {
+	return deletionLog{Handler: h.Handler.WithAttrs(as), mu: h.mu, records: h.records}
+}
+
+func (h deletionLog) WithGroup(name string) slog.Handler {
+	return deletionLog{Handler: h.Handler.WithGroup(name), mu: h.mu, records: h.records}
+}
+
+// TestOffboardingDevicesStepFinishedLine (plan M17 amendment z-2 point 3): a step devices of 1 200 devices that yields
+// after the reissue and after each of its first two pages logs one line per page and, at its end, exactly one
+// "organization deletion step devices finished" line with yields 3, the reissue's duration, and a remainder that is
+// the step's duration minus the reissue and the sum of list, free, sign, cache and record of the three page lines.
+func TestOffboardingDevicesStepFinishedLine(t *testing.T) {
+	w := newOffboardWorld(t)
+	job := w.job()
+	t.Cleanup(func() { w.exec(t, "DELETE FROM offboarded_device WHERE organization_id = $1", w.org) })
+	handed := `SELECT count(*) FROM device WHERE organization_id = $1 AND uninstalled_at IS NULL
+		AND state NOT IN ('pending', 'retired', 'rejected')`
+	w.exec(t, `INSERT INTO device (id, organization_id, hostname, state)
+		SELECT gen_random_uuid(), $1, 'fin-' || g || '-' || left(gen_random_uuid()::text, 8), 'active'
+		FROM generate_series(1, $2::int) g`, w.org, 1200-w.count(t, handed, w.org))
+	w.requestDueWithDevices(t, job)
+	w.advanceTo(t, job, offboarding.StepDevices)
+
+	var records []map[string]slog.Value
+	previous := slog.Default()
+	slog.SetDefault(slog.New(deletionLog{Handler: slog.NewTextHandler(os.Stderr, nil), mu: &sync.Mutex{}, records: &records}))
+	defer slog.SetDefault(previous)
+	sliced := w.slicedJob()
+	for range 3 {
+		w.expectYield(t, sliced, offboarding.StepDevices)
+	}
+	w.expectCompleted(t, sliced, offboarding.StepDevices, 1200)
+	slog.SetDefault(previous)
+
+	var pages time.Duration
+	var pageLines, finished int
+	var reissue time.Duration
+	var line map[string]slog.Value
+	for _, r := range records {
+		switch r["msg"].String() {
+		case "organization deletion handed over a page of devices":
+			pageLines++
+			for _, k := range []string{"list", "free", "sign", "cache", "record"} {
+				pages += r[k].Duration()
+			}
+		case "organization deletion issued the disarms and uninstalls":
+			reissue = r["duration"].Duration()
+		case "organization deletion step devices finished":
+			finished++
+			line = r
+		}
+	}
+	if pageLines != 3 || finished != 1 {
+		t.Fatalf("%d page lines and %d finished lines, want 3 and 1", pageLines, finished)
+	}
+	if line["organization"].Any() != w.org || line["yields"].Int64() != 3 || line["resumed"].Bool() {
+		t.Fatalf("finished line %v; want the organization, yields 3, resumed false", line)
+	}
+	duration, got := line["duration"].Duration(), line["reissue"].Duration()
+	if got < reissue || got > duration {
+		t.Fatalf("reissue %s; want at least the reissue line's %s and at most the duration %s", got, reissue, duration)
+	}
+	if rem := line["remainder"].Duration(); rem != duration-got-pages {
+		t.Fatalf("remainder %s, want duration %s - reissue %s - pages %s = %s", rem, duration, got, pages, duration-got-pages)
 	}
 }
 

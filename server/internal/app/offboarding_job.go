@@ -356,6 +356,8 @@ const (
 func (o *Offboarding) devices(ctx context.Context, row pgstore.Organization, until time.Time) (int, error) {
 	orgCtx := offboardingContext(ctx, row.ID)
 	cursor := row.OffboardingCursor
+	v, _ := o.tallies.LoadOrStore(row.ID, &devicesTally{started: time.Now(), resumed: cursor != nil})
+	tally := v.(*devicesTally)
 	if cursor == nil {
 		var ready bool
 		err := o.deps.Worker.InOrgOffboarding(orgCtx, func(ctx context.Context, q *pgstore.Queries) error {
@@ -383,11 +385,13 @@ func (o *Offboarding) devices(ctx context.Context, row pgstore.Organization, unt
 		// condition of amendment 2026-11-16 s (main §81), measured from this line.
 		slog.InfoContext(ctx, "organization deletion issued the disarms and uninstalls", "organization", row.ID,
 			"uninstalls_issued", issued, "duration", time.Since(began))
+		tally.reissue += time.Since(began)
 		start := uuid.Nil.String()
 		if err := o.saveProgress(ctx, row.ID, offboarding.StepDevices, 0, &start); err != nil {
 			return 0, err
 		}
 		if o.yieldDue(until) {
+			tally.yields++
 			return 0, OffboardingYield{Step: offboarding.StepDevices}
 		}
 		cursor = &start
@@ -397,19 +401,45 @@ func (o *Offboarding) devices(ctx context.Context, row pgstore.Organization, unt
 		return 0, stepError(offboarding.ErrorDatabase, fmt.Errorf("the stored position %q of step devices: %w", *cursor, err))
 	}
 	for {
-		n, last, more, err := o.handOver(ctx, row, after)
-		if err != nil || !more {
+		n, last, more, err := o.handOver(ctx, row, after, tally)
+		if err != nil {
 			return n, err
+		}
+		if !more {
+			o.tallies.Delete(row.ID)
+			duration := time.Since(tally.started)
+			slog.InfoContext(ctx, "organization deletion step devices finished", "organization", row.ID,
+				"duration", duration, "reissue", tally.reissue, "yields", tally.yields,
+				"remainder", tally.remainder(duration), "resumed", tally.resumed)
+			return n, nil
 		}
 		next := last.String()
 		if err := o.saveProgress(ctx, row.ID, offboarding.StepDevices, n, &next); err != nil {
 			return n, err
 		}
 		if o.yieldDue(until) {
+			tally.yields++
 			return 0, OffboardingYield{Step: offboarding.StepDevices}
 		}
 		after = last
 	}
+}
+
+// devicesTally sums the step devices of one organization over all its calls (plan M17 amendment z-2 point 3): from the
+// worker's first call of the step, the reissue, the yields and the timed part of every page. It lives in the worker's
+// memory only, so after a worker restart in the middle of the step it covers the calls since the restart (resumed).
+type devicesTally struct {
+	started time.Time
+	resumed bool
+	reissue time.Duration
+	pages   time.Duration
+	yields  int
+}
+
+// remainder is the part of the step's duration that neither the reissue nor a page line accounts for: round
+// interleaving, waiting for the slice, saving progress.
+func (t *devicesTally) remainder(duration time.Duration) time.Duration {
+	return duration - t.reissue - t.pages
 }
 
 // handOver hands one page of the devices after the device after over and returns how many records it added, the last
@@ -422,12 +452,13 @@ func (o *Offboarding) devices(ctx context.Context, row pgstore.Organization, unt
 // cache is written before the record, so a device's final report, which deletes both, cannot run before the keys it
 // deletes exist. Nothing here waits for a device: a device that never comes back is purged with its record after
 // OffboardedDeviceRetention. Each page that had devices logs where its time went (plan M17 amendment z-2 point 3).
-func (o *Offboarding) handOver(ctx context.Context, row pgstore.Organization, after uuid.UUID) (n int, last uuid.UUID, more bool, err error) {
+func (o *Offboarding) handOver(ctx context.Context, row pgstore.Organization, after uuid.UUID, tally *devicesTally) (n int, last uuid.UUID, more bool, err error) {
 	var list, free, sign, cache, record time.Duration
 	var added int64
 	var page []uuid.UUID
 	defer func() {
 		if err == nil && len(page) > 0 {
+			tally.pages += list + free + sign + cache + record
 			slog.InfoContext(ctx, "organization deletion handed over a page of devices", "organization", row.ID,
 				"devices", len(page), "records", added, "list", list, "free", free, "sign", sign, "cache", cache, "record", record)
 		}
