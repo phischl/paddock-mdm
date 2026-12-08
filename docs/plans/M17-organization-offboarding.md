@@ -3145,3 +3145,184 @@ OF3L and OF1–OF9 stay green (lead); `TestOrganizationDeletedWithinFiveMinutes`
 About 350 production lines (SQL function 70, Go 150, queries 30, API and handler 20, portal and i18n 30, registry
 and alerts 50) minus about 120 removed; about 400 test lines. Risk high (offboarding, a privileged definer function,
 uninstalls of every device). Stop at more than 500 net production lines.
+
+## Amendment 2026-12-08 y — no server-side disarm order; a command with a result is not served again; an offboarded device retries a refused removal (architect decision; tickets PDK-1151, PDK-1147)
+
+Status: Accepted (architect, 2026-12-08). Binding. It closes amendment u point 5 (the server-side order) and the
+open point of main §215 (b) and §217 ("holding the uninstall until the disarm is acknowledged"). It amends amendment
+m point 3.2 (the gateway claims every result of an offboarded device) and, for offboarded devices only, plan M8d's
+amendment of 2026-10-28 (PDK-403: "conversion_pending and revocation_pending … there is no automatic retry"). No
+migration, no change to the device API's routes, status codes or bodies, no new audit code, no change to
+`agent/internal/revoke/`, `agent/cmd/paddock-revoke/` or `pkg/revocation/`.
+
+### y-1 Findings
+
+1. **The device already guarantees disarm-before-removal.** Since amendment u, `paddockd uninstall` deletes the
+   stored self-lock token inside step `stop_services`, before any later step, and removes nothing if that fails. Since
+   amendment v, a failed removal keeps the offboarded record and the device retries. Step `devices` issues a fresh
+   `leave` and a `delete_self_lock` to every device that is not removed (amendment e point 10, amendment n point 1),
+   and the offboarded check-in serves the disarm first (amendment n point 4). An agent older than amendment u that is
+   online during the grace period either removes Paddock completely (no agent is left to lock), or stops with
+   `partial` (its services stay stopped and disabled), or reports `helper_failed` (the request ends, and step
+   `devices` reaches it with a fresh disarm and leave). No case leaves a running agent with an armed token and no
+   server.
+2. **A server-side order would cost more than it protects.**
+   - (a) *Issue `delete_self_lock` together with the request's uninstall* (inside
+     `paddock_offboard_issue_uninstalls`). A cancelled deletion would leave a disarmed device in an organization that
+     continues: the revocation issuer keeps one self-lock row per device (`reconcileSelfLocks`) and does not see that
+     the device deleted its token, so the switch would stay off silently until the token's renewal, up to ten months
+     later. Fixing that needs a re-arm path in the cancel, and the function is being changed by PDK-1101 right now.
+   - (b) *Hold the uninstall until the disarm is acknowledged.* A new server state machine across the worker's
+     command results, for offline devices as well, for a guarantee the device already gives.
+   - (c) *No server-side order* (chosen). The device-side rule of amendment u is the guarantee; the hand-over's
+     disarm-first order (amendment n) stays.
+3. **A finished command is served again in the worker's lag (PDK-1150 review 1, Low).** The gateway serves every
+   command in `cmd:<device>` until the worker has recorded the result and deleted the command. When the agent forgets
+   a command ID (amendment v point 2, `uninstallHelperFailed`), an active device can fetch the same uninstall again in
+   that window, run it after `EndFailedUninstall` ended the request, and remove Paddock without being retired
+   (`markUninstalled` finds no open request).
+4. **A refused removal of an offboarded device is silent (PDK-1147).** The agent refuses an uninstall on acceptance
+   with `revocation_pending`, `conversion_pending` or `helper_failed` (preparation failed). The gateway claims the
+   `failed` result in `cres:` and publishes nothing (amendment m point 3.2); the agent keeps the command ID in
+   `ExecutedCommands`. The offboarded record serves the same uninstall at every check-in, the agent never runs it
+   again, and the device stays managed by nobody until the 365-day purge. A failed `delete_self_lock`
+   (`remove_failed`) on an offboarded device is equally silent and is never retried.
+
+### y-2 Decisions
+
+1. **No server-side disarm order (PDK-1151).** Option (c). Amendment u point 5 is closed. The code of
+   `paddock_offboard_issue_uninstalls`, `paddock_offboard_reissue_uninstalls`, the cancel and the revocation issuer
+   does not change.
+2. **The active check-in does not serve a command that has a claimed result (PDK-1151).** In
+   `server/internal/transport/http/device/handlers.go`, the check-in of an **active** key drops from the commands it
+   serves every command ID for which `cres:<command_id>` exists (any status, any owner). The offboarded check-in
+   (`leavingCommand` filter) is unchanged and still serves claimed commands, because amendment v's retry depends on
+   it. The lookup is one pipelined round trip of `GET cres:<id>` for the at most `maxCommands` (20) IDs the check-in
+   would serve, and only when `cmd:<device>` holds at least one unexpired command. It uses the gateway's existing
+   Valkey rights (`GET` on `cres:*`); `deploy/compose/valkey/users.acl.tmpl` does not change (no `MGET`). A failed
+   lookup fails the check-in with the existing internal-error path (the device retries; serving a finished command
+   is the fault this closes). Reason: a command whose result the server accepted is finished; the worker's deletion
+   from `cmd:` only lags behind.
+3. **An offboarded device's failed result is not claimed (PDK-1147).** `offboardedResult` claims only a result with
+   status `succeeded`. A result with status `failed` for a pending `uninstall` or `delete_self_lock` of the offboarded
+   device is answered `202` with `Cache-Control: no-store`, not claimed and not published. A later `succeeded` result
+   of the same command is then claimable, and a repeated `failed` result is accepted again. Every other rule of
+   `offboardedResult` stays (401 `identity_revoked` for a command that is not pending or not a leaving command, 409
+   for a `failed` after a claimed `succeeded`: the claim check runs before the new branch when a claim exists).
+   Binding order inside `offboardedResult`: (i) pending and leaving check; (ii) `Result(ctx, id)`: if a claim exists,
+   the existing owner/status comparison decides (202 for the same status, 409 for another, 401 for another owner);
+   (iii) no claim and status `failed`: count (decision 5), answer 202; (iv) no claim and status `succeeded`:
+   `ClaimResult` as today.
+4. **The agent retries a refused removal and a failed disarm once the server has the result (PDK-1147).** In
+   `agent/internal/agent/commands.go::postResults`, when the server answers 2xx to a result, the agent drops that
+   result's command ID from `a.st.ExecutedCommands` if and only if:
+   - the command's type is `uninstall`, the status is `failed`, and the result's `reason` is `revocation_pending`,
+     `conversion_pending` or `helper_failed` (not `invalid_params`, which the server treats as final:
+     `terminalUninstallRefusal`); or
+   - the command's type is `delete_self_lock` and the status is `failed`.
+
+   The agent knows a result's command type from the command it ran: `commands.Result` (`agent/internal/commands`)
+   gains `Type string`, set by `Executor.Run` from the verified command, and `state.CommandResult` gains `Type string`
+   (JSON `type`, omitempty), copied in `handleCommands`. A result without a type (an entry written by an older agent,
+   or a result not produced by `Executor.Run`) is never dropped. The ID is dropped only after the 2xx, never in `handleCommands`, so at most one
+   result per command ID is ever queued. The next check-in that serves the command runs it again and evaluates the
+   same refusal rules as the first time (`revocationPending`, `conversionPending`, the preparation): the retry cannot
+   bypass a Lock or Destroy handed over within 24 hours. On an active device the command is not served again
+   (decision 2 and the worker's deletion), so plan M8d's "no automatic retry" still holds there. A refusal result
+   never marks a pending uninstall reported: `postResults` sets `PendingUninstall.Reported` only for a result with
+   status `succeeded`.
+5. **Operators see what is refused (PDK-1147).** The gateway counts every `failed` result of an offboarded device in
+   the new counter `paddock_gateway_offboarded_command_failures_total{type,reason}` and logs it once per request at
+   `Warn` (`device_id`, `command_id`, `type`, `reason`). `type` is `uninstall` or `delete_self_lock`; `reason` is the
+   result's `reason` if it is one of `revocation_pending`, `conversion_pending`, `helper_failed`, `invalid_params`,
+   `remove_failed`, otherwise `other` (closed label set; the device's free text never becomes a label). New alert in
+   `deploy/compose/prometheus/alerts.yml`, group of the offboarding alerts:
+
+   ```yaml
+   - alert: PaddockOffboardedDisarmFailing
+     expr: sum(increase(paddock_gateway_offboarded_command_failures_total{type="delete_self_lock"}[1h])) > 0
+     for: 0m
+     labels: { severity: warning }
+     annotations:
+       summary: A device of a deleted organization could not delete its dead man's switch token
+       description: >-
+         The device retries at every check-in. While it fails, the device still holds an armed self-lock token and no
+         server renews its time tickets. See docs/operations/organization-offboarding.md, "Devices that refuse the
+         removal".
+   ```
+
+   No audit event: a device report is not a privileged action and the organization's log no longer exists
+   (amendment v point 1). No portal change.
+6. **Not changed.** Amendments n, u and v; `markUninstalled` (decision 2 removes the race instead of widening the
+   retire rule); the 365-day purge; the command registry; the device API contract (`api/openapi/device.yaml`: the
+   status codes of `POST /v1/commands/{command_id}/result` are unchanged, only which `failed` results are claimed).
+
+### y-3 Interfaces
+
+```go
+// server/internal/devicecache/commands.go (new)
+// Claimed reports which of ids have a claimed result (cres:<id>), in one pipelined round trip of GET.
+func (c *Cache) Claimed(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error)
+
+// server/internal/transport/http/device: the gateway's cache interface gains Claimed; commands() keeps its signature,
+// the active check-in filters its result with Claimed (decision 2).
+
+// server/internal/transport/http/device/device.go (new metric, next to metricAuthFailures)
+metricOffboardedFailures = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "paddock_gateway_offboarded_command_failures_total",
+	Help: "Failed results of the removal or the disarm that devices of deleted organizations reported, by command type and reason.",
+}, []string{"type", "reason"})
+
+// agent/internal/commands/commands.go
+type Result struct {
+	CommandID string
+	Status    string
+	Result    json.RawMessage
+	Type      string // new: the verified command's type
+}
+
+// agent/internal/state/state.go
+type CommandResult struct {
+	CommandID string          `json:"command_id"`
+	Status    string          `json:"status"`
+	Result    json.RawMessage `json:"result,omitempty"`
+	Type      string          `json:"type,omitempty"` // new; "" for entries written by older agents
+}
+```
+
+### y-4 Tests (binding)
+
+| Test | Level | Asserts |
+| --- | --- | --- |
+| `TestCheckinSkipsClaimedCommands` | unit, gateway (`handlers` with the fake cache) | active key: a command with a claimed result (either status) is not served, an unclaimed one is; no commands → no `Claimed` call; a `Claimed` error fails the check-in |
+| `TestOffboardedCheckinServesClaimedCommands` | unit, gateway | offboarded key: a claimed uninstall is still served (amendment v retry) |
+| `TestOffboardedFailedResultNotClaimed` | unit, gateway | offboarded: `failed` uninstall → 202, no claim, counter `{uninstall, revocation_pending}` +1; then `succeeded` → 202 and claimed; then `failed` → 409; a `failed` with an unknown reason counts `other`; `failed` `delete_self_lock` with `remove_failed` counts `{delete_self_lock, remove_failed}` |
+| `TestClaimed` | integration, devicecache (real Valkey as the existing devicecache tests) | claimed and unclaimed IDs in one call; empty input makes no request |
+| `TestRefusedUninstallRetriedAfterAck` | unit, agent | offboarded flow with the fake client: refusal `revocation_pending` → result posted, 2xx → ID dropped; same command served again with the window passed → accepted; `invalid_params` → ID kept; a 404/409 answer → ID kept; a 5xx → result kept, ID kept |
+| `TestRefusalNeverMarksPendingReported` | unit, agent | a `failed` result with the same command ID as `PendingUninstall` leaves `Reported` false |
+| `TestRetryKeepsTheRevocationGate` | unit, agent | Lock handed over 1 h ago: the served uninstall is refused at every check-in, the helper never starts, the self-lock token is untouched; after 24 h the next check-in accepts it |
+| `TestFailedDisarmRetried` | unit, agent | `delete_self_lock` with an undeletable token (read-only directory in the test layout) → `failed`/`remove_failed`, 2xx → ID dropped; next check-in deletes the token |
+| `TestOldResultEntryWithoutType` | unit, agent | a state file entry without `type` is posted and never dropped from `ExecutedCommands` |
+| `alerts_test.yml` | promtool | `PaddockOffboardedDisarmFailing` fires after one increase, not without |
+
+System gate OS1 (`test/system/offboarding_test.go`) runs unchanged on both VMs after the change (non-regression); its
+bounds and assertions do not change.
+
+### y-5 Documentation
+
+- `docs/operations/organization-offboarding.md`: new paragraph "Devices that refuse the removal": a device of a
+  deleted organization that refuses the removal (a revocation handed over in the last 24 hours, an encryption in
+  progress, a failed preparation) or cannot delete its dead man's switch token tries again at every check-in; the
+  counter and the alert; what an operator can do (nothing on the server; the device's owner can look at
+  `journalctl -u paddock-supervisor`).
+- `docs/operations/monitoring.md`: the counter and the alert.
+- `changelog.d/PDK-1147.fixed.md`: one sentence, neutral (devices of a deleted organization that refused the removal
+  try again instead of staying managed).
+
+### y-6 Size, risk, review
+
+PDK-1151: about 40 production lines (cache 20, gateway 20), 120 test lines. PDK-1147: about 70 production lines
+(gateway 30, agent 30, alert 10), 220 test lines. Risk high for both (offboarding, dead man's switch, retry and
+idempotency). Opus implementer; an independent reviewer with a revocation-safety focus (no path lets a handed-over
+Lock or Destroy be bypassed, no path launches a removal the server did not accept); OS1 on both VMs. Stop at more
+than 150 production lines for either ticket.
