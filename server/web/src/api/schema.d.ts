@@ -389,6 +389,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/device-groups/{id}/reboot-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. The group's reboot policy override (ADR 0058). 404 not_found when the group has none, is unknown or is another organization's. */
+        get: operations["getDeviceGroupRebootPolicy"];
+        /**
+         * @description Roles: org_admin, org_operator. Sets or replaces the group's reboot policy (ADR 0058 decision 1). It replaces the
+         *     organization's settings for the group's devices; a device in several groups with a policy takes the least
+         *     intrusive mode (off, then notify, then enforce) and the largest value of each number. Ranges as in
+         *     PUT /api/v1/settings/reboot; a value out of range, or a deadline_days that is not greater than notify_after_days,
+         *     is 422 invalid_request. An unknown group or another organization's is 404 not_found. The group's devices are
+         *     recompiled.
+         */
+        put: operations["setDeviceGroupRebootPolicy"];
+        post?: never;
+        /** @description Roles: org_admin, org_operator. Removes the group's reboot policy: its devices follow the organization's settings again. 404 not_found when the group has none. */
+        delete: operations["deleteDeviceGroupRebootPolicy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/audit-events": {
         parameters: {
             query?: never;
@@ -2005,6 +2033,31 @@ export interface paths {
          *     recompiled.
          */
         put: operations["updateUpdateSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/reboot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. The organization's reboot policy (ADR 0058); mode off with the default numbers until changed. */
+        get: operations["getRebootSettings"];
+        /**
+         * @description Roles: org_admin, org_operator. Replaces the reboot policy (ADR 0058): what devices do once a restart is pending.
+         *     mode is off (nothing happens, the default), notify (the user is told) or enforce (the device restarts after the
+         *     deadline, inside a maintenance window, never past an inhibitor). notify_after_days 0–30, deadline_days 1–60 and
+         *     greater than notify_after_days, max_deferrals 0–10, deferral_hours 1–72; anything else is 422 invalid_request.
+         *     Devices with agents before 0.1.0-alpha.12 and devices whose resolved mode is off get no reboot section. Every
+         *     device is recompiled.
+         */
+        put: operations["updateRebootSettings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -7227,6 +7280,44 @@ export interface components {
             /** @description Agent update policy (ADR 0037 decision 1); absent keeps the stored policy. Device groups can override it. */
             agent_update_policy?: components["schemas"]["AgentUpdatePolicy"];
         };
+        /** @description The ranges are checked by the server and answered with 422 invalid_request. */
+        RebootSettingsInput: {
+            /** @description off, notify or enforce. */
+            mode: string;
+            /** @description 0–30. Days after the restart was first pending until the user is told. */
+            notify_after_days: number;
+            /** @description 1–60, greater than notify_after_days. Days after which an enforcing device restarts. */
+            deadline_days: number;
+            /** @description 0–10. How often users may postpone one pending restart. */
+            max_deferrals: number;
+            /** @description 1–72. Hours each deferral adds. */
+            deferral_hours: number;
+        };
+        RebootSettings: {
+            /** @description off, notify or enforce. */
+            mode: string;
+            notify_after_days: number;
+            deadline_days: number;
+            max_deferrals: number;
+            deferral_hours: number;
+            /**
+             * Format: date-time
+             * @description Absent until the settings were changed.
+             */
+            updated_at?: string;
+        };
+        GroupRebootPolicy: {
+            /** Format: uuid */
+            device_group_id: string;
+            /** @description off, notify or enforce. */
+            mode: string;
+            notify_after_days: number;
+            deadline_days: number;
+            max_deferrals: number;
+            deferral_hours: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
         RolloutSettings: {
             /** @description Staged configuration rollouts are off by default. */
             enabled: boolean;
@@ -10807,6 +10898,93 @@ export interface operations {
             409: components["responses"]["Problem"];
         };
     };
+    getDeviceGroupRebootPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The device group's reboot policy. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupRebootPolicy"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    setDeviceGroupRebootPolicy: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RebootSettingsInput"];
+            };
+        };
+        responses: {
+            /** @description The policy as stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupRebootPolicy"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    deleteDeviceGroupRebootPolicy: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+        };
+    };
     listAuditEvents: {
         parameters: {
             query?: {
@@ -13691,6 +13869,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateSettings"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    getRebootSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The reboot settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RebootSettings"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    updateRebootSettings: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RebootSettingsInput"];
+            };
+        };
+        responses: {
+            /** @description Updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RebootSettings"];
                 };
             };
             400: components["responses"]["Problem"];

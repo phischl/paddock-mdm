@@ -522,6 +522,18 @@ type DeviceGroupMember struct {
 	DeviceID       uuid.UUID
 }
 
+type DeviceGroupRebootPolicy struct {
+	DeviceGroupID   uuid.UUID
+	OrganizationID  uuid.UUID
+	Mode            string
+	NotifyAfterDays int32
+	DeadlineDays    int32
+	MaxDeferrals    int32
+	DeferralHours   int32
+	UpdatedAt       time.Time
+	UpdatedBy       uuid.NullUUID
+}
+
 type DeviceIdentityKey struct {
 	KeyID          string
 	OrganizationID uuid.UUID
@@ -997,6 +1009,17 @@ type OrganizationPrivacySetting struct {
 	InventoryViewRecorded bool
 	UpdatedAt             time.Time
 	UpdatedBy             uuid.NullUUID
+}
+
+type OrganizationRebootSetting struct {
+	OrganizationID  uuid.UUID
+	Mode            string
+	NotifyAfterDays int32
+	DeadlineDays    int32
+	MaxDeferrals    int32
+	DeferralHours   int32
+	UpdatedAt       time.Time
+	UpdatedBy       uuid.NullUUID
 }
 
 type OrganizationRoleMember struct {

@@ -19,6 +19,8 @@ var msgIDAliases = map[Code]string{ //nolint:gosec // audit code aliases, not cr
 	CodeNotificationDestinationSecretRotated:     "notification.dest_secret_rotated",
 	CodeDeviceGroupMaintenanceWindowChanged:      "device_group.window_changed",
 	CodeDeviceGroupMaintenanceWindowRemoved:      "device_group.window_removed",
+	CodeDeviceGroupRebootPolicyChanged:           "device_group.reboot_changed",
+	CodeDeviceGroupRebootPolicyRemoved:           "device_group.reboot_removed",
 	CodeSoftwareRepositoryCredentialRotated:      "software_repository.cred_rotated",
 	CodeDeviceSoftwareRequestWithdrawn:           "device.sw_request_withdrawn",
 	CodeOrganizationDeletionStepCompleted:        "organization.deletion_step_done",
