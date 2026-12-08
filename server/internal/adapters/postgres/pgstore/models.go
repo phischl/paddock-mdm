@@ -155,6 +155,11 @@ type AppUser struct {
 	LockReactivate *bool
 }
 
+type AppUserOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
+}
+
 type AttentionCondition struct {
 	Kind     string
 	DeviceID uuid.UUID
@@ -337,6 +342,11 @@ type ConfigRollout struct {
 	WaveProgressAt              time.Time
 	WaveOutstanding             int32
 	StallWarnedAt               *time.Time
+}
+
+type ConfigRolloutOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
 }
 
 type Device struct {
@@ -522,6 +532,11 @@ type DeviceGroupMember struct {
 	DeviceID       uuid.UUID
 }
 
+type DeviceGroupOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
+}
+
 type DeviceGroupRebootPolicy struct {
 	DeviceGroupID   uuid.UUID
 	OrganizationID  uuid.UUID
@@ -593,6 +608,11 @@ type DeviceLoginEvent struct {
 	DeviceID       uuid.UUID
 	Username       string
 	At             time.Time
+}
+
+type DeviceOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
 }
 
 type DeviceOwner struct {
@@ -813,6 +833,11 @@ type NotificationDeliveryEvent struct {
 	DeliveryID     uuid.UUID
 }
 
+type NotificationDeliveryOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
+}
+
 type NotificationDestination struct {
 	ID                 uuid.UUID
 	OrganizationID     uuid.UUID
@@ -837,6 +862,11 @@ type NotificationDestination struct {
 	SyslogCaPem        *string
 	SyslogServerName   *string
 	Checkpoints        bool
+}
+
+type NotificationDestinationOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
 }
 
 type NotificationDestinationState struct {
@@ -1129,6 +1159,11 @@ type PermissionProfile struct {
 	RootGrantConfirmedBy uuid.NullUUID
 }
 
+type PermissionProfileOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
+}
+
 type PlatformAdmin struct {
 	ID                uuid.UUID
 	AuthentikSub      string
@@ -1270,6 +1305,11 @@ type SoftwareCatalogEntry struct {
 	ApprovalEpoch  int32
 }
 
+type SoftwareCatalogEntryOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
+}
+
 type SoftwarePackage struct {
 	ID             uuid.UUID
 	OrganizationID uuid.UUID
@@ -1352,6 +1392,11 @@ type SoftwareSource struct {
 	Kind           string
 }
 
+type SoftwareSourceOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
+}
+
 type UserGroup struct {
 	ID                  uuid.UUID
 	OrganizationID      uuid.UUID
@@ -1368,6 +1413,11 @@ type UserGroupMember struct {
 	OrganizationID uuid.UUID
 	GroupID        uuid.UUID
 	UserID         uuid.UUID
+}
+
+type UserGroupOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
 }
 
 type VulnerabilityFinding struct {

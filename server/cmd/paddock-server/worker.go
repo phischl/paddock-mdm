@@ -17,6 +17,7 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/app"
 	"github.com/phischl/paddock-mdm/server/internal/config"
 	"github.com/phischl/paddock-mdm/server/internal/devicecache"
+	"github.com/phischl/paddock-mdm/server/internal/inventory"
 	"github.com/phischl/paddock-mdm/server/internal/platform/bao"
 	"github.com/phischl/paddock-mdm/server/internal/platform/db"
 	"github.com/phischl/paddock-mdm/server/internal/platform/httpx"
@@ -244,6 +245,10 @@ func serveWorker(ctx context.Context, l *config.Loader, common config.Common) er
 	}
 	if err := l.Err(); err != nil {
 		return err
+	}
+	// A malformed baseline file is a build defect; failing here keeps it from reaching a round (plan M21 decision 1).
+	if _, err := inventory.Baseline(); err != nil {
+		return fmt.Errorf("load the baseline catalog: %w", err)
 	}
 	pool, platformPool, err := openWorkerPools(ctx, mode, dsn, platformDSN)
 	if err != nil {

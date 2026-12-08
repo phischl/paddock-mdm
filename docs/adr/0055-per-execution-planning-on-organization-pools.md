@@ -464,3 +464,133 @@ one burst catch up within about a minute.
       a long time are covered by the regular runs. Runbook line in `docs/operations/capacity.md`: after a large
       enrolment or identity import, run `ANALYZE device;` (or `ANALYZE app_user, user_group;`) if check-ins or
       writes of that organization slow down before autoanalyze has run.
+
+## Amendment 2026-12-08 (5) — Foreign-key list, key-table policies and the rule test (PDK-1095)
+
+Status of this amendment: Accepted (architect, 2026-12-08). It corrects decisions 15 and 16 and makes the policy part
+of decision 14 precise; decisions 14 to 17 stay otherwise. It grants no role a capability that amendment 4 did not
+(see decision 19), so it does not reopen main §93.
+
+### Finding
+
+Derived on the fully migrated schema (migrations up to 00164, PostgreSQL 18.7, `pg_constraint`, `pg_policies`,
+`pg_index`) while starting PDK-1095:
+
+- **58 foreign keys, not 53.** The per-parent breakdown of amendment 4 sums to 56, and migration 00163 added two more
+  children of `device` (`device_fleet_binding`, `device_inventory_left_host`). No parent outside the ten appears.
+  Besides them, 38 single-column foreign keys `(organization_id) → organization (id)` exist.
+- **Three parent policies use other columns.** `notification_delivery.platform_test` (`paddock_platform`, INSERT) and
+  `notification_delivery.tenant_test` (`paddock_api`, INSERT) check `kind = 'test'`, `delivered_at`, `attempts`,
+  `forward_from`, `forward_to`, `event_count` and `last_error`; `software_source.worker_paddock_source`
+  (`paddock_worker`, ALL) checks `kind = 'paddock'`. A key table holds only `(organization_id, id)`, so these policies
+  cannot be copied onto it.
+- **The rule test of decision 16 fails by construction.** "Every foreign key whose columns include `organization_id`
+  references a table whose indexes are all unique and all contain the referenced `id` column" also covers the 38
+  single-column foreign keys, and `organization` has `organization_created_idx` (non-unique) and
+  `organization_domains_idx` (GIN). Those indexes cannot serve the check `WHERE id = $1`, so the test fails without a
+  defect. The literal rule is also too weak in the other direction: a unique index `(organization_id, x, id)` contains
+  `id` and still lets the check scan the organization's range over `x`.
+
+### Options for the three policies
+
+- **a — Leave `notification_delivery` and `software_source` without key tables.** + No policy question. − Their two
+  foreign keys (`notification_delivery_event → notification_delivery`, `software_catalog_entry → software_source`)
+  keep the estimate failure; `notification_delivery_org_idx (organization_id)` is exactly the index the check can
+  wrongly take. − The rule test needs an exception list, which is how such rules decay. Rejected.
+- **b — Key-table policies on `organization_id` only (projection of the parent policy).** + All ten parents covered,
+  one rule without exceptions. + No capability beyond the parent's policy (decision 19). − The key table's policy text
+  differs from the parent's for three policies; the reason has to be recorded. **Chosen.**
+- **c — `SECURITY DEFINER` trigger functions and no grants on the key tables for the application roles.** + Only the
+  triggers can write keys, so no key without a parent can exist. − Changes the grant model accepted in amendment 4;
+  the definer (`paddock_owner`, `BYPASSRLS`) would have to check the organization itself in every function, which is
+  the pattern Paddock limits to the offboarding functions. Rejected.
+- A reverse foreign key `<p>_org_key → <p>` (closing the orphan-key gap) was considered and rejected: its check is the
+  parent lookup this amendment removes, once per parent insert, which makes an enrolment of 10 000 devices quadratic
+  again under the statistics of amendment 3.
+
+### Decision
+
+18. **Foreign-key list (replaces the count in decisions 15 and in the finding of amendment 4).** The migration moves
+    exactly these 58 foreign keys, written out by name in the migration; the implementer derives the list from
+    `pg_constraint` on the migrated schema and stops if it differs (in names or count) from this one:
+    - `device` (31): `agent_update_report`, `bundle`, `compile_warning`, `device_alert`, `device_bundle_report`,
+      `device_command`, `device_diagnostics`, `device_disk_conversion`, `device_event_dropped`, `device_event_gap`,
+      `device_fleet_binding`, `device_group_member`, `device_identity_key`, `device_inventory_left_host`,
+      `device_inventory_ref`, `device_login_assignment`, `device_login_event`, `device_owner`,
+      `device_resource_status`, `device_software_status`, `device_status`, `device_user_seen`, `escrow_refusal`,
+      `escrow_secret`, `finding`, `installed_software`, `inventory_policy_result`, `revocation_request`,
+      `software_request`, `software_request_withdrawal`, `vulnerability_finding` (each
+      `<child>_organization_id_device_id_fkey`);
+    - `device_group` (10): `config_rollout` (canary), `device_group_maintenance_window`, `device_group_member`,
+      `enrollment_token`, `managed_file`, `managed_unit`, `organization_rollout_settings` (canary), `package_hold`,
+      `profile_assignment`, `software_assignment`;
+    - `app_user` (4): `device_owner`, `software_assignment` (`software_assignment_user_fk`), `software_request`,
+      `user_group_member`;
+    - `software_catalog_entry` (4): `device_software_status`, `software_assignment`, `software_request`,
+      `software_request_withdrawal`;
+    - `notification_destination` (3): `notification_delivery`, `notification_delivery_event`,
+      `notification_destination_state`;
+    - `user_group` (2): `software_assignment` (`software_assignment_user_group_fk`), `user_group_member`;
+    - `permission_profile` (1): `profile_assignment`; `config_rollout` (1): `bundle`; `software_source` (1):
+      `software_catalog_entry`; `notification_delivery` (1): `notification_delivery_event`.
+
+    Each new foreign key keeps the old one's column order (the four `notification_*` keys are
+    `(…_id, organization_id) → (id, organization_id)`), `ON DELETE` action including the column list of
+    `ON DELETE SET NULL (col)` (`software_request.user_id`, `bundle.config_rollout_id`,
+    `config_rollout.canary_device_group_id`, `organization_rollout_settings.canary_device_group_id`), `ON UPDATE`
+    action and deferrability. The migration number is the next free one at implementation, not `00160` (taken by
+    PDK-1096).
+19. **Key-table policies (makes decision 14 precise).** For each policy of `<p>`, `<p>_org_key` gets a policy with the
+    same name, permissiveness, roles and command, whose `USING` and `WITH CHECK` are the parent's expressions reduced
+    to their `organization_id` conjunct. For seven parents the reduction is the identity. The three reduced policies
+    are exactly:
+
+    ```sql
+    CREATE POLICY platform_test ON notification_delivery_org_key FOR INSERT TO paddock_platform
+      WITH CHECK (organization_id = '00000000-0000-0000-0000-000000000000'::uuid);
+    CREATE POLICY tenant_test ON notification_delivery_org_key FOR INSERT TO paddock_api
+      WITH CHECK (organization_id = current_setting('paddock.org_id')::uuid);
+    CREATE POLICY worker_paddock_source ON software_source_org_key FOR ALL TO paddock_worker
+      USING (organization_id = current_setting('paddock.org_id')::uuid)
+      WITH CHECK (organization_id = current_setting('paddock.org_id')::uuid);
+    ```
+
+    Grants stay as decision 14 says: the parent's grants per role, restricted to `SELECT`, `INSERT`, `DELETE`.
+
+    Why this is safe:
+    - The parent's policy is unchanged and still guards every parent row; the key-table policy guards only key rows.
+      Foreign-key checks and cascades ignore row-level security (PostgreSQL runs them as the table owner with row
+      security off), so the key-table policy never decides whether a child row is accepted. Isolation of children
+      comes from the composite key and `UNIQUE (id)`, as in decision 14.
+    - **No new capability.** The removed conjuncts constrain only columns other than `organization_id` and `id`, and
+      each is satisfiable for every `(organization_id, id)` (`kind = 'test'`, the state columns `NULL` or `0`;
+      `kind = 'paddock'`). So every key row a role may insert directly is a key row it could already create by
+      inserting a parent row through the parent's policy, which fires the insert trigger. (Corrected 2026-12-08:
+      `paddock_api` and `paddock_platform` hold a column-level `INSERT (id, destination_id, organization_id, kind,
+      requested_by)` on `notification_delivery` (migration 00085), so the two `*_test` insert policies are live. The
+      key table gets the matching column-level `INSERT (organization_id, id)` for both roles. The argument above
+      covers live policies, so the conclusion stands.)
+    - A key row deleted directly while its parent exists fails the deferred foreign key `<p> → <p>_org_key` at
+      commit, so a role that may not delete the parent cannot remove its key; cascades fired before commit roll back
+      with it. `paddock_worker` has no `DELETE` on `software_source`, so it gets none on `software_source_org_key`.
+    - Residual (same as in amendment 4, now explicit): a role with `INSERT` on a key table can write a key of its own
+      organization without a parent and then a child that references it. That is a consistency gap inside one
+      organization by trusted server code, not an isolation gap; no query of Paddock writes key tables, and the
+      trigger tests assert that keys and parents match.
+20. **Rule test (replaces the rule of decision 16).** For every foreign key in schema `public` whose columns include
+    `organization_id`, with referenced columns R on referenced table T: every index of T that has any column of R
+    among its columns (key or `INCLUDE`) MUST be unique, non-partial, without expressions, and have only columns of R
+    as key columns. T MUST NOT have an expression index at all. This holds for the 58 key-table foreign keys (indexes
+    `(organization_id, id)` and `(id)`) and the 38 single-column ones (`organization_pkey`; the other indexes of
+    `organization` contain no column of R) and fails for every one of the ten parents (each has a non-unique or a
+    wider index containing `organization_id`). The test also asserts that it checked at least 96 foreign keys, so an
+    empty result cannot pass.
+
+### Consequences
+
+- + PDK-1095 can proceed without stop: every input is fixed here.
+- + The rule test covers single-column foreign keys too, so a later index on `organization (id, …)` or a new parent
+  referenced directly is caught.
+- − The policy text of three key tables differs from the parent's; decision 19 is the reason and the isolation tests
+  of PDK-1095 cover it.
+- Follow-up: none.
