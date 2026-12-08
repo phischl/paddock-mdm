@@ -89,9 +89,12 @@ type Config struct {
 	// Systemctl runs systemctl (reconcile.System.Systemctl); nil: no restart is ever attempted.
 	Systemctl func(ctx context.Context, args ...string) (string, int, error)
 	// Sessions returns the UIDs that have an active graphical session; Notify shows a notification in the sessions
-	// of uid, of every such UID when uid is negative. Nil Notify: nothing is shown (and nothing counted as shown).
+	// of uid and reports whether one of them showed it. Nil Sessions or Notify: nothing is shown, nobody counts as
+	// warned, and no restart happens.
 	Sessions func(ctx context.Context) ([]int, error)
-	Notify   func(ctx context.Context, uid int, summary, body string)
+	Notify   func(ctx context.Context, uid int, summary, body string) bool
+	// ReportOnly reports whether the applied bundle is report-only: then no warning is shown and no restart happens.
+	ReportOnly func() bool
 	// Language is desktop.German or desktop.English; Location the zone of the times in the warnings (nil: Local).
 	Language func() string
 	Location *time.Location
@@ -103,6 +106,8 @@ type Config struct {
 type Manager struct {
 	c  Config
 	st State
+	// unresolved is a restart request of an earlier run whose boot could not be compared yet (Uptime failed).
+	unresolved bool
 }
 
 // New creates the manager; Start loads its state.
@@ -113,33 +118,53 @@ func New(c Config) *Manager {
 	return &Manager{c: c}
 }
 
-// Start loads the state at agent start and reports a restart the previous run requested (decision 11):
-// reboot.performed when the boot ID changed, nothing when it did not; both clear the request.
+// Start loads the state at agent start and resolves a restart the previous run requested (decision 11).
 func (m *Manager) Start(ctx context.Context) {
 	st, err := load(m.c.Path)
 	if err != nil {
 		slog.WarnContext(ctx, "the reboot state is unreadable; starting afresh", "error", err)
 	}
 	m.st = st
-	if m.st.RestartBootID == "" && m.st.RestartRequestedAt == nil {
-		return
+	m.unresolved = m.st.RestartBootID != "" || m.st.RestartRequestedAt != nil
+	m.resolveRequest(ctx)
+}
+
+// resolveRequest compares the boot of an earlier run's restart request with the current one: a new boot reports
+// reboot.performed and starts the state afresh, the same boot only drops the request. It reports whether nothing is
+// left unresolved; an unreadable boot ID keeps the request for the next tick.
+func (m *Manager) resolveRequest(ctx context.Context) bool {
+	if !m.unresolved {
+		return true
 	}
 	_, boot, err := m.c.Uptime()
 	if err != nil {
-		slog.WarnContext(ctx, "reading the boot ID failed; the restart request is checked at the next start", "error", err)
-		return
+		slog.WarnContext(ctx, "reading the boot ID failed; the restart request is checked again", "error", err)
+		return false
 	}
-	if boot != m.st.RestartBootID && m.st.RestartBootID != "" {
+	m.unresolved = false
+	if m.st.RestartBootID != "" && boot != m.st.RestartBootID {
 		slog.InfoContext(ctx, "the device restarted as requested", "pending_since", m.st.PendingSince)
 		m.emit(protocol.EventRebootPerformed, Performed{PendingSince: m.st.PendingSince, DeferralsUsed: m.st.DeferralsUsed})
+		// Nothing of the restart that happened carries over: a flag raised again after the boot is a new pending
+		// restart from its own first sighting (decision 6), so it cannot restart the device at once, nor in a loop.
+		m.st = State{}
+	} else {
+		m.st.RestartBootID, m.st.RestartRequestedAt = "", nil
 	}
-	m.st.RestartBootID, m.st.RestartRequestedAt = "", nil
 	m.persist(ctx)
+	return true
 }
 
 // Tick evaluates the pending restart once and returns the reboot object of the health report, nil when no restart
 // is pending.
 func (m *Manager) Tick(ctx context.Context) *protocol.RebootStatus {
+	if !m.resolveRequest(ctx) {
+		// The state stays as it is, flag or not, until the request is resolved; nothing is attempted meanwhile.
+		if m.st.PendingSince.IsZero() {
+			return nil
+		}
+		return &protocol.RebootStatus{PendingSince: m.st.PendingSince, DeferralsUsed: m.st.DeferralsUsed, State: StateBlocked}
+	}
 	before, _ := json.Marshal(m.st)
 	defer func() {
 		if after, _ := json.Marshal(m.st); !bytes.Equal(before, after) {
@@ -148,10 +173,8 @@ func (m *Manager) Tick(ctx context.Context) *protocol.RebootStatus {
 	}()
 	now := m.c.Now().UTC()
 	if !m.c.Flag() {
-		if !m.st.PendingSince.IsZero() || m.st.RestartBootID != "" || len(m.st.LastNotified) > 0 {
-			if err := remove(m.c.Path); err != nil {
-				slog.WarnContext(ctx, "removing the reboot state failed", "error", err)
-			}
+		if err := remove(m.c.Path); err != nil {
+			slog.WarnContext(ctx, "removing the reboot state failed", "error", err)
 		}
 		m.st = State{}
 		before, _ = json.Marshal(m.st)
@@ -209,6 +232,11 @@ func (m *Manager) notice(ctx context.Context, now time.Time) {
 
 // enforce runs the warning and restart steps of decision 8 and fills status.
 func (m *Manager) enforce(ctx context.Context, now time.Time, p *bundle.Reboot, status *protocol.RebootStatus) {
+	if m.c.ReportOnly != nil && m.c.ReportOnly() {
+		// A report-only bundle never lets the device restart: no warning announces a restart that will not come.
+		status.State = StateBlocked
+		return
+	}
 	if m.st.RestartRequestedAt != nil {
 		if now.Before(m.st.RestartRequestedAt.Add(RequestTimeout)) {
 			status.State = StateScheduled
@@ -225,20 +253,16 @@ func (m *Manager) enforce(ctx context.Context, now time.Time, p *bundle.Reboot, 
 	target := Target(base, now, p.Windows)
 	if !m.st.Warned.Target.Equal(target) {
 		m.st.Warned = Warned{Target: target}
-		m.st.FinalWarnedAt = nil
+		m.clearFinalWarning()
 	}
 	m.warn(ctx, now, p)
-	due := target
-	if f := m.st.FinalWarnedAt; f != nil && f.Add(FinalWarning).After(due) {
-		due = f.Add(FinalWarning)
-	}
-	status.DueAt = &due
 	status.State = StateScheduled
 	if m.st.InhibitedSince != nil {
 		status.State = StateInhibited
 	}
+	defer func() { status.DueAt = m.due() }()
 	f := m.st.FinalWarnedAt
-	if f == nil || now.Before(due) || now.After(f.Add(StaleWarning)) {
+	if f == nil || now.Before(*m.due()) || now.After(f.Add(StaleWarning)) {
 		return
 	}
 	if len(p.Windows) > 0 {
@@ -249,13 +273,21 @@ func (m *Manager) enforce(ctx context.Context, now time.Time, p *bundle.Reboot, 
 	if m.st.RetryAt != nil && now.Before(*m.st.RetryAt) {
 		return
 	}
-	if !m.restart(ctx, now) {
-		if m.st.InhibitedSince != nil {
+	if state := m.restart(ctx, now, p); state != "" {
+		status.State = state
+		if state == StateBlocked && m.st.InhibitedSince != nil {
 			status.State = StateInhibited
-		} else {
-			status.State = StateBlocked
 		}
 	}
+}
+
+// due is the restart moment of decision 8: the target, or 15 minutes after the final warning when that is later.
+func (m *Manager) due() *time.Time {
+	due := m.st.Warned.Target
+	if f := m.st.FinalWarnedAt; f != nil && f.Add(FinalWarning).After(due) {
+		due = f.Add(FinalWarning)
+	}
+	return &due
 }
 
 // warn shows the warnings of decision 8 steps 1 and 2.
@@ -268,70 +300,122 @@ func (m *Manager) warn(ctx context.Context, now time.Time, p *bundle.Reboot) {
 		}
 	}
 	switch {
-	case show == FinalWarning:
-		m.st.FinalWarnedAt = &now
-	case show < 0 && m.st.FinalWarnedAt != nil && now.After(m.st.FinalWarnedAt.Add(StaleWarning)):
-		show = FinalWarning
-		m.st.FinalWarnedAt = &now
-	case show < 0:
-		return
-	}
-	at := m.st.Warned.Target
-	if show == FinalWarning && now.Add(FinalWarning).After(at) {
-		at = now.Add(FinalWarning)
-	}
-	slog.InfoContext(ctx, "restart warning", "level", show, "restart_at", at)
-	if m.c.Notify != nil {
-		t := texts(m.language())
-		m.c.Notify(ctx, -1, t.warningSummary, t.warningBody(at.In(m.c.Location), max(0, p.MaxDeferrals-m.st.DeferralsUsed)))
+	case show == FinalWarning, show < 0 && m.st.FinalWarnedAt != nil && now.After(m.st.FinalWarnedAt.Add(StaleWarning)):
+		m.finalWarning(ctx, now, p)
+	case show > 0:
+		slog.InfoContext(ctx, "restart warning", "level", show, "restart_at", m.st.Warned.Target)
+		m.show(ctx, p, m.st.Warned.Target)
 	}
 }
 
-// restart carries out decision 8a at the restart moment and reports whether the restart was requested.
-func (m *Manager) restart(ctx context.Context, now time.Time) bool {
-	if m.c.Systemctl == nil {
-		return false
+// finalWarning shows the 15-minute warning and records when, at which boot time and to whom it was shown: the
+// restart waits 15 minutes of wall clock and of boot time after it and needs every signed-in user among those it
+// reached (ADR 0058 decision 3 (c)).
+func (m *Manager) finalWarning(ctx context.Context, now time.Time, p *bundle.Reboot) {
+	m.clearFinalWarning()
+	m.st.FinalWarnedAt = &now
+	if up, boot, err := m.c.Uptime(); err == nil {
+		m.st.FinalWarnedBoot, m.st.FinalWarnedUptime = boot, up
+	}
+	at := *m.due()
+	slog.InfoContext(ctx, "restart warning", "level", FinalWarning, "restart_at", at)
+	m.st.FinalWarnedUIDs = m.show(ctx, p, at)
+}
+
+func (m *Manager) clearFinalWarning() {
+	m.st.FinalWarnedAt, m.st.FinalWarnedUIDs, m.st.FinalWarnedBoot, m.st.FinalWarnedUptime = nil, nil, "", 0
+}
+
+// show sends the warning naming at to every graphical session's UID and returns the UIDs it reached.
+func (m *Manager) show(ctx context.Context, p *bundle.Reboot, at time.Time) []int {
+	if m.c.Sessions == nil || m.c.Notify == nil {
+		return nil
+	}
+	uids, err := m.c.Sessions(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "listing the sessions for the restart warning failed", "error", err)
+		return nil
+	}
+	t := texts(m.language())
+	body := t.warningBody(at.In(m.c.Location), max(0, p.MaxDeferrals-m.st.DeferralsUsed))
+	var reached []int
+	for _, uid := range uids {
+		if m.c.Notify(ctx, uid, t.warningSummary, body) {
+			reached = append(reached, uid)
+		}
+	}
+	return reached
+}
+
+// restart carries out decision 8a at the restart moment. It returns "" when the restart was requested, else the
+// state of the health report: scheduled when the final warning has to be shown again or its 15 minutes of boot time
+// have not passed, blocked or inhibited when the restart is held off.
+func (m *Manager) restart(ctx context.Context, now time.Time, p *bundle.Reboot) string {
+	if m.c.Systemctl == nil || m.c.Sessions == nil {
+		return StateBlocked
 	}
 	up, boot, err := m.c.Uptime()
 	switch {
 	case err != nil:
 		slog.WarnContext(ctx, "restart held: reading the uptime failed", "error", err)
-		return false
+		return StateBlocked
 	case up < MinUptime:
 		slog.InfoContext(ctx, "restart held: the device started less than 10 minutes ago")
-		return false
+		return StateBlocked
+	case boot != m.st.FinalWarnedBoot:
+		slog.InfoContext(ctx, "the final restart warning has no boot time; showing it again")
+		m.finalWarning(ctx, now, p)
+		return StateScheduled
+	case up < m.st.FinalWarnedUptime+FinalWarning:
+		// The wall clock stepped forward since the warning; the user still gets 15 minutes.
+		return StateScheduled
+	}
+	uids, err := m.c.Sessions(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "restart held: the sessions could not be listed", "error", err)
+		return StateBlocked
+	}
+	if slices.ContainsFunc(uids, func(uid int) bool { return !slices.Contains(m.st.FinalWarnedUIDs, uid) }) {
+		slog.InfoContext(ctx, "a signed-in user has not seen the final restart warning; showing it again")
+		m.finalWarning(ctx, now, p)
+		return StateScheduled
 	}
 	if reason := m.c.Blocked(ctx); reason != "" {
 		slog.InfoContext(ctx, "restart held", "reason", reason)
-		return false
+		return StateBlocked
 	}
 	list, err := m.c.Inhibitors(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "restart held: the logind inhibitors could not be listed", "error", err)
-		return false
+		return StateBlocked
 	}
 	if i, ok := blocking(list); ok {
 		slog.InfoContext(ctx, "restart held by an inhibitor", "who", i.Who, "why", i.Why, "mode", i.Mode)
 		m.fail(ctx, now, ReasonInhibited)
-		return false
+		return StateInhibited
 	}
 	m.st.RestartBootID, m.st.RestartRequestedAt = boot, &now
 	// Written before the call: reboot.performed is derived from it after the restart, never spooled before.
 	if err := save(m.c.Path, m.st); err != nil {
 		slog.ErrorContext(ctx, "restart held: saving the reboot state failed", "error", err)
 		m.st.RestartBootID, m.st.RestartRequestedAt = "", nil
-		return false
+		return StateBlocked
 	}
 	slog.WarnContext(ctx, "restarting the device for the pending operating system restart", "pending_since", m.st.PendingSince)
 	out, exit, err := m.c.Systemctl(ctx, RebootArgs...)
-	if err != nil || exit != 0 {
-		slog.ErrorContext(ctx, "systemctl reboot failed", "exit", exit, "error", err, "output", out)
+	switch {
+	case err != nil:
+		// systemctl did not finish (the shutdown may stop it after logind accepted the restart): the request stays,
+		// so the next start reports reboot.performed; RequestTimeout counts a restart that did not come as failed.
+		slog.WarnContext(ctx, "systemctl reboot did not finish", "error", err)
+	case exit != 0:
+		slog.ErrorContext(ctx, "systemctl reboot failed", "exit", exit, "output", out)
 		m.st.RestartBootID, m.st.RestartRequestedAt = "", nil
 		m.fail(ctx, now, ReasonCommandFailed)
-		return false
+		return StateInhibited
 	}
 	m.st.InhibitedSince, m.st.InhibitReason, m.st.RetryAt = nil, "", nil
-	return true
+	return ""
 }
 
 // fail records a prevented restart and gives up after GiveUpAfter (decision 10): reboot.failed and a new restart

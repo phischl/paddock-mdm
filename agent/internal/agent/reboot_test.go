@@ -42,7 +42,8 @@ func rebootAgent(t *testing.T) (*Agent, *rebootSys, *time.Time) {
 	sys := &rebootSys{System: fakesys.New()}
 	a.d.Sys = sys
 	a.d.Now = func() time.Time { return now }
-	a.d.Uptime = func() (time.Duration, string, error) { return time.Hour, "boot-1", nil }
+	start := now
+	a.d.Uptime = func() (time.Duration, string, error) { return time.Hour + now.Sub(start), "boot-1", nil }
 	a.d.RebootInhibitors = func(context.Context) ([]reboot.Inhibitor, error) { return nil, nil }
 	a.current = &bundle.Bundle{BundleVersion: 1, Reboot: &bundle.Reboot{Mode: bundle.RebootModeEnforce, DeadlineDays: 1,
 		MaxDeferrals: 1, DeferralHours: 24}}

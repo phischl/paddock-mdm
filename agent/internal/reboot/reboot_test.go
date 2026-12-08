@@ -30,22 +30,31 @@ type event struct {
 
 // device is the fake clock and device of the manager.
 type device struct {
-	t        *testing.T
-	path     string
-	now      time.Time
-	flag     bool
-	policy   *bundle.Reboot
-	uptime   time.Duration
-	boot     string
-	blocked  string
-	inhib    []Inhibitor
-	inhibErr error
-	exit     int
-	uids     []int
-	notices  []notice
-	events   []event
-	calls    [][]string
-	callAt   []time.Time
+	t      *testing.T
+	path   string
+	now    time.Time
+	flag   bool
+	policy *bundle.Reboot
+	// bootClock is the wall-clock moment of the boot, so the uptime advances with now; uptime, when set, is a fixed
+	// uptime instead. uptimeErr fails every uptime read.
+	bootClock time.Time
+	uptime    time.Duration
+	uptimeErr error
+	boot      string
+	// unreached are UIDs whose sessions a notification does not reach; sessErr fails every session listing.
+	unreached  []int
+	sessErr    error
+	reportOnly bool
+	sysErr     error
+	blocked    string
+	inhib      []Inhibitor
+	inhibErr   error
+	exit       int
+	uids       []int
+	notices    []notice
+	events     []event
+	calls      [][]string
+	callAt     []time.Time
 	// atCall is the persisted state and the number of events at each systemctl call.
 	atCall       []State
 	eventsAtCall []int
@@ -54,7 +63,7 @@ type device struct {
 func newDevice(t *testing.T, policy *bundle.Reboot) *device {
 	t.Helper()
 	d := &device{t: t, path: filepath.Join(t.TempDir(), "state", "reboot.json"), now: monday, flag: true, policy: policy,
-		uptime: time.Hour, boot: "boot-1", uids: []int{1000}}
+		bootClock: monday.Add(-30 * 24 * time.Hour), boot: "boot-1", uids: []int{1000}}
 	d.pendingFor(monday)
 	return d
 }
@@ -65,7 +74,16 @@ func (d *device) manager() *Manager {
 		Flag:   func() bool { return d.flag },
 		Policy: func() *bundle.Reboot { return d.policy },
 		Now:    func() time.Time { return d.now },
-		Uptime: func() (time.Duration, string, error) { return d.uptime, d.boot, nil },
+		Uptime: func() (time.Duration, string, error) {
+			if d.uptimeErr != nil {
+				return 0, "", d.uptimeErr
+			}
+			if d.uptime != 0 {
+				return d.uptime, d.boot, nil
+			}
+			return d.now.Sub(d.bootClock), d.boot, nil
+		},
+		ReportOnly: func() bool { return d.reportOnly },
 		Blocked: func(context.Context) string {
 			return d.blocked
 		},
@@ -79,11 +97,12 @@ func (d *device) manager() *Manager {
 			}
 			d.atCall = append(d.atCall, st)
 			d.eventsAtCall = append(d.eventsAtCall, len(d.events))
-			return "", d.exit, nil
+			return "", d.exit, d.sysErr
 		},
-		Sessions: func(context.Context) ([]int, error) { return d.uids, nil },
-		Notify: func(_ context.Context, uid int, summary, body string) {
+		Sessions: func(context.Context) ([]int, error) { return d.uids, d.sessErr },
+		Notify: func(_ context.Context, uid int, summary, body string) bool {
 			d.notices = append(d.notices, notice{uid, summary, body})
+			return !slices.Contains(d.unreached, uid)
 		},
 		Language: func() string { return "en" },
 		Location: time.UTC,
@@ -201,7 +220,7 @@ func TestEnforceRestartsInWindow(t *testing.T) {
 	if s.State != StateScheduled || s.DueAt == nil || !s.DueAt.Equal(target) {
 		t.Fatalf("status %+v", s)
 	}
-	if w := d.warnings(); len(w) != 3 || !strings.Contains(w[0].body, "2026-12-07 02:00") || w[0].uid != -1 ||
+	if w := d.warnings(); len(w) != 3 || !strings.Contains(w[0].body, "2026-12-07 02:00") || w[0].uid != 1000 ||
 		!strings.Contains(w[0].body, "postpone 2 more time(s)") {
 		t.Fatalf("warnings %+v", w)
 	}
@@ -557,5 +576,191 @@ func TestGermanTexts(t *testing.T) {
 	}
 	if strings.Contains(texts("en").warningBody(monday, 0), "postpone") {
 		t.Fatal("English text offers a deferral with none left")
+	}
+}
+
+// TestUserSignsInAfterFinalWarning: the final warning reached nobody (only the login screen was up); a user who signs
+// in before the restart moment gets it again and the restart waits 15 minutes more (review 1, B1).
+func TestUserSignsInAfterFinalWarning(t *testing.T) {
+	d := newDevice(t, enforce(1))
+	d.now = monday.Add(25 * time.Hour)
+	d.uids = nil
+	m := d.manager()
+	m.Tick(context.Background())
+	if len(d.warnings()) != 0 {
+		t.Fatalf("warnings without a session %+v", d.warnings())
+	}
+	d.uids = []int{1000}
+	d.run(m, monday.Add(25*time.Hour+FinalWarning), time.Minute)
+	shown := d.now
+	if w := d.warnings(); len(w) != 1 || w[0].uid != 1000 || len(d.calls) != 0 {
+		t.Fatalf("warnings %+v, calls %q", w, d.calls)
+	}
+	d.run(m, shown.Add(FinalWarning-time.Minute), time.Minute)
+	if len(d.calls) != 0 {
+		t.Fatalf("restart within 15 minutes of the warning the user saw: %v", d.callAt)
+	}
+	d.run(m, shown.Add(FinalWarning), time.Minute)
+	if len(d.calls) != 1 {
+		t.Fatalf("calls %q", d.calls)
+	}
+}
+
+// TestWarningReachedNobody: while a session exists that no warning reaches, the device does not restart.
+func TestWarningReachedNobody(t *testing.T) {
+	d := newDevice(t, enforce(1))
+	d.now = monday.Add(25 * time.Hour)
+	d.unreached = []int{1000}
+	m := d.manager()
+	s := d.run(m, d.now.Add(3*time.Hour), time.Minute)
+	if len(d.calls) != 0 || len(d.warnings()) < 2 || s.State != StateScheduled {
+		t.Fatalf("calls %q, warnings %d, status %+v", d.calls, len(d.warnings()), s)
+	}
+}
+
+// TestNoSessionRestarts: an unattended device (no session) restarts at its restart moment.
+func TestNoSessionRestarts(t *testing.T) {
+	d := newDevice(t, enforce(1))
+	d.now = monday.Add(25 * time.Hour)
+	d.uids = nil
+	m := d.manager()
+	d.run(m, d.now.Add(FinalWarning), time.Minute)
+	if len(d.calls) != 1 {
+		t.Fatalf("calls %q", d.calls)
+	}
+}
+
+// TestSessionListFailsHolds: a session list that fails at the restart moment holds the restart (fail safe).
+func TestSessionListFailsHolds(t *testing.T) {
+	d := newDevice(t, enforce(1))
+	d.now = monday.Add(25 * time.Hour)
+	m := d.manager()
+	m.Tick(context.Background())
+	d.sessErr = errors.New("loginctl failed")
+	s := d.run(m, d.now.Add(time.Hour), time.Minute)
+	if len(d.calls) != 0 || s.State != StateBlocked {
+		t.Fatalf("calls %q, status %+v", d.calls, s)
+	}
+}
+
+// TestClockStepAfterFinalWarning: a forward step of the wall clock does not shorten the 15 minutes after the final
+// warning; boot time counts too (review 1, m3).
+func TestClockStepAfterFinalWarning(t *testing.T) {
+	d := newDevice(t, enforce(1))
+	d.now = monday.Add(25 * time.Hour)
+	m := d.manager()
+	m.Tick(context.Background())
+	shown := d.now
+	d.now = d.now.Add(40 * time.Minute)
+	d.bootClock = d.bootClock.Add(39 * time.Minute)
+	m.Tick(context.Background())
+	if len(d.calls) != 0 {
+		t.Fatal("restart one minute of boot time after the warning")
+	}
+	d.run(m, shown.Add(40*time.Minute+14*time.Minute), time.Minute)
+	if len(d.calls) != 1 || len(d.warnings()) != 1 {
+		t.Fatalf("calls %v, warnings %d", d.callAt, len(d.warnings()))
+	}
+}
+
+// TestReportOnlyNoWarnings: a report-only bundle under enforce neither warns of a restart nor restarts (review 1, m4).
+func TestReportOnlyNoWarnings(t *testing.T) {
+	d := newDevice(t, enforce(1))
+	d.now = monday.Add(25 * time.Hour)
+	d.reportOnly = true
+	m := d.manager()
+	s := d.run(m, d.now.Add(3*time.Hour), time.Minute)
+	if len(d.warnings()) != 0 || len(d.calls) != 0 || s.State != StateBlocked {
+		t.Fatalf("warnings %+v, calls %q, status %+v", d.warnings(), d.calls, s)
+	}
+}
+
+// TestNewBootStartsAfresh: after reboot.performed a flag present again is a new pending restart from now, with no
+// warning and no restart carried over (review 1, M1).
+func TestNewBootStartsAfresh(t *testing.T) {
+	d := newDevice(t, enforce(7))
+	d.now = monday.Add(10 * 24 * time.Hour)
+	final := d.now.Add(-time.Hour)
+	since := d.now.Add(-time.Hour)
+	if err := save(d.path, State{PendingSince: monday, RestartBootID: "boot-1", FinalWarnedAt: &final, InhibitedSince: &since,
+		Warned: Warned{Target: monday.Add(7 * 24 * time.Hour), Levels: Levels}}); err != nil {
+		t.Fatal(err)
+	}
+	d.boot = "boot-2"
+	m := d.manager()
+	s := d.run(m, d.now.Add(time.Hour), time.Minute)
+	if len(d.events) != 1 || len(d.warnings()) != 0 || len(d.calls) != 0 || !s.PendingSince.Equal(monday.Add(10*24*time.Hour)) {
+		t.Fatalf("events %+v, warnings %+v, calls %q, status %+v", d.events, d.warnings(), d.calls, s)
+	}
+	if st := d.state(); st.InhibitedSince != nil || st.FinalWarnedAt != nil {
+		t.Fatalf("state carried over %+v", st)
+	}
+}
+
+// TestSystemctlKilledKeepsRequest: a systemctl call that did not finish (stopped by the shutdown) keeps the request,
+// so the next start in a new boot reports reboot.performed (review 1, m1).
+func TestSystemctlKilledKeepsRequest(t *testing.T) {
+	d := newDevice(t, enforce(1))
+	d.now = monday.Add(25 * time.Hour)
+	d.sysErr = errors.New("signal: terminated")
+	m := d.manager()
+	d.run(m, d.now.Add(FinalWarning), time.Minute)
+	if st := d.state(); len(d.calls) != 1 || st.RestartBootID != "boot-1" || st.InhibitedSince != nil {
+		t.Fatalf("calls %q, state %+v", d.calls, st)
+	}
+	d.boot = "boot-2"
+	d.manager()
+	if len(d.events) != 1 || d.events[0].typ != protocol.EventRebootPerformed {
+		t.Fatalf("events %+v", d.events)
+	}
+}
+
+// TestUptimeErrorAtStartKeepsRequest: an unreadable boot ID at start keeps the request, also when the flag is gone,
+// and the next tick that reads it reports reboot.performed (review 1, m2).
+func TestUptimeErrorAtStartKeepsRequest(t *testing.T) {
+	d := newDevice(t, enforce(1))
+	if err := save(d.path, State{PendingSince: monday, RestartBootID: "boot-1"}); err != nil {
+		t.Fatal(err)
+	}
+	d.boot, d.flag, d.uptimeErr = "boot-2", false, errors.New("no /proc")
+	m := d.manager()
+	m.Tick(context.Background())
+	if st := d.state(); st.RestartBootID != "boot-1" || len(d.events) != 0 {
+		t.Fatalf("state %+v, events %+v", st, d.events)
+	}
+	d.uptimeErr = nil
+	m.Tick(context.Background())
+	if len(d.events) != 1 || d.events[0].typ != protocol.EventRebootPerformed {
+		t.Fatalf("events %+v", d.events)
+	}
+	if _, err := os.Stat(d.path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state file: %v", err)
+	}
+}
+
+// TestCorruptStateNoRestart: a corrupt state file starts afresh: a new pending time and no restart (review 1, m5).
+func TestCorruptStateNoRestart(t *testing.T) {
+	d := newDevice(t, enforce(1))
+	if err := os.WriteFile(d.path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.now = monday.Add(25 * time.Hour)
+	m := d.manager()
+	s := d.run(m, d.now.Add(2*time.Hour), time.Minute)
+	if len(d.calls) != 0 || !s.PendingSince.Equal(monday.Add(25*time.Hour)) {
+		t.Fatalf("calls %q, status %+v", d.calls, s)
+	}
+}
+
+// TestUptimeErrorAtRestartMoment: an unreadable uptime at the restart moment holds the restart (review 1, m5).
+func TestUptimeErrorAtRestartMoment(t *testing.T) {
+	d := newDevice(t, enforce(1))
+	d.now = monday.Add(25 * time.Hour)
+	m := d.manager()
+	m.Tick(context.Background())
+	d.uptimeErr = errors.New("no /proc")
+	s := d.run(m, d.now.Add(time.Hour), time.Minute)
+	if len(d.calls) != 0 || s.State != StateBlocked {
+		t.Fatalf("calls %q, status %+v", d.calls, s)
 	}
 }

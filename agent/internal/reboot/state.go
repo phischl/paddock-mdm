@@ -23,8 +23,12 @@ type State struct {
 	DeferralsUsed int       `json:"deferrals_used"`
 	DeferredUntil time.Time `json:"deferred_until"`
 	Warned        Warned    `json:"warned"`
-	// FinalWarnedAt is when the 15-minute warning for Warned.Target was last shown.
-	FinalWarnedAt *time.Time `json:"final_warned_at,omitempty"`
+	// FinalWarnedAt is when the 15-minute warning for Warned.Target was last shown, FinalWarnedUIDs the UIDs it
+	// reached and FinalWarnedBoot/FinalWarnedUptime the boot and CLOCK_BOOTTIME reading at that moment.
+	FinalWarnedAt     *time.Time    `json:"final_warned_at,omitempty"`
+	FinalWarnedUIDs   []int         `json:"final_warned_uids,omitempty"`
+	FinalWarnedBoot   string        `json:"final_warned_boot_id,omitempty"`
+	FinalWarnedUptime time.Duration `json:"final_warned_uptime_ns,omitempty"`
 	// InhibitedSince is the first restart attempt an inhibitor or a failed systemctl call prevented, InhibitReason
 	// the latest cause (inhibited or command_failed) and RetryAt the earliest next attempt (decision 10).
 	InhibitedSince *time.Time `json:"inhibited_since,omitempty"`

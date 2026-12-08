@@ -47,6 +47,7 @@ func (a *Agent) newRebootManager() *reboot.Manager {
 		Blocked:    a.rebootBlocked,
 		Inhibitors: a.d.RebootInhibitors,
 		Emit:       a.event,
+		ReportOnly: a.reportOnly,
 	}
 	if c.Inhibitors == nil {
 		c.Inhibitors = reboot.ListInhibitors
@@ -57,20 +58,13 @@ func (a *Agent) newRebootManager() *reboot.Manager {
 	if sys := a.d.Sys; sys != nil {
 		c.Systemctl = sys.Systemctl
 		c.Sessions = func(ctx context.Context) ([]int, error) { return desktop.GraphicalUIDs(ctx, sys) }
-		c.Notify = func(ctx context.Context, uid int, summary, body string) { rebootNotify(ctx, sys, uid, summary, body) }
+		c.Notify = func(ctx context.Context, uid int, summary, body string) bool {
+			res, err := desktop.NotifyUser(ctx, sys, uid, summary, body)
+			return err == nil && res.Reached > 0
+		}
 		c.Language = func() string { return desktop.Language(sys) }
 	}
 	return reboot.New(c)
-}
-
-// rebootNotify shows a notice of the reboot manager: to the sessions of uid, or of every user when uid is negative.
-// desktop logs a session it cannot reach.
-func rebootNotify(ctx context.Context, sys reconcile.System, uid int, summary, body string) {
-	if uid < 0 {
-		_, _ = desktop.Notify(ctx, sys, summary, body)
-		return
-	}
-	_, _ = desktop.NotifyUser(ctx, sys, uid, summary, body)
 }
 
 // rebootPolicy is the reboot section of the applied bundle; nil without one (ADR 0058 decision 2: default off).
