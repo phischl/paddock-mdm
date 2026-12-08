@@ -4,6 +4,10 @@ Documentation=file:///usr/share/doc/paddock-supervisor
 # Deliberately no dependency on network-online.target: the agent works offline (fail safe) and checks in as soon
 # as the network is up.
 After=local-fs.target dbus.service
+# No start limit: after more than five starts within ten seconds (a series of manual restarts counts) systemd would
+# fail the unit with start-limit-hit and leave the device without the agent until reboot. RestartSec bounds systemd's
+# own restarts (PDK-1137).
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify

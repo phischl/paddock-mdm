@@ -4,6 +4,12 @@
 # shellcheck disable=SC2015
 set -euo pipefail
 
+# A shell cannot trap a signal that was ignored when it started: under nohup or a backgrounded job the script ignores HUP
+# like its parent and the HUP cases below see no signal at all (PDK-1194). Restart once with the default disposition.
+if [[ -r /proc/$$/status ]] && (("0x$(awk '/^SigIgn:/ { print $2 }' "/proc/$$/status")" & 1)); then
+  exec env --default-signal=HUP bash "${BASH_SOURCE[0]}" "$@"
+fi
+
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bundles-prune.sh
 . "$here/bundles-prune.sh"

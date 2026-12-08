@@ -142,6 +142,7 @@
     "platformMcp": "MCP-Richtlinie",
     "users": "Benutzer",
     "userGroups": "Gruppen",
+    "userOffboardings": "Benutzer-Offboardings",
     "permissionProfiles": "Berechtigungsprofile",
     "loginSettings": "Anmeldung & Rechte",
     "revocations": "Widerrufe",
@@ -365,6 +366,9 @@
     "retention": {
       "purged": "{deleted, plural, one {# abgelaufener Eintrag} other {# abgelaufene Einträge}} von {store} gelöscht"
     },
+    "compliance": {
+      "snapshot_recorded": "Compliance-Snapshot vom {day} erfasst: {devices_active, plural, one {# aktives Gerät} other {# aktive Geräte}}, {encryption_compliant, number} verschlüsselt, {findings_tamper_open, number} offene Manipulationsbefunde"
+    },
     "title": "Audit-Protokoll",
     "from": "Von",
     "to": "Bis",
@@ -431,7 +435,9 @@
       "updated": "{actor} hat die Gerätegruppe {name} geändert",
       "deleted": "{actor} hat die Gerätegruppe {name} gelöscht",
       "maintenance_window_changed": "{actor} hat das Wartungsfenster der Gerätegruppe {name} gesetzt",
-      "maintenance_window_removed": "{actor} hat das Wartungsfenster der Gerätegruppe {name} entfernt"
+      "maintenance_window_removed": "{actor} hat das Wartungsfenster der Gerätegruppe {name} entfernt",
+      "reboot_policy_changed": "{actor} hat die Neustart-Richtlinie der Gerätegruppe {name} gesetzt: {mode, select, off {es passiert nichts} notify {Benutzer werden benachrichtigt} other {Geräte starten nach {deadline_days, number} Tagen neu}}",
+      "reboot_policy_removed": "{actor} hat die Neustart-Richtlinie der Gerätegruppe {name} entfernt"
     },
     "enrollment_token": {
       "created": "{actor} hat das Registrierungstoken {name} angelegt",
@@ -449,6 +455,8 @@
     "device": {
       "agent_update_requested": "{actor} hat {hostname} aufgefordert, Agent {version} jetzt zu installieren",
       "owners_changed": "{actor} hat die Besitzer von {hostname} geändert",
+      "handed_over": "{actor} hat {hostname} an neue Besitzer übergeben",
+      "handover_checklist_changed": "{actor} hat die Übergabe-Checkliste von {hostname} geändert",
       "enrolled": "Das Gerät {hostname} hat sich registriert",
       "approved": "{actor} hat das Gerät {hostname} freigegeben",
       "rejected": "{actor} hat das Gerät {hostname} abgelehnt",
@@ -636,6 +644,9 @@
       "locked": "{actor} hat den Benutzer {username} gesperrt",
       "unlocked": "{actor} hat den Benutzer {username} entsperrt",
       "enrolment_link_created": "{actor} hat einen Link zur Einrichtung der Anmeldung für den Benutzer {username} erstellt",
+      "offboarding_started": "{actor} hat das Offboarding des Benutzers {username} gestartet",
+      "offboarding_completed": "Das Offboarding des Benutzers {username} ist abgeschlossen ({state})",
+      "offboarding_retried": "{actor} hat die fehlgeschlagenen Offboarding-Schritte des Benutzers {username} wiederholt",
       "synced_added": "Der synchronisierte Benutzer {username} wurde hinzugefügt",
       "synced_removed": "Der synchronisierte Benutzer {username} wurde entfernt"
     },
@@ -649,12 +660,14 @@
     "settings": {
       "login_changed": "{actor} hat die Anmeldeeinstellungen geändert",
       "dms_changed": "{actor} hat {enabled, select, true {den Totmannschalter mit einer Frist von {period_days, number} Tagen eingeschaltet} other {den Totmannschalter ausgeschaltet}}",
+      "reboot_changed": "{actor} hat die Neustart-Richtlinie geändert: {mode, select, off {es passiert nichts} notify {Benutzer werden benachrichtigt} other {Geräte starten nach {deadline_days, number} Tagen neu}}, wenn ein Neustart aussteht",
       "updates_changed": "{actor} hat die Update-Einstellungen geändert",
       "managed_files_changed": "{actor} hat die freigegebenen Verzeichnisse für Operatoren der verwalteten Dateien geändert",
       "watched_units_changed": "{actor} hat die überwachten Dienste der Präsenzrichtlinie geändert",
       "privacy_changed": "{actor} hat die Datenschutzeinstellungen geändert: Inventar außer Betrieb genommener Geräte wird {retired_inventory_days, number} Tage aufbewahrt, Suchen im Audit-Protokoll werden {audit_search_recorded, select, true {protokolliert} other {nicht protokolliert}}, Inventaransichten werden {inventory_view_recorded, select, true {protokolliert} other {nicht protokolliert}}",
       "rollout_changed": "{actor} hat die Rollout-Einstellungen geändert: gestufte Rollouts {enabled, select, true {ein} other {aus}}",
-      "patch_sla_changed": "{actor} hat die Patch-SLA geändert: kritisch {critical_days, number} Tage, hoch {high_days, number} Tage, mittel {medium_days, number} Tage, niedrig {low_days, number} Tage (0 = keine SLA)"
+      "patch_sla_changed": "{actor} hat die Patch-SLA geändert: kritisch {critical_days, number} Tage, hoch {high_days, number} Tage, mittel {medium_days, number} Tage, niedrig {low_days, number} Tage (0 = keine SLA)",
+      "baseline_changed": "{actor} hat die Compliance-Baseline geändert: {enabled, select, true {an} other {aus}}"
     },
     "package_hold": {
       "created": "{actor} hält das Paket {package} zurück",
@@ -967,6 +980,29 @@
       "hint": "Wer für dieses Gerät verantwortlich ist. Besitzer erhalten über diese Einstellung keine Anmelde- oder sudo-Rechte.",
       "saved": "Besitzer gespeichert.",
       "none": "Kein Besitzer zugewiesen."
+    },
+    "handover": {
+      "title": "Übergaben",
+      "action": "Übergeben",
+      "notice": "Paddock ändert, wem dieses Gerät gehört und wer sich anmelden darf. Auf dem Gerät wird nichts gelöscht: Die Dateien des bisherigen Nutzers bleiben auf der Festplatte, und der bisherige Nutzer kennt weiterhin die Boot-PIN. Wenn der neue Nutzer die Daten des bisherigen nicht erreichen darf, installieren Sie das Gerät stattdessen neu.",
+      "dialog": {
+        "title": "{hostname} übergeben"
+      },
+      "newOwners": "Neue Besitzer",
+      "moveLogins": "Direkte Anmelderechte von den bisherigen auf die neuen Besitzer übertragen",
+      "rotateAdmin": "Neues Passwort für den lokalen Administrator anfordern",
+      "reason": "Grund",
+      "when": "Übergeben",
+      "from": "Bisherige Besitzer",
+      "to": "Neue Besitzer",
+      "checklist": "Noch von Hand zu erledigen",
+      "bootPin": "Die Boot-PIN wurde geändert",
+      "userData": "Die Daten des bisherigen Nutzers wurden behandelt",
+      "nobody": "niemand",
+      "empty": {
+        "title": "Noch keine Übergaben",
+        "description": "Eine Übergabe ändert Besitzer, Anmelderechte und das Passwort des lokalen Administrators in einem Schritt."
+      }
     },
     "ownerFilter": "Besitzer",
     "title": "Geräte",
@@ -2271,6 +2307,82 @@
       }
     }
   },
+  "userOffboarding": {
+    "action": "Benutzer offboarden",
+    "close": "Schließen",
+    "title": "{username} offboarden",
+    "message": "Führt die gewählten Schritte in fester Reihenfolge aus und protokolliert jeden im Audit-Log. Geräte werden weder gesperrt, ausgemustert noch gelöscht; auf den Geräten wird nichts entfernt.",
+    "confirm": "Benutzer offboarden",
+    "reason": "Grund",
+    "reasonHint": "Warum der Benutzer geht; wird im Audit-Log festgehalten.",
+    "planSteps": "Auszuführende Schritte",
+    "steps": {
+      "lock_user": "Benutzer sperren",
+      "remove_group_memberships": "Gruppenmitgliedschaften entfernen",
+      "remove_login_assignments": "Geräte-Anmeldezuweisungen entfernen",
+      "remove_profile_assignments": "Profilzuweisungen entfernen",
+      "remove_device_ownership": "Geräte-Eigentümerschaft entfernen",
+      "rotate_local_admin": "Lokales Administratorpasswort auf den Geräten des Benutzers rotieren",
+      "revoke_api_tokens": "API-Token des Benutzers widerrufen",
+      "delete_user": "Benutzer löschen"
+    },
+    "stepHints": {
+      "lock_user": "Der Benutzer kann sich nicht mehr an Geräten anmelden.",
+      "remove_group_memberships": "{groups, plural, one {# Gruppe} other {# Gruppen}}",
+      "remove_login_assignments": "{logins, plural, one {# Gerät} other {# Geräte}} mit direkter Anmeldezuweisung",
+      "remove_profile_assignments": "{profiles, plural, one {# direkte Zuweisung} other {# direkte Zuweisungen}}",
+      "remove_device_ownership": "{owned, plural, one {# eigenes Gerät} other {# eigene Geräte}}",
+      "rotate_local_admin": "{owned, plural, one {# eigenes Gerät} other {# eigene Geräte}} und {seen, plural, one {# Gerät} other {# Geräte}}, an denen sich der Benutzer angemeldet hat",
+      "revoke_api_tokens": "{tokens, plural, one {# aktives Token} other {# aktive Token}} von Administratorkonten mit dem Namen des Benutzers",
+      "delete_user": "Kann nicht rückgängig gemacht werden. Nur möglich, wenn dem Benutzer nichts mehr zugeordnet ist."
+    },
+    "ownedDevices": "Geräte des Benutzers",
+    "noOwnedDevices": "Der Benutzer besitzt kein Gerät.",
+    "moreDevices": "{count, plural, one {# weiteres Gerät} other {# weitere Geräte}} nicht aufgeführt.",
+    "devicesUntouched": "Öffnen Sie ein Gerät, um es vor dem Offboarding an einen anderen Eigentümer zu übergeben.",
+    "portalRoles": "Der Benutzer hat die Portalrolle {roles}. Portalrollen werden im Identitätsanbieter entfernt; Paddock ändert sie nicht.",
+    "noSteps": "Wählen Sie mindestens einen Schritt.",
+    "running": "Die Schritte laufen",
+    "resultTitle": "Offboarding von {username}",
+    "retry": "Fehlgeschlagene Schritte wiederholen",
+    "state": "Status",
+    "states": {
+      "running": "Läuft",
+      "completed": "Abgeschlossen",
+      "completed_with_errors": "Mit Fehlern abgeschlossen"
+    },
+    "status": {
+      "pending": "Ausstehend",
+      "done": "Erledigt",
+      "failed": "Fehlgeschlagen",
+      "skipped": "Übersprungen"
+    },
+    "step": "Schritt",
+    "result": "Ergebnis",
+    "changed": "Geändert",
+    "skippedDevices": " ({count} ausgelassen)",
+    "requestedBy": "Angefordert von",
+    "listTitle": "Benutzer-Offboardings",
+    "listSummary": "Offboardings ausscheidender Benutzer und das Ergebnis jedes Schritts. Die Einträge werden 400 Tage nach Abschluss aufbewahrt.",
+    "detailTitle": "Offboarding von {username}",
+    "back": "Zurück zu den Benutzer-Offboardings",
+    "empty": {
+      "title": "Noch keine Offboardings",
+      "description": "Ein Administrator startet eines auf der Seite eines Benutzers."
+    },
+    "detail": {
+      "nothing_attached": "nichts zugeordnet",
+      "already_locked": "bereits gesperrt",
+      "owned_upstream": "im Upstream-Verzeichnis verwaltet",
+      "still_attached": "der Benutzer besitzt noch ein Gerät oder hat eine Anmeldezuweisung",
+      "previous_step_failed": "ein vorheriger Schritt ist fehlgeschlagen",
+      "no_admin_account": "kein Administratorkonto dieses Benutzers",
+      "unconfirmed_admin_account": "ein Administratorkonto mit diesem Namen konnte nicht bestätigt werden; seine API-Token blieben unberührt",
+      "limit_reached": "Limit erreicht",
+      "already_deleted": "bereits gelöscht",
+      "interrupted": "unterbrochen; Schritt wiederholen"
+    }
+  },
   "userGroups": {
     "title": "Gruppen",
     "create": "Gruppe anlegen",
@@ -2706,7 +2818,8 @@
       "event_gap": "Ereignislücke",
       "report_only": "Berichtsmodus, wartet auf Durchsetzung",
       "software_requests_open": "Softwareanfragen warten",
-      "patch_sla_breached": "Patch-SLA überschritten"
+      "patch_sla_breached": "Patch-SLA überschritten",
+      "baseline_failed": "Baseline-Prüfung schlägt fehl"
     },
     "action": {
       "stale_warning": "Gerät öffnen",
@@ -2728,7 +2841,8 @@
       "event_gap": "Gerät öffnen",
       "report_only": "Gerät öffnen",
       "software_requests_open": "Gerät öffnen",
-      "patch_sla_breached": "Gerät öffnen"
+      "patch_sla_breached": "Gerät öffnen",
+      "baseline_failed": "Gerät öffnen"
     },
     "more": "+{count}",
     "empty": {

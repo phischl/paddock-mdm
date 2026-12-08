@@ -31,10 +31,12 @@ var lists = map[string]struct {
 
 	"listEnrollmentTokens":   {enrollmentTokenList, "postgres/queries/enrollment_token.sql", "ListEnrollmentTokens", "id"},
 	"listApiTokens":          {apiTokenList, "postgres/queries/api_token.sql", "ListApiTokens", "id"},
+	"listUserOffboardings":   {userOffboardingList, "postgres/queries/user_offboarding.sql", "ListUserOffboardings", "id"},
 	"listChangeSets":         {changeSetList, "postgres/queries/change_set.sql", "ListChangeSets", "id"},
 	"listDevices":            {deviceList, "postgres/queries/device.sql", "ListDevices", `device\.id`},
 	"listDeviceGroupDevices": {deviceList, "postgres/queries/device.sql", "ListDevices", `device\.id`},
 	"listDeviceCommands":     {deviceCommandList, "postgres/queries/command.sql", "ListDeviceCommands", "id"},
+	"listDeviceHandovers":    {deviceHandoverList, "postgres/queries/handover.sql", "ListDeviceHandovers", "id"},
 	"listDeviceDiagnostics":  {deviceDiagnosticsList, "postgres/queries/diagnostics.sql", "ListDeviceDiagnostics", `dd\.id`},
 	"listDiagnostics":        {diagnosticsList, "postgres/queries/diagnostics.sql", "ListAllDeviceDiagnostics", `dd\.id`},
 	"listManagedFiles":       {managedFileList, "postgres/queries/managed_config.sql", "ListManagedFiles", "id"},
@@ -78,6 +80,9 @@ var lists = map[string]struct {
 	"listVulnerabilities":       {vulnerabilityList, "postgres/queries/inventory.sql", "ListVulnerabilities", "cve"},
 	"listVulnerabilityDevices":  {vulnerableDeviceList, "postgres/queries/inventory.sql", "ListVulnerabilityDevices", "device_id, software_name, software_version"},
 
+	"listBaselineCheckDevices": {baselineDeviceList, "postgres/queries/baseline.sql", "ListBaselineCheckDevices", `d\.hostname, d\.id`},
+	"listDeviceBaseline":       {deviceBaselineList, "postgres/queries/baseline.sql", "ListDeviceBaseline", `c\.key`},
+
 	"listRevocationRequests": {revocationRequestList, "postgres/queries/revocation.sql", "ListRevocationRequests", `revocation_request\.id`},
 
 	"listUsers":              {userList, "postgres/queries/user.sql", "ListAppUsers", "id"},
@@ -98,8 +103,10 @@ var lists = map[string]struct {
 // sortColumns names the column a sort value orders by where it is not the column of that name: releases sort by
 // their SemVer key (PDK-025).
 var sortColumns = map[string]map[string]string{
-	"listAgentReleases": {"version": "version_key"},
-	"listDeviceBundles": {"version": "b.version", "created_at": "b.created_at"},
+	"listBaselineCheckDevices": {"hostname": "d.hostname", "failing_since": "r.failing_since"},
+	"listDeviceBaseline":       {"key": "c.key", "severity": "c.severity_rank", "failing_since": "r.failing_since"},
+	"listAgentReleases":        {"version": "version_key"},
+	"listDeviceBundles":        {"version": "b.version", "created_at": "b.created_at"},
 	"listSoftwareCatalog": {
 		"name": "e.name", "category": "e.category", "created_at": "e.created_at", "updated_at": "e.updated_at",
 	},

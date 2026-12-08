@@ -93,6 +93,9 @@ type Bundle struct {
 	// only, ADR 0042 decision 2). Agents that do not know the section ignore it; a device without an applicable
 	// assignment has no section.
 	Software *SoftwareSpec `json:"software,omitempty"`
+	// Reboot is the device's reboot policy (schema v2 only, ADR 0058). Agents that do not know the section ignore it;
+	// a device whose resolved mode is off has no section.
+	Reboot *Reboot `json:"reboot,omitempty"`
 }
 
 // WatchSpec is the watch section: the systemd services of third-party agents (an EDR or SIEM agent) the device only
@@ -353,6 +356,9 @@ const maxPackageField = 128
 func ValidPackage(name string) bool {
 	return len(name) <= maxPackageField && packageName.MatchString(name)
 }
+
+// ValidFlatpakRef reports whether s is a Flatpak application ID, the same rule a software package's flatpak_ref obeys.
+func ValidFlatpakRef(s string) bool { return len(s) <= maxFlatpakRef && flatpakRef.MatchString(s) }
 
 // ValidPackageVersion reports whether v is a Debian package version.
 func ValidPackageVersion(v string) bool {
@@ -704,7 +710,7 @@ func validateSoftwareName(p SoftwarePackage, kinds map[string]string) (string, e
 	if p.Package != "" {
 		return "", fmt.Errorf("bundle: software package %q must not also name the flatpak_ref %q", p.Package, p.FlatpakRef)
 	}
-	if len(p.FlatpakRef) > maxFlatpakRef || !flatpakRef.MatchString(p.FlatpakRef) {
+	if !ValidFlatpakRef(p.FlatpakRef) {
 		return "", fmt.Errorf("bundle: invalid flatpak_ref %q", p.FlatpakRef)
 	}
 	if p.Scope != "" && p.Scope != SoftwareScopeSystem && p.Scope != SoftwareScopeUser {

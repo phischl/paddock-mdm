@@ -266,3 +266,40 @@ func TestCheckinOSReleaseRoundTrip(t *testing.T) {
 		t.Fatalf("%+v (%v)", old, err)
 	}
 }
+
+func TestRebootStatusRoundTrip(t *testing.T) {
+	due := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
+	in := RebootStatus{PendingSince: time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC), DueAt: &due, DeferralsUsed: 2, State: "scheduled"}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"pending_since", "due_at", "deferrals_used", "state"} {
+		if _, ok := m[k]; !ok {
+			t.Fatalf("field %q missing in %s", k, raw)
+		}
+	}
+	var out RebootStatus
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.PendingSince.Equal(in.PendingSince) || out.DueAt == nil || !out.DueAt.Equal(due) || out.DeferralsUsed != 2 || out.State != "scheduled" {
+		t.Fatalf("round trip %+v", out)
+	}
+	raw, _ = json.Marshal(RebootStatus{PendingSince: in.PendingSince, State: "pending"})
+	if strings.Contains(string(raw), "due_at") {
+		t.Fatalf("due_at present without a value: %s", raw)
+	}
+}
+
+func TestRebootEventTypes(t *testing.T) {
+	for got, want := range map[string]string{EventRebootDeferred: "reboot.deferred", EventRebootPerformed: "reboot.performed", EventRebootFailed: "reboot.failed"} {
+		if got != want {
+			t.Fatalf("event type %q, want %q", got, want)
+		}
+	}
+}

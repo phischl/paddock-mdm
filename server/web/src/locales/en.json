@@ -142,6 +142,7 @@
     "platformMcp": "MCP policy",
     "users": "Users",
     "userGroups": "Groups",
+    "userOffboardings": "User offboardings",
     "permissionProfiles": "Permission profiles",
     "loginSettings": "Login & privileges",
     "revocations": "Revocations",
@@ -365,6 +366,9 @@
     "retention": {
       "purged": "{deleted, plural, one {# expired entry} other {# expired entries}} of {store} were deleted"
     },
+    "compliance": {
+      "snapshot_recorded": "Compliance snapshot of {day} recorded: {devices_active, plural, one {# active device} other {# active devices}}, {encryption_compliant, number} encrypted, {findings_tamper_open, number} open tamper findings"
+    },
     "title": "Audit log",
     "from": "From",
     "to": "To",
@@ -431,7 +435,9 @@
       "updated": "{actor} updated the device group {name}",
       "deleted": "{actor} deleted the device group {name}",
       "maintenance_window_changed": "{actor} set the maintenance window of the device group {name}",
-      "maintenance_window_removed": "{actor} removed the maintenance window of the device group {name}"
+      "maintenance_window_removed": "{actor} removed the maintenance window of the device group {name}",
+      "reboot_policy_changed": "{actor} set the reboot policy of the device group {name}: {mode, select, off {nothing happens} notify {users are told} other {devices restart after {deadline_days, number} days}}",
+      "reboot_policy_removed": "{actor} removed the reboot policy of the device group {name}"
     },
     "enrollment_token": {
       "created": "{actor} created the enrollment token {name}",
@@ -449,6 +455,8 @@
     "device": {
       "agent_update_requested": "{actor} asked {hostname} to install agent {version} now",
       "owners_changed": "{actor} changed the owners of {hostname}",
+      "handed_over": "{actor} handed {hostname} over to new owners",
+      "handover_checklist_changed": "{actor} changed the hand-over checklist of {hostname}",
       "enrolled": "The device {hostname} enrolled",
       "approved": "{actor} approved the device {hostname}",
       "rejected": "{actor} rejected the device {hostname}",
@@ -636,6 +644,9 @@
       "locked": "{actor} locked the user {username}",
       "unlocked": "{actor} unlocked the user {username}",
       "enrolment_link_created": "{actor} created a sign-in setup link for the user {username}",
+      "offboarding_started": "{actor} started the offboarding of the user {username}",
+      "offboarding_completed": "The offboarding of the user {username} finished ({state})",
+      "offboarding_retried": "{actor} retried the failed offboarding steps of the user {username}",
       "synced_added": "The synced user {username} was added",
       "synced_removed": "The synced user {username} was removed"
     },
@@ -649,12 +660,14 @@
     "settings": {
       "login_changed": "{actor} changed the login settings",
       "dms_changed": "{actor} {enabled, select, true {turned on the dead man's switch with a period of {period_days, number} days} other {turned off the dead man's switch}}",
+      "reboot_changed": "{actor} changed the reboot policy: {mode, select, off {nothing happens} notify {users are told} other {devices restart after {deadline_days, number} days}} when a restart is pending",
       "updates_changed": "{actor} changed the update settings",
       "managed_files_changed": "{actor} changed the operator roots of the managed files",
       "watched_units_changed": "{actor} changed the watched units of the presence policy",
       "privacy_changed": "{actor} changed the privacy settings: inventory of retired devices kept {retired_inventory_days, number} days, audit searches {audit_search_recorded, select, true {recorded} other {not recorded}}, inventory views {inventory_view_recorded, select, true {recorded} other {not recorded}}",
       "rollout_changed": "{actor} changed the rollout settings: staged rollouts {enabled, select, true {on} other {off}}",
-      "patch_sla_changed": "{actor} changed the patch SLA: critical {critical_days, number} days, high {high_days, number} days, medium {medium_days, number} days, low {low_days, number} days (0 = no SLA)"
+      "patch_sla_changed": "{actor} changed the patch SLA: critical {critical_days, number} days, high {high_days, number} days, medium {medium_days, number} days, low {low_days, number} days (0 = no SLA)",
+      "baseline_changed": "{actor} changed the compliance baseline: {enabled, select, true {on} other {off}}"
     },
     "package_hold": {
       "created": "{actor} held the package {package}",
@@ -967,6 +980,29 @@
       "hint": "Who is responsible for this device. Owners have no login or sudo rights through this setting.",
       "saved": "Owners saved.",
       "none": "No owner assigned."
+    },
+    "handover": {
+      "title": "Hand-overs",
+      "action": "Hand over",
+      "notice": "Paddock changes who owns this device and who may sign in. It does not delete anything on the device: the previous user's files stay on the disk, and the previous user still knows the boot PIN. If the new user must not be able to reach the previous user's data, reinstall the device instead.",
+      "dialog": {
+        "title": "Hand over {hostname}"
+      },
+      "newOwners": "New owners",
+      "moveLogins": "Move the direct login assignments from the previous owners to the new owners",
+      "rotateAdmin": "Request a new local administrator password",
+      "reason": "Reason",
+      "when": "Handed over",
+      "from": "Previous owners",
+      "to": "New owners",
+      "checklist": "Still to do by hand",
+      "bootPin": "The boot PIN was changed",
+      "userData": "The previous user's data was handled",
+      "nobody": "nobody",
+      "empty": {
+        "title": "No hand-overs yet",
+        "description": "A hand-over changes the owners, the login assignment and the local administrator password in one step."
+      }
     },
     "ownerFilter": "Owner",
     "title": "Devices",
@@ -2271,6 +2307,82 @@
       }
     }
   },
+  "userOffboarding": {
+    "action": "Offboard user",
+    "close": "Close",
+    "title": "Offboard {username}",
+    "message": "Runs the chosen steps in a fixed order and records each one in the audit log. Devices are not locked, retired or wiped; nothing on a device is deleted.",
+    "confirm": "Offboard user",
+    "reason": "Reason",
+    "reasonHint": "Why the user is leaving; kept in the audit log.",
+    "planSteps": "Steps to run",
+    "steps": {
+      "lock_user": "Lock the user",
+      "remove_group_memberships": "Remove group memberships",
+      "remove_login_assignments": "Remove device login assignments",
+      "remove_profile_assignments": "Remove profile assignments",
+      "remove_device_ownership": "Remove device ownership",
+      "rotate_local_admin": "Rotate the local administrator password on the user's devices",
+      "revoke_api_tokens": "Revoke the user's API tokens",
+      "delete_user": "Delete the user"
+    },
+    "stepHints": {
+      "lock_user": "The user can no longer sign in on devices.",
+      "remove_group_memberships": "{groups, plural, one {# group} other {# groups}}",
+      "remove_login_assignments": "{logins, plural, one {# device} other {# devices}} with a direct login assignment",
+      "remove_profile_assignments": "{profiles, plural, one {# direct assignment} other {# direct assignments}}",
+      "remove_device_ownership": "{owned, plural, one {# owned device} other {# owned devices}}",
+      "rotate_local_admin": "{owned, plural, one {# owned device} other {# owned devices}} and {seen, plural, one {# device} other {# devices}} the user signed in on",
+      "revoke_api_tokens": "{tokens, plural, one {# live token} other {# live tokens}} of administrator accounts named like the user",
+      "delete_user": "Cannot be undone. Only possible when nothing is attached to the user any more."
+    },
+    "ownedDevices": "Devices the user owns",
+    "noOwnedDevices": "The user owns no device.",
+    "moreDevices": "{count, plural, one {# more device} other {# more devices}} not listed.",
+    "devicesUntouched": "Open a device to hand it over to another owner before you offboard the user.",
+    "portalRoles": "The user holds the portal role {roles}. Portal roles are removed in the identity provider; Paddock does not change them.",
+    "noSteps": "Choose at least one step.",
+    "running": "Running the steps",
+    "resultTitle": "Offboarding of {username}",
+    "retry": "Retry failed steps",
+    "state": "State",
+    "states": {
+      "running": "Running",
+      "completed": "Completed",
+      "completed_with_errors": "Completed with errors"
+    },
+    "status": {
+      "pending": "Pending",
+      "done": "Done",
+      "failed": "Failed",
+      "skipped": "Skipped"
+    },
+    "step": "Step",
+    "result": "Result",
+    "changed": "Changed",
+    "skippedDevices": " ({count} left out)",
+    "requestedBy": "Requested by",
+    "listTitle": "User offboardings",
+    "listSummary": "Offboardings of leaving users and the result of each step. Records are kept for 400 days after they finish.",
+    "detailTitle": "Offboarding of {username}",
+    "back": "Back to the user offboardings",
+    "empty": {
+      "title": "No offboardings yet",
+      "description": "An administrator starts one from the page of a user."
+    },
+    "detail": {
+      "nothing_attached": "nothing attached",
+      "already_locked": "already locked",
+      "owned_upstream": "managed in the upstream directory",
+      "still_attached": "the user still owns a device or has a login assignment",
+      "previous_step_failed": "a previous step failed",
+      "no_admin_account": "no administrator account of this user",
+      "unconfirmed_admin_account": "an administrator account with this name could not be confirmed; its API tokens were left alone",
+      "limit_reached": "limit reached",
+      "already_deleted": "already deleted",
+      "interrupted": "interrupted; retry the step"
+    }
+  },
   "userGroups": {
     "title": "Groups",
     "create": "Create group",
@@ -2706,7 +2818,8 @@
       "event_gap": "Event gap",
       "report_only": "Report-only, waiting for enforcement",
       "software_requests_open": "Software requests waiting",
-      "patch_sla_breached": "Patch SLA breached"
+      "patch_sla_breached": "Patch SLA breached",
+      "baseline_failed": "Baseline check failing"
     },
     "action": {
       "stale_warning": "Open device",
@@ -2728,7 +2841,8 @@
       "event_gap": "Open device",
       "report_only": "Open device",
       "software_requests_open": "Open device",
-      "patch_sla_breached": "Open device"
+      "patch_sla_breached": "Open device",
+      "baseline_failed": "Open device"
     },
     "more": "+{count}",
     "empty": {

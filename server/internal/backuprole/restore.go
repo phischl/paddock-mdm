@@ -172,6 +172,10 @@ type SetInfo struct {
 	// OpenBao and Fleet are the set paths of the newest snapshot and dump at or before the restore point; empty when
 	// the set holds none.
 	OpenBao, Fleet string
+	// Schema is the schema versions in force at the restore point, the newest without one (plan M19 D2). SchemaExact
+	// is false when the point precedes the schema history: Schema is then the oldest known, not the point's.
+	Schema      map[string]int
+	SchemaExact bool
 }
 
 var (
@@ -181,8 +185,8 @@ var (
 	backupLabel = regexp.MustCompile(`^([0-9]{8}-[0-9]{6})F(?:_([0-9]{8}-[0-9]{6})[DI])?$`)
 )
 
-// InspectSet reads and validates the manifest of the set at root and picks the newest OpenBao snapshot and Fleet
-// dump at or before at (the newest of all when at is zero). A file counts only when it is a regular file whose name
+// InspectSet reads and validates the manifest of the set at root, takes the schema in force at at and picks the newest
+// OpenBao snapshot and Fleet dump at or before at (the newest of all when at is zero). A file counts only when it is a regular file whose name
 // is exactly the time format the backup role writes; the manifest's lists are not trusted for the choice, because a
 // target can hold older files the manifest no longer names.
 func InspectSet(root *os.Root, at time.Time) (SetInfo, error) {
@@ -217,6 +221,16 @@ func InspectSet(root *os.Root, at time.Time) (SetInfo, error) {
 			info.Oldest[e.Name()] = oldest
 		}
 	}
+	info.Schema, info.SchemaExact = m.SchemaVersions, true
+	if !at.IsZero() {
+		var oldest time.Time
+		for _, t := range info.Oldest {
+			if oldest.IsZero() || t.Before(oldest) {
+				oldest = t
+			}
+		}
+		info.Schema, info.SchemaExact = backupset.SchemaAt(backupset.HistoryOf(m, oldest), at)
+	}
 	if info.OpenBao, err = newestAtOrBefore(root, "openbao", ".snap.enc", at); err != nil {
 		return SetInfo{}, err
 	}
@@ -224,6 +238,19 @@ func InspectSet(root *os.Root, at time.Time) (SetInfo, error) {
 		return SetInfo{}, err
 	}
 	return info, nil
+}
+
+// setOldest is the oldest restorable point of the set's repository at repoPath: the earliest start of a stanza's
+// oldest backup, zero when it holds none.
+func setOldest(root *os.Root, repoPath string) time.Time {
+	var oldest time.Time
+	for _, stanza := range Stanzas {
+		t, err := oldestBackup(root, repoPath+"/backup/"+stanza)
+		if err == nil && !t.IsZero() && (oldest.IsZero() || t.Before(oldest)) {
+			oldest = t
+		}
+	}
+	return oldest
 }
 
 // oldestBackup is the start of the oldest backup in a stanza's directory, zero when it holds none. The labels are

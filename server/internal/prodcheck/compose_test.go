@@ -1168,3 +1168,31 @@ func TestSuperuserPasswordOnlyWhereRolesAreProvisioned(t *testing.T) {
 		}
 	}
 }
+
+// TestFleetOfflineSwitchDefaultsOff requires that the control plane passes Fleet's data-sync switch with the default
+// false, so an installation that does not set it behaves as before, and that the development stack never sets it
+// (ADR 0009 amendment 2026-12-08 (d)).
+func TestFleetOfflineSwitchDefaultsOff(t *testing.T) {
+	const name = "FLEET_VULNERABILITIES_DISABLE_DATA_SYNC"
+	dir := composeDir(t)
+	prod, err := os.ReadFile(filepath.Join(dir, "compose.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := name + ": ${" + name + ":-false}"; !strings.Contains(string(prod), want) {
+		t.Errorf("compose.yaml does not declare %q", want)
+	}
+	dev, err := os.ReadFile(filepath.Join(dir, "compose.dev.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(dev), name) {
+		t.Errorf("compose.dev.yaml sets %s", name)
+	}
+
+	cfg := renderConfig(t, prodFiles(t, prodcheck.HostControlPlane), "prod.env.example")
+	got := cfg.Services["fleet"].Environment[name]
+	if got == nil || *got != "false" {
+		t.Errorf("rendered fleet %s = %v, want false", name, got)
+	}
+}

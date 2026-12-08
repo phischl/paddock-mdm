@@ -304,6 +304,17 @@ func (u *Users) Update(ctx context.Context, id uuid.UUID, displayName, email *st
 // Delete deletes a local user in Authentik and Paddock, with its memberships and assignments (audited:
 // user.deleted). Synced users are removed upstream (409 attribute_owned_upstream).
 func (u *Users) Delete(ctx context.Context, id uuid.UUID) error {
+	return u.delete(ctx, id, nil)
+}
+
+// DeleteUnattached deletes a local user like Delete, but refuses with invalid_state while the user owns a device or
+// holds a direct login assignment (ADR 0059 decision 1). The check runs again with the user locked in the
+// transaction that removes the user, so an ownership added after the first check is never removed by the cascade.
+func (u *Users) DeleteUnattached(ctx context.Context, id uuid.UUID) error {
+	return u.delete(ctx, id, requireUnattached)
+}
+
+func (u *Users) delete(ctx context.Context, id uuid.UUID, guard userGuard) error {
 	spec := SpecUserDelete
 	spec.Target = &audit.Target{Type: "user", ID: id.String()}
 	var pk string
@@ -311,7 +322,10 @@ func (u *Users) Delete(ctx context.Context, id uuid.UUID) error {
 		func(ctx context.Context, q *pgstore.Queries, rec Recorder) error {
 			cur, err := u.localUser(ctx, q, rec, id)
 			pk = cur.AuthentikPk
-			return err
+			if err != nil || guard == nil {
+				return err
+			}
+			return guard(ctx, q, id)
 		},
 		func(ctx context.Context) error { return u.dir.DeleteUser(ctx, pk) },
 		func(ctx context.Context, q *pgstore.Queries, rec Recorder, externalErr error) error {
@@ -319,13 +333,37 @@ func (u *Users) Delete(ctx context.Context, id uuid.UUID) error {
 				return nil
 			}
 			return withChangeSet(func(ctx context.Context, q *pgstore.Queries, rec Recorder) error {
-				return removeUser(ctx, q, rec, id)
+				return removeUser(ctx, q, rec, id, guard)
 			})(ctx, q, rec)
 		})
 }
 
-// removeUser deletes a user with its assignments and queues a recompile of the organization.
-func removeUser(ctx context.Context, q *pgstore.Queries, rec Recorder, id uuid.UUID) error {
+// userGuard refuses the removal of a user inside the removing transaction; nil allows it.
+type userGuard func(ctx context.Context, q *pgstore.Queries, id uuid.UUID) error
+
+// requireUnattached refuses while the user owns a device or holds a direct login assignment. It locks the user, so a
+// new ownership, whose foreign key reads the user row, waits for the removal.
+func requireUnattached(ctx context.Context, q *pgstore.Queries, id uuid.UUID) error {
+	if _, err := q.LockAppUser(ctx, id); err != nil {
+		return notFound(err)
+	}
+	owned, err := q.CountOwnedDevicesOfUser(ctx, id)
+	if err != nil {
+		return err
+	}
+	logins, err := q.ListLoginAssignmentDevicesOfUser(ctx, id)
+	if err != nil {
+		return err
+	}
+	if owned > 0 || len(logins) > 0 {
+		return problem.InvalidState.WithDetail("the user still owns a device or holds a direct login assignment")
+	}
+	return nil
+}
+
+// removeUser deletes a user with its assignments and queues a recompile of the organization; guard, if set, runs
+// once the locks are held and can refuse the removal.
+func removeUser(ctx context.Context, q *pgstore.Queries, rec Recorder, id uuid.UUID, guard userGuard) error {
 	// The assignments of the user are part of the declarative document: every writer of it holds the apply lock, taken
 	// first, so a change set never records another writer's change (PDK-154).
 	if err := q.LockConfigApply(ctx); err != nil {
@@ -334,6 +372,11 @@ func removeUser(ctx context.Context, q *pgstore.Queries, rec Recorder, id uuid.U
 	// A cascading delete serializes with the changes the root-grant guards compare (plan M8s decision 7g-bis).
 	if err := q.LockOrganizationPrivileges(ctx); err != nil {
 		return err
+	}
+	if guard != nil {
+		if err := guard(ctx, q, id); err != nil {
+			return err
+		}
 	}
 	if _, err := q.DeleteLoginAssignmentsOfSubject(ctx, id); err != nil {
 		return err

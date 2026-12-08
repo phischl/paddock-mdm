@@ -23,10 +23,24 @@ jobs:
         with:
           fetch-depth: 0 # `latest` is computed from the release tags
       - uses: ./.github/actions/free-disk
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
           cache: false # release bytes are signed later: no module or build cache restored from other runs (PDK-055)
+      - name: Go modules (downloaded in this run, verified against go.sum)
+        # One download per run, before any image is pushed: a proxy error falls back to the module's origin (`|`, not
+        # `,`), and Go checks every module against go.sum. The cache starts empty, so no content of other runs feeds
+        # signed bytes (PDK-055, PDK-1144). The guard fails the step if the download wrote a sum, because the agent
+        # packages built later read the same checkout; no registry credential exists yet. The `|direct` fallback cannot
+        # succeed at present (cel-go v0.31.0 has no upstream tag, PDK-1200): a proxy outage fails the step, closed.
+        env:
+          GOFLAGS: -mod=readonly
+          GOPROXY: "https://proxy.golang.org|direct"
+        run: |
+          (cd server && go mod download)
+          (cd agent && go mod download)
+          git diff --exit-code -- go.work.sum '*/go.mod' '*/go.sum'
+          echo "PADDOCK_CI_GOMODCACHE=$(go env GOMODCACHE)/cache/download" >> "$GITHUB_ENV"
       - name: Pinned binfmt and BuildKit images (deploy/compose/versions.env)
         id: pins
         run: |
@@ -93,7 +107,7 @@ jobs:
       contents: read # no registry login: proves the images are publicly pullable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
           cache-dependency-path: "**/go.sum"
@@ -127,7 +141,7 @@ jobs:
         with:
           fetch-depth: 0 # the previous tag: its bundle, and its devicesim package built from its checkout
       - uses: ./.github/actions/free-disk
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
           cache-dependency-path: "**/go.sum"
@@ -177,7 +191,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
           cache: false # no cache restored from other runs into the job that holds the key

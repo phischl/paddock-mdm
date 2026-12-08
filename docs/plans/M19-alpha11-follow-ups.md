@@ -356,3 +356,64 @@ Binding; where it contradicts D1.3 or D1.4, it wins.
 
 Ticket: points 1 and 2 are code changes in PDK-1032 (`deploy/bundle/paddock`, `bundle_test.sh`,
 `deploy/compose/scripts/rollback.sh`, `rollback_test.sh`), before its PR is merged.
+
+## Amendment 2026-12-08 — schema history: the rollback override until alpha.13, the start of an entry, and the preflight scope (architect, PDK-1011 review)
+
+Status: Accepted (architect, 2026-12-08; point 1 decided by main). Binding; where it contradicts D2, it wins. PDK-1011
+ships D2 in 0.1.0-alpha.12, not in alpha.11 as D2 point 4 assumed; every release name in D2 point 4 moves by one
+release accordingly.
+
+1. **The rollback record-and-override stays in alpha.12 and is removed in alpha.13.** D2 point 4 is replaced by:
+   "The alpha.12 restore preflight refuses `schema.exact=false` with an actionable message. Readers before alpha.12
+   ignore `schema_history` and keep their behaviour. `rollback.sh` keeps the record-and-override (decisions-alpha10
+   §62) for as long as a supported rollback target predates D2; it is removed in alpha.13, whose oldest rollback
+   target, alpha.12, reads the history." PDK-1011 MUST NOT change the record-and-override in
+   `deploy/compose/scripts/rollback.sh` (it still overrides the old bundle's `schema.*` with the schema recorded in
+   `.upgrade-rollback`). After a rollback to a release before alpha.12, the history entries that release does not
+   write are lost; the old release's own startup check still refuses a newer schema. This is accepted for the alpha.
+2. **`since` of a new entry is the earliest apply time among the migrations new since the previous entry.** D2 point 2's
+   rule "the `tstamp` of the newest applied `goose_db_version` row" is replaced, because it fails open: in an upgrade
+   that applies several migrations, a restore point after the first new migration committed and before the last one
+   was reported with the old schema; the old release's restore then starts on a partly newer schema, and goose
+   (v3.30.2 as pinned, `gooseutil.UpVersions`) ignores database versions above its own, so nothing stops it later. The binding
+   rule, applied by the backup role when the current `schema_versions` differ from the last entry `L` of the history
+   (`backupset.HistoryOf`, so a manifest from alpha.10 contributes its one migrated entry):
+   - For every database name `k` in the current `schema_versions` (today only `paddock`) whose version `cur` differs
+     from `prev = L.versions[k]` (0 when `L` has no `k`, and 0 when there is no previous manifest):
+     - `cur > prev`: `since_k` = the earliest `tstamp` of the rows in that database's `goose_db_version` with
+       `is_applied` and `version_id > prev` (the rows new since the previous entry's schema). No such row, or the
+       read fails: `since_k` is unknown.
+     - `cur < prev` (the database was rolled back or restored to an older schema): `since_k` = the current manifest's
+       `generated_at`. Reason: the time of the change is unknown, and a later `since` keeps the older entry (the
+       newer schema) in force longer, so a restorer of the older release refuses rather than accepts.
+   - `since` = the earliest of the known `since_k`. When none is known, the existing fallback applies: the previous
+     manifest's `generated_at` (or the current one's when there is no previous manifest).
+   - `backupset.AppendSchema` keeps its rule that an entry starts strictly after the previous one (fallback, then
+     previous `since` plus one second).
+   The query in `server/internal/adapters/postgres/queries/upgradecheck.sql` becomes:
+   ```sql
+   -- The apply time of the earliest migration newer than the previous schema_history entry's version, the start of
+   -- the entry the backup role appends when the schema changed (plan M19 D2, amendment 2026-12-08 point 2). goose
+   -- stores tstamp without a time zone from now() in the server's default time zone; the conversion assumes the
+   -- migrating and the reading session both use that default (no pool sets TimeZone; the image default is UTC).
+   -- name: BackupSchemaSince :one
+   SELECT (min(tstamp) AT TIME ZONE current_setting('TimeZone'))::timestamptz AS since
+   FROM goose_db_version WHERE is_applied AND version_id > @previous_version::bigint;
+   ```
+   and the store method `SchemaSince(ctx context.Context, previousVersion int) (time.Time, error)` returns the zero
+   time when the query yields NULL. `Engine.schemaHistory` passes `L.versions["paddock"]` (0 without history), and
+   passes the current manifest's `generated_at` instead of reading the database when the current version is lower
+   than `prev`.
+3. **Tests (in addition to D2's).** `backupset`: an upgrade 164→166 with apply times `t1 < t2` appends an entry with
+   `since = t1`, and `SchemaAt` at a point between `t1` and `t2` returns 166, exact; a version lower than the last
+   entry appends an entry with `since` = the manifest's `generated_at`. `backuprole` store integration test: with
+   rows 164 (`t0`), 165 (`t1`), 166 (`t2`) applied, `SchemaSince(ctx, 164)` returns `t1`, `SchemaSince(ctx, 166)`
+   returns the zero time, and a row with `is_applied = false` and a higher version is ignored.
+4. **The `schema.exact` refusal applies to every component set, and stays so.** A restore with `--only openbao` or
+   `--only fleet` does not restore a database, but it is refused at a point before the history as any other restore.
+   Reason: the schema version is the only record of which release ran at a point, and the OpenBao snapshot and the
+   Fleet dump are tied to that release (its OpenBao policies and mounts, its pinned Fleet version); a restore whose
+   release is unknown is refused rather than guessed. The same holds for the existing "schema newer than this
+   bundle" refusal. The refusal message names the way out (a later point, or the bundle of the release that ran
+   then); `docs/operations/restore.md` says that the check applies to every component.
+5. ADR 0046 gets an amendment with points 1, 2 and 4 (same PR as this amendment).
