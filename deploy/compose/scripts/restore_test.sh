@@ -356,6 +356,36 @@ fi
 run_restore restore fresh "$work/set-no-schema" --only openbao
 if ((rc == 0)); then ok "the paddock schema version is not needed without postgres"; else bad "openbao without schema: rc $rc, out: $out"; fi
 
+# Plan M19 D2: a later release rewrote the manifest with a schema this bundle does not know; the schema history names
+# the schema in force at each point. make_history_set <dir> <since of the first entry>: schema 100 from that time on,
+# 99999 from 2026-11-03 00:00 UTC.
+make_history_set() {
+  make_set "$1" 99999
+  sed -i 's/"schema_versions":{"paddock":99999}/&,"schema_history":[{"since":"'"$2"'","versions":{"paddock":100}},{"since":"2026-11-03T00:00:00Z","versions":{"paddock":99999}}]/' \
+    "$1/manifest.json"
+}
+make_history_set "$work/set-history" 2026-11-02T00:00:00Z
+run_restore restore fresh "$work/set-history" --at 2026-11-02T12:00:00Z --only postgres
+if ((rc == 0)); then
+  ok "a point before a later release's schema change passes the preflight with the schema then in force"
+else
+  bad "point before the schema change: rc $rc, out: $out"
+fi
+run_restore restore fresh "$work/set-history" --at 2026-11-03T12:00:00Z --only postgres
+if ((rc != 0)) && [[ "$out" == *"paddock schema is version 99999"* ]] && ! called " stop"; then
+  ok "a point after a later release's schema change is refused before anything stops"
+else
+  bad "point after the schema change: rc $rc, out: $out"
+fi
+make_history_set "$work/set-history-late" 2026-11-02T06:00:00Z
+run_restore restore fresh "$work/set-history-late" --at 2026-11-02T03:00:00Z --only postgres
+if ((rc != 0)) && [[ "$out" == *"precedes the set's schema history"* ]] && ! called " stop" &&
+  ! called "docker volume rm"; then
+  ok "a point before the schema history is refused before anything stops"
+else
+  bad "point before the schema history: rc $rc, out: $out"
+fi
+
 # --- A whole restore ---------------------------------------------------------------------------------------------------
 run_restore restore fresh "$set_dir" --at 2026-11-03T12:00:00+01:00
 order_ok=1

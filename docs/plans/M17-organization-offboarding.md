@@ -3337,3 +3337,131 @@ PDK-1151: about 40 production lines (cache 20, gateway 20), 120 test lines. PDK-
 idempotency). Opus implementer; an independent reviewer with a revocation-safety focus (no path lets a handed-over
 Lock or Destroy be bypassed, no path launches a removal the server did not accept); OS1 on both VMs. Stop at more
 than 150 production lines for either ticket.
+
+## Amendment 2026-12-08 z — the hand-over writes Valkey per page, the step `devices` reports where its time goes, and OF3L has a step budget (architect decision; ADR 0055 amendment 2026-12-08 (6); ticket PDK-1193)
+
+Status: Accepted (architect, 2026-12-08; approved by main, decisions-alpha12 §19). Binding. It changes how
+`Offboarding.handOver` (amendment 2026-11-16 s point
+1.3, amendment t point 1) writes the cache; what it writes, the order of free, cache, record, the page size, the
+steps, their order, their idempotency, the audit events and the database are unchanged. No migration.
+
+### z-1 Why
+
+OF3L on the integration head of PDK-1095 measured the 20 000-device organization's step `devices` at 99 s against
+34 s in alpha.11. ADR 0055 amendment (6) shows that the database part of the step costs about 2–3 s at low load with and
+without the key tables, so migration 00165 is excluded as the cause. The largest measured contributor outside PostgreSQL is the hand-over's
+Valkey loop: `PutOffboardedDevice` makes four sequential round trips per device (two `HSET cmd:`, `SET seq: NX`, one
+`MULTI`/`DEL`/`HSET dk:`/`EXEC`), 80 000 for 20 000 devices. Against a Valkey test container that loop took 3.6–3.9 s
+at one-minute load 6 and 8.4–20.3 s under shared load (0.18 to 1.01 ms per device; the series spans load 13–57, the
+slowest loop ran at load 43); the same commands pipelined per page took 0.25–0.29 s at load 6 and 0.68–0.90 s under
+the same shared load. That is at most about 20 s of the 65 s by which the step exceeds alpha.11. The rest is
+unattributed: OpenBao, the cache sync and the round's interleaving were not measured; the interleaving is a real
+candidate (the small organization's steps `sessions` 29 s, `authentik` 17 s and `objects` 32 s shared the worker's
+rounds in the same run, and the large step yielded 8 times against 3 in alpha.11). The gate started at one-minute
+load 21.5. On the devstack (AOF, ACL, the worker in its own container, a busy host) each round trip costs more, and the
+gate had no way to see which part of the step grew. This amendment changes the loop and adds the measurement; the
+binding budget of z-2 point 4 settles what remains.
+
+### z-2 Binding decisions
+
+1. **One pipeline per chunk of devices.** New method in `server/internal/devicecache/offboarding.go`:
+
+   ```go
+   // offboardPutChunk bounds the devices of one PutOffboardedDevices pipeline (about 600 commands, 130 KB).
+   const offboardPutChunk = 100
+
+   // PutOffboardedDevices caches the devices as PutOffboardedDevice does, in one DoMulti per offboardPutChunk devices.
+   // lastSeq holds each device's device_status.last_seq; a device missing from it counts as 0.
+   func (c *Cache) PutOffboardedDevices(ctx context.Context, devices []OffboardedDevice, lastSeq map[uuid.UUID]int64) error
+   ```
+
+   For each device, in the order of `devices`, the pipeline holds exactly these commands, in this order:
+   - when the device has at least one command: one `HSET cmd:<device> <command id> <json(Command)> …` with every
+     command of the device (the value is what `PutCommand` writes today);
+   - when the device has at least one key: `SET seq:<device> <lastSeq> NX` (once per device, before its keys);
+   - per key: `MULTI`, `DEL dk:<key_id>`, `HSET dk:<key_id> <deviceKeyFields(…, Status: KeyOffboarded, …)>`, `EXEC`
+     (what `putHash` writes today, without expiry).
+
+   A nil reply of `SET … NX` is no error. The first other error ends the call with
+   `fmt.Errorf("devicecache: put offboarded devices: %w", err)`. `PutOffboardedDevice(ctx, d, lastSeq)` becomes a call
+   of `PutOffboardedDevices(ctx, []OffboardedDevice{d}, map[uuid.UUID]int64{d.ID: lastSeq})`, so both paths write the
+   same keys. Reason: the commands of a device still precede its keys (amendment n point 2: a check-in that sees the
+   offboarded key finds its commands), because valkey-go's `DoMulti` writes one call's commands on one connection
+   (`mux.pipelineMulti`, or one dedicated connection at 2 000 commands and more) and Valkey executes them in order;
+   the writes stay idempotent, so a repeated page writes the same state.
+2. **The hand-over calls it once per page.** In `server/internal/app/offboarding_job.go`, `OffboardingCache` replaces
+   `PutOffboardedDevice(ctx, d, lastSeq)` with
+   `PutOffboardedDevices(ctx context.Context, devices []devicecache.OffboardedDevice, lastSeq map[uuid.UUID]int64) error`.
+   `handOver` builds every device of the page (and its `InsertOffboardedDevicesParams` entries) first, then calls
+   `PutOffboardedDevices` once with all of them, then deletes the cancelled uninstalls from the cache as today, then
+   inserts the records. A failure is `stepError(offboarding.ErrorValkeyUnavailable, err)` as today. The order free →
+   cache → record of amendment t point 1 is unchanged.
+3. **Where the time goes.** `handOver` logs once per page that had devices:
+
+   ```go
+   slog.InfoContext(ctx, "organization deletion handed over a page of devices", "organization", row.ID,
+       "devices", len(page), "records", added, "list", list, "free", free, "sign", sign, "cache", cache, "record", record)
+   ```
+
+   with `list` the organization transaction that reads the page, `free` `DeleteHandedDeviceKeys`, `sign`
+   `commandsign.SignAll`, `cache` `PutOffboardedDevices` plus the cancelled-uninstall deletes, `record`
+   `InsertOffboardedDevices`; each a `time.Duration` measured with `time.Since`. A page without commands logs `sign`,
+   `cache` and `record` as 0. The existing log line of the reissue stays. Because the page line times only work inside
+   `handOver`, the step also logs once when it completes, with the same logger and the message
+   `organization deletion step devices finished`, the attributes `organization`, `duration` (the step's duration as
+   measured by the worker), `reissue`, `yields` (how often the step yielded the round) and `remainder`, with
+   `remainder = duration − reissue − Σ(list + free + sign + cache + record)` over all pages. The gaps between page
+   lines (round interleaving, waiting for the slice) are readable from the lines' timestamps. No metric, no audit parameter: the line is
+   for the gate and for operators, not a contract.
+4. **OF3L step budget (binding for the release).** Measured as in §7 (devstack, `PADDOCK_VALKEY_MEM_LIMIT=2g`, seeding
+   of §7 point 2 with 20 000 devices, the test started only while the host's one-minute load is below 16, the test
+   under `nice -n 19`). A step's duration is the difference between the `started_at` of its own and of the previous
+   step's `organization.deletion_step_completed` action of the large organization (step `devices`: `devices` minus
+   `sessions`). Bounds for the 20 000-device organization:
+   - step `devices` at most **41 s** (alpha.11: 33.8 s, plus 20 %);
+   - step `database` at most **51 s** (alpha.11: 42.1 s, plus 20 %);
+   - the reissue's logged duration at most 10 s (unchanged, §7 point 3).
+
+   The runner samples the one-minute load every 10 s from the start of the test to the large organization's
+   tombstone and records the samples, the per-page log lines of the large organization (sum of each of `list`,
+   `free`, `sign`, `cache`, `record`), the step's `reissue`, `yields` and `remainder` of point 3 and the step durations. A run that misses a bound while a load sample during that
+   step exceeded 16 is repeated once; a second miss, or a miss without such a sample, is a failed gate. The release
+   does not ship with a failed gate; the per-page sums and the remainder go to the architect with the failure.
+5. **Nothing else changes.** No change to `paddock_offboard_reissue_uninstalls`, the key tables (ADR 0055 decisions 14
+   to 21), the page size `offboardingDevicePage = 500`, `commandsign.SignAll`, `DeleteHandedDeviceKeys`, the round's
+   budget, the slice or the yields.
+
+### z-3 Tests (binding)
+
+| Test | Level | Asserts |
+| --- | --- | --- |
+| `TestPutOffboardedDevicesWritesEveryDevice` (new, `server/internal/devicecache/offboarding_test.go`) | integration, real Valkey (`valkeytest.StartACL`, as `TestOffboardedDeviceKeys`) | 250 devices (three chunks) with two commands and one key each, one device with two keys, one with no key; before the call one device already has `seq:` = 9 and a foreign field in `cmd:`. Read back with the test's raw client: every `cmd:<device>` holds exactly its commands' JSON (plus the foreign field); every `dk:<key>` equals `DeviceKey(…)` with status `offboarded`, the device's ID, organization and public key, and has no TTL; `seq:` keeps 9 where it existed and otherwise equals the device's `lastSeq` (0 where `lastSeq` lacks the device); the device without a key has no `seq:` |
+| `TestPutOffboardedDevicesError` (new, same file) | integration | a context cancelled before the call returns an error that wraps `context.Canceled` and starts with `devicecache: put offboarded devices`; an empty `devices` returns nil |
+| `TestOffboardedDeviceKeys` (unchanged) | integration | still passes through the single-device wrapper |
+| `fakeOffboardCache` / `fakeOffboardedCache` (adapted, `server/internal/app/*_integration_test.go`) | — | `PutOffboardedDevices` records each device as the old method did and appends `"put"` once per device, so the order and count assertions of `TestOffboardingHandsDevicesOver`, `TestOffboardingDevicesRepeatable` and the free-before-put test stay as they are |
+| `TestOffboardingDevicesStepPages` (unchanged) | integration | 1 200 devices, pages and yields as before |
+| `TestOffboardingHandOverOneCachePutPerPage` (new, `server/internal/app/offboarding_steps_integration_test.go`) | integration | 1 200 devices: the fake receives exactly three `PutOffboardedDevices` calls (500, 500, 200 devices), each after that page's `free` |
+| `TestOffboardingDevicesStepTwentyThousandDevices` (new, same file; skipped with `-short`) | integration | the statistics seed of ADR 0055 amendment (6) (20 000 one-device organizations analyzed, `device` autovacuum off, then 20 000 devices of the deleting organization with `device_status`, `device_identity_key` and one `bundle` row each, not analyzed); the whole step `devices` through `Advance` with the fakes: `device` rows read (`deletionWorld.deviceReads`) during the step at most 3 000 000 (measured 1 720 041 on goose 165 at load 4.9; goose 164 and earlier read 201 730 125); wall time logged (measured 1.83 s); fails above 60 s |
+
+The device-read bound is the regression guard: with checks against `device` instead of `device_org_key`
+(goose 164 and earlier) the 20 000 checks of the `device` rows each read a growing prefix of the organization's rows
+(quadratic): 201 730 125 = 1 720 041 + 20 000 × 20 001 / 2, within 84 rows. With the key tables the step reads
+1 720 041 under stale statistics (most of them the 41 page queries, which are unchanged by this amendment). With
+current statistics the step reads 140 004 rows on goose 164 and 120 004 on goose 165, a difference of 20 000; ADR 0055
+amendment (6) lists 40 000 composite checks that move to the key table, and only 20 000 of them show up in this
+counter. This is stated as observed; the guard rests on the stale-statistics figure.
+
+Gates: OF3L with the bounds of z-2 point 4, then OF1–OF9 (lead, devstack). `make lint test` green.
+
+### z-4 Documentation
+
+- `docs/operations/organization-offboarding.md`: one sentence under the deletion's progress: the worker logs one line
+  per page of handed-over devices with the time spent reading, freeing, signing, caching and recording.
+- `changelog.d/PDK-1193.changed.md`, one sentence: deleting a large organization hands its devices over faster, and the
+  worker logs where the time of each page of devices goes.
+
+### z-5 Size and risk
+
+About 60 production lines (cache 40, job 20), about 250 test lines. Risk medium (offboarding, cache write order).
+Sonnet implementer is enough; the reviewer checks the per-device command order inside the pipeline and that no write
+was dropped. Stop at more than 120 production lines.

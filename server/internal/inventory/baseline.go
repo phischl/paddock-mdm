@@ -103,3 +103,30 @@ func parseBaselineFile(file, text string) (BaselineCheck, error) {
 	return BaselineCheck{Key: key, Title: values[0], Severity: values[1], ISO: values[2], CIS: values[3], BSI: values[4],
 		Sets: values[5], Query: query}, nil
 }
+
+// BaselineSelection is what an organization chose of the baseline (plan M21 decisions 6 to 8): whether it is on, and
+// the checks that do not apply to it with their reasons.
+type BaselineSelection struct {
+	Enabled    bool
+	Exceptions map[string]string
+}
+
+// Stores reports whether the worker keeps the result of the policy key for the organization: every key that is not a
+// baseline-only check as before, a baseline check only while the baseline is on and the check has no exception.
+func (s BaselineSelection) Stores(key string) bool {
+	if !strings.HasPrefix(key, BaselinePrefix) {
+		return true
+	}
+	_, excepted := s.Exceptions[key]
+	return s.Enabled && !excepted
+}
+
+// Fingerprint identifies the selection, so that the worker purges stored results once per change.
+func (s BaselineSelection) Fingerprint() string {
+	keys := make([]string, 0, len(s.Exceptions))
+	for k := range s.Exceptions {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return fmt.Sprintf("%t:%s", s.Enabled, strings.Join(keys, ","))
+}
