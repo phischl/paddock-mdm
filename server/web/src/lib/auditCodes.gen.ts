@@ -75,6 +75,8 @@ export const auditCodes = [
   'device.event_gap_filled',
   'device.event_seq_reset',
   'device.groups_changed',
+  'device.handed_over',
+  'device.handover_checklist_changed',
   'device.header_escrow_refused',
   'device.header_object_rejected',
   'device.install_now_requested',

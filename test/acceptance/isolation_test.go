@@ -38,6 +38,7 @@ func TestOrganizationIsolation(t *testing.T) {
 	seedGlobexDevices(t, w)
 	seedGlobexIdentity(t, w)
 	seedGlobexOwnersAndLogins(t, w)
+	seedGlobexHandover(t, w)
 	seedGlobexUpstream(t, w)
 	seedGlobexChangeSet(t, w)
 	seedGlobexRollout(t, w)

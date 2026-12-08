@@ -417,6 +417,53 @@ var deviceAuditCases = func() map[string][]auditCase {
 				expectOneEvent(t, w.alice, res.RequestID, "device.owners_changed", "failure")
 			}},
 		},
+		"POST /api/v1/devices/{id}/hand-over": {
+			{"success", func(t *testing.T, w *auditWorld) {
+				id, hostname := handoverCaseDevice(t, w)
+				res := call(t, w.alice, http.MethodPost, "/api/v1/devices/"+id+"/hand-over", handoverBody(hostname, nil))
+				expectStatus(t, res, http.StatusOK, "")
+				expectOneEvent(t, w.alice, res.RequestID, "device.handed_over", "success")
+			}},
+			{"wrong confirmation", func(t *testing.T, w *auditWorld) {
+				id, _ := handoverCaseDevice(t, w)
+				res := call(t, w.alice, http.MethodPost, "/api/v1/devices/"+id+"/hand-over", handoverBody("not-the-hostname", nil))
+				expectStatus(t, res, http.StatusUnprocessableEntity, "invalid_request")
+				expectOneEvent(t, w.alice, res.RequestID, "device.handed_over", "failure")
+			}},
+			{"wrong role", func(t *testing.T, w *auditWorld) {
+				id, hostname := handoverCaseDevice(t, w)
+				res := call(t, w.bob, http.MethodPost, "/api/v1/devices/"+id+"/hand-over", handoverBody(hostname, nil))
+				expectStatus(t, res, http.StatusForbidden, "forbidden")
+				expectOneEvent(t, w.alice, res.RequestID, "device.handed_over", "denied")
+			}},
+			{"not found", func(t *testing.T, w *auditWorld) {
+				res := call(t, w.alice, http.MethodPost, "/api/v1/devices/"+uuid.NewString()+"/hand-over", handoverBody("x", nil))
+				expectStatus(t, res, http.StatusNotFound, "not_found")
+				expectOneEvent(t, w.alice, res.RequestID, "device.handed_over", "failure")
+			}},
+		},
+		"PUT /api/v1/devices/{id}/handovers/{handover_id}/checklist": {
+			{"success", func(t *testing.T, w *auditWorld) {
+				id, hostname := handoverCaseDevice(t, w)
+				handoverID := handOver(t, w.alice, id, hostname, nil)
+				res := call(t, w.alice, http.MethodPut, handoverChecklistPath(id, handoverID), map[string]any{"boot_pin_changed": true, "previous_user_data_handled": false})
+				expectStatus(t, res, http.StatusOK, "")
+				expectOneEvent(t, w.alice, res.RequestID, "device.handover_checklist_changed", "success")
+			}},
+			{"wrong role", func(t *testing.T, w *auditWorld) {
+				id, hostname := handoverCaseDevice(t, w)
+				handoverID := handOver(t, w.alice, id, hostname, nil)
+				res := call(t, w.bob, http.MethodPut, handoverChecklistPath(id, handoverID), map[string]any{"boot_pin_changed": true, "previous_user_data_handled": true})
+				expectStatus(t, res, http.StatusForbidden, "forbidden")
+				expectOneEvent(t, w.alice, res.RequestID, "device.handover_checklist_changed", "denied")
+			}},
+			{"not found", func(t *testing.T, w *auditWorld) {
+				res := call(t, w.alice, http.MethodPut, handoverChecklistPath(activeID(t, w), uuid.NewString()),
+					map[string]any{"boot_pin_changed": true, "previous_user_data_handled": true})
+				expectStatus(t, res, http.StatusNotFound, "not_found")
+				expectOneEvent(t, w.alice, res.RequestID, "device.handover_checklist_changed", "failure")
+			}},
+		},
 		"PUT /api/v1/devices/{id}/name": {
 			{"success", func(t *testing.T, w *auditWorld) {
 				res := call(t, w.alice, http.MethodPut, "/api/v1/devices/"+activeID(t, w)+"/name", map[string]any{"name": "a3-" + uniqueSuffix()})
