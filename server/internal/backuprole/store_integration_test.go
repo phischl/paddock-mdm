@@ -262,9 +262,9 @@ func TestPGStore(t *testing.T) {
 	if v, err := s.SchemaVersion(ctx); err != nil || v < 107 {
 		t.Errorf("schema version %d %v", v, err)
 	}
-	// The migrations of this test database ran moments ago: the newest one's apply time is recent, not in the future
+	// The migrations of this test database ran moments ago: the first one's apply time is recent, not in the future
 	// (plan M19 D2, the platform pool's read of goose_db_version.tstamp).
-	if since, err := s.SchemaSince(ctx); err != nil || since.After(time.Now().Add(time.Minute)) ||
+	if since, err := s.SchemaSince(ctx, 0); err != nil || since.After(time.Now().Add(time.Minute)) ||
 		since.Before(time.Now().Add(-6*time.Hour)) {
 		t.Errorf("schema since %s %v", since, err)
 	}
@@ -316,6 +316,44 @@ func TestPGStore(t *testing.T) {
 	if err := super.QueryRow(ctx, `SELECT mirrored_at IS NOT NULL FROM backup_run WHERE id = $1`, failing).
 		Scan(&mirrored); err != nil || !mirrored {
 		t.Errorf("run whose phase 2 failed mirrored %v %v", mirrored, err)
+	}
+}
+
+// TestPGStoreSchemaSince: SchemaSince returns the apply time of the earliest applied migration newer than the
+// previous version, the zero time without one, and ignores rows that are not applied (amendment 2026-12-08 point 2).
+// The database runs in a time zone other than UTC, as goose's tstamp is the server's local time without a zone.
+func TestPGStoreSchemaSince(t *testing.T) {
+	ctx := context.Background()
+	pg := pgtest.StartPaddock(t)
+	super, err := pgx.Connect(ctx, pg.Super)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = super.Close(ctx) })
+	for _, sql := range []string{
+		`ALTER DATABASE paddock SET TimeZone = 'Asia/Tokyo'`,
+		`DELETE FROM goose_db_version WHERE version_id >= 164`,
+		`INSERT INTO goose_db_version (version_id, is_applied, tstamp) VALUES
+			(164, true, '2026-12-01 09:00:00'), (165, true, '2026-12-01 10:00:00'),
+			(166, true, '2026-12-01 11:00:00'), (167, false, '2026-12-01 08:00:00')`,
+	} {
+		if _, err := super.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	platform, err := db.NewPlatformPool(ctx, pg.Platform, db.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(platform.Close)
+	s := NewPGStore(nil, platform, nil)
+
+	t1 := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	if since, err := s.SchemaSince(ctx, 164); err != nil || !since.Equal(t1) {
+		t.Errorf("SchemaSince(164) = %s %v, want %s", since, err, t1)
+	}
+	if since, err := s.SchemaSince(ctx, 166); err != nil || !since.IsZero() {
+		t.Errorf("SchemaSince(166) = %s %v, want the zero time", since, err)
 	}
 }
 

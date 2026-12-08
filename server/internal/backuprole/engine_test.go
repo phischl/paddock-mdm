@@ -56,11 +56,12 @@ type fakeStore struct {
 	// highWater is the highest device.bundle_seq; highWaterErr fails its read.
 	highWater    int64
 	highWaterErr error
-	// schema is the paddock schema version (107 when zero); schemaSince the newest migration's apply time,
-	// schemaSinceErr fails its read.
+	// schema is the paddock schema version (107 when zero); schemaSince the apply time SchemaSince returns,
+	// schemaSinceErr fails its read; sincePrevious records the previous versions SchemaSince was called with.
 	schema         int
 	schemaSince    time.Time
 	schemaSinceErr error
+	sincePrevious  []int
 	// fenceMu guards epochs, fenceErr and fenceCancel: Fence is called from the engine's leadership goroutine.
 	fenceMu sync.Mutex
 	// epochs counts the leader epochs taken; fenceErr fails Fence; fenceCancel ends the newest leadership's context.
@@ -129,7 +130,8 @@ func (s *fakeStore) SchemaVersion(context.Context) (int, error) {
 	}
 	return s.schema, nil
 }
-func (s *fakeStore) SchemaSince(context.Context) (time.Time, error) {
+func (s *fakeStore) SchemaSince(_ context.Context, previousVersion int) (time.Time, error) {
+	s.sincePrevious = append(s.sincePrevious, previousVersion)
 	return s.schemaSince, s.schemaSinceErr
 }
 func (s *fakeStore) BundleSeqHighWater(context.Context) (int64, error) {

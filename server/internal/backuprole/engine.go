@@ -1043,10 +1043,17 @@ func (e *Engine) schemaHistory(ctx context.Context, repo *os.Root, repoPath stri
 	if !backupset.SchemaChanged(history, m.SchemaVersions) {
 		return history
 	}
-	since, err := e.store.SchemaSince(ctx)
-	if err != nil {
-		slog.WarnContext(ctx, "manifest: the schema history uses the previous manifest's time", "error", err)
-	}
+	since := backupset.EntrySince(history, m.SchemaVersions, m.GeneratedAt, func(name string, previous int) time.Time {
+		if name != Stanzas[KindPostgres] {
+			return time.Time{}
+		}
+		since, err := e.store.SchemaSince(ctx, previous)
+		if err != nil {
+			slog.WarnContext(ctx, "manifest: the schema history uses the previous manifest's time", "error", err)
+			return time.Time{}
+		}
+		return since
+	})
 	return backupset.AppendSchema(history, m.SchemaVersions, since, fallback)
 }
 

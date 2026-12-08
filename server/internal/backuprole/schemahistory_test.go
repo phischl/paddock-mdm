@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -35,9 +36,10 @@ func paddockSchema(since time.Time, v int) backupset.SchemaEntry {
 	return backupset.SchemaEntry{Since: since, Versions: map[string]int{"paddock": v}}
 }
 
-// TestManifestSchemaHistoryAppendsOnChange: the first manifest starts the history at the newest migration's apply
-// time; a round with the same schema keeps it; a schema change appends an entry from the new migration's apply time,
-// and schema_versions stays the newest (plan M19 D2).
+// TestManifestSchemaHistoryAppendsOnChange: the first manifest starts the history at the apply time of the
+// migrations after version 0; a round with the same schema keeps it; a schema change appends an entry from the apply
+// time of the migrations after the last entry's version, and schema_versions stays the newest (plan M19 D2, amendment
+// 2026-12-08 point 2).
 func TestManifestSchemaHistoryAppendsOnChange(t *testing.T) {
 	f := newFixture(t)
 	f.confirmKey()
@@ -58,6 +60,29 @@ func TestManifestSchemaHistoryAppendsOnChange(t *testing.T) {
 	wantHistory(t, m.SchemaHistory, paddockSchema(installed, 107), paddockSchema(upgraded, 108))
 	if m.SchemaVersions["paddock"] != 108 {
 		t.Fatalf("schema_versions %v", m.SchemaVersions)
+	}
+	if want := []int{0, 107}; !slices.Equal(f.store.sincePrevious, want) {
+		t.Fatalf("SchemaSince read with previous versions %v, want %v", f.store.sincePrevious, want)
+	}
+}
+
+// TestManifestSchemaHistoryDowngradeUsesGeneratedAt: a schema lower than the last entry (a database rolled back or
+// restored to an older schema) starts at the manifest's own generated_at without reading an apply time (amendment
+// 2026-12-08 point 2).
+func TestManifestSchemaHistoryDowngradeUsesGeneratedAt(t *testing.T) {
+	f := newFixture(t)
+	f.confirmKey()
+	installed := f.now.Add(-48 * time.Hour)
+	f.store.schema, f.store.schemaSince = 108, installed
+	f.round(t)
+
+	f.now = f.now.Add(2 * time.Hour)
+	f.store.schema, f.store.schemaSince = 107, f.now.Add(-time.Hour)
+	f.round(t)
+	m := f.manifest(t)
+	wantHistory(t, m.SchemaHistory, paddockSchema(installed, 108), paddockSchema(m.GeneratedAt, 107))
+	if want := []int{0}; !slices.Equal(f.store.sincePrevious, want) {
+		t.Fatalf("SchemaSince read with previous versions %v, want %v", f.store.sincePrevious, want)
 	}
 }
 
@@ -102,4 +127,7 @@ func TestManifestSchemaHistoryMigratesAlpha10Manifest(t *testing.T) {
 	f.round(t)
 	oldest := time.Date(2026, 11, 1, 23, 0, 0, 0, time.UTC)
 	wantHistory(t, f.manifest(t).SchemaHistory, paddockSchema(oldest, 100), paddockSchema(upgraded, 107))
+	if want := []int{100}; !slices.Equal(f.store.sincePrevious, want) {
+		t.Fatalf("SchemaSince read with previous versions %v, want %v", f.store.sincePrevious, want)
+	}
 }

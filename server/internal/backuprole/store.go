@@ -108,8 +108,9 @@ type Store interface {
 	EscrowEvidence(ctx context.Context) (map[string]time.Time, error)
 	InstallationID(ctx context.Context) (string, error)
 	SchemaVersion(ctx context.Context) (int, error)
-	// SchemaSince returns the apply time of the newest applied migration (plan M19 D2).
-	SchemaSince(ctx context.Context) (time.Time, error)
+	// SchemaSince returns the apply time of the earliest applied migration newer than previousVersion, the zero time
+	// when there is none (plan M19 D2, amendment 2026-12-08 point 2).
+	SchemaSince(ctx context.Context, previousVersion int) (time.Time, error)
 	// BundleSeqHighWater returns the highest device.bundle_seq (decisions-alpha9 item 68).
 	BundleSeqHighWater(ctx context.Context) (int64, error)
 }
@@ -512,15 +513,20 @@ func (s *pgStore) SchemaVersion(ctx context.Context) (int, error) {
 	return int(v), err
 }
 
-func (s *pgStore) SchemaSince(ctx context.Context) (time.Time, error) {
+func (s *pgStore) SchemaSince(ctx context.Context, previousVersion int) (time.Time, error) {
 	var since time.Time
 	err := s.platform.InPlatform(SystemContext(ctx), func(ctx context.Context, q *pgstore.Queries) error {
-		var err error
-		since, err = q.BackupSchemaSince(ctx)
+		// BackupSchemaSince yields NULL without a newer applied migration, which pgx cannot scan into time.Time;
+		// the newest applied version tells that case apart without matching the scan error.
+		newest, err := q.UpgradeCheckSchemaVersion(ctx)
+		if err != nil || newest <= int64(previousVersion) {
+			return err
+		}
+		since, err = q.BackupSchemaSince(ctx, int64(previousVersion))
 		return err
 	})
 	if err != nil {
-		return time.Time{}, fmt.Errorf("read the apply time of the newest migration: %w", err)
+		return time.Time{}, fmt.Errorf("read the apply time of the migrations after version %d: %w", previousVersion, err)
 	}
 	return since, nil
 }

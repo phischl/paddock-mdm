@@ -37,6 +37,75 @@ func TestAppendSchemaOnChangeOnly(t *testing.T) {
 	}
 }
 
+// TestEntrySinceUpgradeStartsAtFirstNewMigration: an upgrade 164→166 whose migrations were applied at t1 < t2 starts
+// the new entry at t1, so a point between the two migrations reports 166, exact (amendment 2026-12-08 point 2).
+func TestEntrySinceUpgradeStartsAtFirstNewMigration(t *testing.T) {
+	h := []backupset.SchemaEntry{entry(t0, 164)}
+	applied := map[int]time.Time{165: t1, 166: t2}
+	var asked []int
+	since := backupset.EntrySince(h, map[string]int{"paddock": 166}, t2.Add(time.Hour),
+		func(name string, previous int) time.Time {
+			asked = append(asked, previous)
+			start := time.Time{}
+			for v, at := range applied {
+				if v > previous && (start.IsZero() || at.Before(start)) {
+					start = at
+				}
+			}
+			return start
+		})
+	if !since.Equal(t1) || len(asked) != 1 || asked[0] != 164 {
+		t.Fatalf("since %s, asked %v; want %s for previous 164", since, asked, t1)
+	}
+	got := backupset.AppendSchema(h, map[string]int{"paddock": 166}, since, t0.Add(time.Hour))
+	versions, exact := backupset.SchemaAt(got, t1.Add(time.Hour))
+	if versions["paddock"] != 166 || !exact {
+		t.Fatalf("schema between the migrations %v exact=%v, want 166 exact", versions, exact)
+	}
+}
+
+// TestEntrySinceDowngradeUsesGeneratedAt: a version lower than the last entry starts at the current manifest's time
+// and does not read an apply time.
+func TestEntrySinceDowngradeUsesGeneratedAt(t *testing.T) {
+	h := []backupset.SchemaEntry{entry(t0, 120), entry(t1, 125)}
+	generated := t2.Add(time.Hour)
+	since := backupset.EntrySince(h, map[string]int{"paddock": 120}, generated, func(string, int) time.Time {
+		t.Fatal("apply time read for a lower version")
+		return time.Time{}
+	})
+	if !since.Equal(generated) {
+		t.Fatalf("since %s, want %s", since, generated)
+	}
+	got := backupset.AppendSchema(h, map[string]int{"paddock": 120}, since, t2)
+	if len(got) != 3 || !got[2].Since.Equal(generated) || got[2].Versions["paddock"] != 120 {
+		t.Fatalf("history %+v", got)
+	}
+}
+
+// TestEntrySinceEarliestKnown: with several changed databases the earliest known start wins; unchanged databases are
+// not read; a database missing from the last entry counts as version 0; nothing known gives zero.
+func TestEntrySinceEarliestKnown(t *testing.T) {
+	h := []backupset.SchemaEntry{{Since: t0, Versions: map[string]int{"paddock": 120, "audit": 30, "same": 7}}}
+	asked := map[string]int{}
+	starts := map[string]time.Time{"paddock": t2, "extra": t1}
+	since := backupset.EntrySince(h, map[string]int{"paddock": 125, "audit": 20, "same": 7, "extra": 3},
+		t2.Add(2*time.Hour), func(name string, previous int) time.Time {
+			asked[name] = previous
+			return starts[name]
+		})
+	if !since.Equal(t1) {
+		t.Errorf("since %s, want the earliest known %s", since, t1)
+	}
+	if want := map[string]int{"paddock": 120, "extra": 0}; !maps.Equal(asked, want) {
+		t.Errorf("asked %v, want %v", asked, want)
+	}
+	if since := backupset.EntrySince(nil, map[string]int{"paddock": 1}, t2, func(string, int) time.Time {
+		return time.Time{}
+	}); !since.IsZero() {
+		t.Errorf("nothing known: since %s, want zero", since)
+	}
+}
+
 // TestAppendSchemaFallback: without the apply time, or with one not after the last entry, the previous manifest's
 // time is used; when that is not after the last entry either, one second after it.
 func TestAppendSchemaFallback(t *testing.T) {

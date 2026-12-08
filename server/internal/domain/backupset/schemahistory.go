@@ -20,8 +20,38 @@ func SchemaChanged(history []SchemaEntry, versions map[string]int) bool {
 	return len(history) == 0 || !maps.Equal(history[len(history)-1].Versions, versions)
 }
 
+// EntrySince returns the start of the entry AppendSchema appends when versions differ from the last entry of history
+// (plan M19 D2, amendment 2026-12-08 point 2). For every database of versions whose version differs from the last
+// entry's (0 when the entry or the database is missing): a higher version starts at applied(name, previous), the
+// apply time of its earliest migration newer than previous (zero when unknown); a lower version starts at
+// generatedAt, the current manifest's time, because the time of the change is unknown and a later start keeps the
+// newer schema in force longer, so an older restorer refuses rather than accepts. The result is the earliest known
+// start, zero when none is known (AppendSchema then uses its fallback). applied is not called for a lower version.
+func EntrySince(history []SchemaEntry, versions map[string]int, generatedAt time.Time,
+	applied func(name string, previous int) time.Time) time.Time {
+	var last map[string]int
+	if n := len(history); n > 0 {
+		last = history[n-1].Versions
+	}
+	var since time.Time
+	for name, cur := range versions {
+		previous := last[name]
+		var start time.Time
+		switch {
+		case cur > previous:
+			start = applied(name, previous)
+		case cur < previous:
+			start = generatedAt
+		}
+		if !start.IsZero() && (since.IsZero() || start.Before(since)) {
+			since = start
+		}
+	}
+	return since
+}
+
 // AppendSchema returns history with versions in force from since when they differ from the last entry, else history
-// unchanged (plan M19 D2). since is the apply time of the migration that changed the schema; when it is zero or not
+// unchanged (plan M19 D2). since is the start EntrySince determined for the change; when it is zero or not
 // after the last entry, fallback (the previous manifest's generated_at) is used: it is earlier than the real change,
 // so a restore of a point in between sees the newer schema and an older bundle refuses rather than accepts. When
 // neither is after the last entry (a clock that went back), the entry starts one second after the last one, so the
