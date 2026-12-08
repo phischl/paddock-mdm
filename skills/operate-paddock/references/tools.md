@@ -79,6 +79,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `getDeviceLocalAdmin` | read | no | The managed local administrator of the device (plan M4a decision 17): the active and a pending password generation (stored by the server, not yet confirmed by the device), the last rotation and the last failed one. |
 | `getDeviceUpdates` | read | no | The update state of the device (plan M5b decision 12): its last security and regular update runs, whether a reboot is pending, the holds that apply to it and the packages held with different versions (the smallest version wins). |
 | `getDiagnostics` | read | no | One diagnostics bundle; org_auditor: 403. |
+| `handOverDevice` | write | no | Hands an active device over to other people in one audited action: the owners are replaced by new_owner_ids (0 to 10 users), with move_login_assignments (default true) the previous owners' direct login assignments are removed and the new owners' added (group assignments stay; the directory group follows as for the login assignment), and with rotate_local_admin (default true) a rotate_admin_password command is issued. |
 | `listAttention` | read | no | The conditions that need an administrator, one row per open condition of a device (plan M5b decision 11): staleness warning and critical (the organization's thresholds), presumed lost, quarantined (clone suspected), disk encryption not compliant, agent not the current release, the latest login or sudo configuration failed, a Lock or Destroy waiting, or expired within the last 30 days, an agent release whose rollback failed and is still pending on the device (ADR 0024), a device clock more than 60 s off the server's, measured at check-in and cleared once it is back within 30 s (clock_drift, plan M8b decision 15), a hole in a device's event numbering still open after two further check-ins (event_gap, plan M8b decision 23). |
 | `listAttentionDevices` | read | no | The attention list grouped by device: one item per device with an open condition, its conditions most severe first. |
 | `listConfigStatus` | read | no | The fleet view of the apply status (plan M11 decision 14): one item per resource ID with the number of active devices per status and when a device last reported it failed. |
@@ -86,6 +87,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `listDeviceCommands` | read | no | The commands issued to the device (plan M4a decision 1). |
 | `listDeviceConfigStatus` | read | no | The apply status of the device's resources as its agent last reported them (plan M11 decision 14): one item per resource ID with its status, the message of a failure and, for a report-only apply, what would change (pending). |
 | `listDeviceDiagnostics` | read | no | The diagnostics bundles of the device (ADR 0048 decision 4); org_auditor: 403. |
+| `listDeviceHandovers` | read | no | The hand-overs of the device, newest first (plan M20 decision 31). |
 | `listDeviceLogins` | read | no | The login history of the device (plan M8d decision 18): every session start of a directory user while the organization's login history is on, for login_history_days. |
 | `listDevices` | read | no | GET /api/v1/devices |
 | `listDiagnostics` | read | no | Every diagnostics bundle of the organization (ADR 0048 decision 4); org_auditor: 403. |
@@ -97,6 +99,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `retireDevice` | write | yes | POST /api/v1/devices/{id}/retire |
 | `rotateDeviceLocalAdmin` | write | no | Issues the command rotate_admin_password (valid 7 days) to an active device; another state is 409 invalid_state. |
 | `setDeviceGroups` | write | no | Replaces the device group memberships. |
+| `setDeviceHandoverChecklist` | write | no | Records what was done by hand after a hand-over: whether the boot PIN was changed and whether the previous user's data was handled. |
 | `setDeviceLoginAssignment` | write | no | Replaces the users and groups that may log in on the device. |
 | `setDeviceName` | write | no | Sets or clears the managed name of a device. |
 | `setDeviceOwners` | write | no | Replaces the owners of the device: the users responsible for it (at most 20; duplicates are collapsed). |

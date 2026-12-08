@@ -28,6 +28,7 @@ var msgIDAliases = map[Code]string{ //nolint:gosec // audit code aliases, not cr
 	CodePlatformOffboardedDeviceUninstalled:      "platform.offboarded_uninstalled",
 	CodePlatformDeletedOrganizationAuditRead:     "platform.deleted_org_audit_read",
 	CodeOrganizationAuditRetirementRequested:     "organization.audit_retire_req",
+	CodeDeviceHandoverChecklistChanged:           "device.handover_checklist_chg",
 	CodeDeviceTamperAgentBinaryChanged:           "device.tamper_agent_bin_changed",
 	CodeOrganizationFourEyesDisabledByPlatform:   "organization.four_eyes_disabled",
 }

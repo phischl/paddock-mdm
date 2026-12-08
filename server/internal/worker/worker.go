@@ -26,9 +26,9 @@ const Prefetch = 100
 // RetryPause delays the requeue of a message that failed for a transient reason (database or Valkey down).
 const RetryPause = 5 * time.Second
 
-// LeaderLockConns is the size of the worker's lock pool. 19 rounds hold a leader lock connection for their whole
+// LeaderLockConns is the size of the worker's lock pool. 20 rounds hold a leader lock connection for their whole
 // duration (commands, escrow, diagnostics, dead man's switch, staleness, findings, event gaps, retention, rollouts,
-// config rollouts, software requests, software repositories, the four identity rounds, inventory sync, osv sync and
+// config rollouts, software requests, compliance, software repositories, the four identity rounds, inventory sync, osv sync and
 // auto-unseal), but a connection for each would put the roles' pools together above PostgreSQL's default of 100
 // connections (docs/operations/capacity.md, "PostgreSQL connection budget"). A round that finds every lock connection
 // taken waits for one; the query and readiness pools stay its own, so a waiting round never starves them (PDK-1010).

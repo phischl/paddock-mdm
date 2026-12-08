@@ -1473,6 +1473,82 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/devices/{id}/hand-over": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description Roles: org_admin, org_operator. Hands an active device over to other people in one audited action: the owners
+         *     are replaced by new_owner_ids (0 to 10 users), with move_login_assignments (default true) the previous
+         *     owners' direct login assignments are removed and the new owners' added (group assignments stay; the directory
+         *     group follows as for the login assignment), and with rotate_local_admin (default true) a
+         *     rotate_admin_password command is issued. The hand-over records a checklist of what Paddock cannot do (boot_pin_changed,
+         *     previous_user_data_handled). Paddock deletes, moves and changes nothing on the device: the previous user's
+         *     files stay on its disk and the previous user still knows the boot PIN; to keep the new user from the
+         *     previous user's data, reinstall the device. The hand-over changes owners and login assignments only, which
+         *     the root-grant guards do not evaluate (like PUT /devices/{id}/owners and PUT /devices/{id}/login-assignment):
+         *     it needs no step-up, is open to org_operator and is unaffected by the four-eyes setting. confirm_hostname must
+         *     equal the device's hostname. 422 invalid_request: a wrong confirm_hostname or a reason outside 2-500
+         *     characters; 400 invalid_request: an unknown user or more than 10 new owners; 409 invalid_state: the device is not
+         *     active, an uninstall is requested, or a Lock or Destroy is pending.
+         */
+        post: operations["handOverDevice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{id}/handovers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. The hand-overs of the device, newest first (plan M20 decision 31). */
+        get: operations["listDeviceHandovers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{id}/handovers/{handover_id}/checklist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+                handover_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * @description Roles: org_admin, org_operator. Records what was done by hand after a hand-over: whether the boot PIN was
+         *     changed and whether the previous user's data was handled. A hand-over of another device or organization: 404
+         *     not_found.
+         */
+        put: operations["setDeviceHandoverChecklist"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices/{id}/name": {
         parameters: {
             query?: never;
@@ -10094,6 +10170,51 @@ export interface components {
             total_capped: boolean;
             sort: string;
         };
+        DeviceHandOverRequest: {
+            new_owner_ids: string[];
+            reason: string;
+            confirm_hostname: string;
+            /** @default true */
+            move_login_assignments: boolean;
+            /** @default true */
+            rotate_local_admin: boolean;
+        };
+        DeviceHandoverChecklist: {
+            boot_pin_changed: boolean;
+            previous_user_data_handled: boolean;
+        };
+        DeviceHandoverOwner: {
+            /** Format: uuid */
+            id: string;
+            username: string;
+        };
+        DeviceHandover: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            device_id: string;
+            previous_owners: components["schemas"]["DeviceHandoverOwner"][];
+            new_owners: components["schemas"]["DeviceHandoverOwner"][];
+            reason: string;
+            moved_login_assignments: boolean;
+            rotated_local_admin: boolean;
+            boot_pin_changed: boolean;
+            previous_user_data_handled: boolean;
+            created_by_name: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        DeviceHandoverPage: {
+            items: components["schemas"]["DeviceHandover"][];
+            page: number;
+            page_size: number;
+            /** @description Matching items, counted up to 10000. */
+            total: number;
+            /** @description More than 10000 items match; total is 10000. */
+            total_capped: boolean;
+            /** @description Applied sort. */
+            sort: string;
+        };
         DeviceOwnersUpdate: {
             user_ids: string[];
         };
@@ -10765,6 +10886,8 @@ export interface components {
         ManagedUnitSort: "unit" | "-unit" | "created_at" | "-created_at" | "updated_at" | "-updated_at";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
         DeviceCommandSort: "issued_at" | "-issued_at" | "expires_at" | "-expires_at" | "type" | "-type" | "status" | "-status";
+        /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+        DeviceHandoverSort: "created_at" | "-created_at";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
         DeviceDiagnosticsSort: "requested_at" | "-requested_at" | "state" | "-state";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
@@ -13126,6 +13249,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeviceDetail"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    handOverDevice: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceHandOverRequest"];
+            };
+        };
+        responses: {
+            /** @description The recorded hand-over. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceHandover"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    listDeviceHandovers: {
+        parameters: {
+            query?: {
+                /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+                /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+                sort?: components["parameters"]["DeviceHandoverSort"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of hand-overs. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceHandoverPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    setDeviceHandoverChecklist: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+                handover_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceHandoverChecklist"];
+            };
+        };
+        responses: {
+            /** @description The hand-over with its checklist. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceHandover"];
                 };
             };
             400: components["responses"]["Problem"];

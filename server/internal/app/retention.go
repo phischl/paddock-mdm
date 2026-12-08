@@ -264,6 +264,28 @@ func (r *Retention) PurgeChangeRequests(ctx context.Context, now time.Time) (int
 	})
 }
 
+// PurgeComplianceSnapshots deletes the context's organization's compliance snapshots of days more than
+// ComplianceSnapshotRetentionDays before the UTC day of now (system principal, plan M21 decision 17). Without expired
+// snapshots it records nothing. It returns the number of deleted rows (purgeBatches).
+func (r *Retention) PurgeComplianceSnapshots(ctx context.Context, now time.Time) (int64, error) {
+	if p, ok := principal.From(ctx); !ok || p.Kind != principal.KindSystem {
+		return 0, problem.Unauthenticated
+	}
+	cutoff := now.Add(-ComplianceSnapshotRetentionDays * r.unit).UTC()
+	var expired bool
+	err := r.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+		var err error
+		expired, err = q.HasExpiredComplianceSnapshots(ctx, cutoff)
+		return err
+	})
+	if err != nil || !expired {
+		return 0, err
+	}
+	return purgeBatches(ctx, r.runner, r.org, StoreComplianceSnapshot, cutoff, r.budget, r.lockTimeout, func(ctx context.Context, q *pgstore.Queries) (int64, error) {
+		return q.DeleteExpiredComplianceSnapshots(ctx, cutoff)
+	})
+}
+
 // PurgeUserOffboardings deletes the context's organization's user offboarding records that finished more than
 // UserOffboardingDays before now (system principal, plan M20 decision 28); running offboardings stay. Without expired
 // records it records nothing. It returns the number of deleted rows (purgeBatches).

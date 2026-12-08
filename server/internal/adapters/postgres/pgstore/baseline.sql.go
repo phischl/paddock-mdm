@@ -12,6 +12,29 @@ import (
 	"github.com/google/uuid"
 )
 
+const baselineDeviceTotals = `-- name: BaselineDeviceTotals :one
+SELECT count(*) FILTER (WHERE t.answered = cardinality($1::text[]))::int AS evaluated,
+       count(*) FILTER (WHERE t.answered = cardinality($1::text[]) AND t.passed = t.answered)::int AS all_passing
+FROM (SELECT r.device_id, count(*) AS answered, count(*) FILTER (WHERE r.passing) AS passed
+      FROM inventory_policy_result r JOIN device d ON d.id = r.device_id AND d.state = 'active'
+      WHERE r.policy_key = ANY($1::text[])
+      GROUP BY r.device_id) t
+`
+
+type BaselineDeviceTotalsRow struct {
+	Evaluated  int32
+	AllPassing int32
+}
+
+// Active devices with a stored result for every applicable check, and those of them whose every such result passes
+// (plan M21 amendment 2026-12-08 a). @keys are the applicable checks, distinct and not empty.
+func (q *Queries) BaselineDeviceTotals(ctx context.Context, keys []string) (BaselineDeviceTotalsRow, error) {
+	row := q.db.QueryRow(ctx, baselineDeviceTotals, keys)
+	var i BaselineDeviceTotalsRow
+	err := row.Scan(&i.Evaluated, &i.AllPassing)
+	return i, err
+}
+
 const baselineResultCounts = `-- name: BaselineResultCounts :many
 SELECT r.policy_key, count(*) FILTER (WHERE r.passing) AS passing, count(*) FILTER (WHERE NOT r.passing) AS failing
 FROM inventory_policy_result r JOIN device d ON d.id = r.device_id

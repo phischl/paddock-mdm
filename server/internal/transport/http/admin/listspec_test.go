@@ -36,6 +36,7 @@ var lists = map[string]struct {
 	"listDevices":            {deviceList, "postgres/queries/device.sql", "ListDevices", `device\.id`},
 	"listDeviceGroupDevices": {deviceList, "postgres/queries/device.sql", "ListDevices", `device\.id`},
 	"listDeviceCommands":     {deviceCommandList, "postgres/queries/command.sql", "ListDeviceCommands", "id"},
+	"listDeviceHandovers":    {deviceHandoverList, "postgres/queries/handover.sql", "ListDeviceHandovers", "id"},
 	"listDeviceDiagnostics":  {deviceDiagnosticsList, "postgres/queries/diagnostics.sql", "ListDeviceDiagnostics", `dd\.id`},
 	"listDiagnostics":        {diagnosticsList, "postgres/queries/diagnostics.sql", "ListAllDeviceDiagnostics", `dd\.id`},
 	"listManagedFiles":       {managedFileList, "postgres/queries/managed_config.sql", "ListManagedFiles", "id"},

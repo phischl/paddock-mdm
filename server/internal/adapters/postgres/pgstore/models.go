@@ -330,6 +330,16 @@ type CompileWarning struct {
 	CreatedAt      time.Time
 }
 
+type ComplianceSnapshot struct {
+	OrganizationID uuid.UUID
+	Day            time.Time
+	TakenAt        time.Time
+	Schema         string
+	Metrics        json.RawMessage
+	MetricsSha256  string
+	SealedEventID  uuid.UUID
+}
+
 type ComponentTarget struct {
 	Component string
 	Version   string
@@ -569,6 +579,22 @@ type DeviceGroupRebootPolicy struct {
 	DeferralHours   int32
 	UpdatedAt       time.Time
 	UpdatedBy       uuid.NullUUID
+}
+
+type DeviceHandover struct {
+	ID                      uuid.UUID
+	OrganizationID          uuid.UUID
+	DeviceID                uuid.UUID
+	PreviousOwners          json.RawMessage
+	NewOwners               json.RawMessage
+	Reason                  string
+	MovedLoginAssignments   bool
+	RotatedLocalAdmin       bool
+	BootPinChanged          bool
+	PreviousUserDataHandled bool
+	CreatedBy               uuid.UUID
+	CreatedByName           string
+	CreatedAt               time.Time
 }
 
 type DeviceIdentityKey struct {

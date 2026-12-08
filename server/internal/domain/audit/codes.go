@@ -34,6 +34,9 @@ const (
 	CodeDeviceGroupsChanged      Code = "device.groups_changed"
 	CodeDeviceOwnersChanged      Code = "device.owners_changed"
 	CodeDeviceNameChanged        Code = "device.name_changed"
+	// Hand-over (PDK-1171, ADR 0059).
+	CodeDeviceHandedOver               Code = "device.handed_over"
+	CodeDeviceHandoverChecklistChanged Code = "device.handover_checklist_changed"
 	// Adoption (plan M11 decision 42).
 	CodeDeviceEnforcementEnabled Code = "device.enforcement_enabled"
 	// Uninstall (plan M8d decisions 37, 38 and 41).
@@ -363,6 +366,8 @@ const (
 	CodeChangeRequestRejected                  Code = "change_request.rejected"
 	CodeChangeRequestCancelled                 Code = "change_request.cancelled"
 	CodeChangeRequestExpired                   Code = "change_request.expired"
+	// The daily compliance snapshot of an organization, sealed in the audit chain (plan M21 decision 14).
+	CodeComplianceSnapshotRecorded Code = "compliance.snapshot_recorded"
 
 	// The backup key (plan M15 §6.4).
 	CodePlatformBackupKeyGenerated Code = "platform.backup_key_generated"
@@ -736,6 +741,19 @@ var registry = map[Code]Definition{
 		Code: CodeDeviceOwnersChanged, Emitted: true,
 		Description: "An administrator changed the owners of a device.",
 		Params:      []string{"hostname", "added", "removed", "owners"},
+		Outcomes:    adminOutcomes,
+	},
+	CodeDeviceHandedOver: {
+		Code: CodeDeviceHandedOver, Emitted: true,
+		Description: "An administrator or operator handed a device over to other people: the owners were replaced, optionally the direct login assignments of the previous owners moved to the new owners, and optionally a rotation of the local administrator password requested. Nothing on the device is deleted: the previous user's files stay on its disk.",
+		Params:      []string{"hostname", "handover_id", "previous_owners", "new_owners", "move_login_assignments", "rotate_local_admin", "reason", "command_id"},
+		Outcomes:    adminOutcomes,
+		Note:        "previous_owners and new_owners are user names. Failure with invalid_state unless the device is active and has no open uninstall or lock or destroy request; invalid_request when confirm_hostname does not match or a new owner is unknown.",
+	},
+	CodeDeviceHandoverChecklistChanged: {
+		Code: CodeDeviceHandoverChecklistChanged, Emitted: true,
+		Description: "An administrator or operator changed the checklist of a device hand-over: whether the boot PIN was changed and whether the previous user's data was handled, both done by hand.",
+		Params:      []string{"hostname", "handover_id", "boot_pin_changed", "previous_user_data_handled"},
 		Outcomes:    adminOutcomes,
 	},
 	CodeDeviceCloneSuspected: {
@@ -2211,6 +2229,15 @@ var registry = map[Code]Definition{
 		Description: "A change request expired 7 days after it was requested without a decision (actor: system; the worker's change request round). An approved request whose execution was interrupted (the server stopped before it finished; its change did not commit) is ended by the same round as failed with result_code interrupted.",
 		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by", "result_code"},
 		Outcomes:    []Outcome{OutcomeSuccess},
+	},
+	CodeComplianceSnapshotRecorded: {
+		Code: CodeComplianceSnapshotRecorded, Emitted: true,
+		Description: "The worker recorded the organization's compliance snapshot of a UTC day (actor: system): aggregate numbers only, no device or person. The event seals the snapshot: metrics_sha256 is the SHA-256 of the RFC 8785 canonical JSON of the stored metrics, so a later change of the row is detected by comparing both. day is the UTC date, schema the metrics schema (paddock.compliance.v1); the other params are the headline numbers of the snapshot.",
+		Params: []string{"day", "schema", "metrics_sha256", "devices_active", "encryption_compliant", "agent_current",
+			"contact_stale_critical", "updates_security_overdue", "vulnerabilities_devices_past_sla",
+			"baseline_devices_all_passing", "findings_tamper_open"},
+		Outcomes: []Outcome{OutcomeSuccess},
+		Note:     "Recorded at most once per organization and UTC day, in the transaction that stores the snapshot; the snapshot row names this event as sealed_event_id. Target is the organization. Counts that come from a list's count stop at 10001 (more than 10000). Snapshots are kept 1095 days.",
 	},
 	CodePatchComplianceViewed: {
 		Code: CodePatchComplianceViewed, Emitted: true,

@@ -130,8 +130,8 @@ func TestRetentionRoundRetiredInventory(t *testing.T) {
 	day := 24 * time.Hour
 	fleet := &fakeSource{}
 	r := NewRetention(app.NewRetention(runner, f.pool, platform, fleet, day, 400), app.NewLoginHistory(runner, f.pool, day), f.pool, platform, time.Hour)
-	if len(r.passes) != 12 || r.passes[2].store != app.StoreRetiredInventory {
-		t.Fatalf("passes %+v, want retired_inventory third of 8", r.passes)
+	if len(r.passes) != 13 || r.passes[2].store != app.StoreRetiredInventory {
+		t.Fatalf("passes %+v, want retired_inventory third of 13", r.passes)
 	}
 	dev := uuid.Must(uuid.NewV7())
 	for _, stmt := range []string{
@@ -178,8 +178,8 @@ func TestRetentionRoundReadWindows(t *testing.T) {
 	runner := app.NewActionRunner(f.pool, platform, httpx.RequestID)
 	day := 24 * time.Hour
 	r := NewRetention(app.NewRetention(runner, f.pool, platform, &fakeSource{}, day, 400), app.NewLoginHistory(runner, f.pool, day), f.pool, platform, time.Hour)
-	if len(r.passes) != 12 || r.passes[3].store != app.StoreReadAuditWindow {
-		t.Fatalf("passes %+v, want read_audit_window fourth of 8", r.passes)
+	if len(r.passes) != 13 || r.passes[3].store != app.StoreReadAuditWindow {
+		t.Fatalf("passes %+v, want read_audit_window fourth of 13", r.passes)
 	}
 	now := time.Now().UTC()
 	for i, start := range []time.Time{now.Add(-49 * time.Hour), now.Add(-50 * time.Hour), now.Add(-47 * time.Hour)} {
@@ -220,7 +220,7 @@ func TestRetentionRoundUserOffboardings(t *testing.T) {
 	runner := app.NewActionRunner(f.pool, platform, httpx.RequestID)
 	day := 24 * time.Hour
 	r := NewRetention(app.NewRetention(runner, f.pool, platform, &fakeSource{}, day, 400), app.NewLoginHistory(runner, f.pool, day), f.pool, platform, time.Hour)
-	if len(r.passes) != 12 || r.passes[11].store != app.StoreUserOffboarding {
+	if len(r.passes) != 13 || r.passes[11].store != app.StoreUserOffboarding {
 		t.Fatalf("passes %+v, want user_offboarding last", r.passes)
 	}
 	for i, finished := range []string{"now() - interval '401 days'", "now() - interval '399 days'", "NULL"} {
@@ -439,7 +439,7 @@ func TestRetentionRoundControlPlane(t *testing.T) {
 			t.Errorf("%s has no last success", store)
 		}
 	}
-	if len(r.passes) != 12 || r.passes[4].store != app.StoreDeviceCommand || r.passes[5].store != app.StoreDeviceAlert ||
+	if len(r.passes) != 13 || r.passes[4].store != app.StoreDeviceCommand || r.passes[5].store != app.StoreDeviceAlert ||
 		r.passes[6].store != app.StoreDeviceEventGap || r.passes[7].store != app.StoreAction || r.passes[7].platform == nil ||
 		r.passes[9].store != app.StoreChangeRequest {
 		t.Fatalf("passes %+v, want device_command, device_alert, device_event_gap and action (with its platform pass) after pass 4, change_request tenth", r.passes)
