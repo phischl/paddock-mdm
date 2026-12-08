@@ -1,8 +1,9 @@
 # 0064 — PostgreSQL 19: an in-place major upgrade shipped in the bundle
 Status: Proposed (architect, 2026-12-08; ticket PDK-1130). Main (2026-12-08, decisions-alpha12 §5): alpha.12 runs
 only the probes P1–P6 and the Renovate hold of decision 8 (PDK-1130); the implementation (PDK-1130b) is alpha.13. The
-probes decide the open options before the ADR can be accepted. A pgBackRest source outside Debian (PGDG, P1) needs
-the user's approval.
+probes decide the open options before the ADR can be accepted. **Needs dependency approval (user, via main):** the
+new image `paddock-pg-upgrade` (option B1) and, if P1 finds no Debian build, the PGDG package source for the
+pgBackRest image. Neither is chosen until that approval.
 
 ## Context
 
@@ -40,10 +41,10 @@ the user's approval.
   downtime grows with the fleet; the dump needs the same space.
 
 ### B. Where the two server versions come from
-- **B1 — A Paddock-built image `paddock-pg-upgrade`: `FROM` the pinned `postgres:19` image plus the
-  `postgresql-18` server package from the PGDG repository that the official image already configures (chosen,
-  subject to P3).** + Same supply chain as the pinned images; built, scanned and signed like `paddock-pgbackrest`.
-  − One more image in the release.
+- **B1 — A Paddock-built image `paddock-pg-upgrade`: `FROM` the pinned `postgres:19` image plus the `postgresql-18`
+  server package from the PGDG repository that the official image already configures (proposed, subject to P3; needs
+  dependency approval, user via main).** + Same supply chain as the pinned images; built, scanned and signed like
+  `paddock-pgbackrest`. − One more image in the release.
 - **B2 — A third-party upgrade image (`tianon/postgres-upgrade`).** − Not an official image; a new third-party
   dependency for the most sensitive data. Rejected.
 
@@ -65,18 +66,21 @@ the user's approval.
 
 ## Decision (proposed)
 
-1. **Tool.** The bundle ships `paddock-pg-upgrade` (B1). `./paddock upgrade` detects that the major of
-   `POSTGRES_IMAGE` differs between the old and the new `versions.env`. After the labelled pre-upgrade backup and
-   before `up`, it stops the stack, runs `pg_upgrade --check`, then `pg_upgrade` in copy mode (A1) for each cluster of
-   that host (control plane: `paddock`; audit host: `audit`; lab: both), starts the new release, runs `vacuumdb
-   --all --analyze-in-stages`, and only then reports success. `./paddock upgrade-check` FAILs when the free space
-   of the volume's file system is below 1.1 × the cluster's size, and states the expected downtime.
+1. **Tool.** The bundle ships `paddock-pg-upgrade` (B1, once approved as a dependency). `./paddock upgrade` detects that
+   the major of `POSTGRES_IMAGE` differs between the old and the new `versions.env`. After the labelled pre-upgrade
+   backup and before `up`, it stops the stack, runs `pg_upgrade --check`, then `pg_upgrade` in copy mode (A1) for each
+   cluster of that host (control plane: `paddock`; audit host: `audit`; lab: both), starts the new release, runs
+   `vacuumdb --all --analyze-in-stages`, and only then reports success. `./paddock upgrade-check` FAILs when the free
+   space of the volume's file system is below 1.1 × the cluster's size, and states the expected downtime.
 2. **Backups.** pgBackRest moves to a release that supports 19.0 (P1 decides the package source). After the upgrade,
    C1 or C2 per P4, then a full backup labelled `post-upgrade-<release>` before the upgrade reports success; the
    restore drill (ADR 0047 decision 5) restores that set.
 3. **Rollback.** `./paddock rollback` after a major upgrade does not restore PostgreSQL from pgBackRest: it starts
    release N on the untouched 18 cluster, which holds the state at the moment the upgrade stopped the stack (ADR
    0047's `up-started` point). Every change written on 19 is lost, as with every rollback after a schema change.
+   **This amends ADR 0047 decision 3 for PostgreSQL major upgrades:** there, a rollback after a schema change restores
+   the labelled pre-upgrade pgBackRest set with release N's `restore.sh`; after a PostgreSQL major upgrade it starts
+   release N on the kept old cluster instead (an amendment section in ADR 0047 follows when this ADR is accepted).
 4. **Parametrised paths.** The data directory `/var/lib/postgresql/<major>/docker` is derived from one variable
    (`PADDOCK_PG_MAJOR`, read from the pin) in compose, `run.sh`, the pgBackRest image and `pgbackrest_test.sh`;
    nothing hard-codes 18 or 19.
@@ -91,8 +95,9 @@ the user's approval.
    cannot move to 19 without the tool.
 
 **Probes that decide the open options (before acceptance):**
-- **P1** — a pgBackRest build for Debian trixie whose release notes support PostgreSQL 19.0 (2.59.2 or later): Debian backports, or the PGDG repository (a new package
-  source for the pgBackRest image: dependency approval by main).
+- **P1** — a pgBackRest build for Debian trixie whose release notes support PostgreSQL 19.0 (2.59.2 or later):
+  Debian backports, or the PGDG repository (a new package source for the pgBackRest image: needs the user's
+  dependency approval, via main).
 - **P2** — Authentik's documented PostgreSQL support; D2 stands unless Authentik documents 19.
 - **P3** — `postgresql-18` server binaries installable into the pinned `postgres:19` image with the 18 minor of the
   outgoing pin, and `pg_upgrade --check` green against a copy of the devstack volume (extensions, collations, the
@@ -107,8 +112,8 @@ the user's approval.
 
 - + Operators get the 19 upgrade through the same `./paddock upgrade`, with a rollback that needs no restore.
 - + Data never moves through a logical dump; the downtime is the file copy plus analyze, independent of row counts.
-- − One more image (`paddock-pg-upgrade`), a pgBackRest from another package source if P1 finds no backport, and two
-  PostgreSQL pins until Authentik documents 19.
+- − Needs dependency approval (user, via main): one more image (`paddock-pg-upgrade`) and, if P1 finds no Debian
+  build, the PGDG package source for the pgBackRest image. Two PostgreSQL pins until Authentik documents 19.
 - − The PostgreSQL volumes need free space of about their size during the rollback window; the old cluster is removed
   one release later.
 - − Size: about 600–900 lines of shell, Dockerfile, compose, workflow and tests plus the CI and lab gates; risk high.
