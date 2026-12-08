@@ -24,7 +24,9 @@ The backup alerts of `docs/operations/monitoring.md` land here or in `docs/opera
    `--keep-key-file`. The key reaches the containers on standard input only, never on a command line.
 2. **Preflight, before anything stops.** The set's `manifest.json` parses; its key fingerprint equals the entered
    key's (a set made with another key is refused, naming both); its schema versions are not newer than this bundle's
-   (restore with the bundle of the set's version or newer); both databases, the OpenBao snapshot and the Fleet dump
+   (restore with the bundle of the set's version or newer). With `--at` these are the schema versions in force at
+   that point, from the manifest's schema history, so a point before an upgrade can be restored with the earlier
+   release's bundle; a point earlier than that history is refused, because its schema is unknown. Both databases, the OpenBao snapshot and the Fleet dump
    the run needs exist at or before `--at`; `--at` is not in the future and not before the oldest database backup (a
    point earlier than the first full backup cannot be restored). Then it prints what it will do, including how OpenBao
    will be unsealed, and waits for the typed word `restore`: this terminal confirmation protects against the wrong

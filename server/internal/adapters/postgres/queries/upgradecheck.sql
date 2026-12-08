@@ -8,6 +8,13 @@ SELECT coalesce(has_table_privilege(to_regclass('goose_db_version'), 'SELECT'), 
 -- name: UpgradeCheckSchemaVersion :one
 SELECT coalesce(max(version_id), 0)::bigint AS version FROM goose_db_version WHERE is_applied;
 
+-- The apply time of the newest applied migration, the start of the schema_history entry the backup role appends when
+-- the schema changed (plan M19 D2). goose stores tstamp without a time zone from now() in the server's default time
+-- zone, which this session shares.
+-- name: BackupSchemaSince :one
+SELECT (tstamp AT TIME ZONE current_setting('TimeZone'))::timestamptz AS since
+FROM goose_db_version WHERE is_applied ORDER BY version_id DESC, id DESC LIMIT 1;
+
 -- name: UpgradeCheckRelationExists :one
 SELECT (to_regclass(@relation::text) IS NOT NULL)::boolean AS present;
 

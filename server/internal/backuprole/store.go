@@ -108,6 +108,8 @@ type Store interface {
 	EscrowEvidence(ctx context.Context) (map[string]time.Time, error)
 	InstallationID(ctx context.Context) (string, error)
 	SchemaVersion(ctx context.Context) (int, error)
+	// SchemaSince returns the apply time of the newest applied migration (plan M19 D2).
+	SchemaSince(ctx context.Context) (time.Time, error)
 	// BundleSeqHighWater returns the highest device.bundle_seq (decisions-alpha9 item 68).
 	BundleSeqHighWater(ctx context.Context) (int64, error)
 }
@@ -508,6 +510,19 @@ func (s *pgStore) SchemaVersion(ctx context.Context) (int, error) {
 		return err
 	})
 	return int(v), err
+}
+
+func (s *pgStore) SchemaSince(ctx context.Context) (time.Time, error) {
+	var since time.Time
+	err := s.platform.InPlatform(SystemContext(ctx), func(ctx context.Context, q *pgstore.Queries) error {
+		var err error
+		since, err = q.BackupSchemaSince(ctx)
+		return err
+	})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the apply time of the newest migration: %w", err)
+	}
+	return since, nil
 }
 
 func (s *pgStore) BundleSeqHighWater(ctx context.Context) (int64, error) {

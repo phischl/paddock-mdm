@@ -262,6 +262,12 @@ func TestPGStore(t *testing.T) {
 	if v, err := s.SchemaVersion(ctx); err != nil || v < 107 {
 		t.Errorf("schema version %d %v", v, err)
 	}
+	// The migrations of this test database ran moments ago: the newest one's apply time is recent, not in the future
+	// (plan M19 D2, the platform pool's read of goose_db_version.tstamp).
+	if since, err := s.SchemaSince(ctx); err != nil || since.After(time.Now().Add(time.Minute)) ||
+		since.Before(time.Now().Add(-6*time.Hour)) {
+		t.Errorf("schema since %s %v", since, err)
+	}
 
 	// Phase 1 cannot write the run (its request was answered already): the attempt still gets its one event, a
 	// platform.backup_failed with error_class record (decisions-alpha9 item 79).

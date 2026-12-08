@@ -29,7 +29,10 @@ type Manifest struct {
 	KeyID          string         `json:"key_id"`
 	KeyFingerprint string         `json:"key_fingerprint"`
 	SchemaVersions map[string]int `json:"schema_versions"`
-	Contents       Contents       `json:"contents"`
+	// SchemaHistory is additive in v1 (plan M19 D2): readers before it ignore the field, and schema_versions stays
+	// the newest schema for them.
+	SchemaHistory []SchemaEntry `json:"schema_history,omitempty"`
+	Contents      Contents      `json:"contents"`
 }
 
 // Contents lists what a set holds per kind.
@@ -76,6 +79,12 @@ func (m Manifest) Marshal() ([]byte, error) {
 	if m.SchemaVersions == nil {
 		m.SchemaVersions = map[string]int{}
 	}
+	m.SchemaHistory = cloneHistory(m.SchemaHistory)
+	for i := range m.SchemaHistory {
+		if m.SchemaHistory[i].Versions == nil {
+			m.SchemaHistory[i].Versions = map[string]int{}
+		}
+	}
 	return json.MarshalIndent(m, "", "  ")
 }
 
@@ -108,10 +117,11 @@ func (m Manifest) Validate() error {
 	case !fingerprintPattern.MatchString(m.KeyFingerprint):
 		return invalidManifest("key_fingerprint must be 16 lowercase hex characters")
 	}
-	for name, v := range m.SchemaVersions {
-		if !schemaKeyPattern.MatchString(name) || v < 0 {
-			return invalidManifest("schema_versions holds an invalid entry")
-		}
+	if err := validateSchemaVersions("schema_versions", m.SchemaVersions); err != nil {
+		return err
+	}
+	if err := validateSchemaHistory(m); err != nil {
+		return err
 	}
 	if m.Contents.PgBackRest.Path != RepoPath(m.KeyID) {
 		return invalidManifest("contents.pgbackrest.path must be " + RepoPath(m.KeyID))
