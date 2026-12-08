@@ -4,4 +4,5 @@
 -- cis: 7.2.2
 -- bsi: -
 -- sets: -
-SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM shadow WHERE password_status = 'empty');
+SELECT 1 WHERE EXISTS (SELECT 1 FROM shadow WHERE username = 'root')
+  AND NOT EXISTS (SELECT 1 FROM shadow WHERE password_status = 'empty');
