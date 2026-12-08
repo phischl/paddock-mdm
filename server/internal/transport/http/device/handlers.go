@@ -346,7 +346,8 @@ func cmpBool(a, b bool) int {
 const maxCommands = 20
 
 // commands returns the device's unexpired command envelopes in ID order (oldest first, UUIDv7) and their IDs; a non-nil
-// keep limits them to the envelopes it accepts.
+// keep limits them to the envelopes it accepts. A device that is not offboarded never gets a command whose result is
+// claimed.
 func (g *gateway) commands(r *http.Request, dev device, keep func(envelope []byte) bool) ([]json.RawMessage, []uuid.UUID, error) {
 	cmds, err := g.d.Cache.Commands(r.Context(), dev.id, g.d.Now())
 	if err != nil {
@@ -356,12 +357,39 @@ func (g *gateway) commands(r *http.Request, dev device, keep func(envelope []byt
 		maps.DeleteFunc(cmds, func(_ uuid.UUID, c devicecache.Command) bool { return !keep(c.Envelope) })
 	}
 	ids := slices.SortedFunc(maps.Keys(cmds), func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	// An offboarded device retries a refused removal, so it gets its claimed commands again (plan M17 amendment v).
+	if dev.key.Status != devicecache.KeyOffboarded {
+		if ids, err = g.unclaimed(r.Context(), ids); err != nil {
+			return nil, nil, err
+		}
+	}
 	ids = ids[:min(len(ids), maxCommands)]
 	out := make([]json.RawMessage, len(ids))
 	for i, id := range ids {
 		out[i] = cmds[id].Envelope
 	}
 	return out, ids, nil
+}
+
+// unclaimed drops the IDs whose result is claimed, until maxCommands are left. The worker deletes a command from cmd:
+// only after it recorded the result, and a device that forgot the command ID would run it again in that lag, an
+// uninstall too after its request ended (plan M17 amendment y decision 2). The IDs are looked up maxCommands at a time,
+// so a claimed command never takes a slot and an unclaimed check-in costs one round trip.
+func (g *gateway) unclaimed(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	out := make([]uuid.UUID, 0, min(len(ids), maxCommands))
+	for start := 0; start < len(ids) && len(out) < maxCommands; start += maxCommands {
+		batch := ids[start:min(start+maxCommands, len(ids))]
+		claimed, err := g.d.Cache.Claimed(ctx, batch)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range batch {
+			if !claimed[id] {
+				out = append(out, id)
+			}
+		}
+	}
+	return out, nil
 }
 
 // commandResult accepts the result of a command that is pending for the device (plan M4a decision 3). It is
