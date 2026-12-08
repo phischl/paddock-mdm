@@ -1222,6 +1222,7 @@ var listIsolationQueries = map[string][]url.Values{
 	"/api/v1/device-groups/{id}/devices": {{"q": {"globex-iso"}}, {"state": {"active"}}},
 	"/api/v1/users":                      {{"q": {"globex-iso"}}, {"source": {"local"}, "sort": {"-created_at"}, "page_size": {"100"}}},
 	"/api/v1/user-groups":                {{"q": {"globex-iso"}}},
+	"/api/v1/user-offboardings":          {{"q": {"globex-iso"}}, {"state": {"completed"}, "sort": {"-created_at"}, "page_size": {"100"}}},
 	"/api/v1/user-groups/{id}/members":   {{"q": {"globex-iso"}}, {"source": {"local"}}},
 	"/api/v1/permission-profiles":        {{"q": {"globex-iso"}}, {"class": {"restricted"}, "page_size": {"100"}}},
 	"/api/v1/profile-assignments":        {{"q": {"globex-iso"}}, {"subject_type": {"group"}, "page_size": {"100"}}},

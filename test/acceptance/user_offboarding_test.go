@@ -113,8 +113,9 @@ func TestUserOffboarding(t *testing.T) {
 			t.Errorf("step %+v", s)
 		}
 	}
+	// Every event of the run shares the request's correlation ID (plan M20 decision 24, F-20-1): one of each code.
 	for _, code := range []string{"user.offboarding_started", "user.locked", "user_group.member_removed", "user.offboarding_completed"} {
-		expectOneEvent(t, alice, res.RequestID, code, "success")
+		expectOneEventOfCode(t, alice, res.RequestID, code, "success")
 	}
 
 	res = call(t, bob, http.MethodGet, "/api/v1/user-offboardings/"+rec.ID, nil)
