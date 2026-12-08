@@ -234,7 +234,7 @@ to 0.1.0-alpha.11 leaves the policy attached: 0.1.0-alpha.11's compiler never de
 keeps the objects of every device's newest two bundle versions and deletes the others 10 minutes after they were
 superseded; the portal's bundle history stays.
 
-- In the step `up`, migration 00167 adds the column `bundle.object_prune_due_at` and marks the backlog: every existing
+- In the step `up`, migration 00171 adds the column `bundle.object_prune_due_at` and marks the backlog: every existing
   version beyond its device's newest two becomes due 10 minutes after the migration. It updates those rows once and
   builds a small index concurrently, so the database keeps serving writes; do not interrupt it (an interrupted run is
   repeated by the next `./paddock up` and changes nothing it already did).

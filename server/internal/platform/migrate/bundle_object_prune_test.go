@@ -18,18 +18,18 @@ import (
 	"github.com/phischl/paddock-mdm/server/migrations"
 )
 
-const bundleObjectPruneVersion = 167
+const bundleObjectPruneVersion = 171
 
 type bundleKey struct {
 	device  uuid.UUID
 	version int64
 }
 
-// TestMigration00167MarksTheBacklog (plan M17 amendment w point 4, PDK-1100b): the migration marks exactly the versions
+// TestMigration00171MarksTheBacklog (plan M17 amendment w point 4, PDK-1100b): the migration marks exactly the versions
 // beyond each device's newest two as due at migration time + 10 minutes, counting rows rather than version numbers; a
 // second application of its statements changes nothing; paddock_compiler may update object_prune_due_at of its own
 // organization's rows only, and no other bundle column.
-func TestMigration00167MarksTheBacklog(t *testing.T) {
+func TestMigration00171MarksTheBacklog(t *testing.T) {
 	ctx := context.Background()
 	env := pgtest.SharedPaddock(t)
 	super, err := pgx.Connect(ctx, env.Super)
