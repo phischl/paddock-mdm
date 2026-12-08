@@ -194,8 +194,18 @@ func TestInventoryRound(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if src.policies != 3 || !slices.Equal(src.read[:2], []ports.HostRef{one, one}) {
+	// Two embedded policies, the agent binary policy and the 19 baseline checks of plan M21 §6.1.
+	if src.policies != 22 || !slices.Equal(src.read[:2], []ports.HostRef{one, one}) {
 		t.Fatalf("policies %d, read %v", src.policies, src.read)
+	}
+	baselineApplied := 0
+	for _, p := range src.applied {
+		if strings.HasPrefix(p.Key, "bl_") && strings.HasPrefix(p.Query, "SELECT 1") && strings.Contains(p.Description, "CIS- and BSI-oriented") {
+			baselineApplied++
+		}
+	}
+	if baselineApplied != 19 {
+		t.Fatalf("%d baseline policies applied, want 19", baselineApplied)
 	}
 	var n int
 	if err := f.super.QueryRow(ctx, "SELECT count(*) FROM installed_software WHERE device_id = $1", dev).Scan(&n); err != nil || n != 1 {
