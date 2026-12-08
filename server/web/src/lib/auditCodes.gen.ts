@@ -30,6 +30,7 @@ export const auditCodes = [
   'audit.export_requested',
   'audit.searched',
   'autoinstall.generated',
+  'compliance.snapshot_recorded',
   'config.applied',
   'config.reverted',
   'config_rollout.advanced',

@@ -127,6 +127,29 @@ func (q *Queries) CountFindings(ctx context.Context, arg CountFindingsParams) (i
 	return count, err
 }
 
+const countLiveTamperFindingsOpenedBefore = `-- name: CountLiveTamperFindingsOpenedBefore :one
+SELECT count(*) FROM (
+  SELECT 1 FROM finding f JOIN device d ON d.id = f.device_id
+  WHERE f.kind = 'tamper' AND f.status IN ('open', 'acknowledged', 'in_progress') AND f.cleared_at IS NULL
+    AND f.opened_at < $1::timestamptz
+  LIMIT $2
+) matching
+`
+
+type CountLiveTamperFindingsOpenedBeforeParams struct {
+	OpenedBefore time.Time
+	CountLimit   int32
+}
+
+// The live tamper findings opened before @opened_before (plan M21 amendment 2026-12-08 a); the same rows as
+// CountFindings with kind tamper, the live statuses and cleared false.
+func (q *Queries) CountLiveTamperFindingsOpenedBefore(ctx context.Context, arg CountLiveTamperFindingsOpenedBeforeParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countLiveTamperFindingsOpenedBefore, arg.OpenedBefore, arg.CountLimit)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const getFinding = `-- name: GetFinding :one
 SELECT f.id, f.kind, f.key, f.code, f.subject, f.device_id, d.hostname, f.status, f.assignee_account_id,
        a.username AS assignee_username, a.display_name AS assignee_display_name, f.opened_at, f.last_seen_at,

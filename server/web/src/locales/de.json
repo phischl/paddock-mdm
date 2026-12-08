@@ -365,6 +365,9 @@
     "retention": {
       "purged": "{deleted, plural, one {# abgelaufener Eintrag} other {# abgelaufene Einträge}} von {store} gelöscht"
     },
+    "compliance": {
+      "snapshot_recorded": "Compliance-Snapshot vom {day} erfasst: {devices_active, plural, one {# aktives Gerät} other {# aktive Geräte}}, {encryption_compliant, number} verschlüsselt, {findings_tamper_open, number} offene Manipulationsbefunde"
+    },
     "title": "Audit-Protokoll",
     "from": "Von",
     "to": "Bis",

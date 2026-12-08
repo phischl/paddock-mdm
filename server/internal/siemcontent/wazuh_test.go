@@ -415,6 +415,7 @@ var informational = map[audit.Code]bool{
 	"audit.export_requested":                        true,
 	"audit.searched":                                true,
 	"autoinstall.generated":                         true,
+	"compliance.snapshot_recorded":                  true,
 	"config_rollout.advanced":                       true,
 	"config_rollout.completed":                      true,
 	"config_rollout.halted":                         true,

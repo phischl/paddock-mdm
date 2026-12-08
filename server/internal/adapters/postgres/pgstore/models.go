@@ -308,6 +308,16 @@ type CompileWarning struct {
 	CreatedAt      time.Time
 }
 
+type ComplianceSnapshot struct {
+	OrganizationID uuid.UUID
+	Day            time.Time
+	TakenAt        time.Time
+	Schema         string
+	Metrics        json.RawMessage
+	MetricsSha256  string
+	SealedEventID  uuid.UUID
+}
+
 type ComponentTarget struct {
 	Component string
 	Version   string

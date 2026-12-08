@@ -213,48 +213,57 @@ func (b *Baseline) Overview(ctx context.Context) (BaselineOverview, error) {
 	}
 	var out BaselineOverview
 	err = b.inOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
-		settings, err := loadBaselineSettings(ctx, q)
-		if err != nil {
-			return err
-		}
-		out.Enabled = settings.Enabled
-		reasons := make(map[string]string, len(settings.Exceptions))
-		for _, e := range settings.Exceptions {
-			reasons[e.CheckKey] = e.Reason
-		}
-		counts := map[string]pgstore.BaselineResultCountsRow{}
-		total := 0
-		if settings.Enabled {
-			n, err := q.CountBaselineActiveDevices(ctx)
-			if err != nil {
-				return err
-			}
-			total = int(n)
-			keys := make([]string, len(catalog))
-			for i, c := range catalog {
-				keys[i] = c.Key
-			}
-			rows, err := q.BaselineResultCounts(ctx, keys)
-			if err != nil {
-				return err
-			}
-			for _, r := range rows {
-				counts[r.PolicyKey] = r
-			}
-		}
-		for _, c := range catalog {
-			s := BaselineCheckStatus{BaselineCheck: c}
-			s.ExceptionReason, s.Excepted = reasons[c.Key]
-			if settings.Enabled && !s.Excepted {
-				r := counts[c.Key]
-				s.Passing, s.Failing = int(r.Passing), int(r.Failing)
-				s.Unanswered = max(0, total-s.Passing-s.Failing)
-			}
-			out.Checks = append(out.Checks, s)
-		}
-		return nil
+		var err error
+		out, err = baselineOverviewIn(ctx, q, catalog)
+		return err
 	})
 	return out, err
+}
+
+// baselineOverviewIn computes Overview inside an organization transaction; the compliance snapshot counts the checks
+// with it too (plan M21 amendment 2026-12-08 a point 3).
+func baselineOverviewIn(ctx context.Context, q *pgstore.Queries, catalog []inventory.BaselineCheck) (BaselineOverview, error) {
+	var out BaselineOverview
+	settings, err := loadBaselineSettings(ctx, q)
+	if err != nil {
+		return out, err
+	}
+	out.Enabled = settings.Enabled
+	reasons := make(map[string]string, len(settings.Exceptions))
+	for _, e := range settings.Exceptions {
+		reasons[e.CheckKey] = e.Reason
+	}
+	counts := map[string]pgstore.BaselineResultCountsRow{}
+	total := 0
+	if settings.Enabled {
+		n, err := q.CountBaselineActiveDevices(ctx)
+		if err != nil {
+			return out, err
+		}
+		total = int(n)
+		keys := make([]string, len(catalog))
+		for i, c := range catalog {
+			keys[i] = c.Key
+		}
+		rows, err := q.BaselineResultCounts(ctx, keys)
+		if err != nil {
+			return out, err
+		}
+		for _, r := range rows {
+			counts[r.PolicyKey] = r
+		}
+	}
+	for _, c := range catalog {
+		s := BaselineCheckStatus{BaselineCheck: c}
+		s.ExceptionReason, s.Excepted = reasons[c.Key]
+		if settings.Enabled && !s.Excepted {
+			r := counts[c.Key]
+			s.Passing, s.Failing = int(r.Passing), int(r.Failing)
+			s.Unanswered = max(0, total-s.Passing-s.Failing)
+		}
+		out.Checks = append(out.Checks, s)
+	}
+	return out, nil
 }
 
 // CheckDevices returns a page of the organization's active devices by result of one check (failing, passing or
