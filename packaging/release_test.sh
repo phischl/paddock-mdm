@@ -88,6 +88,18 @@ for label in source url documentation title description version revision created
 done
 check "label io.paddock.channel on every image" "$(grep -c 'io.paddock.channel=stable' <<<"$recipe")" 3
 
+# PDK-1144: the module cache downloaded in the release run is the named context of the images built from the compose
+# Dockerfile (server, compiler), not of pgBackRest; without it no command has a build context.
+cached="$(make -s -C "$root" --no-print-directory release-images RELEASE_VERSION=0.1.0-alpha.1 DRY_RUN=1 \
+  RELEASE_DIR="$dry_dir" PADDOCK_CI_GOMODCACHE=/x)"
+for image in paddock-server paddock-compiler; do
+  check "release-images gives $image the module cache context" \
+    "$(grep -c -- "--build-context 'gomodcache=/x'.* -t ghcr.io/phischl/$image:" <<<"$cached")" 1
+done
+check "release-images gives pgbackrest no module cache context" \
+  "$(grep -- '-t ghcr.io/phischl/paddock-pgbackrest:' <<<"$cached" | grep -c -- '--build-context')" 0
+check "release-images without the module cache has no build context" "$(grep -c -- '--build-context' <<<"$recipe")" 0
+
 # The printed cosign commands: every index recursively, one attestation per image and platform, both blobs.
 echo sums >"$dry_dir/SHA256SUMS"
 signing="$(make -s -C "$root" --no-print-directory release-sign RELEASE_VERSION=0.1.0 DRY_RUN=1 RELEASE_DIR="$dry_dir")"
