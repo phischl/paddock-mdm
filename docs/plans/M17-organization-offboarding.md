@@ -3148,7 +3148,9 @@ uninstalls of every device). Stop at more than 500 net production lines.
 
 ## Amendment 2026-12-08 y — no server-side disarm order; a command with a result is not served again; an offboarded device retries a refused removal (architect decision; tickets PDK-1151, PDK-1147)
 
-Status: Accepted (architect, 2026-12-08). Binding. It closes amendment u point 5 (the server-side order) and the
+Status: Accepted (architect, 2026-12-08); decisions y-2.3 and y-2.4 countersigned by main (decisions-alpha12 §9 Q3)
+with the conditions in y-4 (the 24-hour refusal test for Lock **and** Destroy, and the DMS VM gate). Binding. It
+closes amendment u point 5 (the server-side order) and the
 open point of main §215 (b) and §217 ("holding the uninstall until the disarm is acknowledged"). It amends amendment
 m point 3.2 (the gateway claims every result of an offboarded device) and, for offboarded devices only, plan M8d's
 amendment of 2026-10-28 (PDK-403: "conversion_pending and revocation_pending … there is no automatic retry"). No
@@ -3300,13 +3302,13 @@ type CommandResult struct {
 | `TestClaimed` | integration, devicecache (real Valkey as the existing devicecache tests) | claimed and unclaimed IDs in one call; empty input makes no request |
 | `TestRefusedUninstallRetriedAfterAck` | unit, agent | offboarded flow with the fake client: refusal `revocation_pending` → result posted, 2xx → ID dropped; same command served again with the window passed → accepted; `invalid_params` → ID kept; a 404/409 answer → ID kept; a 5xx → result kept, ID kept |
 | `TestRefusalNeverMarksPendingReported` | unit, agent | a `failed` result with the same command ID as `PendingUninstall` leaves `Reported` false |
-| `TestRetryKeepsTheRevocationGate` | unit, agent | Lock handed over 1 h ago: the served uninstall is refused at every check-in, the helper never starts, the self-lock token is untouched; after 24 h the next check-in accepts it |
+| `TestRetryKeepsTheRevocationGate` | unit, agent (required by main §9 Q3) | table over Lock and Destroy, each handed over 1 h ago: the served uninstall is refused at every retry check-in (at least three), the helper never starts, the self-lock token is untouched; just before 24 h still refused; after 24 h the next check-in accepts it |
 | `TestFailedDisarmRetried` | unit, agent | `delete_self_lock` with an undeletable token (read-only directory in the test layout) → `failed`/`remove_failed`, 2xx → ID dropped; next check-in deletes the token |
 | `TestOldResultEntryWithoutType` | unit, agent | a state file entry without `type` is posted and never dropped from `ExecutedCommands` |
 | `alerts_test.yml` | promtool | `PaddockOffboardedDisarmFailing` fires after one increase, not without |
 
-System gate OS1 (`test/system/offboarding_test.go`) runs unchanged on both VMs after the change (non-regression); its
-bounds and assertions do not change.
+System gates OS1 (`TestOffboarding`) and the DMS VM gate (`TestDeadMansSwitchGate`, required by main §9 Q3) run
+unchanged on both VMs after the change (non-regression); their bounds and assertions do not change.
 
 ### y-5 Documentation
 

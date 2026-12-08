@@ -150,8 +150,8 @@ GitHub's API is a separate decision (PDK-1141), not part of this amendment and n
 
 ## Amendment 2026-12-08 (d) — operators can run Fleet without its data download (PDK-1141)
 
-Status: Accepted (architect, 2026-12-08), with one confirmation open for main (below, "Open"). It adds an operator
-option; amendments 2026-10-12, (b) and (c) stay in force, and the development and test stacks are unchanged.
+Status: Accepted (architect, 2026-12-08; main, decisions-alpha12 §9 Q1, the open point resolved below). It adds an
+operator option; amendments 2026-10-12, (b) and (c) stay in force, and the development and test stacks are unchanged.
 
 **Context.** Fleet v4.96.0 finds its Ubuntu OSV artifact only through `https://api.github.com/repos/fleetdm/
 vulnerabilities/releases/latest`, anonymously (60 requests per hour and address). Verified in Fleet's source at tag
@@ -209,12 +209,21 @@ Office, OSV artifacts through `osv.RefreshAll`, Go vulnerability database).
 no `updating OSV artifacts` line in a vulnerability run, and an Ubuntu host's deb findings appear. The commands and the
 `fleetctl` checksum are recorded in the ticket's result document.
 
-**Open (main).** `fleetctl` is a third-party binary that the procedure names and that the verification downloads once.
-It is not shipped, not built and not run by Paddock or its CI, so it is not a Go module, npm package or container image
-in the sense of the dependency rule. Recommendation: treat it like the RustFS client `rc` in
-`docs/operations/audit-bucket.md` (an operator tool the documentation names). If main rules it a dependency, decision 1 still stands and the procedure
-in point 2 is reduced to "a directory in Fleet's `databases_path` layout, for example from `fleetctl
-vulnerability-data-stream`" without a verified procedure.
+**`fleetctl` (resolved, main §9 Q1).** `fleetctl` is an operator tool, as the RustFS client `rc` in
+`docs/operations/audit-bucket.md` is: Paddock and its CI neither ship, build nor run it, so it needs no dependency
+approval. It runs only on a machine with GitHub access, never on the Paddock hosts' stack. The documented version is
+exactly the one of `FLEET_IMAGE` (today `fleet-v4.96.0`), taken from the assets of that Fleet release on GitHub, and is
+checked before use against the release's `checksums.txt` and against these values, which `docs/operations/fleet.md`
+names:
+
+| Asset of release `fleet-v4.96.0` | SHA-256 |
+| --- | --- |
+| `fleetctl_v4.96.0_linux_amd64.tar.gz` | `77eb0a55e94874dbccaf5f77b3d0df9615cb24fe6c9942d427ae2471a3f43b33` |
+| `fleetctl_v4.96.0_linux_arm64.tar.gz` | `76bbeac2c7cd42909fd74089d063d71e07e94b63fc73c2ba9fdc1c324ed1701f` |
+
+(`sha256sum -c` against `checksums.txt` of the same release, and the value compared with the table.) A mismatch stops
+the procedure. Every `FLEET_IMAGE` bump moves the version and the two values in `fleet.md` (checklist item 4, decision
+3). The compose switch is opt-in and off by default (decision 1).
 
 **Consequences.** + Air-gapped and rate-limited installations get Ubuntu findings. + No new container, no credential,
 nothing in the development stack. − The operator owns the data's freshness; a forgotten refresh ages findings
