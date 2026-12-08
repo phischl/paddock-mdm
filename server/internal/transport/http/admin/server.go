@@ -101,6 +101,8 @@ type Deps struct {
 	// PatchSLA and PatchCompliance are the patch SLA and the report against it (plan M13c decisions 17 and 18).
 	PatchSLA        *app.PatchSLA
 	PatchCompliance *app.PatchCompliance
+	// Baseline is the organization's baseline selection and results (plan M21 decisions 6 to 9).
+	Baseline *app.Baseline
 	// Diagnostics are the diagnostics bundles of devices (ADR 0048, plan M12 decisions 13 and 14).
 	Diagnostics *app.Diagnostics
 	// ServerVersion is the build version of paddock-server, answered as server_version of GET /api/v1/me (PDK-430).
@@ -271,6 +273,7 @@ var privileged = map[string]struct {
 	"PUT /api/v1/settings/reboot":                                          {app.ScopeOrg, app.SpecRebootSettings},
 	"PUT /api/v1/settings/privacy":                                         {app.ScopeOrg, app.SpecPrivacySettings},
 	"PUT /api/v1/settings/patch-sla":                                       {app.ScopeOrg, app.SpecPatchSLASettings},
+	"PUT /api/v1/settings/baseline":                                        {app.ScopeOrg, app.SpecBaselineSettings},
 	"GET /api/v1/patch-compliance/export":                                  {app.ScopeOrg, app.SpecPatchComplianceExported},
 	"PUT /api/v1/settings/rollout":                                         {app.ScopeOrg, app.SpecRolloutSettings},
 	"POST /api/v1/config-rollouts/{id}/halt":                               {app.ScopeOrg, app.SpecConfigRolloutHalt},
@@ -384,7 +387,7 @@ func NewHandler(d Deps) http.Handler {
 		inventory: d.Inventory, configStatus: d.ConfigStatus, updates: d.Updates, reboot: d.RebootPolicies, rolloutSettings: d.RolloutSettings, configRollouts: d.ConfigRollouts, privacy: d.Privacy, readAudit: d.ReadAudit, attention: d.Attention, findings: d.Findings, notifications: d.Notifications, accountList: d.AccountList, overview: d.Overview, apiTokens: d.APITokens, softwareSources: d.SoftwareSources, softwarePackages: d.SoftwarePackages, softwareCatalog: d.SoftwareCatalog, softwareRequests: d.SoftwareRequests, softwareStatus: d.SoftwareStatus, compileWarnings: d.CompileWarnings, backupTargets: d.BackupTargets, backupSchedule: d.BackupSchedule, backupRuns: d.BackupRuns, backupRestorePlans: d.BackupRestorePlans,
 		securityReview: d.SecurityReview,
 		accessReview:   d.AccessReview,
-		patchSLA:       d.PatchSLA, patchCompliance: d.PatchCompliance,
+		patchSLA:       d.PatchSLA, patchCompliance: d.PatchCompliance, baseline: d.Baseline,
 		diagnostics: d.Diagnostics,
 		declarative: d.Declarative, ipAllowlist: d.IPAllowlist, now: d.Now, sessions: d.EndSessions,
 		autoUnseal:   d.AutoUnseal,

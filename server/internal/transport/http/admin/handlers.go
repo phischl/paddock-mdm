@@ -102,6 +102,7 @@ type handlers struct {
 	accessReview *app.AccessReview
 	// patchSLA and patchCompliance are the patch SLA and the report against it (plan M13c decisions 17 and 18).
 	patchSLA        *app.PatchSLA
+	baseline        *app.Baseline
 	patchCompliance *app.PatchCompliance
 	// diagnostics are the diagnostics bundles of devices (ADR 0048).
 	diagnostics *app.Diagnostics

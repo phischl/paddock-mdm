@@ -809,3 +809,11 @@ fail the tag build, possibly after the server image has already been pushed by d
      has no `env` entry from `secrets.*` or `GITHUB_TOKEN`, and the job's `docker login` happens only afterwards.
 7. **Review.** An independent Opus reviewer checks the workflow and Makefile diff against PDK-055 and point 6; main
    looks at the diff before the merge (the PR number goes to main).
+
+### Note 2026-12-08 (main, PDK-1144 implementation)
+
+- `go.work.sum` is completed in the same change: the download otherwise adds sums to it and the guard of point 1 would
+  fail on every run.
+- The `|direct` fallback cannot fetch `github.com/google/cel-go` v0.31.0 (the tag is missing upstream; follow-up
+  PDK-1200), so the step fails closed when proxy.golang.org is unavailable.
+- Point 4 corrected: the argument is passed unquoted; the quoted form fails in buildx (review of PR #763).

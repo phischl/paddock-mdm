@@ -660,7 +660,8 @@
       "watched_units_changed": "{actor} changed the watched units of the presence policy",
       "privacy_changed": "{actor} changed the privacy settings: inventory of retired devices kept {retired_inventory_days, number} days, audit searches {audit_search_recorded, select, true {recorded} other {not recorded}}, inventory views {inventory_view_recorded, select, true {recorded} other {not recorded}}",
       "rollout_changed": "{actor} changed the rollout settings: staged rollouts {enabled, select, true {on} other {off}}",
-      "patch_sla_changed": "{actor} changed the patch SLA: critical {critical_days, number} days, high {high_days, number} days, medium {medium_days, number} days, low {low_days, number} days (0 = no SLA)"
+      "patch_sla_changed": "{actor} changed the patch SLA: critical {critical_days, number} days, high {high_days, number} days, medium {medium_days, number} days, low {low_days, number} days (0 = no SLA)",
+      "baseline_changed": "{actor} changed the compliance baseline: {enabled, select, true {on} other {off}}"
     },
     "package_hold": {
       "created": "{actor} held the package {package}",
@@ -2788,7 +2789,8 @@
       "event_gap": "Event gap",
       "report_only": "Report-only, waiting for enforcement",
       "software_requests_open": "Software requests waiting",
-      "patch_sla_breached": "Patch SLA breached"
+      "patch_sla_breached": "Patch SLA breached",
+      "baseline_failed": "Baseline check failing"
     },
     "action": {
       "stale_warning": "Open device",
@@ -2810,7 +2812,8 @@
       "event_gap": "Open device",
       "report_only": "Open device",
       "software_requests_open": "Open device",
-      "patch_sla_breached": "Open device"
+      "patch_sla_breached": "Open device",
+      "baseline_failed": "Open device"
     },
     "more": "+{count}",
     "empty": {

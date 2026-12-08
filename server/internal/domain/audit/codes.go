@@ -352,6 +352,9 @@ const (
 	CodePatchComplianceExported  Code = "patch_compliance.exported"
 	CodeVulnerabilitySLABreached Code = "vulnerability.sla_breached"
 
+	// Baseline per organization (plan M21 decisions 6 and 7).
+	CodeSettingsBaselineChanged Code = "settings.baseline_changed"
+
 	// The backup key (plan M15 §6.4).
 	CodePlatformBackupKeyGenerated Code = "platform.backup_key_generated"
 	CodePlatformBackupKeyConfirmed Code = "platform.backup_key_confirmed"
@@ -2142,6 +2145,13 @@ var registry = map[Code]Definition{
 		Params:      withChangeSetParams([]string{"critical_days", "high_days", "medium_days", "low_days"}),
 		Outcomes:    adminOutcomes,
 		Note:        "Failure with invalid_request for a value outside 0 to 365. Target is the organization.",
+	},
+	CodeSettingsBaselineChanged: {
+		Code: CodeSettingsBaselineChanged, Emitted: true,
+		Description: "An organization administrator changed the compliance baseline: switched it on or off, or changed the checks that do not apply to the organization. exceptions_added lists check_key and reason of every added exception (a changed reason counts as added), exceptions_removed those of every removed one.",
+		Params:      []string{"enabled", "exceptions_added", "exceptions_removed"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_request (422) for an unknown check_key, a reason outside 2 to 500 characters or a repeated check_key. Target is the organization. Results of a check that is off or excepted are deleted by the worker's next inventory round.",
 	},
 	CodePatchComplianceViewed: {
 		Code: CodePatchComplianceViewed, Emitted: true,

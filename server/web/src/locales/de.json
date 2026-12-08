@@ -660,7 +660,8 @@
       "watched_units_changed": "{actor} hat die überwachten Dienste der Präsenzrichtlinie geändert",
       "privacy_changed": "{actor} hat die Datenschutzeinstellungen geändert: Inventar außer Betrieb genommener Geräte wird {retired_inventory_days, number} Tage aufbewahrt, Suchen im Audit-Protokoll werden {audit_search_recorded, select, true {protokolliert} other {nicht protokolliert}}, Inventaransichten werden {inventory_view_recorded, select, true {protokolliert} other {nicht protokolliert}}",
       "rollout_changed": "{actor} hat die Rollout-Einstellungen geändert: gestufte Rollouts {enabled, select, true {ein} other {aus}}",
-      "patch_sla_changed": "{actor} hat die Patch-SLA geändert: kritisch {critical_days, number} Tage, hoch {high_days, number} Tage, mittel {medium_days, number} Tage, niedrig {low_days, number} Tage (0 = keine SLA)"
+      "patch_sla_changed": "{actor} hat die Patch-SLA geändert: kritisch {critical_days, number} Tage, hoch {high_days, number} Tage, mittel {medium_days, number} Tage, niedrig {low_days, number} Tage (0 = keine SLA)",
+      "baseline_changed": "{actor} hat die Compliance-Baseline geändert: {enabled, select, true {an} other {aus}}"
     },
     "package_hold": {
       "created": "{actor} hält das Paket {package} zurück",
@@ -2788,7 +2789,8 @@
       "event_gap": "Ereignislücke",
       "report_only": "Berichtsmodus, wartet auf Durchsetzung",
       "software_requests_open": "Softwareanfragen warten",
-      "patch_sla_breached": "Patch-SLA überschritten"
+      "patch_sla_breached": "Patch-SLA überschritten",
+      "baseline_failed": "Baseline-Prüfung schlägt fehl"
     },
     "action": {
       "stale_warning": "Gerät öffnen",
@@ -2810,7 +2812,8 @@
       "event_gap": "Gerät öffnen",
       "report_only": "Gerät öffnen",
       "software_requests_open": "Gerät öffnen",
-      "patch_sla_breached": "Gerät öffnen"
+      "patch_sla_breached": "Gerät öffnen",
+      "baseline_failed": "Gerät öffnen"
     },
     "more": "+{count}",
     "empty": {

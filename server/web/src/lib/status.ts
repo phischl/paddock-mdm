@@ -103,6 +103,7 @@ export function attentionStatus(kind: AttentionKind): StatusView {
     case 'login_apply_failed':
     case 'sudo_apply_failed':
     case 'patch_sla_breached':
+    case 'baseline_failed':
       return { status: 'warn', label }
     case 'revocation_pending':
     case 'report_only':
