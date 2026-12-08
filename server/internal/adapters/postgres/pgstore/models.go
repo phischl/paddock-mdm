@@ -976,6 +976,21 @@ type Organization struct {
 	OffboardingFailuresRecorded []string
 }
 
+type OrganizationBaseline struct {
+	OrganizationID uuid.UUID
+	Enabled        bool
+	UpdatedAt      time.Time
+	UpdatedBy      uuid.NullUUID
+}
+
+type OrganizationBaselineException struct {
+	OrganizationID uuid.UUID
+	CheckKey       string
+	Reason         string
+	CreatedAt      time.Time
+	CreatedBy      uuid.NullUUID
+}
+
 type OrganizationDmsSetting struct {
 	OrganizationID uuid.UUID
 	Enabled        bool
