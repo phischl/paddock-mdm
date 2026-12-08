@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/phischl/paddock-mdm/pkg/bundle"
-	"github.com/phischl/paddock-mdm/pkg/compat"
 	"github.com/phischl/paddock-mdm/pkg/openpgpkey"
 	"github.com/phischl/paddock-mdm/server/internal/compiler"
 	"github.com/phischl/paddock-mdm/server/internal/domain/statechange"
@@ -872,11 +871,12 @@ func alpha9Accepts(raw []byte) error {
 	return a9ValidateSoftware(old)
 }
 
-// alpha9FixtureSoftware is the software section of the alpha.9 compat fixture's schema-2 bundle (pkg/compat), what
-// the alpha.9 server put on the wire.
+// alpha9FixtureSoftware is the software section of the alpha.9 compat fixture's schema-2 bundle, what the alpha.9
+// server put on the wire. The file is a frozen copy of pkg/compat/testdata/0.1.0-alpha.9/bundle-schema-2.json: the
+// compat fixtures keep only two releases, while alpha.9 agents stay in the agent window of 0.1.0-alpha.11.
 func alpha9FixtureSoftware(t *testing.T) []byte {
 	t.Helper()
-	raw, err := os.ReadFile("../../../pkg/compat/testdata/0.1.0-alpha.9/" + compat.BundleFile(bundle.SchemaVersion2))
+	raw, err := os.ReadFile("testdata/alpha9-bundle-schema-2.json")
 	if err != nil {
 		t.Fatal(err)
 	}
