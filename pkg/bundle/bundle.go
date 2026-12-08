@@ -357,6 +357,9 @@ func ValidPackage(name string) bool {
 	return len(name) <= maxPackageField && packageName.MatchString(name)
 }
 
+// ValidFlatpakRef reports whether s is a Flatpak application ID, the same rule a software package's flatpak_ref obeys.
+func ValidFlatpakRef(s string) bool { return len(s) <= maxFlatpakRef && flatpakRef.MatchString(s) }
+
 // ValidPackageVersion reports whether v is a Debian package version.
 func ValidPackageVersion(v string) bool {
 	return len(v) <= maxPackageField && packageVersion.MatchString(v)
@@ -707,7 +710,7 @@ func validateSoftwareName(p SoftwarePackage, kinds map[string]string) (string, e
 	if p.Package != "" {
 		return "", fmt.Errorf("bundle: software package %q must not also name the flatpak_ref %q", p.Package, p.FlatpakRef)
 	}
-	if len(p.FlatpakRef) > maxFlatpakRef || !flatpakRef.MatchString(p.FlatpakRef) {
+	if !ValidFlatpakRef(p.FlatpakRef) {
 		return "", fmt.Errorf("bundle: invalid flatpak_ref %q", p.FlatpakRef)
 	}
 	if p.Scope != "" && p.Scope != SoftwareScopeSystem && p.Scope != SoftwareScopeUser {
