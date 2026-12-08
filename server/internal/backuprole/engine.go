@@ -1009,12 +1009,18 @@ func (e *Engine) writeManifest(ctx context.Context, repo *os.Root, idx repoIndex
 	for i, f := range m.Contents.Escrow {
 		m.Contents.Escrow[i].At = times[f.Path]
 	}
+	var prev *backupset.Manifest
 	if cur, err := repo.ReadFile(backupset.ManifestPath); err == nil {
 		if old, err := backupset.Parse(cur); err == nil {
-			old.GeneratedAt = m.GeneratedAt
-			if reflect.DeepEqual(normalized(old), normalized(m)) {
-				return nil
-			}
+			prev = &old
+		}
+	}
+	m.SchemaHistory = e.schemaHistory(ctx, repo, repoPath, prev, m)
+	if prev != nil {
+		old := *prev
+		old.GeneratedAt = m.GeneratedAt
+		if reflect.DeepEqual(normalized(old), normalized(m)) {
+			return nil
 		}
 	}
 	out, err := m.Marshal()
@@ -1022,6 +1028,33 @@ func (e *Engine) writeManifest(ctx context.Context, repo *os.Root, idx repoIndex
 		return err
 	}
 	return writeInRoot(repo, backupset.ManifestPath, bytes.NewReader(out), int64(len(out)))
+}
+
+// schemaHistory is the previous manifest's schema history with m's schema appended when it changed (plan M19 D2). A
+// previous manifest without history (0.1.0-alpha.10) has its schema in force from the set's oldest restorable point.
+func (e *Engine) schemaHistory(ctx context.Context, repo *os.Root, repoPath string, prev *backupset.Manifest,
+	m backupset.Manifest) []backupset.SchemaEntry {
+	var history []backupset.SchemaEntry
+	fallback := m.GeneratedAt
+	if prev != nil {
+		history = backupset.HistoryOf(*prev, setOldest(repo, repoPath))
+		fallback = prev.GeneratedAt
+	}
+	if !backupset.SchemaChanged(history, m.SchemaVersions) {
+		return history
+	}
+	since := backupset.EntrySince(history, m.SchemaVersions, m.GeneratedAt, func(name string, previous int) time.Time {
+		if name != Stanzas[KindPostgres] {
+			return time.Time{}
+		}
+		since, err := e.store.SchemaSince(ctx, previous)
+		if err != nil {
+			slog.WarnContext(ctx, "manifest: the schema history uses the previous manifest's time", "error", err)
+			return time.Time{}
+		}
+		return since
+	})
+	return backupset.AppendSchema(history, m.SchemaVersions, since, fallback)
 }
 
 // normalized makes a parsed and a built manifest comparable (empty lists, UTC times).

@@ -7,9 +7,26 @@ package pgstore
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
+
+const backupSchemaSince = `-- name: BackupSchemaSince :one
+SELECT (min(tstamp) AT TIME ZONE current_setting('TimeZone'))::timestamptz AS since
+FROM goose_db_version WHERE is_applied AND version_id > $1::bigint
+`
+
+// The apply time of the earliest migration newer than the previous schema_history entry's version, the start of
+// the entry the backup role appends when the schema changed (plan M19 D2, amendment 2026-12-08 point 2). goose
+// stores tstamp without a time zone from now() in the server's default time zone; the conversion assumes the
+// migrating and the reading session both use that default (no pool sets TimeZone; the image default is UTC).
+func (q *Queries) BackupSchemaSince(ctx context.Context, previousVersion int64) (time.Time, error) {
+	row := q.db.QueryRow(ctx, backupSchemaSince, previousVersion)
+	var since time.Time
+	err := row.Scan(&since)
+	return since, err
+}
 
 const upgradeCheckAgentVersions = `-- name: UpgradeCheckAgentVersions :many
 SELECT s.agent_version, count(*)::bigint AS devices
