@@ -635,6 +635,9 @@
       "locked": "{actor} locked the user {username}",
       "unlocked": "{actor} unlocked the user {username}",
       "enrolment_link_created": "{actor} created a sign-in setup link for the user {username}",
+      "offboarding_started": "{actor} started the offboarding of the user {username}",
+      "offboarding_completed": "The offboarding of the user {username} finished ({state})",
+      "offboarding_retried": "{actor} retried the failed offboarding steps of the user {username}",
       "synced_added": "The synced user {username} was added",
       "synced_removed": "The synced user {username} was removed"
     },

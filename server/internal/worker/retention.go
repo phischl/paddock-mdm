@@ -101,6 +101,9 @@ func NewRetention(a *app.Retention, history *app.LoginHistory, pool *db.OrgPool,
 			{store: app.StoreDeviceDiagnostics, purge: func(ctx context.Context, now time.Time, _ *app.RetentionRound) (int64, error) {
 				return a.PurgeDiagnostics(ctx, now)
 			}},
+			{store: app.StoreUserOffboarding, purge: func(ctx context.Context, now time.Time, _ *app.RetentionRound) (int64, error) {
+				return a.PurgeUserOffboardings(ctx, now)
+			}},
 		},
 		pool: pool, platform: platform, interval: interval, now: time.Now,
 	}

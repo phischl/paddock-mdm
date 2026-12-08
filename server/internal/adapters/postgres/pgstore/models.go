@@ -1347,6 +1347,21 @@ type UserGroupMember struct {
 	UserID         uuid.UUID
 }
 
+type UserOffboarding struct {
+	ID              uuid.UUID
+	OrganizationID  uuid.UUID
+	UserID          uuid.UUID
+	Username        string
+	Reason          string
+	State           string
+	Steps           json.RawMessage
+	RequestedBy     uuid.UUID
+	RequestedByName string
+	CorrelationID   string
+	CreatedAt       time.Time
+	FinishedAt      *time.Time
+}
+
 type VulnerabilityFinding struct {
 	DeviceID          uuid.UUID
 	OrganizationID    uuid.UUID

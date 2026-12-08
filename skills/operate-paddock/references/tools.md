@@ -283,11 +283,14 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `deleteUserGroup` | write | yes | Deletes the group in Authentik and Paddock with its login and profile assignments. |
 | `getUser` | read | no | GET /api/v1/users/{id} |
 | `getUserGroup` | read | no | GET /api/v1/user-groups/{id} |
+| `getUserOffboarding` | read | no | GET /api/v1/user-offboardings/{id} |
+| `getUserOffboardingPlan` | read | no | What is attached to the user and the offboarding steps in their fixed order (plan M20 decision 23): owned devices (at most 500 listed, owned_devices_count counts all), the devices the user signed in on in the last 365 days, direct login and profile assignments, group memberships (owned_upstream for groups mirrored from an upstream directory, which the offboarding cannot change), the portal roles (information only: remove them in the identity provider) and the live API tokens of administrator accounts named like the user. |
 | `listAccounts` | read | no | The organization's administrator accounts that are not disabled (the assignee picker of findings, plan M9 decision 34). |
 | `listUpstreamGroups` | read | no | Authentik groups outside Paddock's namespace with at least one member of the organization; they can be imported. |
 | `listUserDevices` | read | no | The devices the user owns (plan M8d decision 4). |
 | `listUserGroupMembers` | read | no | The members of a user group. |
 | `listUserGroups` | read | no | Local groups and imported upstream groups. |
+| `listUserOffboardings` | read | no | The user offboardings of the organization (plan M20 decision 27); kept 400 days after they finished. |
 | `listUserSoftware` | read | no | The software assignments that target the user (plan M13b decision 6): directly (user_group_id null) or through a user group the user is a member of, with the intent. |
 | `listUsers` | read | no | Local and synced users of the organization. |
 | `lockUser` | write | yes | Locks the user: the affected devices get the lock in their next bundle (priority lane), and in Authentik the user joins paddock.<slug>.locked and loses its refresh tokens, access tokens and sessions. |
@@ -396,6 +399,8 @@ Revoking API tokens, the MCP settings and opt-in, uploads and downloads that are
 | `getSoftwareCatalogIcon` | software | The entry's icon as image/png (Cache-Control: private, max-age=300); 404 not_found without an icon or for another organization's entry. |
 | `listDeletedOrganizationAuditEvents` | platform | The retained audit log of a deleted organization (ADR 0052 decision 7), with the sort, search and filters of /api/v1/audit-events. |
 | `listDeletedOrganizationAuditExports` | platform | The evidence exports of a deleted organization, as /api/v1/audit/exports. |
+| `offboardUser` | users | Offboards the user (plan M20 decisions 24–26, ADR 0059 decision 1): runs the chosen steps in the fixed order lock_user, remove_group_memberships, remove_login_assignments, remove_profile_assignments, remove_device_ownership, rotate_local_admin, revoke_api_tokens, delete_user, each through its own audited action under the correlation ID of user.offboarding_started, and returns the finished record. |
+| `retryUserOffboarding` | users | Runs the failed steps of the offboarding again with the same rules (plan M20 decision 27) and returns the finished record. |
 | `revokeApiToken` | api-tokens | A request made with an API token cannot revoke (403 forbidden). |
 | `setSoftwareCatalogIcon` | software | Sets or replaces the entry's icon. |
 | `updateMe` | me | PATCH /api/v1/me |

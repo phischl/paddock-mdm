@@ -48,16 +48,18 @@ type handlers struct {
 	// upgradeCheck is the report before an upgrade (plan M16 decision 4).
 	upgradeCheck *app.UpgradeCheck
 
-	users         *app.Users
-	userGroups    *app.UserGroups
-	logins        *app.Logins
-	loginSettings *app.LoginSettings
-	watchedUnits  *app.WatchedUnits
-	loginHistory  *app.LoginHistory
-	agentUpdates  *app.AgentUpdates
-	uninstalls    *app.Uninstalls
-	conversions   *app.DiskConversions
-	privileges    *app.Privileges
+	users *app.Users
+	// userOffboardings are the user offboarding plan and records (plan M20 decisions 23–27).
+	userOffboardings *app.UserOffboardings
+	userGroups       *app.UserGroups
+	logins           *app.Logins
+	loginSettings    *app.LoginSettings
+	watchedUnits     *app.WatchedUnits
+	loginHistory     *app.LoginHistory
+	agentUpdates     *app.AgentUpdates
+	uninstalls       *app.Uninstalls
+	conversions      *app.DiskConversions
+	privileges       *app.Privileges
 
 	commands        *app.DeviceCommands
 	localAdmin      *app.LocalAdmin

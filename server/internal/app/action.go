@@ -259,8 +259,21 @@ func (r *ActionRunner) newRecorder(ctx context.Context, p principal.Principal, s
 	return rec
 }
 
-// requestCorrelation is the request ID of ctx, "" outside a request.
+// correlationKey carries the correlation ID set by withCorrelation.
+type correlationKey struct{}
+
+// withCorrelation makes the actions run with the returned context record correlation instead of the request ID,
+// unless their spec names its own: the existing use cases a user offboarding calls share its one correlation ID,
+// also outside a request (plan M20 decision 24).
+func withCorrelation(ctx context.Context, correlation string) context.Context {
+	return context.WithValue(ctx, correlationKey{}, correlation)
+}
+
+// requestCorrelation is the correlation ID set by withCorrelation, else the request ID of ctx, "" outside a request.
 func (r *ActionRunner) requestCorrelation(ctx context.Context) string {
+	if c, ok := ctx.Value(correlationKey{}).(string); ok && c != "" {
+		return c
+	}
 	if r.correlationID == nil {
 		return ""
 	}

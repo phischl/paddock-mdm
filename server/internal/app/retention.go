@@ -60,6 +60,13 @@ const StoreChangeSetBefore = "change_set_before"
 // file contents may hold personal data. The change set itself stays.
 const ChangeSetBeforeDays = 90
 
+// StoreUserOffboarding is the store name of the finished user offboarding records in retention.purged (plan M20
+// decision 28).
+const StoreUserOffboarding = "user_offboarding"
+
+// UserOffboardingDays is how long a user offboarding record is kept after it finished (plan M20 decision 28).
+const UserOffboardingDays = 400
+
 // ReadWindowRetention is how long the coalescing keys of read-access events are kept (plan M10 decision 21).
 const ReadWindowRetention = 48 * time.Hour
 
@@ -225,6 +232,28 @@ func (r *Retention) PurgeChangeSetBefore(ctx context.Context, now time.Time) (in
 	}
 	return purgeBatches(ctx, r.runner, r.org, StoreChangeSetBefore, cutoff, r.budget, r.lockTimeout, func(ctx context.Context, q *pgstore.Queries) (int64, error) {
 		return q.PurgeExpiredChangeSetBefore(ctx, cutoff)
+	})
+}
+
+// PurgeUserOffboardings deletes the context's organization's user offboarding records that finished more than
+// UserOffboardingDays before now (system principal, plan M20 decision 28); running offboardings stay. Without expired
+// records it records nothing. It returns the number of deleted rows (purgeBatches).
+func (r *Retention) PurgeUserOffboardings(ctx context.Context, now time.Time) (int64, error) {
+	if p, ok := principal.From(ctx); !ok || p.Kind != principal.KindSystem {
+		return 0, problem.Unauthenticated
+	}
+	cutoff := now.Add(-UserOffboardingDays * r.unit)
+	var expired bool
+	err := r.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+		var err error
+		expired, err = q.HasExpiredUserOffboardings(ctx, cutoff)
+		return err
+	})
+	if err != nil || !expired {
+		return 0, err
+	}
+	return purgeBatches(ctx, r.runner, r.org, StoreUserOffboarding, cutoff, r.budget, r.lockTimeout, func(ctx context.Context, q *pgstore.Queries) (int64, error) {
+		return q.DeleteExpiredUserOffboardings(ctx, cutoff)
 	})
 }
 
