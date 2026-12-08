@@ -14,7 +14,7 @@ import time
 from collections import deque
 from typing import Any, Callable
 
-from .model import AppView, Operation, Status, clean_justification, justification_ok, parse_apps, plain, valid_id
+from .model import AppView, Operation, RebootView, Status, clean_justification, justification_ok, parse_apps, plain, valid_id
 
 SOCKET_PATH = "/run/paddock/selfservice.sock"
 TIMEOUT = 10.0
@@ -205,6 +205,15 @@ class Client:
         """Withdraw the pending request of an entry; returns the entry's new view."""
         _check_id(entry_id)
         return AppView.parse(self._json("DELETE", f"/v1/apps/{entry_id}/request"))
+
+    def reboot(self) -> RebootView:
+        """The pending restart of the device, state "none" when there is none."""
+        return RebootView.parse(self._json("GET", "/v1/reboot"))
+
+    def defer_reboot(self) -> RebootView:
+        """Postpone the pending restart by the organization's deferral hours; the agent records that it happened, not
+        who did it."""
+        return RebootView.parse(self._json("POST", "/v1/reboot/defer"))
 
     def operation(self, op_id: str) -> Operation:
         _check_id(op_id)

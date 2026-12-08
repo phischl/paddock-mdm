@@ -21,6 +21,15 @@ import (
 // closest, and a check-in may be an hour away while the server is unreachable.
 const RebootTick = time.Minute
 
+// A restart warning waits RebootNotifyWait for the user's answer (plan M20 decision 16); the manager counts it as
+// shown when it is still waiting after rebootNotifySettle without an error, since notify-send only returns once the
+// notification is closed.
+const (
+	RebootNotifyWait   = 10 * time.Minute
+	rebootNotifySettle = 3 * time.Second
+	rebootActionDefer  = "defer"
+)
+
 // Reasons the reboot manager holds a restart off (plan M20 decision 9), for its log.
 const (
 	rebootHeldConversion = "disk_conversion"
@@ -62,9 +71,33 @@ func (a *Agent) newRebootManager() *reboot.Manager {
 			res, err := desktop.NotifyUser(ctx, sys, uid, summary, body)
 			return err == nil && res.Reached > 0
 		}
+		c.NotifyLater = func(ctx context.Context, uid int, summary, body, label string, onLater func()) bool {
+			return notifyLater(ctx, sys, rebootNotifySettle, uid, summary, body, label, onLater)
+		}
 		c.Language = func() string { return desktop.Language(sys) }
 	}
 	return reboot.New(c)
+}
+
+// notifyLater shows the warning with a button and returns once it is shown; the answer comes later, in a goroutine of
+// its own that ends with RebootNotifyWait. The button is the same deferral as the socket's.
+func notifyLater(ctx context.Context, sys reconcile.System, settle time.Duration, uid int, summary, body, label string, onLater func()) bool {
+	shown := make(chan bool, 1)
+	go func() {
+		action, err := desktop.NotifyUserAction(ctx, sys, uid, summary, body, map[string]string{rebootActionDefer: label}, RebootNotifyWait)
+		shown <- err == nil
+		if err == nil && action == rebootActionDefer {
+			onLater()
+		}
+	}()
+	select {
+	case ok := <-shown:
+		return ok
+	case <-time.After(settle):
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // rebootPolicy is the reboot section of the applied bundle; nil without one (ADR 0058 decision 2: default off).

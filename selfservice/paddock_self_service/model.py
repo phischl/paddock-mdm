@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 # Bounds keep a hostile or broken catalog from blowing up the layout; the portal enforces tighter limits already.
@@ -186,4 +187,40 @@ class Operation:
             state=plain(d.get("state"), MAX_SHORT),
             position=_int(d.get("position")),
             reason=plain(d.get("reason"), MAX_SHORT),
+        )
+
+
+_FRACTION = re.compile(r"(\.\d{6})\d+")
+
+
+def _time(value: Any) -> datetime | None:
+    """Return an RFC 3339 time of the agent as an aware datetime; Go writes up to nine fractional digits."""
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    try:
+        parsed = datetime.fromisoformat(_FRACTION.sub(r"\1", value))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+@dataclass(frozen=True)
+class RebootView:
+    """GET /v1/reboot and the answer of POST /v1/reboot/defer (plan M20 §6.3). Nothing about who deferred."""
+
+    state: str
+    due_at: datetime | None = None
+    deferrals_used: int = 0
+    max_deferrals: int = 0
+    can_defer: bool = False
+
+    @classmethod
+    def parse(cls, data: Any) -> RebootView:
+        d = _obj(data)
+        return cls(
+            state=plain(d.get("state"), MAX_SHORT),
+            due_at=_time(d.get("due_at")),
+            deferrals_used=_int(d.get("deferrals_used")),
+            max_deferrals=_int(d.get("max_deferrals")),
+            can_defer=_bool(d.get("can_defer")),
         )

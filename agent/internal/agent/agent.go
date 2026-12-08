@@ -338,6 +338,9 @@ func New(d Deps) (*Agent, error) {
 		a.d.Uptime = procUptime
 	}
 	a.reboot = a.newRebootManager()
+	if a.d.SelfService != nil {
+		a.d.SelfService.SetReboot(a.reboot)
+	}
 	if a.d.Supervisor == nil {
 		a.d.Supervisor = func() (int, error) { return update.SupervisorPID(a.d.Layout) }
 	}

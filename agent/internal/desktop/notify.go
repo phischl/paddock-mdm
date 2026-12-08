@@ -7,11 +7,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
@@ -76,6 +79,68 @@ func notify(ctx context.Context, sys reconcile.System, uid int, summary, body st
 		res.Reached++
 	}
 	return res, nil
+}
+
+// NotifyUserAction shows summary and body in every active graphical session of uid, each with one button per entry of
+// actions (name to label), and waits up to wait for an answer. It returns the name of the button the user pressed,
+// "" when nobody pressed one, the notification was dismissed or wait ran out. The error is that no session could be
+// listed or reached; a session that answers late or not at all is no error. Several sessions of the user are asked
+// in parallel and the first answer counts.
+func NotifyUserAction(ctx context.Context, sys reconcile.System, uid int, summary, body string, actions map[string]string,
+	wait time.Duration) (string, error) {
+	list, err := sessions.List(ctx, sys.Loginctl)
+	if err != nil {
+		return "", fmt.Errorf("list the sessions: %w", err)
+	}
+	// RuntimeMaxSec: the client below is killed at wait, but the notify-send in the user's service manager would
+	// otherwise outlive it.
+	args := []string{"--machine=" + strconv.Itoa(uid) + "@.host", "--user", "--quiet", "--collect", "--pipe",
+		"--property=RuntimeMaxSec=" + strconv.Itoa(int(wait.Seconds())), "notify-send", "--app-name=Paddock", "--urgency=critical", "--wait"}
+	for _, name := range slices.Sorted(maps.Keys(actions)) {
+		args = append(args, "--action="+name+"="+actions[name])
+	}
+	args = append(args, "--", summary, body)
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		answer  string
+		reached int
+	)
+	nctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	for _, s := range list {
+		if !graphical(s) || s.UID != uid {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out, exit, err := sys.SystemdRun(nctx, nil, args...)
+			if nctx.Err() != nil && err != nil {
+				mu.Lock()
+				reached++
+				mu.Unlock()
+				return
+			}
+			if err != nil || exit != 0 {
+				slog.WarnContext(ctx, "desktop notification not shown", "session", s.ID, "uid", s.UID, "exit", exit, "error", err)
+				return
+			}
+			name := strings.TrimSpace(out)
+			mu.Lock()
+			reached++
+			if _, ok := actions[name]; ok && answer == "" {
+				answer = name
+				cancel()
+			}
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if reached == 0 {
+		return "", errors.New("no graphical session of the user could be reached")
+	}
+	return answer, nil
 }
 
 // graphical reports whether s is an active wayland or x11 session of class user, the sessions Notify reaches.

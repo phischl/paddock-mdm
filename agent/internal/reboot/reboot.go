@@ -4,7 +4,7 @@
 // minutes after a shown final warning. Without a reboot section in the applied bundle it only tracks the pending
 // time (default off). It never restarts past a logind block inhibitor and never forces a restart; an unreachable
 // server neither triggers nor prevents a restart (design contract 8). The deferral channel (self-service socket,
-// notification action) is PDK-1167.
+// notification action) lives in deferral.go.
 package reboot
 
 import (
@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
@@ -93,6 +94,10 @@ type Config struct {
 	// warned, and no restart happens.
 	Sessions func(ctx context.Context) ([]int, error)
 	Notify   func(ctx context.Context, uid int, summary, body string) bool
+	// NotifyLater is Notify for a warning that offers the button label: it returns once the notification is shown
+	// (not when it is answered) and calls onLater, from its own goroutine, when the user presses the button. Nil: the
+	// warning is shown through Notify, without a button.
+	NotifyLater func(ctx context.Context, uid int, summary, body, label string, onLater func()) bool
 	// ReportOnly reports whether the applied bundle is report-only: then no warning is shown and no restart happens.
 	ReportOnly func() bool
 	// Language is desktop.German or desktop.English; Location the zone of the times in the warnings (nil: Local).
@@ -102,10 +107,14 @@ type Config struct {
 	Emit func(typ string, data any)
 }
 
-// Manager owns reboot.json. It is used from the agent's run loop only.
+// Manager owns reboot.json. The agent's run loop drives it; the self-service socket and the notification buttons
+// reach it through Defer and View, so every entry point holds mu.
 type Manager struct {
 	c  Config
+	mu sync.Mutex
 	st State
+	// last is the status of the latest Tick, which View reports between ticks.
+	last *protocol.RebootStatus
 	// unresolved is a restart request of an earlier run whose boot could not be compared yet (Uptime failed).
 	unresolved bool
 }
@@ -120,6 +129,8 @@ func New(c Config) *Manager {
 
 // Start loads the state at agent start and resolves a restart the previous run requested (decision 11).
 func (m *Manager) Start(ctx context.Context) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	st, err := load(m.c.Path)
 	if err != nil {
 		slog.WarnContext(ctx, "the reboot state is unreadable; starting afresh", "error", err)
@@ -158,6 +169,14 @@ func (m *Manager) resolveRequest(ctx context.Context) bool {
 // Tick evaluates the pending restart once and returns the reboot object of the health report, nil when no restart
 // is pending.
 func (m *Manager) Tick(ctx context.Context) *protocol.RebootStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	status := m.tick(ctx)
+	m.last = status
+	return status
+}
+
+func (m *Manager) tick(ctx context.Context) *protocol.RebootStatus {
 	if !m.resolveRequest(ctx) {
 		// The state stays as it is, flag or not, until the request is resolved; nothing is attempted meanwhile.
 		if m.st.PendingSince.IsZero() {
@@ -246,11 +265,7 @@ func (m *Manager) enforce(ctx context.Context, now time.Time, p *bundle.Reboot, 
 		m.st.RestartBootID, m.st.RestartRequestedAt = "", nil
 		m.fail(ctx, now, ReasonCommandFailed)
 	}
-	base := m.st.PendingSince.Add(days(p.DeadlineDays))
-	if m.st.DeferredUntil.After(base) {
-		base = m.st.DeferredUntil
-	}
-	target := Target(base, now, p.Windows)
+	target := m.target(now, p)
 	if !m.st.Warned.Target.Equal(target) {
 		m.st.Warned = Warned{Target: target}
 		m.clearFinalWarning()
@@ -279,6 +294,15 @@ func (m *Manager) enforce(ctx context.Context, now time.Time, p *bundle.Reboot, 
 			status.State = StateInhibited
 		}
 	}
+}
+
+// target is the restart target of decision 8 for the deadline or the latest deferral, whichever is later.
+func (m *Manager) target(now time.Time, p *bundle.Reboot) time.Time {
+	base := m.st.PendingSince.Add(days(p.DeadlineDays))
+	if m.st.DeferredUntil.After(base) {
+		base = m.st.DeferredUntil
+	}
+	return Target(base, now, p.Windows)
 }
 
 // due is the restart moment of decision 8: the target, or 15 minutes after the final warning when that is later.
@@ -340,7 +364,7 @@ func (m *Manager) show(ctx context.Context, p *bundle.Reboot, at time.Time) []in
 	body := t.warningBody(at.In(m.c.Location), max(0, p.MaxDeferrals-m.st.DeferralsUsed))
 	var reached []int
 	for _, uid := range uids {
-		if m.c.Notify(ctx, uid, t.warningSummary, body) {
+		if m.warnUser(ctx, uid, t, body, p) {
 			reached = append(reached, uid)
 		}
 	}

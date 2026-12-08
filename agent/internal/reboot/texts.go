@@ -13,6 +13,8 @@ type catalog struct {
 	noticeBody     string
 	warningSummary string
 	warningBody    func(at time.Time, deferralsLeft int) string
+	// laterLabel is the button of a warning that can still be deferred.
+	laterLabel string
 }
 
 // warningTime is the form of the restart time in a warning: the device's local date and time.
@@ -26,6 +28,7 @@ func texts(lang string) catalog {
 			noticeBody: "Es wurden Updates installiert, die einen Neustart benötigen. Bitte starten Sie dieses Gerät neu, " +
 				"wenn es Ihnen passt.",
 			warningSummary: "Paddock: Neustart geplant",
+			laterLabel:     "Später",
 			warningBody: func(at time.Time, left int) string {
 				body := fmt.Sprintf("Dieses Gerät startet am %s neu, um die Installation von Updates abzuschließen. "+
 					"Speichern Sie Ihre Arbeit.", at.Format(warningTime))
@@ -40,6 +43,7 @@ func texts(lang string) catalog {
 		noticeSummary:  "Paddock: restart needed",
 		noticeBody:     "Updates were installed that need a restart. Please restart this device when it suits you.",
 		warningSummary: "Paddock: restart scheduled",
+		laterLabel:     "Later",
 		warningBody: func(at time.Time, left int) string {
 			body := fmt.Sprintf("This device restarts on %s to finish installing updates. Save your work.", at.Format(warningTime))
 			if left > 0 {
