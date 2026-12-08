@@ -131,12 +131,22 @@ type Summary struct {
 func (h *Helper) path(p string) string { return filepath.Join(h.Root, p) }
 
 // Execute runs every step of plan in order, reports the outcome, removes Paddock's state and configuration
-// directories and writes the summary. A failed step never stops the following ones.
+// directories and writes the summary. A failed step never stops the following ones, except a stored self-lock token
+// that cannot be deleted (M17 amendment u): then nothing is removed and Paddock runs again.
 func (h *Helper) Execute(ctx context.Context, plan Plan) Summary {
 	s := Summary{AgentUninstalled: protocol.AgentUninstalled{CommandID: plan.CommandID, Mode: plan.Mode, Steps: map[string]string{},
 		LocalAdmin: LocalAdminKept, TPM: TPMNotRequested}}
 	reset := plan.Mode == command.UninstallReset
 	s.Steps[StepStop] = h.stopServices(ctx)
+	if err := h.deleteSelfLock(ctx); err != nil {
+		s.Steps[StepStop] = failed("self-lock token not deleted: %v", err)
+		s.Outcome = protocol.UninstallHelperFailed
+		h.finish(ctx, &s)
+		h.restartServices(ctx)
+		slog.ErrorContext(ctx, "Paddock not removed: the self-lock token could not be deleted", "command_id", plan.CommandID,
+			"error", err, "summary", filepath.Join(ResultDir, "result.json"))
+		return s
+	}
 	s.Steps[StepUpdates] = h.updateConfiguration(ctx)
 	s.Steps[StepSoftware] = h.softwareSources(ctx)
 	s.Steps[StepAccess] = h.sudoersAndNotices(ctx)
@@ -164,6 +174,14 @@ func (h *Helper) Execute(ctx context.Context, plan Plan) Summary {
 			slog.ErrorContext(ctx, "removing a Paddock directory failed", "path", dir, "error", err)
 		}
 	}
+	h.finish(ctx, &s)
+	slog.InfoContext(ctx, "Paddock removed", "command_id", plan.CommandID, "mode", plan.Mode, "outcome", s.Outcome,
+		"local_admin", s.LocalAdmin, "tpm", s.TPM, "reported", s.Delivered, "summary", filepath.Join(ResultDir, "result.json"))
+	return s
+}
+
+// finish writes the summary and removes the preparation.
+func (h *Helper) finish(ctx context.Context, s *Summary) {
 	s.At = h.Now().UTC()
 	data, _ := json.MarshalIndent(s, "", "  ")
 	if err := fsutil.WriteFile(h.path(filepath.Join(ResultDir, "result.json")), append(data, '\n'), 0o600, 0o700); err != nil {
@@ -174,9 +192,6 @@ func (h *Helper) Execute(ctx context.Context, plan Plan) Summary {
 			slog.ErrorContext(ctx, "removing the uninstall preparation failed", "file", f, "error", err)
 		}
 	}
-	slog.InfoContext(ctx, "Paddock removed", "command_id", plan.CommandID, "mode", plan.Mode, "outcome", s.Outcome,
-		"local_admin", s.LocalAdmin, "tpm", s.TPM, "reported", s.Delivered, "summary", filepath.Join(ResultDir, "result.json"))
-	return s
 }
 
 // Discard removes the preparation of a removal that does not run, then its directory if nothing else lies in it: a

@@ -305,6 +305,12 @@ func TestInPlaceEncryptionPlain(t *testing.T) {
 		w.WaitEvent(t, "device.disk_conversion_aborted", 5*time.Minute, func(p map[string]any) bool { return p["conversion_id"] == id && p["by"] == "operator" })
 		w.waitConversion(t, "cancelled", 5*time.Minute, func(c apiConversion) bool { return c.ID == id && c.Phase == "cancelled" })
 		w.waitAbortCleaned(t)
+		// The agent's own preparation and cleanup of disk-setup.json are no tamper (ADR 0056).
+		w.WaitIntegrityPass(t)
+		w.Checkin()
+		if files := w.tamperFiles(nil, "/etc/paddock/disk-setup.json"); len(files) != 0 {
+			t.Fatalf("the agent's own preparation and cleanup reported %v", files)
+		}
 		w.reboot(t)
 		w.requireUnencrypted(t)
 		w.waitHealth(t, "eligible after the abort", 10*time.Minute, func(h conversionHealth) bool { return h.eligible("plain") })
@@ -555,12 +561,14 @@ func (w *ieWorld) requireCommandResult(t *testing.T, id, want string) {
 // installed while the agent regenerates the initrds; it returns the kernel version.
 func (w *ieWorld) stageKernel(t *testing.T) string {
 	t.Helper()
+	// The version is picked from the index, so the index must be current before the search, not only before the install.
+	w.aptUpdate(0)
 	v := w.Must(`apt-cache search --names-only '^linux-image-[0-9.]+-[0-9]+-generic$' | awk '{print $1}' | sed 's/^linux-image-//' | sort -V |` +
 		` while read -r v; do dpkg-query -W -f='${db:Status-Status}' "linux-image-$v" 2>/dev/null | grep -q installed || echo "$v"; done | tail -1`)
 	if v == "" {
 		t.Fatal("no kernel version that is not installed")
 	}
-	w.Must("sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --download-only linux-image-" + v + " linux-modules-" + v + " >/dev/null")
+	w.AptInstall(0, "--download-only linux-image-"+v+" linux-modules-"+v)
 	t.Logf("%s: kernel %s staged", w.Name, v)
 	return v
 }

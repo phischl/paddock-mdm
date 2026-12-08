@@ -129,7 +129,7 @@ func newLAWorld(t *testing.T, d *Device) *laWorld {
 	t.Helper()
 	w := &laWorld{Device: d}
 	// pamtester drives the PAM stacks of the checks (PoC M1); it is not part of the desktop installation.
-	d.Must("sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o DPkg::Lock::Timeout=600 pamtester >/dev/null")
+	d.AptInstall(600, "pamtester")
 	w.waitActive(t, 1, 15*time.Minute)
 	return w
 }

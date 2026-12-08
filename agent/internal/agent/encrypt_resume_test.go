@@ -500,11 +500,11 @@ func TestRevocationStopsHelper(t *testing.T) {
 			return nil
 		}
 		var order []string
-		a.d.Revoke = func(context.Context, []byte) (string, error) {
+		a.d.Revoke = func(context.Context, []byte) (string, bool, error) {
 			st, _ := state.Load(a.d.Layout.State())
 			order = append(order, "revoke", "recorded:"+boolText(len(st.HandedRevocations) == 1),
 				"stopped:"+boolText(d.Count("systemctl stop --no-block "+encrypt.ResumeUnit) == 1))
-			return "", nil
+			return "", false, nil
 		}
 		a.handRevocations(context.Background(), []json.RawMessage{revocationEnvelope(t, `{"a":1}`)})
 		if !slices.Equal(order, []string{"revoke", "recorded:true", "stopped:true"}) {
@@ -874,7 +874,7 @@ func TestRevokedAtRolledBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	a.d.Revoke = func(context.Context, []byte) (string, error) { called = true; return "", nil }
+	a.d.Revoke = func(context.Context, []byte) (string, bool, error) { called = true; return "", false, nil }
 	a.handRevocations(context.Background(), []json.RawMessage{revocationEnvelope(t, `{"a":1}`)})
 	if called || a.st.Conversion.RevokedAt != nil || len(a.st.HandedRevocations) != 0 {
 		t.Fatalf("hand-over without a save: called %v, %+v", called, a.st.Conversion)
@@ -985,7 +985,7 @@ func handOverAt(t *testing.T, a *Agent, d *convDevice, prefix string) {
 			handed = true
 			done := make(chan struct{})
 			a.conversionCalls <- func() {
-				a.d.Revoke = func(context.Context, []byte) (string, error) { return "", nil }
+				a.d.Revoke = func(context.Context, []byte) (string, bool, error) { return "", false, nil }
 				a.handRevocations(context.Background(), []json.RawMessage{revocationEnvelope(t, `{"a":1}`)})
 				close(done)
 			}
@@ -1363,7 +1363,7 @@ func TestPackagesBusySinceEnds(t *testing.T) {
 			a.startConversion(context.Background())
 		},
 		"revocation": func(t *testing.T, a *Agent, _ *convDevice) {
-			a.d.Revoke = func(context.Context, []byte) (string, error) { return "", nil }
+			a.d.Revoke = func(context.Context, []byte) (string, bool, error) { return "", false, nil }
 			a.handRevocations(context.Background(), []json.RawMessage{revocationEnvelope(t, `{"a":1}`)})
 		},
 	} {

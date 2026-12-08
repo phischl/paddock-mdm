@@ -6,13 +6,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
 	"github.com/phischl/paddock-mdm/pkg/protocol"
 )
 
@@ -544,4 +547,205 @@ func TestPurgeWaitsForDpkgLock(t *testing.T) {
 	if removals != 2 {
 		t.Fatalf("%d purge removals, want the Himmelblau and the Paddock packages: %v", removals, w.calls)
 	}
+}
+
+// nsswitchUbuntu is Ubuntu's /etc/nsswitch.conf after nss-himmelblau's postinst appended its source.
+const nsswitchUbuntu = "# /etc/nsswitch.conf\n\npasswd:         files systemd sss himmelblau\ngroup:          files systemd sss himmelblau\n" +
+	"shadow:         files systemd sss himmelblau\ngshadow:        files systemd\n\nhosts:          files mdns4_minimal [NOTFOUND=return] dns\n" +
+	"initgroups:     files himmelblau\n"
+
+// TestResetRemovesHimmelblauLeftovers (PDK-1126): the purge leaves the himmelblau NSS sources, the stale socket nodes
+// and Paddock's socket drop-in; the himmelblau step removes the exact token from the lines the postinst wrote, keeps
+// the file's mode and owner, removes the drop-in and the socket directory and reloads systemd. The drop-in directory
+// goes only when empty.
+func TestResetRemovesHimmelblauLeftovers(t *testing.T) {
+	w := newWorld(t)
+	w.write("/etc/nsswitch.conf", nsswitchUbuntu)
+	if err := os.Chmod(filepath.Join(w.root, "/etc/nsswitch.conf"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range reconcile.HimmelblauSocketDropIns {
+		w.write(p, "[Socket]\nRemoveOnStop=yes\n")
+	}
+	for _, s := range []string{"socket", "broker_sock", "task_sock"} {
+		w.write("/run/himmelblaud/"+s, "")
+	}
+	if got := w.helper().himmelblau(context.Background()); got != stepDone {
+		t.Fatalf("step %s", got)
+	}
+	want := strings.ReplaceAll(nsswitchUbuntu, " himmelblau\n", "\n")
+	if got := w.read("/etc/nsswitch.conf"); got != want {
+		t.Fatalf("nsswitch.conf\n%s\nwant\n%s", got, want)
+	}
+	info, err := os.Stat(filepath.Join(w.root, "/etc/nsswitch.conf"))
+	if err != nil || info.Mode().Perm() != 0o640 {
+		t.Fatalf("nsswitch.conf mode %v %v", info, err)
+	}
+	if st := info.Sys().(*syscall.Stat_t); int(st.Uid) != os.Getuid() || int(st.Gid) != os.Getgid() {
+		t.Fatalf("owner %d:%d", st.Uid, st.Gid)
+	}
+	gone := []string{"/run/himmelblaud", "/etc/systemd/system/himmelblaud-tasks.socket.d", "/etc/systemd/system/himmelblaud-broker.socket.d"}
+	for _, p := range reconcile.HimmelblauSocketDropIns {
+		gone = append(gone, p, filepath.Dir(p))
+	}
+	for _, gone := range gone {
+		if w.exists(gone) {
+			t.Fatalf("%s left", gone)
+		}
+	}
+	if i := slices.Index(w.calls, "systemctl daemon-reload"); i < 0 || i < slices.IndexFunc(w.calls, func(c string) bool {
+		return strings.HasPrefix(c, "apt-get remove --purge")
+	}) {
+		t.Fatalf("no daemon-reload after the purge: %v", w.calls)
+	}
+
+	// An administrator's own drop-in keeps its directory.
+	w = newWorld(t)
+	w.write(reconcile.HimmelblaudSocketDropIn, "x")
+	w.write("/etc/systemd/system/himmelblaud.socket.d/50-local.conf", "y")
+	if got := w.helper().himmelblau(context.Background()); got != stepDone || w.exists(reconcile.HimmelblaudSocketDropIn) ||
+		!w.exists("/etc/systemd/system/himmelblaud.socket.d/50-local.conf") {
+		t.Fatalf("step %s with a local drop-in", got)
+	}
+}
+
+// TestResetLeavesEditedNSSLines (PDK-1126): only the exact trailing token of a database line as the postinst writes it
+// goes. A line an administrator edited — the source elsewhere, with an action or a comment, as the only source, indented, a
+// similar name, another database, trailing blanks — stays and is logged; a file without the source is not rewritten.
+func TestResetLeavesEditedNSSLines(t *testing.T) {
+	var logs strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	edited := "passwd: files himmelblau systemd\ngroup: files himmelblau [NOTFOUND=return]\nshadow: files himmelblau # Entra\n" +
+		"initgroups: himmelblau\n  passwd: files himmelblau\nhosts: files himmelblau\nnetgroup: nis himmelblau\n" +
+		"passwd: files himmelblau  \ngroup: files himmelblau2\ngroup: files himmelblau himmelblau\npasswd: files # local himmelblau\n"
+	for _, content := range []string{edited, "passwd: files systemd\ngroup: files systemd\n"} {
+		w := newWorld(t)
+		w.write("/etc/nsswitch.conf", content)
+		path := filepath.Join(w.root, "/etc/nsswitch.conf")
+		before, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := w.helper().himmelblau(context.Background()); got != stepDone {
+			t.Fatalf("step %s", got)
+		}
+		after, err := os.Stat(path)
+		if err != nil || w.read("/etc/nsswitch.conf") != content || !os.SameFile(before, after) {
+			t.Fatalf("nsswitch.conf rewritten:\n%s", w.read("/etc/nsswitch.conf"))
+		}
+	}
+	for _, line := range []string{"line=1", "line=2", "line=3", "line=4", "line=5", "line=8", "line=10", "line=11"} {
+		if !strings.Contains(logs.String(), "names himmelblau; left as it is") || !strings.Contains(logs.String(), line+"\n") {
+			t.Errorf("no log for %s:\n%s", line, logs.String())
+		}
+	}
+	for _, line := range []string{"line=6", "line=7", "line=9"} {
+		if strings.Contains(logs.String(), line+"\n") {
+			t.Errorf("logged %s, which is no himmelblau database line:\n%s", line, logs.String())
+		}
+	}
+}
+
+// TestResetSkipsASymlinkedNSSFile (PDK-1126): a symlinked /etc/nsswitch.conf is neither followed nor replaced, and
+// the skip is logged.
+func TestResetSkipsASymlinkedNSSFile(t *testing.T) {
+	var logs strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	w := newWorld(t)
+	w.write("/etc/nsswitch.real", nsswitchUbuntu)
+	if err := os.Symlink("nsswitch.real", filepath.Join(w.root, "/etc/nsswitch.conf")); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.helper().himmelblau(context.Background()); got != stepDone {
+		t.Fatalf("step %s", got)
+	}
+	info, err := os.Lstat(filepath.Join(w.root, "/etc/nsswitch.conf"))
+	if err != nil || info.Mode()&os.ModeSymlink == 0 || w.read("/etc/nsswitch.real") != nsswitchUbuntu {
+		t.Fatalf("symlink replaced or target changed: %v %v", info, err)
+	}
+	if !strings.Contains(logs.String(), "not a regular file; left as it is") {
+		t.Fatalf("no log:\n%s", logs.String())
+	}
+}
+
+func (w *world) read(file string) string {
+	w.t.Helper()
+	data, err := os.ReadFile(filepath.Join(w.root, file))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return string(data)
+}
+
+// TestStoredSelfLockDeletedFirst (PDK-1150, M17 amendment u point 1): a stored self-lock token and the dead man's
+// switch warning are gone before the first tool that is not systemctl runs, so no package goes while the device is
+// still armed.
+func TestStoredSelfLockDeletedFirst(t *testing.T) {
+	w := newWorld(t)
+	w.write("/var/lib/paddock/revoke/self-lock.dsse", "token")
+	w.write("/etc/issue.d/80-paddock-dms.issue", "warning")
+	checked := false
+	w.onRun = func(line string) {
+		if checked || strings.HasPrefix(line, "systemctl ") {
+			return
+		}
+		checked = true
+		if w.exists("/var/lib/paddock/revoke/self-lock.dsse") || w.exists("/etc/issue.d/80-paddock-dms.issue") {
+			t.Errorf("self-lock token or warning still stored at %q", line)
+		}
+	}
+	s := w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1"})
+	if !checked || s.Outcome != protocol.UninstallCompleted || s.Steps[StepStop] != stepDone || !w.called("apt-mark unhold") {
+		t.Fatalf("checked %v, summary %+v, calls %v", checked, s, w.calls)
+	}
+}
+
+// TestSelfLockDeletionFailedRemovesNothing (PDK-1150, M17 amendment u point 2): a token that cannot be deleted stops
+// the removal: no later step, no report, Paddock's directories and the sudoers files stay, the preparation goes before
+// the supervisor and the update timer are started again.
+func TestSelfLockDeletionFailedRemovesNothing(t *testing.T) {
+	w := newWorld(t)
+	w.write("/var/lib/paddock/revoke/self-lock.dsse/blocker", "x")
+	w.onRun = func(line string) {
+		if line == "systemctl enable --now paddock-supervisor.service" &&
+			(w.exists("/root/paddock-uninstall/plan.json") || w.exists("/root/paddock-uninstall/paddockd")) {
+			t.Errorf("supervisor restarted before the preparation was removed")
+		}
+	}
+	s := w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: "reset", ClearTPM: true, DeviceID: "d1"})
+	if s.Outcome != protocol.UninstallHelperFailed || !strings.HasPrefix(s.Steps[StepStop], stepFailedLabel+"self-lock token not deleted") ||
+		len(s.Steps) != 1 || s.Delivered || len(w.sent) != 0 {
+		t.Fatalf("summary %+v, sent %v", s, w.sent)
+	}
+	for _, prefix := range []string{"apt", "userdel", "visudo", "dconf", "flatpak"} {
+		if w.called(prefix) {
+			t.Fatalf("%s ran: %v", prefix, w.calls)
+		}
+	}
+	for _, call := range []string{"systemctl enable --now paddock-supervisor.service", "systemctl start paddock-updates.timer"} {
+		if !w.called(call) {
+			t.Fatalf("no %q in %v", call, w.calls)
+		}
+	}
+	if w.called("systemctl start paddock-disk-setup") || w.tpm.cleared {
+		t.Fatalf("disk setup started or TPM cleared: %v", w.calls)
+	}
+	for _, kept := range []string{"/etc/sudoers.d/paddock-u-alice", "/etc/sudoers.d/paddock-u-bob", "/etc/paddock/agent.yml",
+		"/var/lib/paddock/identity/sign.key", "/var/lib/paddock/revoke/self-lock.dsse/blocker", "/etc/issue.d/90-paddock.issue",
+		"/opt/paddock/agent/A/paddockd", "/root/paddock-uninstall/result.json"} {
+		if !w.exists(kept) {
+			t.Fatalf("%s removed", kept)
+		}
+	}
+	for _, gone := range []string{"/root/paddock-uninstall/plan.json", "/root/paddock-uninstall/paddockd"} {
+		if w.exists(gone) {
+			t.Fatalf("%s left", gone)
+		}
+	}
+	w.userDataIntact()
 }

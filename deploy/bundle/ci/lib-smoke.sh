@@ -245,7 +245,7 @@ smoke_hardening() {
 smoke_backup_waits() {
   local waited=false
   for _ in $(seq 1 30); do
-    if cp_paddock compose logs --no-color pgbackrest 2>&1 | grep -q 'waiting for the backup key'; then waited=true; break; fi
+    if grep -q 'waiting for the backup key' <<<"$(cp_paddock compose logs --no-color pgbackrest 2>&1)"; then waited=true; break; fi
     sleep 2
   done
   $waited || fail "pgbackrest does not wait for the backup key"
