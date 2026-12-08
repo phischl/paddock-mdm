@@ -62,11 +62,12 @@ func orgKeyRuleProblems(ctx context.Context, t *testing.T, q interface {
 	return checked, problems
 }
 
-// TestOrganizationForeignKeysReferenceKeyTables enforces ADR 0055 amendment 2026-12-08 (5) decision 20 (PDK-1095): every
-// foreign key whose columns include organization_id references a table whose indexes on the referenced columns are
-// unique, non-partial, expression-free and keyed only on those columns, so PostgreSQL's check reads one row whatever
-// the statistics are. 58 foreign keys to the key tables, the 10 of the parents to their key tables and 38 to
-// organization (id) exist; at least 96 must be checked so that an empty result cannot pass.
+// TestOrganizationForeignKeysReferenceKeyTables enforces ADR 0055 amendment 2026-12-08 (5) decision 20 (PDK-1095):
+// every foreign key whose columns include organization_id references a table whose indexes on the referenced columns
+// are unique, non-partial, expression-free and keyed only on those columns, so PostgreSQL's check reads one row
+// whatever the statistics are. 59 foreign keys to the key tables (58 of ADR 0055 decision 18, one of plan M20), the 10
+// of the parents to their key tables and 38 to organization (id) exist; at least 96 must be checked so that an empty
+// result cannot pass.
 func TestOrganizationForeignKeysReferenceKeyTables(t *testing.T) {
 	ctx := context.Background()
 	env := pgtest.SharedPaddock(t)
@@ -91,8 +92,9 @@ func TestOrganizationForeignKeysReferenceKeyTables(t *testing.T) {
 		AND conrelid::regclass::text || '_org_key' <> confrelid::regclass::text`).Scan(&toKeyTables); err != nil {
 		t.Fatal(err)
 	}
-	if toKeyTables != 58 {
-		t.Errorf("%d child foreign keys reference a key table, want the 58 of ADR 0055 decision 18", toKeyTables)
+	if toKeyTables != 59 {
+		t.Errorf("%d child foreign keys reference a key table, want the 58 of ADR 0055 decision 18 and "+
+			"device_group_reboot_policy (PDK-1165)", toKeyTables)
 	}
 
 	for _, mutation := range []struct {

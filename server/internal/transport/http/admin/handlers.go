@@ -69,6 +69,7 @@ type handlers struct {
 	inventory       *app.Inventory
 	configStatus    *app.ConfigStatus
 	updates         *app.Updates
+	reboot          *app.RebootPolicies
 	rolloutSettings *app.RolloutSettings
 	configRollouts  *app.ConfigRollouts
 	privacy         *app.Privacy

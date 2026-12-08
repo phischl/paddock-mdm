@@ -228,3 +228,10 @@ the procedure. Every `FLEET_IMAGE` bump moves the version and the two values in 
 **Consequences.** + Air-gapped and rate-limited installations get Ubuntu findings. + No new container, no credential,
 nothing in the development stack. − The operator owns the data's freshness; a forgotten refresh ages findings
 silently until PDK-1141b. − One more checklist item for every Fleet upgrade.
+
+**Addition 2026-12-08 (architect, PDK-1141 verification).** The procedure of decision 2 gains one step between "the
+directory is copied to the control-plane host" and the `cp` into the volume: on the control-plane host,
+`chmod -R a+rX <dir>` (`<dir>` is the absolute path of the copied directory). Reason: `fleetctl` writes its files
+with mode 0600, and the Fleet image copies them as its own user (uid 100), which cannot read them otherwise; the
+`cp` then fails or copies nothing readable. The refresh repeats this step with the copy. `docs/operations/fleet.md`
+names it in the procedure and in the refresh. Nothing else of this amendment changes.

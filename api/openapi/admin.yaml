@@ -594,6 +594,69 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
         "409": { $ref: "#/components/responses/Problem" }
 
+  /api/v1/device-groups/{id}/reboot-policy:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getDeviceGroupRebootPolicy
+      tags: [device-groups]
+      description: "Roles: org_admin, org_operator, org_auditor. The group's reboot policy override (ADR 0058). 404 not_found when the group has none, is unknown or is another organization's."
+      responses:
+        "200":
+          description: The device group's reboot policy.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GroupRebootPolicy" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+    put:
+      operationId: setDeviceGroupRebootPolicy
+      tags: [device-groups]
+      description: |
+        Roles: org_admin, org_operator. Sets or replaces the group's reboot policy (ADR 0058 decision 1). It replaces the
+        organization's settings for the group's devices; a device in several groups with a policy takes the least
+        intrusive mode (off, then notify, then enforce) and the largest value of each number. Ranges as in
+        PUT /api/v1/settings/reboot; a value out of range, or a deadline_days that is not greater than notify_after_days,
+        is 422 invalid_request. An unknown group or another organization's is 404 not_found. The group's devices are
+        recompiled.
+      x-paddock-audit: device_group.reboot_policy_changed
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RebootSettingsInput" }
+      responses:
+        "200":
+          description: The policy as stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GroupRebootPolicy" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+    delete:
+      operationId: deleteDeviceGroupRebootPolicy
+      tags: [device-groups]
+      description: "Roles: org_admin, org_operator. Removes the group's reboot policy: its devices follow the organization's settings again. 404 not_found when the group has none."
+      x-paddock-audit: device_group.reboot_policy_removed
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      responses:
+        "204":
+          description: Removed.
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+
   /api/v1/audit-events:
     get:
       operationId: listAuditEvents
@@ -3125,6 +3188,49 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/UpdateSettings" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /api/v1/settings/reboot:
+    get:
+      operationId: getRebootSettings
+      tags: [settings]
+      description: "Roles: org_admin, org_operator, org_auditor. The organization's reboot policy (ADR 0058); mode off with the default numbers until changed."
+      responses:
+        "200":
+          description: The reboot settings.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RebootSettings" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+    put:
+      operationId: updateRebootSettings
+      tags: [settings]
+      description: |
+        Roles: org_admin, org_operator. Replaces the reboot policy (ADR 0058): what devices do once a restart is pending.
+        mode is off (nothing happens, the default), notify (the user is told) or enforce (the device restarts after the
+        deadline, inside a maintenance window, never past an inhibitor). notify_after_days 0–30, deadline_days 1–60 and
+        greater than notify_after_days, max_deferrals 0–10, deferral_hours 1–72; anything else is 422 invalid_request.
+        Devices with agents before 0.1.0-alpha.12 and devices whose resolved mode is off get no reboot section. Every
+        device is recompiled.
+      x-paddock-audit: settings.reboot_changed
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RebootSettingsInput" }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RebootSettings" }
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
@@ -10945,6 +11051,38 @@ components:
           description: Agent update policy (ADR 0037 decision 1); absent keeps the stored policy. Device groups can override it.
           allOf:
             - $ref: "#/components/schemas/AgentUpdatePolicy"
+    RebootSettingsInput:
+      type: object
+      required: [mode, notify_after_days, deadline_days, max_deferrals, deferral_hours]
+      additionalProperties: false
+      description: The server checks the ranges and answers a violation with 422 invalid_request.
+      properties:
+        mode: { type: string, enum: [off, notify, enforce] }
+        notify_after_days: { type: integer, minimum: 0, maximum: 30, description: Days after the restart was first pending until the user is told. }
+        deadline_days: { type: integer, minimum: 1, maximum: 60, description: Greater than notify_after_days. Days after which an enforcing device restarts. }
+        max_deferrals: { type: integer, minimum: 0, maximum: 10, description: How often users may postpone one pending restart. }
+        deferral_hours: { type: integer, minimum: 1, maximum: 72, description: Hours each deferral adds. }
+    RebootSettings:
+      type: object
+      required: [mode, notify_after_days, deadline_days, max_deferrals, deferral_hours]
+      properties:
+        mode: { type: string, description: "off, notify or enforce." }
+        notify_after_days: { type: integer }
+        deadline_days: { type: integer }
+        max_deferrals: { type: integer }
+        deferral_hours: { type: integer }
+        updated_at: { type: string, format: date-time, description: Absent until the settings were changed. }
+    GroupRebootPolicy:
+      type: object
+      required: [device_group_id, mode, notify_after_days, deadline_days, max_deferrals, deferral_hours, updated_at]
+      properties:
+        device_group_id: { type: string, format: uuid }
+        mode: { type: string, description: "off, notify or enforce." }
+        notify_after_days: { type: integer }
+        deadline_days: { type: integer }
+        max_deferrals: { type: integer }
+        deferral_hours: { type: integer }
+        updated_at: { type: string, format: date-time }
     RolloutSettings:
       type: object
       required: [enabled, waves, min_wave_minutes, failure_threshold_percent, failure_threshold_min, canary_device_group_id]
