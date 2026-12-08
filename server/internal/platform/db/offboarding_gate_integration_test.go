@@ -529,8 +529,9 @@ func TestOffboardFinalize(t *testing.T) {
 		if status, _ := orgStatus(ctx, t, g.super, org); status != "deleting" {
 			t.Fatalf("status %q after the refused finalize, want deleting", status)
 		}
-		if got := offboardingRows(ctx, t, g.super, org); got != 1 {
-			t.Fatalf("%d rows after the late insert, want 1", got)
+		// The late device group and its key (ADR 0055 amendment 2026-11-16 (4) decision 14).
+		if got := offboardingRows(ctx, t, g.super, org); got != 2 {
+			t.Fatalf("%d rows after the late insert, want 2", got)
 		}
 
 		// The wait set survives the failed finalize and is not taken again, although organization-role transactions

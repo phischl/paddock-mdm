@@ -524,6 +524,9 @@ services:
       # The volume is mounted on the fleet user's home, so it belongs to that user (Fleet does not run as root).
       FLEET_VULNERABILITIES_DATABASES_PATH: /home/fleet
       FLEET_VULNERABILITIES_PERIODICITY: ${FLEET_VULNERABILITIES_PERIODICITY:-1h}
+      # Offline mode: Fleet skips its data downloads (api.github.com) and analyses the files already in the volume; the operator
+      # fills it by hand (ADR 0009 amendment 2026-12-08 (d)). Off by default.
+      FLEET_VULNERABILITIES_DISABLE_DATA_SYNC: ${FLEET_VULNERABILITIES_DISABLE_DATA_SYNC:-false}
       FLEET_LOGGING_JSON: "true"
       # Exported from files by /paddock/entrypoint.sh so that no secret is visible in `docker inspect`.
       FLEET_REDIS_PASSWORD_FROMFILE: /run/secrets/fleet_redis_password
