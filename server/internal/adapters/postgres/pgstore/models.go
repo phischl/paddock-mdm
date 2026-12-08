@@ -549,6 +549,22 @@ type DeviceGroupRebootPolicy struct {
 	UpdatedBy       uuid.NullUUID
 }
 
+type DeviceHandover struct {
+	ID                      uuid.UUID
+	OrganizationID          uuid.UUID
+	DeviceID                uuid.UUID
+	PreviousOwners          json.RawMessage
+	NewOwners               json.RawMessage
+	Reason                  string
+	MovedLoginAssignments   bool
+	RotatedLocalAdmin       bool
+	BootPinChanged          bool
+	PreviousUserDataHandled bool
+	CreatedBy               uuid.UUID
+	CreatedByName           string
+	CreatedAt               time.Time
+}
+
 type DeviceIdentityKey struct {
 	KeyID          string
 	OrganizationID uuid.UUID

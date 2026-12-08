@@ -451,6 +451,8 @@
     "device": {
       "agent_update_requested": "{actor} hat {hostname} aufgefordert, Agent {version} jetzt zu installieren",
       "owners_changed": "{actor} hat die Besitzer von {hostname} geändert",
+      "handed_over": "{actor} hat {hostname} an neue Besitzer übergeben",
+      "handover_checklist_changed": "{actor} hat die Übergabe-Checkliste von {hostname} geändert",
       "enrolled": "Das Gerät {hostname} hat sich registriert",
       "approved": "{actor} hat das Gerät {hostname} freigegeben",
       "rejected": "{actor} hat das Gerät {hostname} abgelehnt",
@@ -969,6 +971,29 @@
       "hint": "Wer für dieses Gerät verantwortlich ist. Besitzer erhalten über diese Einstellung keine Anmelde- oder sudo-Rechte.",
       "saved": "Besitzer gespeichert.",
       "none": "Kein Besitzer zugewiesen."
+    },
+    "handover": {
+      "title": "Übergaben",
+      "action": "Übergeben",
+      "notice": "Paddock ändert, wem dieses Gerät gehört und wer sich anmelden darf. Auf dem Gerät wird nichts gelöscht: Die Dateien des bisherigen Nutzers bleiben auf der Festplatte, und der bisherige Nutzer kennt weiterhin die Boot-PIN. Wenn der neue Nutzer die Daten des bisherigen nicht erreichen darf, installieren Sie das Gerät stattdessen neu.",
+      "dialog": {
+        "title": "{hostname} übergeben"
+      },
+      "newOwners": "Neue Besitzer",
+      "moveLogins": "Direkte Anmelderechte von den bisherigen auf die neuen Besitzer übertragen",
+      "rotateAdmin": "Neues Passwort für den lokalen Administrator anfordern",
+      "reason": "Grund",
+      "when": "Übergeben",
+      "from": "Bisherige Besitzer",
+      "to": "Neue Besitzer",
+      "checklist": "Noch von Hand zu erledigen",
+      "bootPin": "Die Boot-PIN wurde geändert",
+      "userData": "Die Daten des bisherigen Nutzers wurden behandelt",
+      "nobody": "niemand",
+      "empty": {
+        "title": "Noch keine Übergaben",
+        "description": "Eine Übergabe ändert Besitzer, Anmelderechte und das Passwort des lokalen Administrators in einem Schritt."
+      }
     },
     "ownerFilter": "Besitzer",
     "title": "Geräte",

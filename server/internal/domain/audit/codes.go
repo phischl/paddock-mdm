@@ -34,6 +34,9 @@ const (
 	CodeDeviceGroupsChanged      Code = "device.groups_changed"
 	CodeDeviceOwnersChanged      Code = "device.owners_changed"
 	CodeDeviceNameChanged        Code = "device.name_changed"
+	// Hand-over (PDK-1171, ADR 0059).
+	CodeDeviceHandedOver               Code = "device.handed_over"
+	CodeDeviceHandoverChecklistChanged Code = "device.handover_checklist_changed"
 	// Adoption (plan M11 decision 42).
 	CodeDeviceEnforcementEnabled Code = "device.enforcement_enabled"
 	// Uninstall (plan M8d decisions 37, 38 and 41).
@@ -718,6 +721,19 @@ var registry = map[Code]Definition{
 		Code: CodeDeviceOwnersChanged, Emitted: true,
 		Description: "An administrator changed the owners of a device.",
 		Params:      []string{"hostname", "added", "removed", "owners"},
+		Outcomes:    adminOutcomes,
+	},
+	CodeDeviceHandedOver: {
+		Code: CodeDeviceHandedOver, Emitted: true,
+		Description: "An administrator or operator handed a device over to other people: the owners were replaced, optionally the direct login assignments of the previous owners moved to the new owners, and optionally a rotation of the local administrator password requested. Nothing on the device is deleted: the previous user's files stay on its disk.",
+		Params:      []string{"hostname", "handover_id", "previous_owners", "new_owners", "move_login_assignments", "rotate_local_admin", "reason", "command_id"},
+		Outcomes:    adminOutcomes,
+		Note:        "previous_owners and new_owners are user names. Failure with invalid_state unless the device is active and has no open uninstall or lock or destroy request; invalid_request when confirm_hostname does not match or a new owner is unknown.",
+	},
+	CodeDeviceHandoverChecklistChanged: {
+		Code: CodeDeviceHandoverChecklistChanged, Emitted: true,
+		Description: "An administrator or operator changed the checklist of a device hand-over: whether the boot PIN was changed and whether the previous user's data was handled, both done by hand.",
+		Params:      []string{"hostname", "handover_id", "boot_pin_changed", "previous_user_data_handled"},
 		Outcomes:    adminOutcomes,
 	},
 	CodeDeviceCloneSuspected: {

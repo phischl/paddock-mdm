@@ -252,6 +252,7 @@ func serveAPI(ctx context.Context, l *config.Loader, common config.Common) error
 		LoginHistory:     app.NewLoginHistory(runner, orgPool, 24*time.Hour),
 		Privileges:       app.NewPrivileges(runner, orgPool),
 		Commands:         app.NewDeviceCommands(runner, orgPool),
+		Handovers:        app.NewDeviceHandovers(runner, orgPool, ak),
 		LocalAdmin:       app.NewLocalAdmin(runner, orgPool, escrowAccess),
 		Autoinstall:      app.NewAutoinstall(runner, orgPool, bundlesURL),
 		Disk:             app.NewDisk(runner, orgPool, escrowAccess, escrowObjects),

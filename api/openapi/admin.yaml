@@ -2165,6 +2165,104 @@ paths:
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
+  /api/v1/devices/{id}/hand-over:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: handOverDevice
+      tags: [devices]
+      description: |
+        Roles: org_admin, org_operator. Hands an active device over to other people in one audited action: the owners
+        are replaced by new_owner_ids (0 to 10 users), with move_login_assignments (default true) the previous
+        owners' direct login assignments are removed and the new owners' added (group assignments stay; the directory
+        group follows as for the login assignment), and with rotate_local_admin (default true) a
+        rotate_admin_password command is issued. The hand-over records a checklist of what Paddock cannot do (boot_pin_changed,
+        previous_user_data_handled). Paddock deletes, moves and changes nothing on the device: the previous user's
+        files stay on its disk and the previous user still knows the boot PIN; to keep the new user from the
+        previous user's data, reinstall the device. The hand-over changes owners and login assignments only, which
+        the root-grant guards do not evaluate (like PUT /devices/{id}/owners and PUT /devices/{id}/login-assignment):
+        it needs no step-up, is open to org_operator and is unaffected by the four-eyes setting. confirm_hostname must
+        equal the device's hostname. 422 invalid_request: a wrong confirm_hostname or a reason outside 2-500
+        characters; 400 invalid_request: an unknown user or more than 10 new owners; 409 invalid_state: the device is not
+        active, an uninstall is requested, or a Lock or Destroy is pending.
+      x-paddock-audit: device.handed_over
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DeviceHandOverRequest" }
+      responses:
+        "200":
+          description: The recorded hand-over.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceHandover" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /api/v1/devices/{id}/handovers:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: listDeviceHandovers
+      tags: [devices]
+      description: "Roles: org_admin, org_operator, org_auditor. The hand-overs of the device, newest first (plan M20 decision 31)."
+      x-paddock-list:
+        sort: [created_at]
+        default_sort: -created_at
+        search: []
+        filters: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/DeviceHandoverSort"
+      responses:
+        "200":
+          description: One page of hand-overs.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceHandoverPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+  /api/v1/devices/{id}/handovers/{handover_id}/checklist:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - name: handover_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      operationId: setDeviceHandoverChecklist
+      tags: [devices]
+      description: |
+        Roles: org_admin, org_operator. Records what was done by hand after a hand-over: whether the boot PIN was
+        changed and whether the previous user's data was handled. A hand-over of another device or organization: 404
+        not_found.
+      x-paddock-audit: device.handover_checklist_changed
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DeviceHandoverChecklist" }
+      responses:
+        "200":
+          description: The hand-over with its checklist.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceHandover" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
   /api/v1/devices/{id}/name:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -8518,6 +8616,14 @@ components:
         type: string
         enum: [issued_at, -issued_at, expires_at, -expires_at, type, -type, status, -status]
         default: -issued_at
+    DeviceHandoverSort:
+      name: sort
+      in: query
+      description: Sort field; "-" prefix sorts descending. The id is the tie-breaker.
+      schema:
+        type: string
+        enum: [created_at, -created_at]
+        default: -created_at
     DeviceDiagnosticsSort:
       name: sort
       in: query
@@ -13091,6 +13197,64 @@ components:
         total: { type: integer }
         total_capped: { type: boolean }
         sort: { type: string }
+    DeviceHandOverRequest:
+      type: object
+      required: [new_owner_ids, reason, confirm_hostname]
+      additionalProperties: false
+      properties:
+        new_owner_ids:
+          type: array
+          maxItems: 10
+          items: { type: string, format: uuid }
+        reason: { type: string, minLength: 2, maxLength: 500 }
+        confirm_hostname: { type: string }
+        move_login_assignments: { type: boolean, default: true }
+        rotate_local_admin: { type: boolean, default: true }
+    DeviceHandoverChecklist:
+      type: object
+      required: [boot_pin_changed, previous_user_data_handled]
+      additionalProperties: false
+      properties:
+        boot_pin_changed: { type: boolean }
+        previous_user_data_handled: { type: boolean }
+    DeviceHandoverOwner:
+      type: object
+      required: [id, username]
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+    DeviceHandover:
+      type: object
+      required: [id, device_id, previous_owners, new_owners, reason, moved_login_assignments, rotated_local_admin,
+        boot_pin_changed, previous_user_data_handled, created_by_name, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        device_id: { type: string, format: uuid }
+        previous_owners:
+          type: array
+          items: { $ref: "#/components/schemas/DeviceHandoverOwner" }
+        new_owners:
+          type: array
+          items: { $ref: "#/components/schemas/DeviceHandoverOwner" }
+        reason: { type: string }
+        moved_login_assignments: { type: boolean }
+        rotated_local_admin: { type: boolean }
+        boot_pin_changed: { type: boolean }
+        previous_user_data_handled: { type: boolean }
+        created_by_name: { type: string }
+        created_at: { type: string, format: date-time }
+    DeviceHandoverPage:
+      type: object
+      required: [items, page, page_size, total, total_capped, sort]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/DeviceHandover" }
+        page: { type: integer }
+        page_size: { type: integer }
+        total: { type: integer, description: "Matching items, counted up to 10000." }
+        total_capped: { type: boolean, description: "More than 10000 items match; total is 10000." }
+        sort: { type: string, description: Applied sort. }
     DeviceOwnersUpdate:
       type: object
       required: [user_ids]

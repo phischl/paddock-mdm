@@ -451,6 +451,8 @@
     "device": {
       "agent_update_requested": "{actor} asked {hostname} to install agent {version} now",
       "owners_changed": "{actor} changed the owners of {hostname}",
+      "handed_over": "{actor} handed {hostname} over to new owners",
+      "handover_checklist_changed": "{actor} changed the hand-over checklist of {hostname}",
       "enrolled": "The device {hostname} enrolled",
       "approved": "{actor} approved the device {hostname}",
       "rejected": "{actor} rejected the device {hostname}",
@@ -969,6 +971,29 @@
       "hint": "Who is responsible for this device. Owners have no login or sudo rights through this setting.",
       "saved": "Owners saved.",
       "none": "No owner assigned."
+    },
+    "handover": {
+      "title": "Hand-overs",
+      "action": "Hand over",
+      "notice": "Paddock changes who owns this device and who may sign in. It does not delete anything on the device: the previous user's files stay on the disk, and the previous user still knows the boot PIN. If the new user must not be able to reach the previous user's data, reinstall the device instead.",
+      "dialog": {
+        "title": "Hand over {hostname}"
+      },
+      "newOwners": "New owners",
+      "moveLogins": "Move the direct login assignments from the previous owners to the new owners",
+      "rotateAdmin": "Request a new local administrator password",
+      "reason": "Reason",
+      "when": "Handed over",
+      "from": "Previous owners",
+      "to": "New owners",
+      "checklist": "Still to do by hand",
+      "bootPin": "The boot PIN was changed",
+      "userData": "The previous user's data was handled",
+      "nobody": "nobody",
+      "empty": {
+        "title": "No hand-overs yet",
+        "description": "A hand-over changes the owners, the login assignment and the local administrator password in one step."
+      }
     },
     "ownerFilter": "Owner",
     "title": "Devices",
