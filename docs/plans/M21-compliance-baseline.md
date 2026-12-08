@@ -370,6 +370,9 @@ Each number has the definition of the live view it comes from (`overview.go`, `p
 `accessreview.go`, `findings.go`, `configstatus.go`); `updates.reboot_pending` counts `reboot_required` from the
 health report and does not depend on M20.
 
+*Amended: the amendment "2026-12-08 a" at the end of this plan replaces this schema and gives the binding source of
+every number.*
+
 ### 6.5 Change-request API
 
 ```
@@ -501,3 +504,149 @@ the handler calls; a new npm package or Go module would be needed; the role snap
   baseline results, change requests) is approved for `privacy.md`.
 - Release fit: if 0.1.0-alpha.12 runs late, the four-eyes tickets (PDK-1179 to PDK-1181 and their part of PDK-1182)
   move to 0.1.0-alpha.13 first.
+
+## Amendment 2026-12-08 a (architect, PDK-1177) — snapshot metric definitions
+
+Status: Accepted (architect, 2026-12-08). Binding; where it contradicts §6.4 or decision 14, it wins. Trigger: the
+PDK-1177 implementer stopped at the §11 condition "a metric of §6.4 has no existing live definition"
+(`encryption.managed`, `baseline.devices_evaluated`, `baseline.devices_all_passing`, `findings.tamper_open_older_7d`)
+and found three live candidates for `vulnerabilities.critical_open`/`high_open` and a period count, not a current
+count, for `access.api_tokens_active`. This amendment gives every number of the schema one source. Verified against
+`origin/cluster/alpha12-features` at `6448f7c5` and the PDK-1175 branch (`origin/PDK-1175-baseline-selection-api`,
+PR #762) on 2026-12-08.
+
+1. **Schema id stays `paddock.compliance.v1`.** No `compliance_snapshot` row exists anywhere yet: PDK-1177 writes the
+   first one, and this amendment lands before it. `v1` is the schema of point 2. Any change to a key or a definition
+   after PDK-1177 is merged MUST use a new schema id (`paddock.compliance.v2`).
+2. **Schema** (replaces the JSON of §6.4; `*` marks a headline number and is not part of the key; all values are
+   integers except `baseline.checks[].key`; `baseline.checks` lists every check of `inventory.Baseline()` in its
+   order, sorted by key):
+   ```json
+   {
+     "devices":         {"active*": 0, "pending": 0, "quarantined": 0, "report_only": 0},
+     "encryption":      {"compliant*": 0, "not_encrypted": 0, "partial": 0, "not_reported": 0},
+     "agent":           {"current*": 0, "outdated": 0},
+     "contact":         {"stale_warning": 0, "stale_critical*": 0},
+     "updates":         {"security_overdue*": 0, "reboot_pending": 0},
+     "vulnerabilities": {"cves_critical": 0, "cves_high": 0, "devices_past_sla*": 0},
+     "baseline":        {"enabled": 0, "devices_evaluated": 0, "devices_all_passing*": 0,
+                         "checks": [{"key": "bl_aslr_enabled", "excepted": 0, "passing": 0, "failing": 0, "unanswered": 0}]},
+     "findings":        {"tamper_open*": 0, "tamper_open_older_7d": 0},
+     "configuration":   {"devices_failed": 0},
+     "access":          {"org_admins": 0, "org_operators": 0, "org_auditors": 0, "api_tokens_active": 0}
+   }
+   ```
+   Changes against §6.4: `encryption.managed` is dropped and replaced by the three remaining overview buckets;
+   `vulnerabilities.critical_open`/`high_open` are renamed `cves_critical`/`cves_high` (the unit is a CVE, not a
+   device); `baseline.checks[]` gains `excepted`. The headline numbers (and so the params of
+   `compliance.snapshot_recorded`) are unchanged: `devices.active`, `encryption.compliant`, `agent.current`,
+   `contact.stale_critical`, `updates.security_overdue`, `vulnerabilities.devices_past_sla`,
+   `baseline.devices_all_passing`, `findings.tamper_open`.
+3. **One computation, one transaction, one instant.** `server/internal/app/compliance.go` MUST contain
+   `func complianceMetricsIn(ctx context.Context, q *pgstore.Queries, now time.Time) (compliance.Metrics, error)`.
+   The worker round calls it inside the organization transaction that inserts the `compliance_snapshot` row (decision
+   14), and `GET /api/v1/compliance/current` (PDK-1178) MUST call the same function inside its own `InOrg`
+   transaction; no second implementation of any number exists. `now` is the reference instant of every
+   time-dependent number below. Where a source below is the body of an app method that opens its own transaction
+   (`Baseline.Overview`), PDK-1177 MUST move that body into a function taking `(ctx, q)` and let the method call it,
+   with no change of behaviour.
+   Sources that use the database's `now()` (the contact buckets of `OverviewDevices`, the security-overdue count of
+   `CountDevices`, the `api_token_listed` view) share the transaction's `now()`, which may differ from `now` by the
+   transaction's age; tests build their fixtures relative to the database time for those numbers and pin `now` only
+   for the numbers computed from it (the 168-hour tamper count, patch SLA).
+4. **Capped counts.** A number whose source is a list's count query passes `CountLimit: countLimit`
+   (`server/internal/app/app.go`, `ListMaxRows + 1` = 10001), exactly as `Overview.Get` and the lists do, so the
+   number equals the list total. A stored 10001 means "more than 10000". This applies to `updates.security_overdue`,
+   `vulnerabilities.cves_critical`, `vulnerabilities.cves_high`, `findings.tamper_open`,
+   `findings.tamper_open_older_7d` and `access.api_tokens_active`.
+5. **Sources** (queries in `server/internal/adapters/postgres/queries/`; "active" = `device.state = 'active'`):
+
+   | Metric | Source and filter | Devices |
+   | --- | --- | --- |
+   | `devices.active`, `.pending`, `.quarantined` | `OverviewDevices` columns `active`, `pending`, `quarantined` | by state |
+   | `devices.report_only` | `OverviewConfiguration.report_only_devices` | active |
+   | `encryption.compliant` | `OverviewEncryption.encrypted` (`health.disk.state = 'compliant'`) | active |
+   | `encryption.not_encrypted` | `OverviewEncryption.not_encrypted` | active |
+   | `encryption.partial` | `OverviewEncryption.partial` (states `unmanaged`, `tpm_missing`, `tpm_pin_missing`, `unlock_mode_mismatch`, `escrow_pending`) | active |
+   | `encryption.not_reported` | `OverviewEncryption.not_reported` (no disk state) | active |
+   | `agent.current`, `.outdated` | `OverviewUpdates.agent_on_current`, `.agent_outdated` | active |
+   | `contact.stale_warning`, `.stale_critical` | `OverviewDevices.silent`, `.silent_critical` | active |
+   | `updates.security_overdue` | `CountDevices{States: ["active"], SecurityOverdueWindow: securityOverdueInterval(), CountLimit: countLimit}` (as `Overview.Get`) | active |
+   | `updates.reboot_pending` | `OverviewUpdates.reboot_required` | active |
+   | `vulnerabilities.cves_critical` | `CountVulnerabilities{Severities: ["critical"], CountLimit: countLimit}`, `QPattern` nil | findings on active and quarantined devices |
+   | `vulnerabilities.cves_high` | `CountVulnerabilities{Severities: ["high"], CountLimit: countLimit}`, `QPattern` nil | as above |
+   | `vulnerabilities.devices_past_sla` | `patchsla.Compute(in).Summary.Breached`, `in` from `patchComplianceInput(ctx, q, uuid.NullUUID{}, now)` (all groups) | as the patch report |
+   | `baseline.enabled` | `loadBaselineSelection(ctx, q).Enabled` (PDK-1175): 1 or 0 | — |
+   | `baseline.checks[]` | the transaction body of `Baseline.Overview` (point 3): `key`, `passing`, `failing`, `unanswered`; `excepted` = 1 when the check has a row in `organization_baseline_exception`, else 0 | active |
+   | `baseline.devices_evaluated`, `.devices_all_passing` | new query `BaselineDeviceTotals` (point 6) | active |
+   | `findings.tamper_open` | `CountFindings{Kind: "tamper", Statuses: ["open", "acknowledged", "in_progress"], Cleared: false, CountLimit: countLimit}`, all other filters nil | every device state (as the findings list) |
+   | `findings.tamper_open_older_7d` | new query `CountLiveTamperFindingsOpenedBefore` (point 7) | as `tamper_open` |
+   | `configuration.devices_failed` | `OverviewConfiguration.failed_devices` | active |
+   | `access.org_admins`, `.org_operators`, `.org_auditors` | number of rows of `ListOrganizationRoleMembers` with `role` = `principal.RoleOrgAdmin`, `RoleOrgOperator`, `RoleOrgAuditor` (the access review's `Roles[].Members.Total`) | — |
+   | `access.api_tokens_active` | `CountApiTokens{Statuses: ["active"], CountLimit: countLimit}`, `QPattern` nil (view `api_token_listed`: `revoked_at IS NULL AND expires_at > now()`) | — |
+
+   Reasons for the two ambiguous ones. `cves_*` uses the vulnerability list's own count: each CVE is classed once by
+   the highest severity any of its findings carries, the number equals the total of the vulnerability list filtered
+   by that severity, and `cves_critical + cves_high` equals the overview's `CriticalHighCVEs` below the cap. The
+   overview's device buckets were not taken because a device counts only in its worst bucket (a device with a
+   critical CVE hides its high ones), and the patch report's `BySeverity` was not taken because it counts only
+   findings with a fix. `api_tokens_active` is the API token list's `status=active` total at `now()`; it includes a
+   token whose creator is disabled (the list shows it as active, authentication refuses it). The access review's
+   period count (`CountAccessReviewTokens`) is not used.
+6. **Baseline device totals.** Let *A* be the applicable checks: the keys of `inventory.Baseline()` (which includes
+   `disk_encrypted`) minus the keys in `organization_baseline_exception` — the same set `Baseline.DeviceResults`
+   builds. When the baseline is off or *A* is empty, both numbers are 0 and the query is not called. Otherwise:
+   - `devices_evaluated` = active devices that have a stored `inventory_policy_result` row for **every** key in *A*;
+   - `devices_all_passing` = active devices that have a stored row for every key in *A* **and** `passing = true` in
+     every one of them.
+   No 24-hour grace applies (unlike the attention kind `baseline_failed`): a single stored `passing = false` excludes
+   the device. A device without a row for one key in *A* (unanswered) counts in neither number. Query, added to
+   `server/internal/adapters/postgres/queries/baseline.sql` (the primary key `(device_id, policy_key)` makes each
+   pair one row; the caller passes *A* without duplicates):
+   ```sql
+   -- name: BaselineDeviceTotals :one
+   -- Active devices with a stored result for every applicable check, and those of them whose every such result passes
+   -- (plan M21 amendment 2026-12-08 a). @keys are the applicable checks, distinct and not empty.
+   SELECT count(*) FILTER (WHERE t.answered = cardinality(@keys::text[]))::int AS evaluated,
+          count(*) FILTER (WHERE t.answered = cardinality(@keys::text[]) AND t.passed = t.answered)::int AS all_passing
+   FROM (SELECT r.device_id, count(*) AS answered, count(*) FILTER (WHERE r.passing) AS passed
+         FROM inventory_policy_result r JOIN device d ON d.id = r.device_id AND d.state = 'active'
+         WHERE r.policy_key = ANY(@keys::text[])
+         GROUP BY r.device_id) t;
+   ```
+   Invariants (tested): `devices_all_passing ≤ devices_evaluated ≤ devices.active`; while the baseline is on, for
+   every non-excepted check `passing + failing + unanswered = devices.active` and `devices_evaluated ≤ passing +
+   failing`, and `devices_all_passing ≤ passing`.
+7. **Tamper findings older than 7 days.** `tamper_open_older_7d` = the findings counted by `tamper_open` whose
+   `opened_at < now − 168 hours` (`now` of point 3; 168 hours, not calendar days). `opened_at` is kept when a
+   finding is reopened, so a reopened finding counts from its first opening. An auditor checks the number in the
+   findings list (kind tamper, the three live statuses, sorted by `opened_at`). Query, added to
+   `server/internal/adapters/postgres/queries/findings.sql`:
+   ```sql
+   -- name: CountLiveTamperFindingsOpenedBefore :one
+   -- The live tamper findings opened before @opened_before (plan M21 amendment 2026-12-08 a); the same rows as
+   -- CountFindings with kind tamper, the live statuses and cleared false.
+   SELECT count(*) FROM (
+     SELECT 1 FROM finding f JOIN device d ON d.id = f.device_id
+     WHERE f.kind = 'tamper' AND f.status IN ('open', 'acknowledged', 'in_progress') AND f.cleared_at IS NULL
+       AND f.opened_at < @opened_before::timestamptz
+     LIMIT @count_limit
+   ) matching;
+   ```
+   called with `OpenedBefore: now.Add(-168 * time.Hour)`, `CountLimit: countLimit`.
+8. **Privacy.** Every number is an aggregate; `baseline.checks[].key` is a catalog key and `excepted` an organization
+   setting. No device ID, hostname, user name, serial number, list of devices or people, or ranking is added. ADR 0060
+   decision 4 ("metrics in the schema `paddock.compliance.v1` … the headline numbers … aggregates only") stays
+   correct as written; the ADR is not amended.
+9. **Tests (PDK-1177, in addition to §8).** Integration, one fixture organization, `now` fixed:
+   - every number with a source in point 5 equals that source called in the same transaction (the overview numbers
+     equal `Overview.Get`, `cves_critical + cves_high` equals `CriticalHighCVEs`, `api_tokens_active` equals the
+     token list's `status=active` total, the role counts equal the access review's totals);
+   - baseline: devices D1 (all applicable passing), D2 (one failing), D3 (one key unanswered), D4 quarantined with all
+     passing → `devices_evaluated = 2`, `devices_all_passing = 1`; a failing result of an excepted check on D1 keeps D1
+     passing; a failing stored `disk_encrypted` on D1 without an exception removes D1; baseline off → both 0 and every
+     check's counts 0; every check excepted → both 0; `excepted = 1` exactly for the excepted keys;
+   - tamper: live findings with `opened_at = now − 169 h`, `now − 167 h`, and a resolved one at `now − 200 h` →
+     `tamper_open = 2`, `tamper_open_older_7d = 1`; a reopened finding with an old `opened_at` counts;
+   - the invariants of point 6;
+   - the schema test of the ticket walks the keys of point 2 exactly (no missing, no extra key).
