@@ -59,6 +59,9 @@ const (
 	// DetailInterrupted marks the steps a run left pending when it stopped without finishing (a restart of the
 	// server); the worker's retention round closes such a run (plan M20 decision 28a).
 	DetailInterrupted = "interrupted"
+	// DetailUnconfirmedAdminAccount marks an administrator account named like the user whose identity the identity
+	// provider cannot confirm: its API tokens are left alone.
+	DetailUnconfirmedAdminAccount = "unconfirmed_admin_account"
 )
 
 // Reason length bounds of an offboarding (plan M20 decision 24).
@@ -83,9 +86,12 @@ type StepResult struct {
 	Count int `json:"count"`
 	// Skipped counts the devices rotate_local_admin left out beyond its limit.
 	Skipped int `json:"skipped,omitempty"`
-	// Retry are the devices whose rotation failed: a retry rotates only these, since the devices the user owned are
-	// no longer known once the ownership was removed.
+	// Retry are the devices rotate_local_admin still has to rotate: all its targets until it ran, the failed ones
+	// afterwards. They are stored before the first step runs, since the devices the user owned are no longer known
+	// once the ownership was removed (plan M20 decision 25).
 	Retry []uuid.UUID `json:"retry,omitempty"`
+	// Targeted is set once rotate_local_admin's targets are stored in Retry and Skipped.
+	Targeted bool `json:"targeted,omitempty"`
 }
 
 // NormalizeOffboardingSteps validates the chosen steps against the closed list and returns them once each, in the

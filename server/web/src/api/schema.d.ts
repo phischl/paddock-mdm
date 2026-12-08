@@ -5477,8 +5477,9 @@ export interface components {
             status: "pending" | "done" | "failed" | "skipped";
             /**
              * @description Why a step was skipped or failed: nothing_attached, already_locked, owned_upstream, still_attached,
-             *     previous_step_failed, no_admin_account, limit_reached, already_deleted, interrupted, or the problem code of
-             *     the failed action (e.g. upstream_unavailable).
+             *     previous_step_failed, no_admin_account, unconfirmed_admin_account (an administrator account named like the
+             *     user whose identity the identity provider cannot confirm; its API tokens are left alone), limit_reached,
+             *     already_deleted, interrupted, or the problem code of the failed action (e.g. upstream_unavailable).
              */
             detail?: string;
             /** @description What the step changed: memberships, assignments, devices or tokens. */

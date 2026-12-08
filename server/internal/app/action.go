@@ -404,6 +404,9 @@ func (r *ActionRunner) RunTx(ctx context.Context, scope Scope, spec ActionSpec,
 // RunTxIf is RunTx for an action that may find itself superseded: when fn reports false (a conditional update that
 // changed no row, such as the final update of a user offboarding run the worker already closed, plan M20 decision
 // 24), nothing is recorded and RunTxIf returns false. Authorization, failures and errors are recorded as in RunTx.
+// A failure is one attempt of its own: when the final update of an offboarding run fails, its failed
+// user.offboarding_completed stays, and the worker later closes the still-running run with a second, system-recorded
+// user.offboarding_completed.
 func (r *ActionRunner) RunTxIf(ctx context.Context, scope Scope, spec ActionSpec,
 	fn func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error)) (bool, error) {
 	ctx = op.With(ctx, string(spec.Code))

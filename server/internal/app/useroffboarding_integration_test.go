@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,12 +24,24 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/testsupport/pgtest"
 )
 
-// lockFailDir is the in-memory identity provider whose user lock fails while lockErr is set and calls onLock first.
+// lockFailDir is the in-memory identity provider whose user lock fails while lockErr is set and calls onLock first;
+// its user deletion calls onDelete first.
 type lockFailDir struct {
 	*directory
-	mu      sync.Mutex
-	lockErr error
-	onLock  func()
+	mu       sync.Mutex
+	lockErr  error
+	onLock   func()
+	onDelete func()
+}
+
+func (d *lockFailDir) DeleteUser(ctx context.Context, pk string) error {
+	d.mu.Lock()
+	hook := d.onDelete
+	d.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return d.directory.DeleteUser(ctx, pk)
 }
 
 func (d *lockFailDir) LockUser(context.Context, string, string, bool) error {
@@ -488,5 +501,147 @@ func TestUserOffboardingDeleteUser(t *testing.T) {
 	rec, err = w.uc.Offboard(admin, synced, app.OffboardRequest{Steps: []string{user.StepDeleteUser}, Reason: "left", ConfirmUsername: "sync-" + synced.String()[24:] + "@x.test"})
 	if r := stepOf(t, rec, user.StepDeleteUser); err != nil || r.Status != user.StepSkipped || r.Detail != user.DetailOwnedUpstream {
 		t.Fatalf("synced user %+v, %v", r, err)
+	}
+}
+
+// TestUserOffboardingDeleteUserAttachedMeanwhile (ADR 0059 decision 1): an ownership added after delete_user's first
+// check, while the identity provider deletes the user, makes the step fail; the cascade never removes it.
+func TestUserOffboardingDeleteUserAttachedMeanwhile(t *testing.T) {
+	w := newOffboardUserWorld(t)
+	w.dir.onDelete = func() {
+		if _, err := w.super.Exec(context.Background(), `INSERT INTO device_owner (organization_id, device_id, user_id)
+			VALUES ($1, $2, $3)`, w.org, w.seen, w.dave); err != nil {
+			t.Error(err)
+		}
+	}
+	rec, err := w.uc.Offboard(w.as(principal.RoleOrgAdmin), w.dave, app.OffboardRequest{
+		Steps: []string{user.StepRemoveLoginAssignments, user.StepRemoveDeviceOwnership, user.StepDeleteUser}, Reason: "left",
+		ConfirmUsername: w.username,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := stepOf(t, rec, user.StepDeleteUser); r.Status != user.StepFailed || r.Detail != user.DetailStillAttached {
+		t.Fatalf("delete with an ownership added meanwhile %+v", r)
+	}
+	if n := w.count(t, "SELECT count(*) FROM device_owner WHERE user_id = $1 AND device_id = $2", w.dave, w.seen); n != 1 {
+		t.Fatal("the ownership added meanwhile was removed")
+	}
+	if n := w.count(t, "SELECT count(*) FROM app_user WHERE id = $1", w.dave); n != 1 {
+		t.Fatal("the user was deleted while attached")
+	}
+}
+
+// TestUserOffboardingRetryAfterInterruptRotatesOwned (plan M20 decision 25): the rotation targets are stored before
+// the first step runs, so a retry of an interrupted run still rotates the devices the user owned before
+// remove_device_ownership removed the ownership.
+func TestUserOffboardingRetryAfterInterruptRotatesOwned(t *testing.T) {
+	w := newOffboardUserWorld(t)
+	retention := app.NewRetention(app.NewActionRunner(w.orgPool, nil, httpx.RequestID), w.orgPool, nil, nil, time.Second, 400)
+	var stored string
+	w.dir.onLock = func() {
+		ctx := context.Background()
+		if err := w.super.QueryRow(ctx, `UPDATE user_offboarding SET run_started_at = now() - interval '61 minutes'
+			WHERE user_id = $1 AND state = 'running' RETURNING steps::text`, w.dave).Scan(&stored); err != nil {
+			t.Error(err)
+			return
+		}
+		if n, err := retention.CloseInterruptedOffboardings(systemCtx(w.org), time.Now()); err != nil || n != 1 {
+			t.Errorf("closing the interrupted run: %d, %v", n, err)
+		}
+	}
+	rec, err := w.uc.Offboard(w.as(principal.RoleOrgAdmin), w.dave, app.OffboardRequest{
+		Steps: []string{user.StepLockUser, user.StepRemoveDeviceOwnership, user.StepRotateLocalAdmin}, Reason: "left",
+		ConfirmUsername: w.username,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.State != user.OffboardingCompletedWithErrors {
+		t.Fatalf("interrupted record %+v", rec)
+	}
+	for _, dev := range []uuid.UUID{w.owned[0], w.owned[1], w.seen} {
+		if !strings.Contains(stored, dev.String()) {
+			t.Fatalf("rotation targets were not stored before the first step: %s", stored)
+		}
+	}
+	w.dir.mu.Lock()
+	w.dir.onLock = nil
+	w.dir.mu.Unlock()
+	*w.request = "req-retry"
+	retried, err := w.uc.Retry(w.as(principal.RoleOrgAdmin), rec.ID)
+	if err != nil || retried.State != user.OffboardingCompleted {
+		t.Fatalf("retry %+v, %v", retried, err)
+	}
+	if r := stepOf(t, retried, user.StepRotateLocalAdmin); r.Status != user.StepDone || r.Count != 3 {
+		t.Fatalf("rotation on retry %+v, want the two owned devices and the seen one", r)
+	}
+	if n := w.count(t, "SELECT count(*) FROM device_owner WHERE user_id = $1", w.dave); n != 0 {
+		t.Fatal("the retry did not remove the ownership")
+	}
+}
+
+// TestUserOffboardingRetryPassesOverRetiredDevice: a device in the rotation's retry list that is no longer active is
+// passed over, so the step does not fail on it again and delete_user can run.
+func TestUserOffboardingRetryPassesOverRetiredDevice(t *testing.T) {
+	w := newOffboardUserWorld(t)
+	rec, err := w.uc.Offboard(w.as(principal.RoleOrgAdmin), w.dave, app.OffboardRequest{
+		Steps: []string{user.StepRotateLocalAdmin}, Reason: "left", ConfirmUsername: w.username,
+	})
+	if err != nil || stepOf(t, rec, user.StepRotateLocalAdmin).Status != user.StepDone {
+		t.Fatalf("rotation %+v, %v", rec, err)
+	}
+	if _, err := w.super.Exec(context.Background(), `UPDATE user_offboarding SET state = 'completed_with_errors',
+		steps = jsonb_build_array(jsonb_build_object('step', 'rotate_local_admin', 'status', 'failed', 'detail', 'internal',
+		'count', 0, 'targeted', true, 'retry', jsonb_build_array($2::text))) WHERE id = $1`, rec.ID, w.seen); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.super.Exec(context.Background(), "UPDATE device SET state = 'retired' WHERE id = $1", w.seen); err != nil {
+		t.Fatal(err)
+	}
+	*w.request = "req-retry"
+	retried, err := w.uc.Retry(w.as(principal.RoleOrgAdmin), rec.ID)
+	if err != nil || retried.State != user.OffboardingCompleted {
+		t.Fatalf("retry %+v, %v", retried, err)
+	}
+	if r := stepOf(t, retried, user.StepRotateLocalAdmin); r.Status != user.StepSkipped || len(r.Retry) != 0 {
+		t.Fatalf("rotation of a retired device %+v, want it passed over", r)
+	}
+}
+
+// TestUserOffboardingTokensOfOtherIdentity: an administrator account named like the user keeps its API tokens when
+// the identity provider reports another identity for it (no_admin_account) or cannot find it
+// (unconfirmed_admin_account).
+func TestUserOffboardingTokensOfOtherIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		member []ports.IdentityUser
+		detail string
+	}{
+		{"other identity", []ports.IdentityUser{{PK: "pk-impostor", UID: "", Username: ""}}, user.DetailNoAdminAccount},
+		{"unknown identity", nil, user.DetailUnconfirmedAdminAccount},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newOffboardUserWorld(t)
+			members := tc.member
+			if members != nil {
+				members[0].UID, members[0].Username = w.sub, w.username
+			}
+			w.dir.mu.Lock()
+			w.dir.roleGroups = map[string][]ports.IdentityUser{"paddock.x.admins": members}
+			w.dir.mu.Unlock()
+			rec, err := w.uc.Offboard(w.as(principal.RoleOrgAdmin), w.dave, app.OffboardRequest{
+				Steps: []string{user.StepRevokeAPITokens}, Reason: "left", ConfirmUsername: w.username,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r := stepOf(t, rec, user.StepRevokeAPITokens); r.Status != user.StepSkipped || r.Detail != tc.detail {
+				t.Fatalf("token step %+v, want skipped/%s", r, tc.detail)
+			}
+			if n := w.count(t, "SELECT count(*) FROM api_token WHERE id = $1 AND revoked_at IS NULL", w.token); n != 1 {
+				t.Fatal("the token of another identity was revoked")
+			}
+		})
 	}
 }

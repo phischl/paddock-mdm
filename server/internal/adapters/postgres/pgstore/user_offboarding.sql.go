@@ -66,25 +66,18 @@ SELECT count(*) FROM (
   SELECT 1 FROM user_offboarding
   WHERE ($1::text IS NULL OR username ILIKE $1::text ESCAPE '\')
     AND ($2::text[] IS NULL OR state = ANY($2::text[]))
-    AND ($3::uuid IS NULL OR user_id = $3::uuid)
-  LIMIT $4
+  LIMIT $3
 ) matching
 `
 
 type CountUserOffboardingsParams struct {
 	QPattern   *string
 	States     []string
-	UserID     uuid.NullUUID
 	CountLimit int32
 }
 
 func (q *Queries) CountUserOffboardings(ctx context.Context, arg CountUserOffboardingsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countUserOffboardings,
-		arg.QPattern,
-		arg.States,
-		arg.UserID,
-		arg.CountLimit,
-	)
+	row := q.db.QueryRow(ctx, countUserOffboardings, arg.QPattern, arg.States, arg.CountLimit)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -501,18 +494,16 @@ const listUserOffboardings = `-- name: ListUserOffboardings :many
 SELECT id, organization_id, user_id, username, reason, state, steps, requested_by, requested_by_name, correlation_id, created_at, run_started_at, finished_at FROM user_offboarding
 WHERE ($1::text IS NULL OR username ILIKE $1::text ESCAPE '\')
   AND ($2::text[] IS NULL OR state = ANY($2::text[]))
-  AND ($3::uuid IS NULL OR user_id = $3::uuid)
 ORDER BY
-  CASE WHEN $4::text = 'created_at' THEN created_at END ASC,
-  CASE WHEN $4::text = '-created_at' THEN created_at END DESC,
+  CASE WHEN $3::text = 'created_at' THEN created_at END ASC,
+  CASE WHEN $3::text = '-created_at' THEN created_at END DESC,
   id
-LIMIT $6 OFFSET $5
+LIMIT $5 OFFSET $4
 `
 
 type ListUserOffboardingsParams struct {
 	QPattern *string
 	States   []string
-	UserID   uuid.NullUUID
 	Sort     string
 	SkipRows int32
 	MaxRows  int32
@@ -522,7 +513,6 @@ func (q *Queries) ListUserOffboardings(ctx context.Context, arg ListUserOffboard
 	rows, err := q.db.Query(ctx, listUserOffboardings,
 		arg.QPattern,
 		arg.States,
-		arg.UserID,
 		arg.Sort,
 		arg.SkipRows,
 		arg.MaxRows,

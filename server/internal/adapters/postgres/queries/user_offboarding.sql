@@ -41,7 +41,6 @@ SELECT * FROM user_offboarding WHERE id = @id AND state = 'running' AND run_star
 SELECT * FROM user_offboarding
 WHERE (sqlc.narg(q_pattern)::text IS NULL OR username ILIKE sqlc.narg(q_pattern)::text ESCAPE '\')
   AND (sqlc.narg(states)::text[] IS NULL OR state = ANY(sqlc.narg(states)::text[]))
-  AND (sqlc.narg(user_id)::uuid IS NULL OR user_id = sqlc.narg(user_id)::uuid)
 ORDER BY
   CASE WHEN @sort::text = 'created_at' THEN created_at END ASC,
   CASE WHEN @sort::text = '-created_at' THEN created_at END DESC,
@@ -53,7 +52,6 @@ SELECT count(*) FROM (
   SELECT 1 FROM user_offboarding
   WHERE (sqlc.narg(q_pattern)::text IS NULL OR username ILIKE sqlc.narg(q_pattern)::text ESCAPE '\')
     AND (sqlc.narg(states)::text[] IS NULL OR state = ANY(sqlc.narg(states)::text[]))
-    AND (sqlc.narg(user_id)::uuid IS NULL OR user_id = sqlc.narg(user_id)::uuid)
   LIMIT @count_limit
 ) matching;
 

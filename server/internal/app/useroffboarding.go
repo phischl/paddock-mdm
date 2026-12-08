@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -64,6 +65,9 @@ const offboardingSeenWindow = SeenWindow
 // OffboardingInterruptedAfter is how long a run may stay running before the worker's retention round closes it as
 // interrupted (plan M20 decision 28a): its steps run in one request, which never takes that long.
 const OffboardingInterruptedAfter = 60 * time.Minute
+
+// offboardingRunDeadline ends a run well before the worker may close it as interrupted.
+const offboardingRunDeadline = OffboardingInterruptedAfter - 5*time.Minute
 
 // offboardingItems bounds the devices one step reads at once; device ownership and login assignments per user stay
 // far below it.
@@ -389,17 +393,28 @@ func decodeOffboarding(row pgstore.UserOffboarding) (UserOffboarding, error) {
 // events once the run is no longer the record's current one (the worker closed it, plan M20 decision 28a) and returns
 // the record as it is then.
 func (o *UserOffboardings) run(ctx context.Context, rec UserOffboarding, correlation string) (UserOffboarding, error) {
-	ctx = withCorrelation(context.WithoutCancel(ctx), correlation)
-	targets, err := o.rotationTargets(ctx, rec)
+	// The deadline keeps a stalled run from still acting after the worker treats it as interrupted and a retry starts.
+	ctx, cancel := context.WithTimeout(withCorrelation(context.WithoutCancel(ctx), correlation), offboardingRunDeadline)
+	defer cancel()
+	fixed, err := o.fixRotationTargets(ctx, &rec)
 	if err != nil {
 		return rec, err
+	}
+	if fixed {
+		current, err := o.saveSteps(ctx, rec)
+		if err != nil {
+			return rec, err
+		}
+		if !current {
+			return o.Get(ctx, rec.ID)
+		}
 	}
 	for i := range rec.Results {
 		r := &rec.Results[i]
 		if r.Status != user.StepPending {
 			continue
 		}
-		*r = o.step(ctx, rec, r.Step, r.Retry, targets)
+		*r = o.step(ctx, rec, *r)
 		current, err := o.saveSteps(ctx, rec)
 		if err != nil {
 			return rec, err
@@ -411,38 +426,39 @@ func (o *UserOffboardings) run(ctx context.Context, rec UserOffboarding, correla
 	return o.finish(ctx, rec, correlation)
 }
 
-// rotationTargets are the devices rotate_local_admin reaches, read before any step runs: the devices the user owns
-// are no longer known after remove_device_ownership.
-func (o *UserOffboardings) rotationTargets(ctx context.Context, rec UserOffboarding) (rotation, error) {
-	var out rotation
-	for _, r := range rec.Results {
-		if r.Step != user.StepRotateLocalAdmin || r.Status != user.StepPending || r.Retry != nil {
+// fixRotationTargets reads the devices rotate_local_admin reaches into its result before any step runs, once per
+// offboarding: the devices the user owns are no longer known after remove_device_ownership, also not to a retry after
+// an interrupted run (plan M20 decision 25). It reports whether it changed rec.
+func (o *UserOffboardings) fixRotationTargets(ctx context.Context, rec *UserOffboarding) (bool, error) {
+	for i := range rec.Results {
+		r := &rec.Results[i]
+		if r.Step != user.StepRotateLocalAdmin || r.Status != user.StepPending || r.Targeted {
 			continue
 		}
 		since := o.now().Add(-offboardingSeenWindow)
+		var devices []uuid.UUID
+		var skipped int
 		err := o.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
 			var err error
-			out.devices, err = q.ListRotationDevicesOfUser(ctx, pgstore.ListRotationDevicesOfUserParams{
+			devices, err = q.ListRotationDevicesOfUser(ctx, pgstore.ListRotationDevicesOfUserParams{
 				UserID: rec.UserID, Username: rec.Username, Since: since, MaxRows: OffboardingRotationLimit + 1,
 			})
-			if err != nil || len(out.devices) <= OffboardingRotationLimit {
+			if err != nil || len(devices) <= OffboardingRotationLimit {
 				return err
 			}
 			total, err := q.CountRotationDevicesOfUser(ctx, pgstore.CountRotationDevicesOfUserParams{
 				UserID: rec.UserID, Username: rec.Username, Since: since,
 			})
-			out.devices, out.skipped = out.devices[:OffboardingRotationLimit], int(total)-OffboardingRotationLimit
+			devices, skipped = devices[:OffboardingRotationLimit], int(total)-OffboardingRotationLimit
 			return err
 		})
-		return out, err
+		if err != nil {
+			return false, err
+		}
+		r.Retry, r.Skipped, r.Targeted = devices, skipped, true
+		return true, nil
 	}
-	return out, nil
-}
-
-// rotation are the devices of rotate_local_admin and how many were left out beyond the limit.
-type rotation struct {
-	devices []uuid.UUID
-	skipped int
+	return false, nil
 }
 
 // saveSteps writes the steps of the run in a transaction of their own; false means the run is no longer current.
@@ -489,7 +505,8 @@ func (o *UserOffboardings) finish(ctx context.Context, rec UserOffboarding, corr
 }
 
 // step runs one step and returns its outcome; the use cases it calls record their own events.
-func (o *UserOffboardings) step(ctx context.Context, rec UserOffboarding, step string, retry []uuid.UUID, targets rotation) user.StepResult {
+func (o *UserOffboardings) step(ctx context.Context, rec UserOffboarding, prev user.StepResult) user.StepResult {
+	step := prev.Step
 	var r user.StepResult
 	var err error
 	switch step {
@@ -504,10 +521,7 @@ func (o *UserOffboardings) step(ctx context.Context, rec UserOffboarding, step s
 	case user.StepRemoveDeviceOwnership:
 		r, err = o.removeDeviceOwnership(ctx, rec.UserID)
 	case user.StepRotateLocalAdmin:
-		if retry != nil {
-			targets = rotation{devices: retry}
-		}
-		r = o.rotateLocalAdmin(ctx, targets)
+		r = o.rotateLocalAdmin(ctx, prev)
 	case user.StepRevokeAPITokens:
 		r, err = o.revokeAPITokens(ctx, rec.UserID)
 	case user.StepDeleteUser:
@@ -684,22 +698,26 @@ func (o *UserOffboardings) removeDeviceOwnership(ctx context.Context, id uuid.UU
 	return t.result(user.DetailNothingAttached), nil
 }
 
-// rotateLocalAdmin issues rotate_admin_password to every target device; the devices whose rotation failed are kept
-// for a retry.
-func (o *UserOffboardings) rotateLocalAdmin(ctx context.Context, targets rotation) user.StepResult {
+// rotateLocalAdmin issues rotate_admin_password to the step's stored target devices; the devices whose rotation
+// failed are kept for a retry. A target that is no longer an active device is passed over: it cannot receive the
+// command, and failing on it would block delete_user for good.
+func (o *UserOffboardings) rotateLocalAdmin(ctx context.Context, prev user.StepResult) user.StepResult {
 	var t tally
 	var failed []uuid.UUID
-	for _, dev := range targets.devices {
+	for _, dev := range prev.Retry {
 		_, err := o.steps.LocalAdmin.Rotate(ctx, dev)
+		if errors.Is(err, problem.InvalidState) || errors.Is(err, problem.NotFound) {
+			continue
+		}
 		if err != nil {
 			failed = append(failed, dev)
 		}
 		t.add(err)
 	}
 	r := t.result(user.DetailNothingAttached)
-	r.Retry = failed
-	if targets.skipped > 0 {
-		r.Skipped = targets.skipped
+	r.Retry, r.Targeted = failed, true
+	if prev.Skipped > 0 {
+		r.Skipped = prev.Skipped
 		if r.Status != user.StepFailed {
 			r.Detail = user.DetailLimitReached
 		}
@@ -723,19 +741,27 @@ func (o *UserOffboardings) revokeAPITokens(ctx context.Context, id uuid.UUID) (u
 		return user.StepResult{}, err
 	}
 	var creators []uuid.UUID
+	unconfirmed := 0
 	for _, a := range accounts {
 		if u.AuthentikPk == "" {
-			break
+			unconfirmed++
+			continue
 		}
 		identity, _, found, err := o.dir.UserMembership(ctx, a.Username, a.AuthentikSub)
 		if err != nil {
 			return user.StepResult{}, err
 		}
-		if found && identity.PK == u.AuthentikPk {
+		switch {
+		case !found:
+			unconfirmed++
+		case identity.PK == u.AuthentikPk:
 			creators = append(creators, a.ID)
 		}
 	}
 	if len(creators) == 0 {
+		if unconfirmed > 0 {
+			return user.StepResult{Status: user.StepSkipped, Detail: user.DetailUnconfirmedAdminAccount}, nil
+		}
 		return user.StepResult{Status: user.StepSkipped, Detail: user.DetailNoAdminAccount}, nil
 	}
 	var tokens []uuid.UUID
@@ -751,7 +777,11 @@ func (o *UserOffboardings) revokeAPITokens(ctx context.Context, id uuid.UUID) (u
 		_, err := o.steps.APITokens.Revoke(ctx, tok)
 		t.add(err)
 	}
-	return t.result(user.DetailNothingAttached), nil
+	r := t.result(user.DetailNothingAttached)
+	if unconfirmed > 0 && r.Status != user.StepFailed {
+		r.Detail = user.DetailUnconfirmedAdminAccount
+	}
+	return r, nil
 }
 
 // deleteUser deletes a local user through Users.Delete once every other step succeeded, and refuses while the user
@@ -784,7 +814,11 @@ func (o *UserOffboardings) deleteUser(ctx context.Context, rec UserOffboarding) 
 	case owned > 0 || len(logins) > 0:
 		return user.StepResult{Status: user.StepFailed, Detail: user.DetailStillAttached}, nil
 	}
-	if err := o.steps.Users.Delete(ctx, rec.UserID); err != nil {
+	err = o.steps.Users.DeleteUnattached(ctx, rec.UserID)
+	if errors.Is(err, problem.InvalidState) {
+		return user.StepResult{Status: user.StepFailed, Detail: user.DetailStillAttached}, nil
+	}
+	if err != nil {
 		return user.StepResult{}, err
 	}
 	return user.StepResult{Status: user.StepDone, Count: 1}, nil
