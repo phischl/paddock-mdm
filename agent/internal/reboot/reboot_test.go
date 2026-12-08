@@ -52,9 +52,12 @@ type device struct {
 	exit       int
 	uids       []int
 	notices    []notice
-	events     []event
-	calls      [][]string
-	callAt     []time.Time
+	// later are the callbacks of the Later button of each warning shown with one, labels its texts.
+	later  []func()
+	labels []string
+	events []event
+	calls  [][]string
+	callAt []time.Time
 	// atCall is the persisted state and the number of events at each systemctl call.
 	atCall       []State
 	eventsAtCall []int
@@ -102,6 +105,11 @@ func (d *device) manager() *Manager {
 		Sessions: func(context.Context) ([]int, error) { return d.uids, d.sessErr },
 		Notify: func(_ context.Context, uid int, summary, body string) bool {
 			d.notices = append(d.notices, notice{uid, summary, body})
+			return !slices.Contains(d.unreached, uid)
+		},
+		NotifyLater: func(_ context.Context, uid int, summary, body, label string, onLater func()) bool {
+			d.notices = append(d.notices, notice{uid, summary, body})
+			d.later, d.labels = append(d.later, onLater), append(d.labels, label)
 			return !slices.Contains(d.unreached, uid)
 		},
 		Language: func() string { return "en" },

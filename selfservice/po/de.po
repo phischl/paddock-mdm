@@ -271,3 +271,27 @@ msgstr "Begründung (optional)"
 
 msgid "Send request"
 msgstr "Anfrage senden"
+
+msgid "No restart is scheduled"
+msgstr "Es ist kein Neustart geplant"
+
+msgid "The restart cannot be postponed any more"
+msgstr "Der Neustart kann nicht weiter verschoben werden"
+
+msgid "Only a user who is signed in on this device can postpone the restart"
+msgstr "Nur ein auf diesem Gerät angemeldeter Benutzer kann den Neustart verschieben"
+
+msgid "This device restarts on {time} to finish installing updates. Save your work."
+msgstr "Dieses Gerät startet am {time} neu, um die Installation von Updates abzuschließen. Speichern Sie Ihre Arbeit."
+
+msgid "You can postpone it {count} more time(s)."
+msgstr "Sie können den Neustart noch {count}-mal verschieben."
+
+msgid "It cannot be postponed now."
+msgstr "Er kann gerade nicht verschoben werden."
+
+msgid "Later"
+msgstr "Später"
+
+msgid "The restart was postponed"
+msgstr "Der Neustart wurde verschoben"
