@@ -3204,7 +3204,10 @@ migration, no change to the device API's routes, status codes or bodies, no new 
    Valkey rights (`GET` on `cres:*`); `deploy/compose/valkey/users.acl.tmpl` does not change (no `MGET`). A failed
    lookup fails the check-in with the existing internal-error path (the device retries; serving a finished command
    is the fault this closes). Reason: a command whose result the server accepted is finished; the worker's deletion
-   from `cmd:` only lags behind.
+   from `cmd:` only lags behind. Reading (2026-12-08, review of PDK-1151): a claimed command never takes one of the
+   `maxCommands` slots, so when claimed commands occupy the first 20 unexpired IDs the check-in looks up the next 20,
+   until it has 20 unclaimed IDs or none are left. A normal check-in stays at one round trip; more happen only while
+   the worker lags, and the total never exceeds the commands the check-in already read from `cmd:<device>`.
 3. **An offboarded device's failed result is not claimed (PDK-1147).** `offboardedResult` claims only a result with
    status `succeeded`. A result with status `failed` for a pending `uninstall` or `delete_self_lock` of the offboarded
    device is answered `202` with `Cache-Control: no-store`, not claimed and not published. A later `succeeded` result
