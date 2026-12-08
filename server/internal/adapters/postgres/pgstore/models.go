@@ -261,16 +261,17 @@ type BackupTargetStatus struct {
 }
 
 type Bundle struct {
-	DeviceID        uuid.UUID
-	Version         int64
-	OrganizationID  uuid.UUID
-	ContentSha256   []byte
-	EnvelopeSha256  []byte
-	ObjectKey       string
-	CreatedAt       time.Time
-	SchemaVersion   int32
-	ConfigRolloutID uuid.NullUUID
-	Icons           json.RawMessage
+	DeviceID         uuid.UUID
+	Version          int64
+	OrganizationID   uuid.UUID
+	ContentSha256    []byte
+	EnvelopeSha256   []byte
+	ObjectKey        string
+	CreatedAt        time.Time
+	SchemaVersion    int32
+	ConfigRolloutID  uuid.NullUUID
+	Icons            json.RawMessage
+	ObjectPruneDueAt *time.Time
 }
 
 type ChangeSet struct {

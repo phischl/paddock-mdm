@@ -1085,3 +1085,32 @@ tests:
       - eval_time: 35m
         alertname: PaddockFleetSilenceWatchSuppressed
         exp_alerts: []
+
+  - name: bundle prune failures every 10 minutes fire after 2 hours
+    interval: 10m
+    input_series:
+      - series: 'paddock_compiler_bundle_objects_pruned_total{job="paddock", role="paddock-compiler", instance="paddock-compiler:9090", result="failed"}'
+        values: "0+1x18"
+      - series: 'paddock_compiler_bundle_objects_pruned_total{job="paddock", role="paddock-compiler", instance="paddock-compiler:9090", result="deleted"}'
+        values: "0+500x18"
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: PaddockBundlePruneFailing
+        exp_alerts: []
+      - eval_time: 2h20m
+        alertname: PaddockBundlePruneFailing
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "Superseded bundle versions are not being deleted"
+              description: "For 2 hours the compiler has failed to delete objects of superseded bundle versions, so they pile up in the bundles bucket again. A missing delete grant is restored by ./paddock bootstrap buckets --add-missing; the compiler's log names the organization and the error code (docs/operations/monitoring.md)."
+
+  - name: bundle prune deletions alone never fire
+    interval: 10m
+    input_series:
+      - series: 'paddock_compiler_bundle_objects_pruned_total{job="paddock", role="paddock-compiler", instance="paddock-compiler:9090", result="deleted"}'
+        values: "0+500x18"
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: PaddockBundlePruneFailing
+        exp_alerts: []

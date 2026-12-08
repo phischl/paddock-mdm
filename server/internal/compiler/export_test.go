@@ -56,3 +56,12 @@ func (c *Compiler) ReadInputs(ctx context.Context, org uuid.UUID, events []state
 	in, err := c.readInputs(systemContext(ctx, org), org, events, v2Trust{}, c.now())
 	return len(in.targets), err
 }
+
+// SetPruneBatch makes c's prune rounds list and delete pages of n versions.
+func (c *Compiler) SetPruneBatch(n int) { c.pruneBatch = n }
+
+// SetPrunePages makes c's prune rounds handle at most n pages per organization.
+func (c *Compiler) SetPrunePages(n int) { c.prunePages = n }
+
+// SetPruneBudget makes c's prune rounds end after the page that crossed d of wall time.
+func (c *Compiler) SetPruneBudget(d time.Duration) { c.pruneBudget = d }
