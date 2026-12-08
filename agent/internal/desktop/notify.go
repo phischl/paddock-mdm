@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -58,8 +59,7 @@ func notify(ctx context.Context, sys reconcile.System, uid int, summary, body st
 	}
 	var res Result
 	for _, s := range list {
-		if s.Class != "user" || (s.Type != "wayland" && s.Type != "x11") || s.State != "active" || s.User == "" ||
-			s.UID < 0 || (uid >= 0 && s.UID != uid) {
+		if !graphical(s) || (uid >= 0 && s.UID != uid) {
 			continue
 		}
 		res.Sessions++
@@ -76,6 +76,26 @@ func notify(ctx context.Context, sys reconcile.System, uid int, summary, body st
 		res.Reached++
 	}
 	return res, nil
+}
+
+// graphical reports whether s is an active wayland or x11 session of class user, the sessions Notify reaches.
+func graphical(s sessions.Session) bool {
+	return s.Class == "user" && (s.Type == "wayland" || s.Type == "x11") && s.State == "active" && s.User != "" && s.UID >= 0
+}
+
+// GraphicalUIDs returns the UIDs that have a session Notify reaches, each once.
+func GraphicalUIDs(ctx context.Context, sys reconcile.System) ([]int, error) {
+	list, err := sessions.List(ctx, sys.Loginctl)
+	if err != nil {
+		return nil, fmt.Errorf("list the sessions: %w", err)
+	}
+	var uids []int
+	for _, s := range list {
+		if graphical(s) && !slices.Contains(uids, s.UID) {
+			uids = append(uids, s.UID)
+		}
+	}
+	return uids, nil
 }
 
 // Language returns German when LANG of the system locale starts with "de", English otherwise (also when the file is
