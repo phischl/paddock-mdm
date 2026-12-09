@@ -3,7 +3,7 @@
 -- stays on the attention page until the watch clears fleet_silent_reported_at; a device whose agent binary matches no
 -- published release (device.tamper_agent_binary_changed) stays there until the paddock_agent_binary_known policy passes
 -- again. Both mirror agent_not_running for a stopped agent. The attention view is recreated from its newest definition
--- (00169) with every branch unchanged plus the two new ones; its columns and grants stay. The partial indexes of both
+-- (00187) with every branch unchanged plus the two new ones; its columns and grants stay. The partial indexes of both
 -- branches are built by the earlier migration attention_inventory_indexes, the index of the baseline_failed branch by
 -- inventory_policy_result_org_passing_index. Forward-only: there is no Down migration.
 -- +goose Up
@@ -120,6 +120,21 @@ CREATE OR REPLACE VIEW attention_condition WITH (security_invoker = true) AS
         GROUP BY r.device_id) b
   JOIN device d ON d.id = b.device_id
   WHERE d.state = 'active'
+  UNION ALL
+  -- detail is the number of whole days the restart has been pending; since the moment it crossed the device's resolved
+  -- deadline: the largest deadline_days of the device's group overrides, else the organization's, else 7 (the deadline
+  -- rule of reboot.Resolve, ADR 0058 decision 1). It applies whatever the mode, so an auditor sees it with the mode off.
+  SELECT 'reboot_overdue', d.id, d.hostname, s.reboot_pending_since + interval '24 hours' * x.deadline_days,
+    floor(extract(epoch FROM now() - s.reboot_pending_since) / 86400)::int::text, 'reboot_overdue:' || d.id::text
+  FROM device d JOIN device_status s ON s.device_id = d.id
+  CROSS JOIN LATERAL (SELECT coalesce(
+      (SELECT max(p.deadline_days) FROM device_group_member m
+       JOIN device_group_reboot_policy p ON p.device_group_id = m.device_group_id AND p.organization_id = m.organization_id
+       WHERE m.device_id = d.id),
+      (SELECT o.deadline_days FROM organization_reboot_settings o WHERE o.organization_id = d.organization_id),
+      7) AS deadline_days) x
+  WHERE d.state = 'active' AND s.reboot_pending_since IS NOT NULL
+    AND s.reboot_pending_since < now() - interval '24 hours' * x.deadline_days
   UNION ALL
   -- since is when device.tamper_fleetd_silent was recorded for the current silence; the condition ends when the watch
   -- clears fleet_silent_reported_at (fleetd answers again).
