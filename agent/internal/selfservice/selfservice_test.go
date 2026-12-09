@@ -150,6 +150,19 @@ func (f *fixture) waitRefreshed(t *testing.T) {
 	})
 }
 
+// waitProbed waits until the refresh of the last SetBundle stored its probes. waitRefreshed returns as the refresh
+// starts, so a test that changes the system after it races the probe, and a request sent after it can still see the
+// installed state of the time before the refresh.
+func (f *fixture) waitProbed(t *testing.T) {
+	t.Helper()
+	f.waitRefreshed(t)
+	eventually(t, func() bool {
+		f.svc.mu.Lock()
+		defer f.svc.mu.Unlock()
+		return len(f.svc.installed) > 0
+	})
+}
+
 // eventually waits up to five seconds for cond.
 func eventually(t *testing.T, cond func() bool) {
 	t.Helper()
@@ -694,7 +707,7 @@ func TestPresentAppNotClaimed(t *testing.T) {
 				}
 				f.svc.SetBundle(softwareBundle(withFlatpak()), nil)
 				f.start(t)
-				f.waitRefreshed(t)
+				f.waitProbed(t)
 				if !probed {
 					c.present(f.sys)
 				}
