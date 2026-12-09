@@ -185,7 +185,8 @@
     "softwareCatalog": "Software catalog",
     "accessReview": "Access review",
     "platformAccessReview": "Platform access review",
-    "softwareRequests": "Software requests"
+    "softwareRequests": "Software requests",
+    "baseline": "Baseline"
   },
   "roles": {
     "org_admin": "Organization administrator",
@@ -428,7 +429,8 @@
       "deleted": "The organization {slug} was deleted",
       "recovery_exported": "{actor} exported the recovery keys and local administrator passwords of {devices, plural, one {# device} other {# devices}}, encrypted to a {recipient, select, public_key {public key} other {passphrase}}",
       "audit_retirement_requested": "Deletion of {slug}: the final verification of the audit log was requested",
-      "inactive_denied": "{actor} was refused: organization {organization_id} is {status, select, deleted {deleted} other {being deleted}} ({attempted_code})"
+      "inactive_denied": "{actor} was refused: organization {organization_id} is {status, select, deleted {deleted} other {being deleted}} ({attempted_code})",
+      "four_eyes_disabled_by_platform": "The platform operator switched four-eyes approval off: {reason}"
     },
     "device_group": {
       "created": "{actor} created the device group {name}",
@@ -504,6 +506,7 @@
       "tamper_agent_binary_changed": "fleetd reports an agent binary on {target} that matches no published release",
       "tamper_fleet_host_claimed": "Another inventory enrollment claims {target}",
       "tamper_fleetd_silent": "fleetd on {target} no longer works with the inventory system while the device keeps checking in",
+      "tamper_hardware_uuid_shared": "{target} shares its hardware identity with another enrolled device; its inventory is paused",
       "tamper_inventory_rejected": "Paddock could not store the inventory of {target}",
       "revocation_trust_pinned_tofu": "The device {target} pinned the revocation keys of its first bundle that carried them (trust on first use)",
       "escrow_destroyed": "The escrowed disk keys of {hostname} were destroyed and its Destroy was issued",
@@ -666,7 +669,8 @@
       "privacy_changed": "{actor} changed the privacy settings: inventory of retired devices kept {retired_inventory_days, number} days, audit searches {audit_search_recorded, select, true {recorded} other {not recorded}}, inventory views {inventory_view_recorded, select, true {recorded} other {not recorded}}",
       "rollout_changed": "{actor} changed the rollout settings: staged rollouts {enabled, select, true {on} other {off}}",
       "patch_sla_changed": "{actor} changed the patch SLA: critical {critical_days, number} days, high {high_days, number} days, medium {medium_days, number} days, low {low_days, number} days (0 = no SLA)",
-      "baseline_changed": "{actor} changed the compliance baseline: {enabled, select, true {on} other {off}}"
+      "baseline_changed": "{actor} changed the compliance baseline: {enabled, select, true {on} other {off}}",
+      "approvals_changed": "{actor} switched four-eyes approval {four_eyes_enabled, select, true {on} other {off}}"
     },
     "package_hold": {
       "created": "{actor} held the package {package}",
@@ -765,6 +769,13 @@
     "patch_compliance": {
       "viewed": "{actor} opened the patch compliance report",
       "exported": "{actor} exported the patch compliance report of {from} to {to} as {format}"
+    },
+    "change_request": {
+      "requested": "{actor} requested approval of {operation}: {reason}",
+      "approved": "{actor} approved the change request of {requested_by} for {operation}",
+      "rejected": "{actor} rejected the change request of {requested_by} for {operation}: {decision_reason}",
+      "cancelled": "{actor} cancelled the change request for {operation}",
+      "expired": "{interrupted, select, true {The approved change request of {requested_by} for {operation} was interrupted before its change was executed} other {The change request of {requested_by} for {operation} expired without a decision}}"
     }
   },
   "organizations": {
@@ -1436,7 +1447,8 @@
       "diagnostics": "Diagnostics",
       "commands": "Commands",
       "audit": "Audit",
-      "managedSoftware": "Managed software"
+      "managedSoftware": "Managed software",
+      "baseline": "Baseline"
     },
     "health": {
       "title": "Health and compliance",
@@ -3344,6 +3356,150 @@
     "emptySection": {
       "title": "Nothing to show",
       "description": "No rows match the device group or the search."
+    }
+  },
+  "baseline": {
+    "title": "Baseline",
+    "disclaimer": "CIS- and BSI-oriented baseline checks. This is not a CIS benchmark assessment and not a BSI certification.",
+    "switch": "Use the compliance baseline",
+    "stateOn": "The baseline is on.",
+    "stateOff": "The baseline is off.",
+    "offHint": "The baseline is off, so no results are kept and the counts are zero. An administrator can switch it on.",
+    "off": {
+      "title": "Switch the baseline off?",
+      "confirm": "The stored results of all devices are deleted in the next inventory round and the counts drop to zero.",
+      "label": "Switch off"
+    },
+    "severity": "Severity",
+    "result": "Result",
+    "failingSince": "Failing since",
+    "help": "What it checks and how to fix it",
+    "excepted": "Exception",
+    "exceptionReason": "Reason for the exception: {reason}",
+    "references": "ISO {iso} · CIS {cis} · BSI {bsi}",
+    "backToBaseline": "Back to the baseline",
+    "results": {
+      "failing": "Failing",
+      "passing": "Passing",
+      "unanswered": "No answer"
+    },
+    "columns": {
+      "check": "Check",
+      "severity": "Severity",
+      "references": "References",
+      "sets": "Set by",
+      "failing": "Failing",
+      "passing": "Passing",
+      "unanswered": "No answer",
+      "actions": "Actions"
+    },
+    "exception": {
+      "reason": "Reason",
+      "reasonHint": "Why the check does not apply to your organization; an auditor can read it.",
+      "add": {
+        "action": "Add exception",
+        "title": "Exclude “{check}” from the baseline?",
+        "confirm": "The check is no longer evaluated, its results are deleted and it stays out of the counts until the exception is removed.",
+        "label": "Add exception"
+      },
+      "remove": {
+        "action": "Remove exception",
+        "title": "Evaluate “{check}” again?",
+        "confirm": "The check is evaluated on every device again.",
+        "label": "Remove exception"
+      }
+    },
+    "empty": {
+      "title": "No checks",
+      "description": "No check matches the search or the filters.",
+      "devices": {
+        "title": "No devices",
+        "description": "No device has this result for the check."
+      },
+      "device": {
+        "title": "No results",
+        "description": "The baseline is off or no check applies to this device."
+      }
+    },
+    "bl_apparmor_enforcing": {
+      "title": "AppArmor enforces at least one profile",
+      "help": "AppArmor is not enforcing any profile. Install and enable AppArmor, put the profiles of the installed services in enforce mode (aa-enforce) and reboot if the kernel module was missing."
+    },
+    "bl_aslr_enabled": {
+      "title": "Address space layout randomization is enabled",
+      "help": "The kernel does not fully randomize the address space (kernel.randomize_va_space is not 2). Set kernel.randomize_va_space=2 in a file under /etc/sysctl.d/ and apply it with sysctl --system."
+    },
+    "bl_auto_updates_active": {
+      "title": "Automatic security updates are active",
+      "help": "The timer apt-daily-upgrade.timer is not active or unattended-upgrades is not installed. Install unattended-upgrades and enable apt-daily-upgrade.timer, or let Paddock manage the updates in the update settings."
+    },
+    "bl_core_dumps_restricted": {
+      "title": "Core dumps of privileged programs are restricted",
+      "help": "Privileged programs may write core dumps (fs.suid_dumpable is not 0). Set fs.suid_dumpable=0 in a file under /etc/sysctl.d/ and apply it with sysctl --system."
+    },
+    "bl_dmesg_restricted": {
+      "title": "Kernel log is restricted to privileged users",
+      "help": "Unprivileged users can read the kernel log (kernel.dmesg_restrict is not 1). Set kernel.dmesg_restrict=1 in a file under /etc/sysctl.d/ and apply it with sysctl --system."
+    },
+    "bl_firewall_enabled": {
+      "title": "Host firewall is enabled",
+      "help": "ufw is not active or its configuration does not enable it. Install ufw, set ENABLED=yes in /etc/ufw/ufw.conf and start ufw.service; Paddock can manage the file and the unit as managed configuration."
+    },
+    "bl_ip_forwarding_disabled": {
+      "title": "IPv4 forwarding is disabled",
+      "help": "The device forwards IPv4 packets (net.ipv4.ip_forward is not 0). Set net.ipv4.ip_forward=0 in a file under /etc/sysctl.d/ and apply it with sysctl --system, unless the device is meant to be a router."
+    },
+    "bl_legacy_services_absent": {
+      "title": "No legacy network services are installed",
+      "help": "One of telnetd, rsh-server, nis or tftpd-hpa is installed. Remove the package, or forbid it in the software catalog so Paddock removes it."
+    },
+    "bl_no_empty_passwords": {
+      "title": "No local account has an empty password",
+      "help": "At least one local account has an empty password, or the shadow file could not be read. Set a password or lock the account (passwd -l)."
+    },
+    "bl_no_reboot_pending": {
+      "title": "No reboot is pending",
+      "help": "The device has installed updates that need a restart (/var/run/reboot-required exists). Restart the device; the reboot policy of Paddock can schedule restarts outside working hours."
+    },
+    "bl_ptrace_restricted": {
+      "title": "ptrace is restricted",
+      "help": "Any process may trace its siblings (kernel.yama.ptrace_scope is 0). Set kernel.yama.ptrace_scope=1 in a file under /etc/sysctl.d/ and apply it with sysctl --system."
+    },
+    "bl_root_account_locked": {
+      "title": "The root account has no usable password",
+      "help": "The root account has a usable password. Lock the root password with passwd -l root and use sudo."
+    },
+    "bl_secure_boot_enabled": {
+      "title": "Secure Boot is enabled",
+      "help": "Secure Boot is off or the firmware does not report it. Enable Secure Boot in the firmware setup. Virtual machines and some hardware cannot; record an exception for those."
+    },
+    "bl_shadow_permissions": {
+      "title": "/etc/shadow is protected",
+      "help": "/etc/shadow is not owned by root or is accessible to others. Run chown root /etc/shadow and chmod o-rwx /etc/shadow (the usual mode is 0640 root:shadow)."
+    },
+    "bl_ssh_empty_passwords_disabled": {
+      "title": "SSH does not accept empty passwords",
+      "help": "The SSH server accepts accounts with an empty password. Set PermitEmptyPasswords no in the SSH server configuration, for example as a managed file."
+    },
+    "bl_ssh_password_auth_disabled": {
+      "title": "SSH password login is disabled",
+      "help": "The SSH server accepts passwords. Set PasswordAuthentication no in the SSH server configuration, for example as a managed file, and use keys."
+    },
+    "bl_ssh_root_login_disabled": {
+      "title": "SSH root login is disabled",
+      "help": "The SSH server allows logging in as root. Set PermitRootLogin no in the SSH server configuration, for example as a managed file."
+    },
+    "bl_sudoers_permissions": {
+      "title": "/etc/sudoers is owned by root with mode 0440",
+      "help": "/etc/sudoers has another owner or mode. Run chown root:root /etc/sudoers and chmod 0440 /etc/sudoers; Paddock's sudo configuration keeps the file in this state."
+    },
+    "bl_time_sync_active": {
+      "title": "Time synchronization is active",
+      "help": "Neither systemd-timesyncd nor chrony is running. Enable systemd-timesyncd or chrony, or let Paddock manage the time source."
+    },
+    "disk_encrypted": {
+      "title": "The root file system is encrypted",
+      "help": "The root file system is not on an encrypted volume. Encrypt the disk; the device page offers in-place encryption for supported devices."
     }
   },
   "mcp": {

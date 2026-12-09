@@ -288,6 +288,8 @@ func serveAPI(ctx context.Context, l *config.Loader, common config.Common) error
 		AccessReview:     app.NewAccessReview(runner, orgPool, auditReader),
 		PatchSLA:         app.NewPatchSLA(runner, orgPool),
 		Baseline:         app.NewBaseline(runner, orgPool),
+		Approvals:        app.NewApprovals(runner, orgPool, platformPool, ak),
+		ChangeRequests:   app.NewChangeRequests(runner, orgPool),
 		PatchCompliance:  app.NewPatchCompliance(runner, orgPool),
 		Diagnostics:      diagnostics,
 		MCPSettings:      app.NewMCPSettings(runner, orgPool, platformPool),

@@ -485,7 +485,10 @@ has about 260 GB free). A full set is roughly:
 
 Measure the size of one full backup with `./paddock compose run --rm --no-deps pgbackrest info` and multiply it by
 `retention_full`. `PaddockBackupRepoFull` fires below 10 % free space; a full volume stops pgBackRest and the backup
-role. Every backup target holds another copy of the same set, so size those disks the same way. The figures of
+role. Every backup target holds another copy of the set; a versioned S3 target additionally keeps what the mirror deleted for
+its noncurrent-version window, so size it for `retention_full + window_days × 24 / full_interval_hours` full backups of
+both databases plus the WAL of `window_days` more days and the snapshots and dumps expired in that window (with the
+defaults and the recommended 30-day window: 14 + 30 = 44 full backups instead of 14). The figures of
 `docs/operations/backup.md` ("What is backed up") are the defaults the sizing assumes.
 
 ## Memory limits
@@ -738,9 +741,9 @@ Control-plane database (`postgres`):
 
 Together the long-running roles of one control plane hold at most **81** connections, 85 while an operator command
 runs (operator commands run one at a time), which leaves 12 for pgBackRest and `paddock-migrate`: at the default 100
-the budget of `./paddock check` (below) is used up exactly. The worker runs 21
+the budget of `./paddock check` (below) is used up exactly. The worker runs 22
 rounds that each hold a leader lock connection for their whole duration (the organization deletion round of M17 is
-the 20th, the daily compliance snapshot round of M21 the 21st; neither adds a pool or a connection); with 12 lock connections a round that finds
+the 20th, the daily compliance snapshot and the change request expiry rounds of M21 the 21st and 22nd; none adds a pool or a connection); with 12 lock connections a round that finds
 them all taken waits for one, while its queries and the readiness check keep pools of their own. At many
 organizations up to 9 rounds run for minutes (identity, inventory, osv, staleness, findings, retention), so a short
 round such as commands or escrow waits only when they all run at once. A further api replica adds 12 and uses up the

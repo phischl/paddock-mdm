@@ -279,6 +279,28 @@ type Bundle struct {
 	ObjectPruneDueAt *time.Time
 }
 
+type ChangeRequest struct {
+	ID              uuid.UUID
+	OrganizationID  uuid.UUID
+	Operation       string
+	PathParams      json.RawMessage
+	Body            json.RawMessage
+	Fingerprint     string
+	Reason          string
+	ChangeRef       *string
+	State           string
+	RequestedBy     uuid.UUID
+	RequestedByName string
+	RequestedAt     time.Time
+	ExpiresAt       time.Time
+	DecidedBy       uuid.NullUUID
+	DecidedByName   *string
+	DecidedAt       *time.Time
+	DecisionReason  *string
+	ResultCode      *string
+	ExecutedEventID uuid.NullUUID
+}
+
 type ChangeSet struct {
 	ID                 uuid.UUID
 	OrganizationID     uuid.UUID
@@ -361,35 +383,37 @@ type ConfigRolloutOrgKey struct {
 }
 
 type Device struct {
-	ID                          uuid.UUID
-	OrganizationID              uuid.UUID
-	Hostname                    string
-	State                       string
-	BundleSeq                   int64
-	HardwareUuid                *string
-	MachineID                   *string
-	OsRelease                   json.RawMessage
-	EnrollmentTokenID           uuid.NullUUID
-	EnrolledAt                  time.Time
-	StateChangedAt              time.Time
-	LoginsSuspended             bool
-	AgentUpdateRequestedVersion *string
-	AgentUpdateRequestedAt      *time.Time
-	UninstallRequestedAt        *time.Time
-	UninstallMode               *string
-	UninstallCommandID          uuid.NullUUID
-	UninstalledAt               *time.Time
-	RetiredReason               *string
-	Name                        *string
-	EnrollmentMethod            string
-	ConfigMode                  string
-	ConfigModeChangedAt         *time.Time
-	CompiledArch                string
-	CompiledOsID                string
-	CompiledOsVersionID         string
-	CompiledAgentVersion        string
-	DenialLockCheckedAt         *time.Time
-	UninstallReason             *string
+	ID                           uuid.UUID
+	OrganizationID               uuid.UUID
+	Hostname                     string
+	State                        string
+	BundleSeq                    int64
+	HardwareUuid                 *string
+	MachineID                    *string
+	OsRelease                    json.RawMessage
+	EnrollmentTokenID            uuid.NullUUID
+	EnrolledAt                   time.Time
+	StateChangedAt               time.Time
+	LoginsSuspended              bool
+	AgentUpdateRequestedVersion  *string
+	AgentUpdateRequestedAt       *time.Time
+	UninstallRequestedAt         *time.Time
+	UninstallMode                *string
+	UninstallCommandID           uuid.NullUUID
+	UninstalledAt                *time.Time
+	RetiredReason                *string
+	Name                         *string
+	EnrollmentMethod             string
+	ConfigMode                   string
+	ConfigModeChangedAt          *time.Time
+	CompiledArch                 string
+	CompiledOsID                 string
+	CompiledOsVersionID          string
+	CompiledAgentVersion         string
+	DenialLockCheckedAt          *time.Time
+	UninstallReason              *string
+	HardwareUuidSharedSince      *time.Time
+	HardwareUuidSharedReportedAt *time.Time
 }
 
 type DeviceAlert struct {
@@ -1001,6 +1025,13 @@ type Organization struct {
 	OffboardingDbOrder          *int32
 	OffboardingCursor           *string
 	OffboardingFailuresRecorded []string
+}
+
+type OrganizationApprovalSetting struct {
+	OrganizationID  uuid.UUID
+	FourEyesEnabled bool
+	UpdatedAt       time.Time
+	UpdatedBy       uuid.NullUUID
 }
 
 type OrganizationBaseline struct {

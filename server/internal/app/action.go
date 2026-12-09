@@ -366,7 +366,8 @@ func OutcomeOf(err error) (audit.Outcome, string) {
 		errors.Is(err, problem.IPNotAllowed) ||
 		errors.Is(err, problem.MCPDisabled) || errors.Is(err, problem.MCPToolNotAllowed) ||
 		errors.Is(err, problem.MCPWriteNotEnabled) || errors.Is(err, problem.RateLimited) ||
-		errors.Is(err, problem.RepositoryNotReady) || errors.Is(err, problem.OrganizationInactive) {
+		errors.Is(err, problem.RepositoryNotReady) || errors.Is(err, problem.OrganizationInactive) ||
+		errors.Is(err, problem.SelfApproval) {
 		return audit.OutcomeDenied, p.Code
 	}
 	return audit.OutcomeFailure, p.Code
