@@ -230,6 +230,11 @@ transaction, the device ends directory sessions again at every pass, reports `de
 `restart` for a failure, and tries the restart again. The reported number counts every ended session once. If the
 agent itself restarts at the moment of the report, the report can appear twice.
 
+If the device cannot write its login deny list (`device.login_apply_failed` with stage `deny_list`), a pending
+suspension waits: the device neither restarts its login service nor ends sessions until the deny list can be written
+again. The device shows on the attention page as *login apply failed* for as long as the failure lasts. Fix the cause
+on the device (usually a full or read-only file system); the suspension then proceeds at the next pass.
+
 ## Break-glass accounts and sudo
 
 Paddock alone grants sudo on its devices (architecture §10). Set in *Login & privileges*:
