@@ -24,10 +24,23 @@ const (
 	PruneInterval = 60 * time.Second
 	// PruneRetryAfter defers a version whose deletion the store refused individually.
 	PruneRetryAfter = time.Hour
-	// PrunePagesPerOrg bounds the DeleteObjects requests per organization and round (5 000 deletions per minute).
-	PrunePagesPerOrg = 5
-	// PruneRoundBudget is the wall time after which a round ends with the page that crossed it.
+	// PrunePagesPerOrg bounds the DeleteObjects requests per organization and round (2 000 deletions per round).
+	PrunePagesPerOrg = 2
+	// PruneRoundBudget: a page after the round's first starts only while elapsed + the round's longest page < budget.
 	PruneRoundBudget = 20 * time.Second
+	// PruneRoundLimit is the deadline of every call of a round; it keeps a round under the 25 s bound (amendment ab).
+	PruneRoundLimit = 23 * time.Second
+)
+
+// PruneEnd is why a round ended.
+type PruneEnd string
+
+// The ends of a prune round.
+const (
+	PruneEndDone    PruneEnd = "done"    // every organization was visited
+	PruneEndBudget  PruneEnd = "budget"  // the start gate refused the next page
+	PruneEndStopped PruneEnd = "stopped" // errPruneStopped (refused request or page) or the caller's context ended
+	PruneEndLimit   PruneEnd = "limit"   // PruneRoundLimit expired
 )
 
 var metricPruned = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -39,8 +52,13 @@ var metricPruned = promauto.NewCounterVec(prometheus.CounterOpts{
 // one code (a missing grant answers AccessDenied per key). The next round retries.
 var errPruneStopped = errors.New("bundle version prune stopped")
 
-// PruneResult is the outcome of one prune round: the objects deleted and failed, and the organizations with work.
-type PruneResult struct{ Deleted, Failed, Organizations int }
+// PruneResult is the outcome of one prune round: the objects deleted and failed, the organizations with work, the
+// DeleteObjects requests (pages) and the longest page time, and why the round ended.
+type PruneResult struct {
+	Deleted, Failed, Organizations, Pages int
+	MaxPage                               time.Duration
+	Ended                                 PruneEnd
+}
 
 // RunPrune runs a prune round every PruneInterval until ctx ends.
 func (c *Compiler) RunPrune(ctx context.Context) {
@@ -58,9 +76,10 @@ func (c *Compiler) RunPrune(ctx context.Context) {
 
 // Prune runs one round: it deletes the objects of the due bundle versions of every organization, starting at the
 // organization after the one the previous round ended with, so a large backlog in one organization cannot starve the
-// others. An organization whose transaction fails is logged and skipped. A stop (errPruneStopped) ends the round.
+// others. An organization whose transaction fails is logged and skipped. A stop (errPruneStopped), the start gate
+// (PruneRoundBudget) and the expiry of PruneRoundLimit end the round; an expired limit returns no error.
 func (c *Compiler) Prune(ctx context.Context) (PruneResult, error) {
-	var res PruneResult
+	res := PruneResult{Ended: PruneEndDone}
 	orgs, err := c.pool.OrganizationIDs(principal.With(ctx, principal.Principal{Kind: principal.KindSystem}))
 	if err != nil || len(orgs) == 0 {
 		return res, err
@@ -73,64 +92,96 @@ func (c *Compiler) Prune(ctx context.Context) (PruneResult, error) {
 			break
 		}
 	}
-	start := time.Now()
+	start := c.pruneClock()
+	rctx, cancel := context.WithTimeout(ctx, c.pruneLimit)
+	defer cancel()
 	for i := range orgs {
 		org := orgs[(first+i)%len(orgs)]
-		c.pruneLast = org
-		began := time.Now()
-		o, over, err := c.pruneOrg(ctx, org, start)
+		began := c.pruneClock()
+		o, end, err := c.pruneOrg(rctx, org, start, res)
+		if o.started {
+			c.pruneLast = org
+		}
 		res.Deleted += o.deleted
 		res.Failed += o.failed
+		res.Pages += o.pages
+		res.MaxPage = max(res.MaxPage, o.maxPage)
 		if o.deleted+o.failed > 0 {
 			res.Organizations++
-			c.logPruned(ctx, org, o, began)
+			c.logPruned(rctx, org, o, began)
 		}
-		if err != nil {
-			return res, err
+		if ctx.Err() != nil {
+			err = ctx.Err()
 		}
-		if over {
-			break
+		switch {
+		case err != nil:
+			res.Ended = PruneEndStopped
+		case rctx.Err() != nil:
+			res.Ended = PruneEndLimit
+		case end != "":
+			res.Ended = end
+		default:
+			continue
 		}
+		c.logRound(ctx, res, start)
+		return res, err
 	}
+	c.logRound(ctx, res, start)
 	return res, nil
 }
 
-// orgPrune counts what a round did in one organization.
-type orgPrune struct{ deleted, failed int }
+// orgPrune counts what a round did in one organization; started reports that the start gate let it begin.
+type orgPrune struct {
+	deleted, failed, pages int
+	maxPage                time.Duration
+	started                bool
+}
 
-// pruneOrg deletes up to prunePages pages of org's due versions. over reports that the page it ended with crossed the
-// round's budget; err is a stop of the round.
-func (c *Compiler) pruneOrg(ctx context.Context, org uuid.UUID, roundStart time.Time) (o orgPrune, over bool, err error) {
+// pruneOrg deletes up to prunePages pages of org's due versions. Before every page but the round's first it applies
+// the start gate with round, the totals of the organizations before org; end is PruneEndBudget when the gate refused
+// a page. err is a stop of the round. ctx is the round's context: an expired one ends pruneOrg without a warning.
+func (c *Compiler) pruneOrg(ctx context.Context, org uuid.UUID, roundStart time.Time, round PruneResult) (o orgPrune,
+	end PruneEnd, err error) {
 	ctx = systemContext(ctx, org)
 	now := c.now()
 	for range c.prunePages {
+		if round.Pages+o.pages > 0 && c.pruneClock().Sub(roundStart)+max(round.MaxPage, o.maxPage) >= c.pruneBudget {
+			return o, PruneEndBudget, nil
+		}
+		o.started = true
+		began := c.pruneClock()
 		var due []pgstore.ListDueBundleObjectsRow
 		if err := c.pool.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
 			var err error
 			due, err = q.ListDueBundleObjects(ctx, pgstore.ListDueBundleObjectsParams{Now: now, RowLimit: int32(c.pruneBatch)}) //nolint:gosec // at most objectstore.PurgeBatch
 			return err
 		}); err != nil {
-			slog.WarnContext(ctx, "bundle version prune skipped an organization", "organization", org, "error", err)
-			return o, time.Since(roundStart) >= c.pruneBudget, nil
-		}
-		if len(due) > 0 {
-			stop, err := c.prunePage(ctx, org, due, now, &o)
-			if stop != nil {
-				return o, false, stop
-			}
-			if err != nil {
+			if ctx.Err() == nil {
 				slog.WarnContext(ctx, "bundle version prune skipped an organization", "organization", org, "error", err)
-				return o, time.Since(roundStart) >= c.pruneBudget, nil
 			}
+			return o, "", nil
 		}
-		if time.Since(roundStart) >= c.pruneBudget {
-			return o, true, nil
+		if len(due) == 0 {
+			break
+		}
+		stop, err := c.prunePage(ctx, org, due, now, &o)
+		o.pages++
+		o.maxPage = max(o.maxPage, c.pruneClock().Sub(began))
+		if ctx.Err() != nil {
+			return o, "", nil
+		}
+		if stop != nil {
+			return o, "", stop
+		}
+		if err != nil {
+			slog.WarnContext(ctx, "bundle version prune skipped an organization", "organization", org, "error", err)
+			return o, "", nil
 		}
 		if len(due) < c.pruneBatch {
 			break
 		}
 	}
-	return o, false, nil
+	return o, "", nil
 }
 
 // prunePage deletes the objects of one page of due versions and clears or defers their rows. stop ends the round
@@ -202,7 +253,22 @@ func (c *Compiler) logPruned(ctx context.Context, org uuid.UUID, o orgPrune, beg
 		backlog = -1
 	}
 	slog.InfoContext(octx, "bundle versions pruned", "organization", org, "deleted", o.deleted, "failed", o.failed,
-		"backlog", backlog, "duration", time.Since(began))
+		"backlog", backlog, "duration", c.pruneClock().Sub(began), "pages", o.pages, "max_page", o.maxPage)
+}
+
+// logRound writes the round's summary line (amendment ab point 5) for a round that sent a page or reached the limit;
+// a round that reached the limit is a failure, so its line is a warning.
+func (c *Compiler) logRound(ctx context.Context, res PruneResult, start time.Time) {
+	if res.Pages == 0 && res.Ended != PruneEndLimit {
+		return
+	}
+	level := slog.LevelInfo
+	if res.Ended == PruneEndLimit {
+		level = slog.LevelWarn
+	}
+	slog.Log(ctx, level, "bundle prune round", "organizations", res.Organizations, "pages", res.Pages,
+		"deleted", res.Deleted, "failed", res.Failed, "duration", c.pruneClock().Sub(start), "max_page", res.MaxPage,
+		"ended", string(res.Ended))
 }
 
 // firstFailed is the index of the first key of the page that failed.
