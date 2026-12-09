@@ -353,7 +353,9 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 		}
 		confErr = err
 	}
-	if applyConf && confErr == nil && l.restartPending.Load() {
+	// A restart that failed after the suspension's configuration was written must be retried while the upgrade still
+	// fails: himmelblaud reads pam_allow_groups only at start, and the suspension no longer changes on later passes.
+	if (applyConf || l.packagesPresent()) && confErr == nil && l.restartPending.Load() {
 		confErr, confStage = l.restartAfterHolds(ctx), protocol.LoginStageRestart
 	}
 	noticeChanged, noticeErr := l.applyNotice(ctx, s.Notice)

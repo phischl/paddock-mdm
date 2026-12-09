@@ -763,6 +763,54 @@ func TestLoginSuspensionDoesNotWaitForAFailingUpgrade(t *testing.T) {
 	}
 }
 
+// TestLoginSuspensionRetriesAFailedRestartDuringAFailingUpgrade (PDK-1126f review 1): when the himmelblaud restart
+// fails on the pass that suspends or lifts, the next pass retries it although the upgrade is still waiting for its
+// back-off; himmelblaud reads pam_allow_groups only at start.
+func TestLoginSuspensionRetriesAFailedRestartDuringAFailingUpgrade(t *testing.T) {
+	ctx := context.Background()
+	for _, lift := range []bool{false, true} {
+		t.Run(map[bool]string{false: "suspend", true: "lift"}[lift], func(t *testing.T) {
+			sys, l, events := loginFixture(t)
+			sys.Sessions = deviceSessions
+			now := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+			l.Now = func() time.Time { return now }
+			allowed, suspended := loginSpec(), loginSpec()
+			suspended.Suspended, suspended.Himmelblau.PamAllowGroups = true, []string{}
+			from, to := allowed, suspended
+			if lift {
+				from, to = suspended, allowed
+			}
+			l.Apply(ctx, loginResource(t, from))
+			from.Himmelblau.PackageVersion, to.Himmelblau.PackageVersion = "4.0.5", "4.0.5"
+			sys.AptVersion, sys.AptTimeout = "4.0.5-ubuntu24.04", true
+			if res := l.Apply(ctx, loginResource(t, from)); res.Status != reconcile.Error {
+				t.Fatalf("timed-out upgrade %+v", res)
+			}
+			sys.AptTimeout = false
+			sys.TakeCalls()
+			takeEvents(events)
+			now = now.Add(time.Minute)
+
+			r := loginResource(t, to)
+			sys.FailCmd = "systemctl restart himmelblaud.service"
+			if res := l.Apply(ctx, r); res.Status != reconcile.Error {
+				t.Fatalf("pass with the failing restart %+v", res)
+			}
+			sys.TakeCalls()
+			sys.FailCmd = ""
+			if res := l.Apply(ctx, r); res.Status != reconcile.Error || !strings.HasPrefix(res.Message, protocol.LoginStageApt+": ") {
+				t.Fatalf("retry %+v, want only the apt error", res)
+			}
+			if calls := sys.TakeCalls(); !slices.Contains(calls, "systemctl restart himmelblaud.service") {
+				t.Fatalf("the failed restart was not retried: %q", calls)
+			}
+			if changes, err := l.Plan(ctx, r); err != nil || slices.Contains(changes, "restart himmelblaud") {
+				t.Fatalf("plan after the retry %v %v", changes, err)
+			}
+		})
+	}
+}
+
 // TestLoginSuspensionWithASuccessfulUpgrade (PDK-1126f): a suspension in the same bundle as a successful upgrade is
 // applied once, as before.
 func TestLoginSuspensionWithASuccessfulUpgrade(t *testing.T) {
