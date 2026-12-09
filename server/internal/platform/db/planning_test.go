@@ -159,8 +159,8 @@ const (
 	planSmallDevices = 5
 	planLargeDevices = 70000
 	planEventsPerDev = 10
-	// planBound is the time bound of one execution in the large organization (ADR 0055 decision 5).
-	planBound = time.Second
+	// planDeadline ends one execution early: a plan built for the small organization ran for minutes in the large one.
+	planDeadline = 30 * time.Second
 )
 
 // planOrgs seeds a small organization and one of planLargeDevices devices, each device with status, a bundle and
@@ -231,11 +231,13 @@ func planOrgs(t *testing.T) (small, large, smallDevice, largeDevice uuid.UUID) {
 
 // TestOrganizationPoolPlansPerExecution is the regression test of PDK-1079 (ADR 0055 decision 5): on one pooled
 // connection, each query that was catastrophic with a plan built for a small organization runs six times in a small
-// organization and then once in an organization of 70 000 devices, and that run stays within 1 s. Afterwards no
+// organization and then once in an organization of 70 000 devices, and that run reads at most its budget of tuples.
+// The budget stands in for the 1 s bound of decision 5: a wall-clock bound failed on a loaded host without a
+// regression (PDK-1243), while the tuples a plan reads depend only on the plan and the data. Afterwards no
 // statement of the connection holds a generic plan, and a parameterless statement run six times in the small
 // organization is planned for the large one when it runs there. Every device has a status row, so the attention
-// view's plan in the large organization costs more than PostgreSQL's JIT thresholds: the pools run as in production,
-// and the 1 s bound also proves that organization pools do not JIT-compile (ADR 0055 decision 7).
+// view's plan in the large organization costs more than PostgreSQL's JIT thresholds, and the test asserts that the
+// organization pool does not JIT-compile it (ADR 0055 decision 7).
 func TestOrganizationPoolPlansPerExecution(t *testing.T) {
 	if testing.Short() {
 		t.Skip("seeds 70 000 devices")
@@ -260,69 +262,121 @@ func TestOrganizationPoolPlansPerExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	device := map[uuid.UUID]uuid.UUID{small: smallDevice, large: largeDevice}
+	// The per-execution plans read a few tuples per device of the large organization: the attention view about 8,
+	// the device lists about 4, including the other organizations' rows a sequential scan passes. The plans built in
+	// the small organization read 14 to 20 per device or ran into the deadline (PDK-1243, with the pool forced to
+	// pgx's statement cache). The event queries read one event of one device; the generic plan reads all of the
+	// device's events.
+	const (
+		attentionBudget = 10 * planLargeDevices
+		deviceBudget    = 5 * planLargeDevices
+		eventBudget     = planEventsPerDev / 2
+	)
 	queries := []struct {
 		name string
 		pool *db.OrgPool
-		run  func(ctx context.Context, q *pgstore.Queries, device uuid.UUID) error
+		// budget is the most tuples one execution in the large organization may read (tupleCount.total).
+		budget int64
+		run    func(ctx context.Context, q *pgstore.Queries, device uuid.UUID) error
 	}{
-		{"CountAttention", pool, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
+		{"CountAttention", pool, attentionBudget, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
 			_, err := q.CountAttention(ctx, pgstore.CountAttentionParams{CountLimit: 10001})
 			return err
 		}},
-		{"ListAttention", pool, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
+		{"ListAttention", pool, attentionBudget, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
 			_, err := q.ListAttention(ctx, pgstore.ListAttentionParams{Sort: "since", MaxRows: 50})
 			return err
 		}},
-		{"ListAttentionConditionKeys", pool, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
+		{"ListAttentionConditionKeys", pool, attentionBudget, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
 			_, err := q.ListAttentionConditionKeys(ctx)
 			return err
 		}},
-		{"ListDevicesWithOutdatedSchema", compilerPool, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
+		{"ListDevicesWithOutdatedSchema", compilerPool, deviceBudget, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
 			_, err := q.ListDevicesWithOutdatedSchema(ctx)
 			return err
 		}},
-		{"ListConfigRolloutDevices", pool, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
+		{"ListConfigRolloutDevices", pool, deviceBudget, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
 			_, err := q.ListConfigRolloutDevices(ctx, nil)
 			return err
 		}},
-		{"MaxDeviceEventSeenBefore", pool, func(ctx context.Context, q *pgstore.Queries, d uuid.UUID) error {
+		{"MaxDeviceEventSeenBefore", pool, eventBudget, func(ctx context.Context, q *pgstore.Queries, d uuid.UUID) error {
 			_, err := q.MaxDeviceEventSeenBefore(ctx, pgstore.MaxDeviceEventSeenBeforeParams{DeviceID: d, Before: time.Now()})
 			return err
 		}},
-		{"ListDeviceEventSeenAbove", pool, func(ctx context.Context, q *pgstore.Queries, d uuid.UUID) error {
+		{"ListDeviceEventSeenAbove", pool, eventBudget, func(ctx context.Context, q *pgstore.Queries, d uuid.UUID) error {
 			_, err := q.ListDeviceEventSeenAbove(ctx, pgstore.ListDeviceEventSeenAboveParams{DeviceID: d, Above: planEventsPerDev - 1})
 			return err
 		}},
 	}
 	for _, query := range queries {
 		t.Run(query.name, func(t *testing.T) {
-			timed := func(org uuid.UUID) time.Duration {
-				// A plan built for the small organization ran for minutes here; the deadline keeps a failure short.
-				runCtx, cancel := context.WithTimeout(orgCtx(org), 30*time.Second)
+			measured := func(org uuid.UUID) (time.Duration, tupleCount) {
+				runCtx, cancel := context.WithTimeout(orgCtx(org), planDeadline)
 				defer cancel()
 				var elapsed time.Duration
-				err := query.pool.InOrg(runCtx, func(ctx context.Context, q *pgstore.Queries) error {
+				var read tupleCount
+				err := db.InOrgTx(query.pool, runCtx, func(tx pgx.Tx) error {
+					before, err := tuplesRead(runCtx, tx)
+					if err != nil {
+						return err
+					}
 					start := time.Now()
-					err := query.run(ctx, q, device[org])
+					err = query.run(runCtx, pgstore.New(tx), device[org])
 					elapsed = time.Since(start)
+					if err != nil {
+						return err
+					}
+					after, err := tuplesRead(runCtx, tx)
+					read = after.minus(before)
 					return err
 				})
 				if err != nil {
 					t.Fatalf("%s after %s: %v", query.name, elapsed, err)
 				}
-				return elapsed
+				return elapsed, read
 			}
 			for range 6 {
-				timed(small)
+				measured(small)
 			}
-			if elapsed := timed(large); elapsed > planBound {
-				t.Fatalf("%s in the large organization after six runs in the small one: %s, want at most %s",
-					query.name, elapsed, planBound)
-			} else {
-				t.Logf("%s in the large organization: %s", query.name, elapsed)
+			elapsed, read := measured(large)
+			if read.total() > query.budget {
+				t.Fatalf("%s in the large organization after six runs in the small one read %d heap tuples and %d index "+
+					"entries, want at most %d in total", query.name, read.Heap, read.Index, query.budget)
 			}
+			t.Logf("%s in the large organization: %d heap tuples, %d index entries, %s", query.name, read.Heap, read.Index, elapsed)
 		})
 	}
+
+	t.Run("attention view not JIT-compiled", func(t *testing.T) {
+		jitted := func(tx pgx.Tx) bool {
+			var raw []byte
+			if err := tx.QueryRow(ctx, "EXPLAIN (FORMAT JSON) SELECT count(*) FROM attention_condition").Scan(&raw); err != nil {
+				t.Fatalf("EXPLAIN the attention view: %v", err)
+			}
+			var plan []map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 {
+				t.Fatalf("EXPLAIN the attention view: %s %v", raw, err)
+			}
+			_, ok := plan[0]["JIT"]
+			return ok
+		}
+		err := db.InOrgTx(pool, orgCtx(large), func(tx pgx.Tx) error {
+			if jitted(tx) {
+				t.Errorf("the organization pool JIT-compiles the attention view in the large organization")
+			}
+			// Without this the check would also pass for a plan below the JIT thresholds, which proves nothing.
+			if _, err := tx.Exec(ctx, "SET LOCAL jit = on"); err != nil {
+				return err
+			}
+			if !jitted(tx) {
+				t.Errorf("with jit = on the attention view in the large organization is not JIT-compiled: the seed no longer exceeds the JIT thresholds")
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
 
 	t.Run("no generic plan cached", func(t *testing.T) {
 		for _, p := range []*db.OrgPool{pool, compilerPool} {
@@ -414,4 +468,24 @@ func noGenericPlan(t *testing.T, p *db.OrgPool, org uuid.UUID) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// tupleCount is what the executor read in a transaction: heap tuples read by sequential scans or fetched by index
+// scans (Heap), and index entries returned by index scans, index-only ones included (Index).
+type tupleCount struct{ Heap, Index int64 }
+
+func (c tupleCount) minus(o tupleCount) tupleCount {
+	return tupleCount{c.Heap - o.Heap, c.Index - o.Index}
+}
+
+func (c tupleCount) total() int64 { return c.Heap + c.Index }
+
+// tuplesRead returns the tuples the user tables and indexes have served tx so far (pg_stat_xact_*: the counts of the
+// transaction's own backend, not yet flushed, so other sessions do not add to them).
+func tuplesRead(ctx context.Context, tx pgx.Tx) (tupleCount, error) {
+	var c tupleCount
+	err := tx.QueryRow(ctx, `SELECT
+  (SELECT coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0) FROM pg_stat_xact_user_tables),
+  (SELECT coalesce(sum(pg_stat_get_xact_tuples_returned(indexrelid)), 0) FROM pg_stat_user_indexes)`).Scan(&c.Heap, &c.Index)
+	return c, err
 }
