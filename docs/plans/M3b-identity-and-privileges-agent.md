@@ -183,3 +183,205 @@ S4: GDM unlock behaves differently from PoC C5c with the auth-phase deny line; p
 | R1 | apt operations from the agent can collide with unattended-upgrades (dpkg lock) | Retry with back-off up to 10 min; report `login.apply_failed {stage:"apt"}` |
 | R2 | UID-based sudoers needs the user resolvable | Unresolvable users get no sudo until they logged in once; documented |
 | R3 | System gates with GDM automation are slow and brittle | Reuse PoC helpers; screenshots stored as evidence on failure |
+
+## Amendment 2026-12-09 (architect, PDK-1126g) — a suspension counts as applied only after himmelblaud restarted
+
+Binding language as above: **MUST** / **MUST NOT** / **SHOULD** / **MAY**. This amendment refines decision 10 (second
+bullet) and step 7's restart. It changes `agent/internal/reconcile/login.go` and its tests only.
+
+### A1. Goal
+
+A device reports `logins.suspension_applied`, and terminates the directory users' sessions, only on the pass on which
+the suspended `pam_allow_groups` is in effect in the running `himmelblaud`. An organization admin who reads
+`device.logins_suspension_applied` in the audit trail can rely on directory logins being refused from that moment.
+
+### A2. Context
+
+- `himmelblaud` reads `pam_allow_groups` only at start (ADR 0019, C3: "daemon restart required"). The empty allow
+  list written to `/etc/himmelblau/himmelblau.conf` therefore denies nobody until the restart succeeded.
+- Before this amendment `Login.Apply` decided `suspended` from the file on disk
+  (`s.Suspended && !wasSuspended && suspendedConf(l.read(HimmelblauConf))`). When the restart failed, or a hold of the
+  shield deferred it (`restartAfterHolds` returns `nil` without restarting), the same pass still terminated the
+  sessions and emitted the event. Until a later pass restarted the daemon, PAM admitted directory users again, the
+  audit said the suspension was applied, and users who signed in again in that window were never terminated: the next
+  pass saw `wasSuspended == true`.
+- The same `!wasSuspended` rule lost the suspension when `sessions.List` failed on the suspension pass: no
+  termination, no event, no retry.
+- `restartPending` is process memory. An agent restart between the configuration write and the successful daemon
+  restart forgets it.
+
+### A3. Options
+
+| Option | For | Against |
+| --- | --- | --- |
+| (a) Session termination and event wait for a successful restart after the configuration write | The event is true when emitted; one termination, at the moment re-login is impossible; no new code; the documented meaning of `device.logins_suspension_applied` ("directory logins are refused and directory users' sessions were terminated") becomes correct | Running sessions live until the restart succeeds; needs a record of the pending suspension across passes |
+| (b) Event and termination as before, a restart failure reported separately | No delay of the termination | The event stays false at emission and audit events are never rewritten; a reader must correlate two events; users who sign in again in the window keep their sessions; the restart failure is already reported as `login.apply_failed {stage:"restart"}`, so a second signal adds nothing |
+| (c) Terminate at once without an event, terminate again with the event after the restart | Strongest against a session that is already hostile | Two terminations for one suspension; the first one does not keep anybody out; the tool against one hostile account is the user lock, whose deny list is read by PAM at every authentication and needs no restart |
+
+### A4. Decision
+
+**(a).** No new audit code, no change to the closed registry in `server/internal/domain/audit/codes.go`, no change
+to the event schema (`logins.suspension_applied {sessions_terminated}`), to `api/openapi/device.yaml`, to
+`pkg/protocol` or to `pkg/compat/testdata`. The meaning of the event does not change; its emission moves to the pass
+that makes it true. A restart failure keeps its existing report `login.apply_failed {stage:"restart"}`
+(`device.login_apply_failed`).
+
+Agent design contract 8 (fail safe) is not touched: the agent terminates sessions only for a suspension the server
+sent in a signed bundle, and this amendment only delays that action. Nothing is locked, wiped or blocked on the
+agent's own initiative.
+
+Binding rules:
+
+1. **Pending suspension.** `Login` MUST keep a pending suspension from the pass that wrote the suspended
+   configuration until the pass that emitted `logins.suspension_applied`, in two places: the field
+   `suspensionPending bool` and the record file `LoginSuspensionPending`. The field is read and written by `Apply`
+   only; `Plan` MUST NOT read it.
+2. **Record file.** `/var/lib/paddock/state/login-suspension-pending`, content `1\n`, mode `0600`, owner `0:0`,
+   written with `l.Sys.WriteFileAtomic` and removed with `l.Sys.Remove`, never through `writeManaged` and never
+   handed to `Guard`. A failed write or a failed removal (other than `fs.ErrNotExist`) MUST be logged with
+   `slog.WarnContext` and MUST NOT fail the pass or change the result; the field stays authoritative for the running
+   process.
+3. **Load.** The first `Apply` of a `Login` value that got past `l.state(s)` MUST read the record once (field
+   `suspensionLoaded bool`). When `l.Sys.ReadFile(LoginSuspensionPending)` returns no error:
+   `suspensionPending = true` and `l.restartPending.Store(true)`. Reason: the process that wrote the record may have
+   died before its restart of `himmelblaud` succeeded; one repeated restart is harmless.
+4. **Set and clear.** After the configuration step and the socket drop-in step, and before the restart gate
+   (`if (applyConf || l.packagesPresent()) && confErr == nil && l.restartPending.Load()`):
+   - `!s.Suspended && suspensionPending` → clear (field `false`, remove the record). No termination, no event: the
+     suspension was lifted before it took effect.
+   - `s.Suspended && !wasSuspended && suspendedConf(l.read(HimmelblauConf)) && !suspensionPending` → set (field
+     `true`, write the record) and `l.restartPending.Store(true)`.
+5. **Apply.** The `suspended` argument of `l.sessions` MUST be
+   `l.suspensionPending && suspendedConf(l.read(HimmelblauConf)) && !l.restartPending.Load()`. `restartPending` is
+   false only after `restartAfterHolds` ran the restart and `himmelblaud` became active; a failed restart and a
+   restart a hold deferred both leave it true.
+6. **Done.** The pending suspension MUST be cleared (field `false`, record removed) exactly when `l.sessions` emitted
+   `logins.suspension_applied`, also when single `loginctl terminate-user` calls failed (the event carries the number
+   that succeeded, as before). When `sessions.List` fails, nothing is emitted, the pending suspension stays and the
+   next pass tries again. The order is: terminate, emit, clear.
+7. **Reported failure.** After the session step, when `suspensionPending` is still true and `confErr != nil`, `Apply`
+   MUST return `l.fail(r.ID, confStage, confErr)` before it reports `aptErr`. Reason: while an upgrade and the
+   restart both fail, the admin must see why the suspension is not applied; `fail` reports the same failure once.
+8. The user lock (deny list, `user.lock_applied`) MUST NOT change: it does not depend on the restart.
+9. `restartAfterHolds`, `restart`, `installPackages`, `Plan`, `renderHimmelblauConf` and `suspendedConf` MUST NOT
+   change.
+
+### A5. Non-goals
+
+- A restart that the agent forgets for another configuration change (lifting a suspension, a changed allow list)
+  when the agent process restarts before the daemon restart succeeded. Pre-existing; separate ticket.
+- A new device event, audit code, notification or portal change.
+- `agent/internal/revoke/`, `agent/cmd/paddock-revoke/`, `server/`, `pkg/`, `api/`, `docs/architecture.md`,
+  `docs/adr/`.
+
+### A6. Affected files
+
+| Path | Action | Purpose |
+| --- | --- | --- |
+| `agent/internal/reconcile/login.go` | change | rules 1–7; doc comments of `Login`, `Apply` and `sessions` |
+| `agent/internal/reconcile/login_test.go` | change | tests T1, T2, T4–T6; the one adjusted assertion named in A8 |
+| `agent/internal/reconcile/shield_hold_test.go` | change | test T3 |
+| `agent/internal/reconcile/fakesys/fakesys.go` | change | `Loginctl`: `list-sessions` returns `("Failed to connect to bus\n", 1, nil)` when `FailCmd == "loginctl list-sessions"` |
+| `docs/operations/device-login.md` | change | section "Suspending logins", text in A7 |
+| `changelog.d/pdk-1126g.fixed.md` | new | operator-visible fix |
+
+### A7. Interface
+
+```go
+// LoginSuspensionPending records a suspension whose configuration is written and whose sessions are not terminated
+// yet: himmelblaud reads pam_allow_groups only at start, so the suspension counts as applied only after a successful
+// restart (plan M3b amendment 2026-12-09).
+const LoginSuspensionPending = "/var/lib/paddock/state/login-suspension-pending"
+
+type Login struct {
+	// existing fields unchanged
+	suspensionPending bool
+	suspensionLoaded  bool
+}
+```
+
+How `l.sessions` tells `Apply` that it emitted the event is a freedom (A10).
+
+Sentence to add at the end of the first paragraph of "Suspending logins" in `docs/operations/device-login.md`:
+
+> The device ends the sessions and reports `device.logins_suspension_applied` only after its login service restarted
+> with the empty allow list. While that restart fails or waits for a package transaction, the sessions stay, the
+> device reports `device.login_apply_failed` with stage `restart` for a failure, and it tries again at every pass.
+
+### A8. Tests (`agent/internal/reconcile`, unit level, `fakesys`)
+
+Every test starts from `loginFixture`, `sys.Sessions = deviceSessions` and one `Apply` of `loginSpec()`; "suspended
+spec" is `loginSpec()` with `Suspended = true` and `Himmelblau.PamAllowGroups = []string{}`.
+
+- **T1 `TestLoginSuspensionWaitsForTheRestart`** (mandatory case). `sys.FailCmd = "systemctl restart
+  himmelblaud.service"`; two passes with the suspended spec: each returns `Error` with message prefix `restart: `;
+  no `loginctl terminate-user` call; no `logins.suspension_applied`; `himmelblau.conf` on disk is the suspended
+  render; `sys.Files[reconcile.LoginSuspensionPending]` exists; `Plan` contains `restart himmelblaud`; over both
+  passes exactly one `login.apply_failed` with `"stage":"restart"`. Then `sys.FailCmd = ""`: the pass does not
+  return `Error`; in its calls `systemctl restart himmelblaud.service` comes before the first `loginctl
+  terminate-user`; both `loginctl terminate-user 811622788` and `loginctl terminate-user 923001122`; exactly one
+  `logins.suspension_applied` with `{"sessions_terminated":3}`; the record file is gone. One more pass: no calls, no
+  events.
+- **T2 `TestLoginSuspensionWaitsForTheRestartDuringAFailingUpgrade`**. Setup as subtest `backoff` of
+  `TestLoginSuspensionDoesNotWaitForAFailingUpgrade` (timed-out upgrade to 4.0.5, clock one minute on). With the
+  failing restart the suspended pass returns `Error` with prefix `restart: `, terminates nothing and emits no
+  `logins.suspension_applied`. With `sys.FailCmd = ""` the next pass restarts, terminates both users, emits one
+  event and returns `Error` with prefix `apt: `.
+- **T3 `TestLoginSuspensionWaitsForAHeldRestart`** (`shield_hold_test.go`, lock held by the test as in the existing
+  test that asserts "a configuration restart of himmelblaud is waiting"). The suspended pass does not return
+  `Error`, restarts nothing, terminates nothing, emits no `logins.suspension_applied`; `Plan` contains `restart
+  himmelblaud`. After the lock is released: restart, both terminations, one event.
+- **T4 `TestLoginSuspensionLiftedBeforeTheRestart`**. Failing restart on the suspended pass; then `sys.FailCmd = ""`
+  and a pass with `loginSpec()`: `himmelblau.conf` equals `wantConf`, one restart, no termination, no
+  `logins.suspension_applied`, the record file is gone. A following pass with `loginSpec()`: no calls.
+- **T5 `TestLoginPendingSuspensionSurvivesAnAgentRestart`**. Failing restart on the suspended pass; then
+  `sys.FailCmd = ""` and a **new** `&reconcile.Login{Sys: sys, Events: <the same emitter>}`: its first `Apply` of the
+  suspended spec restarts `himmelblaud`, terminates both users, emits one event and removes the record file.
+- **T6 `TestLoginSuspensionRetriesAFailedSessionList`**. `sys.FailCmd = "loginctl list-sessions"`; the suspended
+  pass returns `Error` with prefix `sessions: `, emits no `logins.suspension_applied`, and the record file exists.
+  With `sys.FailCmd = ""` the next pass does not restart again, terminates both users and emits one event.
+- **Existing tests.** They MUST pass unchanged, with one exception: in
+  `TestLoginSuspensionTerminatesDirectorySessions` the assertion on `calls[len(calls)-2:]` becomes an assertion that
+  the calls of the pass with prefix `loginctl terminate-user` are exactly `loginctl terminate-user 811622788`,
+  `loginctl terminate-user 923001122` in this order (the removal of the record file is now the last call). No other
+  assertion of an existing test may change.
+- Regression proof: T1, T2, T3 and T6 fail against `login.go` before the change.
+
+### A9. Acceptance criteria
+
+1. Given a device with directory sessions and a `himmelblaud` restart that fails, when a bundle with `suspended =
+   true` is applied, then no session is terminated, the organization admin sees no
+   `device.logins_suspension_applied` for the device and sees one `device.login_apply_failed` with stage `restart`
+   (T1, T2).
+2. Given that state, when a later pass restarts `himmelblaud` successfully, then the directory sessions are
+   terminated after the restart and the organization admin sees exactly one `device.logins_suspension_applied` with
+   the number of terminated sessions (T1, T2).
+3. Given a package transaction that holds `himmelblaud`, when a suspension arrives, then termination and event wait
+   until the pass that restarted the daemon, and `paddockd`'s plan shows `restart himmelblaud` to the local admin
+   meanwhile (T3).
+4. Given a pending suspension, when the server lifts it before the restart succeeded, then no session is terminated
+   and the organization admin sees no `device.logins_suspension_applied` (T4).
+5. Given a pending suspension, when the agent process restarts, then the next pass restarts `himmelblaud`,
+   terminates the sessions and reports the suspension once (T5).
+6. Given a failing session listing on the pass that would apply the suspension, then the next pass applies it (T6).
+7. A suspension whose restart succeeds on the first pass behaves as before: one pass, one event (existing tests).
+
+### A10. Freedoms
+
+Names of unexported helpers; whether `l.sessions` returns an additional value or `Apply` passes a callback to learn
+that the event was emitted; wording of log messages, doc comments and of the changelog fragment (operator language,
+no identifiers of the code).
+
+### A11. Stop conditions
+
+Stop and report instead of deciding when: an existing test other than the one named in A8 fails; `Apply` turns out
+to run concurrently with itself; a rule of A4 cannot be met without changing a function listed in rule 9; a change
+outside the files of A6 would be needed.
+
+### A12. Risks
+
+| # | Item | Default |
+| --- | --- | --- |
+| R1 | While the restart keeps failing, running directory sessions stay (before: terminated at once, re-login possible) | Accepted: the failure is reported once as `device.login_apply_failed`, every pass retries, and one hostile account is handled by the user lock, which needs no restart |
+| R2 | The record cannot be removed and the agent restarts later | One more restart, termination and event; the event is true (sessions were terminated again) |
+| R3 | A local root user creates the record file | With a suspended bundle: one restart, termination and event; otherwise one restart. Root can do both without the file |
