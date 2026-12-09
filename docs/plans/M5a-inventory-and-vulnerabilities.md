@@ -5948,3 +5948,241 @@ The budget of H-3 decision 5 is a manual measurement recorded in the result docu
 ### H-9 Size (amends G-9)
 
 The migration grows by about 15 lines; the worker by about 8. Production lines stay under G-9's stop at 250.
+
+## Amendment 2026-12-09 i (architect, PDK-1122e) — attention kinds for a silent fleetd and an unknown agent binary
+
+Status: Accepted (architect, 2026-12-09). Binding. It replaces the last bullet of amendment 2026-11-16 c, E6 ("No new
+attention kind"), and the sentence "a tamper finding and no attention kind" of ADR 0056 amendment c, **for the
+attention page only**: the audit codes, the tamper findings and the watch stay as they are. Implementation: PDK-1122e
+(PR #787, head `1b34b28f` reviewed here). The PR's choices are kept where I-3 says so and changed where I-3 says so.
+
+### I-1 Context
+
+- The attention view `attention_condition` (newest definition: migration 00169) is read per execution on the
+  organization pools (ADR 0055 decisions 1 and 7: `QueryExecModeCacheDescribe`, `jit = off`) by `ListAttention`,
+  `CountAttention`, `ListAttentionDevices`, `CountAttentionDevices` and the worker's findings loop
+  (`ListAttentionConditionKeys`). `TestOrganizationPoolPlansPerExecution` bounds the list and the count at 1 s in a
+  70 000-device organization.
+- The fleetd silence watch (amendments c, d and f) writes three columns of `device_inventory_ref`.
+  `MarkFleetSilentReported` sets `fleet_silent_reported_at` only `WHERE fleet_silent_reported_at IS NULL`, in the
+  transaction of `device.tamper_fleetd_silent`. `ResetFleetSilence` (the device stopped checking in) clears
+  `fleet_silent_since` and `fleet_silent_checkin_at` and keeps `fleet_silent_reported_at`. Only `ClearFleetSilence`,
+  issued when the device's fleetd is fresh again, sets it to NULL. A deleted inventory reference
+  (`DeleteDeviceInventory` without `keep_ref`) removes the row.
+- The agent binary check (amendment 2026-11-16, A3) keeps its open state in `inventory_policy_result`: the row with
+  `policy_key = 'paddock_agent_binary_known'`, `passing = false` and `alerted_at` set by `MarkAgentNotRunningReported`
+  (`now()`) in the transaction of `device.tamper_agent_binary_changed`. `UpsertPolicyResult` sets `alerted_at = NULL`
+  when the policy passes again; `DeleteMissingPolicyResults` keeps an alerted row whose policy is unanswered. This is
+  the same mechanism the existing kind `agent_not_running` reads (`policy_key = 'paddock_agent_running'`).
+- E6 rejected attention kinds because a kind rewrites the attention view in a migration and extends the admin API
+  enum. PDK-1122e pays that cost anyway, so a second kind in the same migration costs one more branch.
+
+### I-2 Measurements (throwaway `postgres:18.7` container of `deploy/compose/versions.env`, PR #787's migrations)
+
+Seed: one organization with 70 000 active devices, one with 5. Every device has a `device_status` row, a bundle, a
+`device_inventory_ref` row and 6 policy results (420 030 rows). 3 devices of the large organization and 2 of the
+small one are silent; 2 and 1 have an alerted unknown binary. The reads ran as `paddock_api` with
+`set_config('paddock.org_id', …, true)` and `jit = off`, with real parameter values (per-execution planning). Autovacuum
+was off on the seeded tables. Times are the second of two runs. The 1-minute host load was 6 to 19 (22 cores).
+
+States:
+- **no statistics**: never analyzed, `VACUUM` only;
+- **current**: `VACUUM ANALYZE` after the seed;
+- **stale**: analyzed while no device was silent and no binary was alerted, then a new 5-device organization was
+  added and the marks were set again without `ANALYZE` (the worst case of ADR 0055 amendment 3).
+
+Run 1 used the PR's index `device_inventory_ref (device_id) WHERE fleet_silent_reported_at IS NOT NULL`. Run 2 used
+the indexes of I-3 decision 3 and added a third organization of 30 000 devices, all silent and all with an alerted
+binary (mass silence), in the "no statistics" and "current" states.
+
+Single branches (the branch's SELECT alone):
+
+| Branch, large organization | no statistics | current | stale |
+| --- | --- | --- | --- |
+| `fleetd_silent`, run 1 (PR index) | 50 ms: nested loop over the organization's 70 000 devices, each probing the partial index (71 267 buffers) | 0.03 ms: partial index scan, the RLS filter drops the other organization's 2 rows, then `device_pkey` (23 buffers) | 0.04 ms, same plan |
+| `fleetd_silent`, run 2 (I-3 index) | 95 ms: the same loop; the probe's index condition is organization and device (210 003 buffers) | 47 ms: under mass silence the estimate is 21 041 rows, so a hash join with a seq scan of `device` (1 725 buffers); the partial index itself reads 4 buffers | 0.02 ms: index condition on the organization, no rows from other organizations |
+| `agent_binary_changed`, run 1 (no index) | more than 60 s (statement timeout) | 12.2 ms: parallel seq scan of `inventory_policy_result` (4 345 buffers) | 11.7 ms |
+| `agent_binary_changed`, run 2 (I-3 index) | more than 60 s | 0.04 ms: `inventory_policy_result_alerted_idx` | 0.02 ms |
+| `agent_not_running` (existing branch), run 1 | more than 60 s | 12.1 ms | 11.3 ms |
+| `agent_not_running` (existing branch), run 2 (I-3 index) | more than 60 s | 0.02 ms | 0.01 ms |
+
+Every branch takes under 0.1 ms in the 5-device organizations, in every state and in both runs.
+
+Whole queries, large organization. Each cell lists the view of 00169, then 00169 plus `fleetd_silent`, then I-3's view
+with both kinds:
+
+| Query | current, run 1 | stale, run 1 | current, run 2 | stale, run 2 |
+| --- | --- | --- | --- | --- |
+| `ListAttention` (since, 50) | 388 / 372 / 437 ms | 379 / 359 / 391 ms | 534 / 600 / 378 ms | 351 / 400 / 424 ms |
+| `CountAttention` | 340 / 369 / 360 ms | 375 / 308 / 379 ms | 442 / 378 / 441 ms | 386 / 408 / 427 ms |
+| `ListAttentionConditionKeys` | 334 / 403 / 370 ms | 375 / 372 / 353 ms | 478 / 517 / 557 ms | 585 / 423 / 368 ms |
+| `ListAttention` with both new kinds as filter | 46 / 48 / 78 ms | 48 / 51 / 75 ms | 81 / 89 / 116 ms | 55 / 76 / 56 ms |
+
+Run-to-run variation under the host load is about ±100 ms. The new branches add less than that, and every value stays
+under ADR 0055's 1 s bound. The 5-device organizations stay under 1 ms.
+
+**Pre-existing finding (not caused by this ticket).** With no statistics, `ListAttention` in the 70 000-device
+organization exceeds a 20 s statement timeout for **every** variant, the 00169 view included. An earlier run without
+a timeout was still running after more than 5 minutes. The `agent_not_running` branch alone exceeds 60 s: the planner
+estimates 2 active devices, loops over all 70 000, and for each device builds a `BitmapAnd` over
+`inventory_policy_result_org_idx`, which holds the organization's 420 000 rows. The I-3 partial index does not change
+that plan. The state lasts until autovacuum's first `ANALYZE` of a bulk-loaded table, about a minute (ADR 0055
+amendment 4, decision 17). It is listed under I-7 for a separate ticket.
+
+### I-3 Binding decisions
+
+1. **`fleetd_silent` is right as implemented**, in all of these points:
+   - the kind name `fleetd_silent` (the kind mirrors the audit code `device.tamper_fleetd_silent`, as
+     `agent_not_running` mirrors `device.tamper_agent_not_running`);
+   - the condition `d.state = 'active' AND i.fleet_silent_reported_at IS NOT NULL`;
+   - `since = fleet_silent_reported_at`;
+   - `detail = ''`;
+   - the id `'fleetd_silent:' || d.id::text`;
+   - the portal status `warn`.
+
+   Reasons:
+   - `since` is stable. It is written once per silence (I-1) and survives a reset when the device stops checking in.
+     `fleet_silent_since` does not survive that reset, so it would make `since` jump; it is rejected.
+   - The report time matches `agent_not_running`, whose `since` is also the report time.
+   - The detail stays empty because the watch persists no reason. `reason` and `fleetd_seen_at` exist only in the
+     audit event, and the device's tamper finding links to it.
+
+   The condition ends:
+   - when `ClearFleetSilence` runs (fleetd fresh again);
+   - while the device is not `active` (hidden; it shows again on reactivation if the silence was not cleared);
+   - when the inventory reference is deleted.
+
+   The attention finding the worker opens for the condition is in addition to the tamper finding, as for
+   `agent_not_running`. This is intended.
+2. **`device.tamper_agent_binary_changed` gets an attention kind in the same migration: `agent_binary_changed`.** The
+   PR's reason for leaving it out ("no persisted open state") is wrong; see I-1. Definition:
+   - condition: `d.state = 'active' AND r.policy_key = 'paddock_agent_binary_known' AND NOT r.passing AND
+     r.alerted_at IS NOT NULL`;
+   - `since = r.alerted_at` (the report time, stable until the policy passes);
+   - `detail = ''` (the agent version the device reports may be forged by a replaced agent, ADR 0056 amendment A3);
+   - id `'agent_binary_changed:' || d.id::text`;
+   - portal status `warn`, the same rank as `agent_not_running`. `ListAttentionDevices` ranks every kind not named in
+     its `CASE` as 1, so its SQL does not change.
+
+   Reason: a replaced agent binary is at least as relevant to the organization admin as a stopped one, the open state
+   already exists, and the marginal cost is one branch and one partial index.
+3. **Indexes. The PR's index changes.** Both indexes are partial, carry the organization as the first key column and
+   the device as the second:
+
+   ```sql
+   CREATE INDEX CONCURRENTLY device_inventory_ref_fleet_silent_idx
+     ON device_inventory_ref (organization_id, device_id) WHERE fleet_silent_reported_at IS NOT NULL;
+   CREATE INDEX CONCURRENTLY inventory_policy_result_alerted_idx
+     ON inventory_policy_result (organization_id, device_id) WHERE alerted_at IS NOT NULL;
+   ```
+
+   Reasons:
+   - With the organization in the index condition, a branch reads only its own organization's marked rows. The PR's
+     `(device_id)` index reads the marked rows of **every** organization and drops the others in the RLS filter
+     (run 1: "Rows Removed by Filter"). That cost grows with the installation-wide count of silent devices, which the
+     majority guard (E3) allows to reach almost half of the live devices.
+   - The device as the second column serves the device-driven nested loop that the planner chooses without
+     statistics (run 2: index condition on organization and device).
+   - It also satisfies the admission rule of ADR 0055 amendment 3 (an index led by `organization_id` contains the
+     lookup key as its second column), should a statement on these tables ever be cached.
+   - The second index also serves the existing `agent_not_running` branch: 12 ms becomes 0.02 ms in the large
+     organization.
+4. **Two migrations, the indexes first.**
+   - **Indexes**: `server/migrations/paddock/<N>_attention_inventory_indexes.sql` uses `-- +goose NO TRANSACTION` and
+     follows `00149_inventory_policy_result_org_index.sql` exactly: for each index, `DROP INDEX CONCURRENTLY IF
+     EXISTS <name>;` and then the `CREATE INDEX CONCURRENTLY` of decision 3, with no Down migration. Reason:
+     `inventory_policy_result` holds devices × policies rows (millions at 220 000 devices), and a plain `CREATE INDEX`
+     blocks the inventory round's writes for the whole build.
+   - **View**: `server/migrations/paddock/<N+1>_attention_fleetd_silent.sql` (transactional) holds only `CREATE OR
+     REPLACE VIEW attention_condition WITH (security_invoker = true) AS`. Its body is 00169's view with every branch
+     unchanged, then the `fleetd_silent` branch of PR #787 unchanged, then this branch:
+
+     ```sql
+       UNION ALL
+       -- since is when device.tamper_agent_binary_changed was recorded for the current failure; the condition ends when
+       -- the policy passes again (UpsertPolicyResult clears alerted_at).
+       SELECT 'agent_binary_changed', d.id, d.hostname, r.alerted_at, '', 'agent_binary_changed:' || d.id::text
+       FROM inventory_policy_result r JOIN device d ON d.id = r.device_id
+       WHERE d.state = 'active' AND r.policy_key = 'paddock_agent_binary_known' AND NOT r.passing
+         AND r.alerted_at IS NOT NULL;
+     ```
+
+   - `<N>` and `<N+1>` are the next two free numbers when the PR merges. The PR's provisional `00190` becomes `<N+1>`.
+   - The header comment of the view migration names both kinds and this amendment. The sentence "The partial index
+     keeps the new branch from scanning …" moves to the index migration.
+5. **Statistics and write load: no further measure.**
+   - A partial index on plain columns has no statistics of its own. The planner uses the table's `null_frac` of
+     `fleet_silent_reported_at` or `alerted_at` and the `organization_id` statistics. I-2 shows bounded plans in all
+     three states: without statistics, a loop over the organization's devices that is linear in the organization's
+     size; with stale statistics, the index; with current statistics under mass silence, a hash join over the
+     organization's devices.
+   - No `ANALYZE` step, statistics target or `n_distinct` override is added (ADR 0055 amendment 3, option 3).
+   - Write load: the predicate columns join the indexed columns. An update that **changes**
+     `fleet_silent_reported_at` or `alerted_at` is no longer a HOT update. These are the report and clear writes, at
+     most two per silence or failure per device.
+   - Every other write keeps its HOT eligibility: the round's writes of `last_seen_at`, `policy_updated_at`,
+     `synced_at`, the silence columns, `passing`, `updated_at` and `failing_since`, and `UpsertPolicyResult`, which
+     writes `alerted_at` unchanged while the state does not change.
+   - The indexes hold only marked rows: a few pages.
+6. **Admin API (additive)** in `api/openapi/admin.yaml`:
+   - `AttentionKind` gets `agent_binary_changed` after `fleetd_silent`.
+   - The `since` description of `Attention` ends with "…; for fleetd_silent when the silence of fleetd was reported;
+     for agent_binary_changed when the unknown agent binary was reported)."
+   - The `detail` description stays ("otherwise empty" covers both kinds).
+   - `make gen` regenerates the server, portal and MCP catalog artifacts.
+7. **Portal**:
+   - `server/web/src/lib/status.ts`: `agent_binary_changed` returns `warn`.
+   - `server/web/src/lib/updates.ts`: `attentionKinds` gets `'agent_binary_changed'` after `'fleetd_silent'`.
+   - `server/web/src/locales/en.json`: `attention.kinds.agent_binary_changed` = "Agent binary unknown" and
+     `attention.action.agent_binary_changed` = "Open device".
+   - `server/web/src/locales/de.json`: `attention.kinds.agent_binary_changed` = "Agent-Binärdatei unbekannt" and
+     `attention.action.agent_binary_changed` = "Gerät öffnen".
+   - The `fleetd_silent` texts of the PR stay.
+8. **Changelog**: `changelog.d/pdk-1122e.added.md` also names `agent_binary_changed` ("a device whose agent binary
+   matches no published release, until the check passes again").
+
+### I-4 Required code changes in PR #787
+
+| Path | Change |
+| --- | --- |
+| `server/migrations/paddock/<N>_attention_inventory_indexes.sql` | new, I-3 decision 4 |
+| `server/migrations/paddock/00190_attention_fleetd_silent.sql` | renumber to `<N+1>`; drop the `CREATE INDEX`; add the `agent_binary_changed` branch; header per I-3 decision 4 |
+| `api/openapi/admin.yaml` + `make gen` outputs | I-3 decision 6 |
+| `server/web/src/lib/status.ts`, `server/web/src/lib/updates.ts`, `server/web/src/locales/en.json`, `server/web/src/locales/de.json`, `server/web/src/__tests__/status.test.ts`, `server/web/src/__tests__/updates.test.ts` | I-3 decision 7 |
+| `changelog.d/pdk-1122e.added.md` | I-3 decision 8 |
+| `server/internal/app/attention_fleetd_silent_integration_test.go` | I-5 |
+| `test/acceptance/attention_devices_test.go` | I-5 |
+| `server/internal/platform/db/planning_test.go` | I-5 |
+
+Not touched: the watch (`server/internal/inventory/fleetwatch.go`, the `inventory.sql` queries), the audit registry,
+`tamperFindingCodes`, `ListAttentionDevices`' rank `CASE`, and the other branches of the view.
+
+### I-5 Tests
+
+| Test | Level | Asserts |
+| --- | --- | --- |
+| `TestAttentionFleetdSilent` (app) | integration | as in the PR, plus:<br>- `since` equals the `At` of the first `MarkFleetSilentReported`;<br>- a second `MarkFleetSilentReported` with a later `At` returns 0 rows and leaves `since` unchanged;<br>- after `ResetFleetSilence` the row is still listed with the same `since`;<br>- a `quarantined` device with a reported silence is not listed as `fleetd_silent` |
+| `TestAttentionAgentBinaryChanged` (app, same file or a sibling `attention_agent_binary_integration_test.go`) | integration | with the PR's transaction and `paddock_api` pattern:<br>- a failing `paddock_agent_binary_known` row without `alerted_at` is not listed;<br>- after `MarkAgentNotRunningReported` it is listed once, with `id = agent_binary_changed:<device>`, `detail = ''` and `since` equal to `alerted_at`;<br>- an alerted `paddock_agent_running` row of the same device is listed as `agent_not_running` only, and the binary row as `agent_binary_changed` only;<br>- another organization does not see it;<br>- after `UpsertPolicyResult` with `passing = true` it is gone |
+| `TestAttentionAgentBinaryChanged` (acceptance) | acceptance | mirrors `TestAttentionAgentNotRunning` with `policy_key = 'paddock_agent_binary_known'` and kind `agent_binary_changed`: listed, grouped, not visible to Carol, gone after the policy passes |
+| `TestOrganizationPoolPlansPerExecution` | integration (`db`) | `planOrgs` also seeds, for every device:<br>- one `device_inventory_ref` row;<br>- two `inventory_policy_result` rows (`paddock_agent_running` and `paddock_agent_binary_known`, passing).<br>In the large organization it sets `fleet_silent_reported_at` on 3 devices and fails and alerts `paddock_agent_binary_known` on 3 devices. Both tables join the `VACUUM ANALYZE` list and the cleanup list, before `device_status`. The 1 s bound and the assertions stay unchanged |
+
+### I-6 Stop conditions
+
+- `TestOrganizationPoolPlansPerExecution` exceeds 1 s for an attention query with the new seed → stop and report the
+  plan. Do not change the bound or the seed size.
+- A branch of 00169 differs from the text in the PR's migration → stop and report.
+- Any change to the watch, to the audit registry or to another attention branch appears necessary → stop and report.
+
+### I-7 Risks and follow-up
+
+- **Never-analyzed large organization (pre-existing, I-2).** The attention view times out for a large organization
+  whose tables have never been analyzed, because of the `agent_not_running` branch and possibly others. This exists
+  since 00169 and is not caused by this amendment; the new `agent_binary_changed` branch has the same plan shape in
+  that state. It is bounded to the minute before autovacuum's first `ANALYZE` after a bulk load. Follow-up ticket:
+  find every branch of the view that is superlinear without statistics, and remove the superlinear plan from the SQL
+  without a statistics measure.
+- **Mass silence.** With current statistics and many silent devices installation-wide, the `fleetd_silent` branch
+  plans a hash join over the organization's devices (47 ms at 70 000). This is bounded and accepted.
+- **Other tamper codes.** `device.tamper_fleet_host_claimed` (an event per claim) and
+  `device.tamper_hardware_uuid_shared` (amendment g) keep no attention kind. That is not decided here; it is not part
+  of PDK-1122e.
