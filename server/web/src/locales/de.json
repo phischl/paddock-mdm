@@ -15,6 +15,47 @@
     "readOnly": "Nur Organisationsadministratoren können die Datenschutzeinstellungen ändern.",
     "saved": "Die Datenschutzeinstellungen wurden gespeichert."
   },
+  "reboot": {
+    "title": "Neustarts",
+    "intro": "Was Geräte tun, wenn nach Updates ein Neustart aussteht. Eine Gerätegruppe kann das überschreiben.",
+    "legend": "Ausstehender Neustart",
+    "mode": "Modus",
+    "modes": { "off": "Aus", "notify": "Benachrichtigen", "enforce": "Erzwingen" },
+    "modeHint": {
+      "off": "Geräte melden nur, dass ein Neustart aussteht.",
+      "notify": "Benutzer werden benachrichtigt, sobald ein Neustart länger als die Hinweisfrist aussteht.",
+      "enforce": "Geräte starten nach der Frist von selbst neu; Benutzer können verschieben."
+    },
+    "fields": {
+      "notify_after_days": "Benutzer benachrichtigen nach",
+      "deadline_days": "Neustart nach",
+      "max_deferrals": "Erlaubte Verschiebungen",
+      "deferral_hours": "Jede Verschiebung verlängert um"
+    },
+    "units": { "notify_after_days": "Tage", "deadline_days": "Tage", "max_deferrals": "Mal", "deferral_hours": "Stunden" },
+    "hints": {
+      "notify_after_days": "Tage, nachdem der Neustart ansteht, bis der Benutzer benachrichtigt wird (0 bis 30).",
+      "deadline_days": "Tage, nach denen ein Gerät im Modus Erzwingen neu startet; größer als die Hinweisfrist (1 bis 60).",
+      "max_deferrals": "Wie oft Benutzer einen ausstehenden Neustart verschieben dürfen (0 bis 10).",
+      "deferral_hours": "Stunden, um die jede Verschiebung verlängert (1 bis 72)."
+    },
+    "range": "Gib eine ganze Zahl von {min} bis {max} ein.",
+    "deadlineAfterNotify": "Die Frist muss nach der Hinweisfrist liegen.",
+    "notice": "Mit \"Erzwingen\" startet ein Gerät nach der Frist von selbst neu, auch wenn es den Server nicht erreicht. Ein Gerät mit Boot-PIN wartet dann an der PIN-Abfrage, bis der Benutzer sie eingibt. Nicht gespeicherte Arbeit in Programmen, die ein Herunterfahren nicht blockieren, kann verloren gehen; Benutzer werden 24 Stunden, 1 Stunde und 15 Minuten vorher gewarnt.",
+    "groupsHint": "Ein Gerät in mehreren Gruppen mit Überschreibung nimmt den am wenigsten eingreifenden Modus und den größten Wert jeder Zahl.",
+    "readOnly": "Nur Administratoren und Operatoren ändern die Neustart-Richtlinie.",
+    "saved": "Neustart-Richtlinie gespeichert.",
+    "enforceConfirm": {
+      "title": "Geräte automatisch neu starten?",
+      "waiting": "{count, plural, =0 {Derzeit wartet kein Gerät auf einen Neustart.} one {# Gerät wartet auf einen Neustart und startet nach der Frist neu.} other {# Geräte warten auf einen Neustart und starten nach der Frist neu.}}",
+      "confirm": "Neustarts erzwingen"
+    },
+    "group": {
+      "title": "Neustart-Richtlinie",
+      "override": "Neustart-Richtlinie der Organisation überschreiben",
+      "hint": "Ohne Überschreibung folgen die Geräte der Gruppe der Neustart-Richtlinie der Organisation."
+    }
+  },
   "patchSla": {
     "title": "Patch-SLA",
     "intro": "Wie viele Tage eine Schwachstelle mit verfügbarer Korrektur auf einem Gerät offen bleiben darf, je Schweregrad. Der Patch-Compliance-Bericht und die Aufmerksamkeitsliste werten einen Befund als überschritten, sobald er länger offen ist; ein tägliches Sammelereignis nennt die Überschreitungen.",
@@ -157,6 +198,7 @@
     "updateSettings": "Updates",
     "privacySettings": "Datenschutz",
     "patchSlaSettings": "Patch-SLA",
+    "rebootSettings": "Neustarts",
     "rolloutSettings": "Rollouts",
     "apiTokens": "API-Tokens",
     "changeSets": "Änderungssätze",
@@ -524,6 +566,9 @@
       "software_self_service": "{outcome, select, succeeded {{user} hat über den Self-Service auf dem Gerät {target} eine Anwendung {action, select, install {installiert} update {aktualisiert} remove {entfernt} other {geändert}}} refused {Das Gerät {target} hat die Self-Service-Aktion {action} von {user} abgelehnt ({reason})} other {Die Self-Service-Aktion {action} von {user} ist auf dem Gerät {target} fehlgeschlagen ({reason})}}",
       "software_requested": "{user} hat auf dem Gerät {target} eine Anwendung angefragt, die eine Freigabe braucht",
       "software_request_withdrawn": "{user} hat auf dem Gerät {target} die Anfrage nach einer Anwendung zurückgezogen, die eine Freigabe braucht",
+      "reboot_deferred": "Das Gerät {target} hat seinen Neustart verschoben ({deferrals_used, number} von {max_deferrals, number} Verschiebungen genutzt)",
+      "reboot_performed": "Das Gerät {target} wurde neu gestartet, um die Installation von Updates abzuschließen (ausstehend seit {pending_since}, {deferrals_used, number} Verschiebungen genutzt)",
+      "reboot_failed": "Das Gerät {target} wurde zur Frist nicht neu gestartet ({reason, select, inhibited {eine Sitzung oder ein laufender Vorgang hat es verhindert} command_failed {der Neustart-Befehl ist fehlgeschlagen} other {{reason}}})",
       "stale_warning": "Das Gerät {target} hat Paddock seit {threshold_h, number} Stunden nicht kontaktiert (Warnung)",
       "stale_critical": "Das Gerät {target} hat Paddock seit {threshold_h, number} Stunden nicht kontaktiert und gilt als vermutlich verloren",
       "stale_cleared": "Das Gerät {target} hat Paddock wieder kontaktiert",
@@ -1547,6 +1592,13 @@
       "targetHint": "Ziel = letztes abgeschlossenes Release. Ein laufender Rollout verschiebt es nicht; eine Komponente, die neuer als ihr Ziel ist, gilt als aktuell."
     },
     "componentFilter": "Komponente veraltet",
+    "reboot": {
+      "filter": "Neustart",
+      "pending": "Neustart ausstehend",
+      "pendingSince": "Neustart ausstehend seit",
+      "dueAt": "Neustart am {at}",
+      "deferralsUsed": "{count, plural, one {# Verschiebung genutzt} other {# Verschiebungen genutzt}}"
+    },
     "reportOnly": {
       "banner": "Dieses Gerät ist im Berichtsmodus: Es meldet, was es ändern würde, und ändert nichts. Ausstehende Zeilen nennen die geplanten Änderungen.",
       "chip": "Berichtsmodus",
@@ -2818,7 +2870,8 @@
       "report_only": "Berichtsmodus, wartet auf Durchsetzung",
       "software_requests_open": "Softwareanfragen warten",
       "patch_sla_breached": "Patch-SLA überschritten",
-      "baseline_failed": "Baseline-Prüfung schlägt fehl"
+      "baseline_failed": "Baseline-Prüfung schlägt fehl",
+      "reboot_overdue": "Neustart überfällig"
     },
     "action": {
       "stale_warning": "Gerät öffnen",
@@ -2841,7 +2894,8 @@
       "report_only": "Gerät öffnen",
       "software_requests_open": "Gerät öffnen",
       "patch_sla_breached": "Gerät öffnen",
-      "baseline_failed": "Gerät öffnen"
+      "baseline_failed": "Gerät öffnen",
+      "reboot_overdue": "Gerät öffnen"
     },
     "more": "+{count}",
     "empty": {

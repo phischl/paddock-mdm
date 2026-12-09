@@ -95,11 +95,14 @@ func (d *DeviceReports) RecordStatus(ctx context.Context, hb ingest.Heartbeat) e
 			}
 			outdated = components.Outdated(installed, targets)
 		}
+		reboot := healthReboot(health)
 		if err := q.UpsertDeviceStatus(ctx, pgstore.UpsertDeviceStatusParams{
 			DeviceID: hb.DeviceID, OrganizationID: hb.OrganizationID, LastContactAt: &at,
 			AppliedBundleVersion: &hb.AppliedBundleVersion, AgentVersion: &hb.AgentVersion, LastSeq: hb.Seq, Health: health,
 			SchemaVersions: versions, Arch: hb.Arch, ComponentsOutdated: outdated,
 			ClockOffsetS: &hb.ClockOffsetS, EventSeqHigh: hb.EventSeqHigh,
+			RebootRequired: reboot.required, RebootPendingSince: reboot.pendingSince, RebootDueAt: reboot.dueAt,
+			RebootDeferralsUsed: reboot.deferralsUsed,
 		}); err != nil {
 			return err
 		}
@@ -130,6 +133,37 @@ func (d *DeviceReports) RecordStatus(ctx context.Context, hb ingest.Heartbeat) e
 		return nil
 	}
 	return d.recordClockDrift(ctx, hb.DeviceID, raise)
+}
+
+// reportedReboot is the restart a check-in reports (plan M20 decision 18): required is reboot_required; the other
+// fields are the agent's reboot object, nil while it sends none (an agent without health.reboot).
+type reportedReboot struct {
+	required      bool
+	pendingSince  *time.Time
+	dueAt         *time.Time
+	deferralsUsed *int32
+}
+
+// healthReboot reads the restart state of a health report; an unreadable report reads as nothing pending.
+func healthReboot(health json.RawMessage) reportedReboot {
+	var h struct {
+		RebootRequired bool                   `json:"reboot_required"`
+		Reboot         *protocol.RebootStatus `json:"reboot"`
+	}
+	if json.Unmarshal(health, &h) != nil || !h.RebootRequired {
+		return reportedReboot{}
+	}
+	out := reportedReboot{required: true}
+	if h.Reboot == nil {
+		return out
+	}
+	if !h.Reboot.PendingSince.IsZero() {
+		out.pendingSince = &h.Reboot.PendingSince
+	}
+	out.dueAt = h.Reboot.DueAt
+	n := int32(min(max(h.Reboot.DeferralsUsed, 0), 1000)) //nolint:gosec // bounded above
+	out.deferralsUsed = &n
+	return out
 }
 
 // recordOSRelease follows the device's os-release (ID, VERSION_ID) as its check-in reports it and records
@@ -486,6 +520,10 @@ var eventCodes = map[string]audit.Code{
 	protocol.EventSoftwareRequest: audit.CodeDeviceSoftwareRequested,
 	// The worker closes the open request in the event's claim (PDK-811b, softwareRequestEntry).
 	protocol.EventSoftwareRequestWithdrawn: audit.CodeDeviceSoftwareRequestWithdrawn,
+
+	protocol.EventRebootDeferred:  audit.CodeDeviceRebootDeferred,
+	protocol.EventRebootPerformed: audit.CodeDeviceRebootPerformed,
+	protocol.EventRebootFailed:    audit.CodeDeviceRebootFailed,
 }
 
 // RecordEvent records one device event as an audit event with the device as actor, once per (device, event_seq).
@@ -879,7 +917,7 @@ func eventParams(ev protocol.Event) map[string]any {
 		return params
 	}
 	for _, key := range []string{"bundle_version", "changed", "count", "from_seq", "to_seq", "sessions_locked", "sessions_terminated", "generation", "upgraded",
-		"data_bytes", "duration_s", "init_s"} {
+		"data_bytes", "duration_s", "init_s", "deferrals_used", "max_deferrals"} {
 		if v, ok := data[key].(float64); ok {
 			params[key] = int64(v)
 		}
@@ -888,7 +926,7 @@ func eventParams(ev protocol.Event) map[string]any {
 		"file", "quarantined_as", "sha256_before", "sha256_after", "service", "at", "field", "unit",
 		"kind", "started_at", "finished_at", "result", "error", "volume", "command_id", "mode", "local_admin", "tpm",
 		"conversion_id", "layout", "init_result", "by", "state", "package", "intent", "catalog_entry_id", "source",
-		"user", "entry_id", "flatpak_ref", "scope", "action"} {
+		"user", "entry_id", "flatpak_ref", "scope", "action", "pending_since"} {
 		if v, ok := boundedString(data[key]); ok {
 			params[key] = v
 		}

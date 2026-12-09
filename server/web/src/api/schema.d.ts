@@ -6981,6 +6981,18 @@ export interface components {
              * @description When enforcement was enabled; null while the mode is the one the device enrolled with.
              */
             config_mode_changed_at: string | null;
+            /**
+             * Format: date-time
+             * @description Since when the device waits for a restart; null while none is pending. Kept for every agent, from its reboot report or the check-in that first reported reboot_required (plan M20 decision 18).
+             */
+            reboot_pending_since: string | null;
+            /**
+             * Format: date-time
+             * @description When the agent restarts the device; null unless the organization's policy enforces restarts and the agent reported it.
+             */
+            reboot_due_at: string | null;
+            /** @description How many postponements the users used for the pending restart; null without a reboot report of the agent. */
+            reboot_deferrals_used: number | null;
         };
         /**
          * @description How the device was enrolled, as the agent asserted it (plan M11 decision 40): autoinstall by the Paddock
@@ -8510,7 +8522,7 @@ export interface components {
             conflicts: components["schemas"]["DeviceUpdateConflict"][];
         };
         /** @enum {string} */
-        AttentionKind: "stale_warning" | "stale_critical" | "presumed_lost" | "quarantined" | "disk_not_compliant" | "agent_outdated" | "login_apply_failed" | "sudo_apply_failed" | "revocation_pending" | "revocation_expired" | "agent_rollback_pending" | "agent_not_running" | "uninstall_pending" | "config_behind" | "disk_conversion_failed" | "clock_drift" | "event_gap" | "report_only" | "software_requests_open" | "patch_sla_breached" | "baseline_failed";
+        AttentionKind: "stale_warning" | "stale_critical" | "presumed_lost" | "quarantined" | "disk_not_compliant" | "agent_outdated" | "login_apply_failed" | "sudo_apply_failed" | "revocation_pending" | "revocation_expired" | "agent_rollback_pending" | "agent_not_running" | "uninstall_pending" | "config_behind" | "disk_conversion_failed" | "clock_drift" | "event_gap" | "report_only" | "software_requests_open" | "patch_sla_breached" | "baseline_failed" | "reboot_overdue";
         Attention: {
             /** @description The live finding of the condition (plan M9 decision 34); null until the findings round created it. */
             finding: components["schemas"]["AttentionFinding"] | null;
@@ -8525,7 +8537,7 @@ export interface components {
              * @description When the condition began (for disk and agent the last contact; for a pending rollback the first rollback_failed report; for agent_not_running when the stopped agent was reported; for config_behind when the newest bundle was compiled; for clock_drift when the drift was first measured; for event_gap when the gap was reported; for report_only when the device enrolled; for software_requests_open when the oldest open request was made; for patch_sla_breached when the first of the device's findings exceeded its severity's SLA; for baseline_failed when the first of the device's baseline results had failed for 24 hours).
              */
             since: string;
-            /** @description disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as "<applied> < <newest>"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as "<seconds> s" (server time minus device time); event_gap: the missing event sequence numbers as "<from>-<to>"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; baseline_failed: the number of the device's baseline checks failing for more than 24 hours; otherwise empty. */
+            /** @description disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as "<applied> < <newest>"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as "<seconds> s" (server time minus device time); event_gap: the missing event sequence numbers as "<from>-<to>"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; baseline_failed: the number of the device's baseline checks failing for more than 24 hours; reboot_overdue: the whole days the restart has been pending (since: when it crossed the device's resolved deadline_days); otherwise empty. */
             detail: string;
         };
         /** @enum {string} */
@@ -10654,8 +10666,8 @@ export interface components {
         ConfigStatusSort: "resource_id" | "-resource_id" | "failed" | "-failed" | "pending" | "-pending" | "applied" | "-applied";
         /** @description Repeatable. Keeps resources with a device in one of these statuses. */
         ResourceStateFilter: components["schemas"]["ResourceState"][];
-        /** @description Sort field; "-" prefix sorts descending. Devices without contact sort last. The id is the tie-breaker. */
-        DeviceSort: "hostname" | "-hostname" | "last_contact_at" | "-last_contact_at" | "enrolled_at" | "-enrolled_at" | "state" | "-state";
+        /** @description Sort field; "-" prefix sorts descending. Devices without contact sort last; so do devices without a pending restart when sorting by reboot_pending_since. The id is the tie-breaker. */
+        DeviceSort: "hostname" | "-hostname" | "last_contact_at" | "-last_contact_at" | "enrolled_at" | "-enrolled_at" | "state" | "-state" | "reboot_pending_since" | "-reboot_pending_since";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
         DeviceLoginSort: "at" | "-at" | "username" | "-username";
         /** @description Sort field; "-" prefix sorts descending. Devices without contact sort last. The id is the tie-breaker. */
@@ -11826,7 +11838,7 @@ export interface operations {
                 /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
                 page?: components["parameters"]["Page"];
                 page_size?: components["parameters"]["PageSize"];
-                /** @description Sort field; "-" prefix sorts descending. Devices without contact sort last. The id is the tie-breaker. */
+                /** @description Sort field; "-" prefix sorts descending. Devices without contact sort last; so do devices without a pending restart when sorting by reboot_pending_since. The id is the tie-breaker. */
                 sort?: components["parameters"]["DeviceSort"];
                 /** @description Case-insensitive substring search over the fields listed in x-paddock-list.search. */
                 q?: components["parameters"]["Search"];
@@ -12517,7 +12529,7 @@ export interface operations {
                 /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
                 page?: components["parameters"]["Page"];
                 page_size?: components["parameters"]["PageSize"];
-                /** @description Sort field; "-" prefix sorts descending. Devices without contact sort last. The id is the tie-breaker. */
+                /** @description Sort field; "-" prefix sorts descending. Devices without contact sort last; so do devices without a pending restart when sorting by reboot_pending_since. The id is the tie-breaker. */
                 sort?: components["parameters"]["DeviceSort"];
                 /** @description Case-insensitive substring search over the fields listed in x-paddock-list.search. */
                 q?: components["parameters"]["Search"];
@@ -12539,6 +12551,8 @@ export interface operations {
                 enrollment_method?: components["schemas"]["EnrollmentMethod"][];
                 /** @description Repeatable. Whether the device's configuration is enforced or only reported (plan M11 decision 43). */
                 config_mode?: components["schemas"]["ConfigMode"][];
+                /** @description true lists the devices that wait for a restart (since when they wait is reboot_pending_since), false the others (plan M20 decision 19). */
+                reboot_pending?: boolean;
             };
             header?: never;
             path?: never;

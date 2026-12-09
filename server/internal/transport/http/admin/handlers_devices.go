@@ -20,7 +20,7 @@ import (
 // List definitions of the M2a collection endpoints; TestListSpecsMatchContract keeps them equal to x-paddock-list.
 var (
 	enrollmentTokenList = listing.Spec{Sort: []string{"name", "created_at", "expires_at"}, DefaultSort: "-created_at"}
-	deviceList          = listing.Spec{Sort: []string{"hostname", "last_contact_at", "enrolled_at", "state"}, DefaultSort: "hostname"}
+	deviceList          = listing.Spec{Sort: []string{"hostname", "last_contact_at", "enrolled_at", "state", "reboot_pending_since"}, DefaultSort: "hostname"}
 	managedFileList     = listing.Spec{Sort: []string{"path", "created_at", "updated_at"}, DefaultSort: "path"}
 	managedUnitList     = listing.Spec{Sort: []string{"unit", "created_at", "updated_at"}, DefaultSort: "unit"}
 	deviceLoginList     = listing.Spec{Sort: []string{"at", "username"}, DefaultSort: "-at"}
@@ -130,7 +130,8 @@ func (h *handlers) ListDevices(ctx context.Context, req adminapi.ListDevicesRequ
 	}
 	res, err := h.devices.List(ctx, app.DeviceQuery{Page: params.ListPage(), States: states, GroupID: req.Params.DeviceGroupId,
 		DiskStates: diskStates, Contacts: contacts, SecurityOverdue: len(overdue) > 0, OwnerID: req.Params.OwnerId,
-		ComponentOutdated: req.Params.ComponentOutdated, EnrollmentMethods: methods, ConfigModes: modes})
+		ComponentOutdated: req.Params.ComponentOutdated, EnrollmentMethods: methods, ConfigModes: modes,
+		RebootPending: req.Params.RebootPending})
 	if err != nil {
 		return nil, err
 	}
@@ -160,6 +161,7 @@ func toDeviceRows(rows []pgstore.ListDevicesRow) []adminapi.Device {
 	for i, r := range rows {
 		items[i] = toDevice(r.Device, &pgstore.DeviceStatus{
 			LastContactAt: r.LastContactAt, AppliedBundleVersion: r.AppliedBundleVersion, AgentVersion: r.AgentVersion,
+			RebootPendingSince: r.RebootPendingSince, RebootDueAt: r.RebootDueAt, RebootDeferralsUsed: r.RebootDeferralsUsed,
 		})
 		if s := adminapi.DiskState(r.DiskState); s.Valid() {
 			items[i].DiskState = &s
@@ -196,6 +198,11 @@ func toDevice(d pgstore.Device, status *pgstore.DeviceStatus) adminapi.Device {
 		out.LastContactAt, out.AppliedBundleVersion, out.AgentVersion = utcPtr(status.LastContactAt), status.AppliedBundleVersion, status.AgentVersion
 		if status.ComponentsOutdated != nil {
 			out.ComponentsOutdated = status.ComponentsOutdated
+		}
+		out.RebootPendingSince, out.RebootDueAt = utcPtr(status.RebootPendingSince), utcPtr(status.RebootDueAt)
+		if status.RebootDeferralsUsed != nil {
+			n := int(*status.RebootDeferralsUsed)
+			out.RebootDeferralsUsed = &n
 		}
 	}
 	return out
@@ -234,6 +241,7 @@ func toDeviceDetail(d app.DeviceDetail) adminapi.DeviceDetail {
 		Hardware: base.Hardware, AgentUpdateRequestedVersion: base.AgentUpdateRequestedVersion,
 		AgentUpdateRequestedAt: base.AgentUpdateRequestedAt, RetiredReason: base.RetiredReason,
 		EnrollmentMethod: base.EnrollmentMethod, ConfigMode: base.ConfigMode, ConfigModeChangedAt: base.ConfigModeChangedAt,
+		RebootPendingSince: base.RebootPendingSince, RebootDueAt: base.RebootDueAt, RebootDeferralsUsed: base.RebootDeferralsUsed,
 		Uninstall: toDeviceUninstall(d.Uninstall, d.UninstallReportOverdue), DiskConversion: toDeviceDiskConversion(d.DiskConversion),
 		Components:         toDeviceComponents(d.Status, d.ComponentTargets),
 		ComponentsOutdated: base.ComponentsOutdated,

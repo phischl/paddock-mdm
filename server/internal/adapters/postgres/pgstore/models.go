@@ -697,6 +697,9 @@ type DeviceStatus struct {
 	EventSeqScanned      int64
 	SoftwareDigest       string
 	SoftwareTruncated    bool
+	RebootPendingSince   *time.Time
+	RebootDueAt          *time.Time
+	RebootDeferralsUsed  *int32
 }
 
 type DeviceUserSeen struct {

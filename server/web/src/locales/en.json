@@ -15,6 +15,47 @@
     "readOnly": "Only organization administrators can change the privacy settings.",
     "saved": "The privacy settings were saved."
   },
+  "reboot": {
+    "title": "Restarts",
+    "intro": "What devices do once a restart is pending after updates. A device group can override this.",
+    "legend": "Pending restart",
+    "mode": "Mode",
+    "modes": { "off": "Off", "notify": "Notify", "enforce": "Enforce" },
+    "modeHint": {
+      "off": "Devices only report that a restart is pending.",
+      "notify": "Users are told once a restart has been pending longer than the notice period.",
+      "enforce": "Devices restart on their own after the deadline; users can postpone."
+    },
+    "fields": {
+      "notify_after_days": "Tell users after",
+      "deadline_days": "Restart after",
+      "max_deferrals": "Postponements allowed",
+      "deferral_hours": "Each postponement adds"
+    },
+    "units": { "notify_after_days": "days", "deadline_days": "days", "max_deferrals": "times", "deferral_hours": "hours" },
+    "hints": {
+      "notify_after_days": "Days after the restart became pending until the user is told (0 to 30).",
+      "deadline_days": "Days after which an enforcing device restarts; greater than the notice period (1 to 60).",
+      "max_deferrals": "How often users may postpone one pending restart (0 to 10).",
+      "deferral_hours": "Hours each postponement adds (1 to 72)."
+    },
+    "range": "Enter a whole number from {min} to {max}.",
+    "deadlineAfterNotify": "The deadline must be later than the notice period.",
+    "notice": "With \"Enforce\", a device restarts on its own after the deadline, also while it cannot reach the server. A device with a boot PIN then waits at the PIN prompt until its user enters it. Unsaved work in programs that do not block a shutdown can be lost; users are warned 24 hours, 1 hour and 15 minutes before.",
+    "groupsHint": "A device in several groups with an override takes the least intrusive mode and the largest value of each number.",
+    "readOnly": "Only administrators and operators change the reboot policy.",
+    "saved": "Reboot policy saved.",
+    "enforceConfirm": {
+      "title": "Restart devices automatically?",
+      "waiting": "{count, plural, =0 {No device waits for a restart right now.} one {# device waits for a restart and restarts after the deadline.} other {# devices wait for a restart and restart after the deadline.}}",
+      "confirm": "Enforce restarts"
+    },
+    "group": {
+      "title": "Restart policy",
+      "override": "Override the organization's restart policy",
+      "hint": "Without an override the group's devices follow the organization's restart policy."
+    }
+  },
   "patchSla": {
     "title": "Patch SLA",
     "intro": "How many days a vulnerability with an available fix may stay open on a device, per severity. The patch compliance report and the attention list count a finding as breached once it is open longer; a daily summary event names the breaches.",
@@ -157,6 +198,7 @@
     "updateSettings": "Updates",
     "privacySettings": "Privacy",
     "patchSlaSettings": "Patch SLA",
+    "rebootSettings": "Restarts",
     "rolloutSettings": "Rollouts",
     "apiTokens": "API tokens",
     "changeSets": "Change sets",
@@ -524,6 +566,9 @@
       "software_self_service": "{outcome, select, succeeded {{user} {action, select, install {installed} update {updated} remove {removed} other {changed}} an application on the device {target} through self-service} refused {The device {target} refused the self-service {action} of {user} ({reason})} other {The self-service {action} of {user} failed on the device {target} ({reason})}}",
       "software_requested": "{user} asked on the device {target} for an application that needs approval",
       "software_request_withdrawn": "{user} withdrew a request on the device {target} for an application that needs approval",
+      "reboot_deferred": "The device {target} postponed its restart ({deferrals_used, number} of {max_deferrals, number} postponements used)",
+      "reboot_performed": "The device {target} restarted to finish installing updates (pending since {pending_since}, {deferrals_used, number} postponements used)",
+      "reboot_failed": "The device {target} did not restart at its deadline ({reason, select, inhibited {a session or a running operation held it back} command_failed {the restart command failed} other {{reason}}})",
       "stale_warning": "The device {target} has not contacted Paddock for {threshold_h, number} hours (warning)",
       "stale_critical": "The device {target} has not contacted Paddock for {threshold_h, number} hours and is presumed lost",
       "stale_cleared": "The device {target} contacted Paddock again",
@@ -1547,6 +1592,13 @@
       "targetHint": "Target = last completed release. A running rollout does not move it; a component newer than its target counts as up to date."
     },
     "componentFilter": "Component outdated",
+    "reboot": {
+      "filter": "Restart",
+      "pending": "Restart pending",
+      "pendingSince": "Restart pending since",
+      "dueAt": "Restarts on {at}",
+      "deferralsUsed": "{count, plural, one {# postponement used} other {# postponements used}}"
+    },
     "reportOnly": {
       "banner": "This device is in report-only mode: it reports what it would change and changes nothing. Pending rows list the planned changes.",
       "chip": "Report-only",
@@ -2818,7 +2870,8 @@
       "report_only": "Report-only, waiting for enforcement",
       "software_requests_open": "Software requests waiting",
       "patch_sla_breached": "Patch SLA breached",
-      "baseline_failed": "Baseline check failing"
+      "baseline_failed": "Baseline check failing",
+      "reboot_overdue": "Restart overdue"
     },
     "action": {
       "stale_warning": "Open device",
@@ -2841,7 +2894,8 @@
       "report_only": "Open device",
       "software_requests_open": "Open device",
       "patch_sla_breached": "Open device",
-      "baseline_failed": "Open device"
+      "baseline_failed": "Open device",
+      "reboot_overdue": "Open device"
     },
     "more": "+{count}",
     "empty": {
