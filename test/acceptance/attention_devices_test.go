@@ -171,6 +171,50 @@ func TestAttentionAgentNotRunning(t *testing.T) {
 	}
 }
 
+// TestAttentionFleetdSilent (PDK-1122e): a device whose fleetd the watch reported silent while the device keeps
+// checking in (device_inventory_ref.fleet_silent_reported_at, as the worker writes it with
+// device.tamper_fleetd_silent) is listed as fleetd_silent; it is gone once the watch clears the silence, and another
+// organization never sees it.
+func TestAttentionFleetdSilent(t *testing.T) {
+	alice := login(t, env.Alice)
+	d := activeDevice(t, alice, namedGroup(t, alice, "fleetd silent"), "att-fs-"+uniqueSuffix())
+	ctx := testContext(t, time.Minute)
+	if _, _, err := d.Checkin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hostname := getDevice(t, alice, d.DeviceID).Hostname
+	db := ownerDB(t)
+	if _, err := db.Exec(ctx, `INSERT INTO device_inventory_ref (device_id, organization_id, external_id, fleet_silent_reported_at)
+		SELECT id, organization_id, 'ext-' || id::text, now() FROM device WHERE id = $1
+		ON CONFLICT (device_id) DO UPDATE SET fleet_silent_reported_at = now()`, d.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	q := url.Values{"q": {hostname}, "kind": {"fleetd_silent"}, "page_size": {"10"}}
+	if n := listCount(t, alice, "/api/v1/attention", q); n != 1 {
+		t.Fatalf("fleetd_silent rows for %s: %d, want 1", hostname, n)
+	}
+	_, grouped := attentionDevices(t, alice, q)
+	var kinds []string
+	for _, g := range grouped {
+		for _, c := range g.Conditions {
+			kinds = append(kinds, c.Kind)
+		}
+	}
+	if len(grouped) != 1 || !slices.Contains(kinds, "fleetd_silent") {
+		t.Fatalf("grouped attention of %s: %+v", hostname, grouped)
+	}
+	if n := listCount(t, login(t, env.Carol), "/api/v1/attention", q); n != 0 {
+		t.Fatalf("carol sees fleetd_silent of the acme device %s", hostname)
+	}
+
+	if _, err := db.Exec(ctx, "UPDATE device_inventory_ref SET fleet_silent_reported_at = NULL WHERE device_id = $1", d.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	if n := listCount(t, alice, "/api/v1/attention", q); n != 0 {
+		t.Fatalf("fleetd_silent rows for %s after the silence was cleared: %d", hostname, n)
+	}
+}
+
 // TestAttentionConfigBehind (PDK-293, plan M8f decisions 23–24): the attention list accepts the kind config_behind and
 // lists a device that keeps checking in while it applies an older bundle than its newest one, compiled more than an
 // hour ago, with the detail "<applied> < <newest>"; another organization never sees it.

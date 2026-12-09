@@ -2819,7 +2819,8 @@
       "report_only": "Report-only, waiting for enforcement",
       "software_requests_open": "Software requests waiting",
       "patch_sla_breached": "Patch SLA breached",
-      "baseline_failed": "Baseline check failing"
+      "baseline_failed": "Baseline check failing",
+      "fleetd_silent": "fleetd silent"
     },
     "action": {
       "stale_warning": "Open device",
@@ -2842,7 +2843,8 @@
       "report_only": "Open device",
       "software_requests_open": "Open device",
       "patch_sla_breached": "Open device",
-      "baseline_failed": "Open device"
+      "baseline_failed": "Open device",
+      "fleetd_silent": "Open device"
     },
     "more": "+{count}",
     "empty": {
