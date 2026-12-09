@@ -295,7 +295,8 @@ stops the copying. Nothing is deleted because `manifest.json` no longer names it
 repository are in `docs/operations/restore.md`.
 
 **Deletion lag.** A row that a retention purge deletes still exists in the backups until their retention has passed
-(14 full backups by default, OpenBao snapshots and Fleet dumps 30 days), and a restore brings it back until the next
+(14 full backups by default, OpenBao snapshots and Fleet dumps 30 days; on a versioned S3 target up to 30 days more, its
+noncurrent-version window, 60 days with the recommended rule), and a restore brings it back until the next
 purge run deletes it again (ADR 0032, residual risk RR-94).
 
 ## Sizing

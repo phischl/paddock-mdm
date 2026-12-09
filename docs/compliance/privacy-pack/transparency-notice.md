@@ -116,7 +116,7 @@ devices, users or the organization. Transfer to a third country: [none unless th
 | Container logs (client IPs, hostnames, user names in messages) | rotation at 50 MiB × 10 files per container |
 | Backups | 14 full backups (14 days) plus WAL; bucket noncurrent versions and `openbao/`, `fleet/` objects 30 days |
 
-Deleted data survives in backups for up to 30 days [or the backup expiry you configured].
+Deleted data survives in backups for up to 30 days with the default schedule, and on a versioned S3 backup target up to 30 days more (60 days in total with the recommended rule) [or the backup expiry you configured].
 
 ## Your rights
 
