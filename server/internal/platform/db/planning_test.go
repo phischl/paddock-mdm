@@ -316,6 +316,11 @@ func TestOrganizationPoolPlansPerExecution(t *testing.T) {
 				var elapsed time.Duration
 				var read tupleCount
 				err := db.InOrgTx(query.pool, runCtx, func(tx pgx.Tx) error {
+					// pg_stat_xact_* counts only this backend's reads; with no workers launched a parallel plan keeps
+					// its shape but the leader reads every tuple itself, so the budget sees all of them.
+					if _, err := tx.Exec(runCtx, "SET LOCAL max_parallel_workers = 0"); err != nil {
+						return err
+					}
 					before, err := tuplesRead(runCtx, tx)
 					if err != nil {
 						return err
