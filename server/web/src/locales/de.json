@@ -227,7 +227,8 @@
     "softwareCatalog": "Softwarekatalog",
     "accessReview": "Zugriffsprüfung",
     "platformAccessReview": "Plattform-Zugriffsprüfung",
-    "softwareRequests": "Softwareanfragen"
+    "softwareRequests": "Softwareanfragen",
+    "baseline": "Baseline"
   },
   "roles": {
     "org_admin": "Organisationsadministrator",
@@ -470,7 +471,8 @@
       "deleted": "Die Organisation {slug} wurde gelöscht",
       "recovery_exported": "{actor} hat die Wiederherstellungsschlüssel und lokalen Administratorpasswörter von {devices, plural, one {# Gerät} other {# Geräten}} exportiert, verschlüsselt mit {recipient, select, public_key {einem öffentlichen Schlüssel} other {einer Passphrase}}",
       "audit_retirement_requested": "Löschung von {slug}: die abschließende Prüfung des Audit-Protokolls wurde angefordert",
-      "inactive_denied": "{actor} wurde abgewiesen: Die Organisation {organization_id} {status, select, deleted {ist gelöscht} other {wird gelöscht}} ({attempted_code})"
+      "inactive_denied": "{actor} wurde abgewiesen: Die Organisation {organization_id} {status, select, deleted {ist gelöscht} other {wird gelöscht}} ({attempted_code})",
+      "four_eyes_disabled_by_platform": "Der Plattformbetreiber hat die Vier-Augen-Freigabe ausgeschaltet: {reason}"
     },
     "device_group": {
       "created": "{actor} hat die Gerätegruppe {name} angelegt",
@@ -546,6 +548,7 @@
       "tamper_agent_binary_changed": "fleetd meldet auf {target} ein Agent-Binary, das zu keinem veröffentlichten Release passt",
       "tamper_fleet_host_claimed": "Eine weitere Anmeldung im Inventarsystem beansprucht {target}",
       "tamper_fleetd_silent": "fleetd auf {target} arbeitet nicht mehr mit dem Inventarsystem, während sich das Gerät weiter meldet",
+      "tamper_hardware_uuid_shared": "{target} teilt seine Hardware-Kennung mit einem anderen registrierten Gerät; sein Inventar ist angehalten",
       "tamper_inventory_rejected": "Paddock konnte das Inventar von {target} nicht übernehmen",
       "revocation_trust_pinned_tofu": "Das Gerät {target} hat die Widerrufsschlüssel seines ersten Bundles, das sie enthielt, festgeschrieben (Trust on First Use)",
       "escrow_destroyed": "Die in der Treuhand-Ablage hinterlegten Festplattenschlüssel von {hostname} wurden vernichtet und die Vernichtung des Geräts wurde ausgestellt",
@@ -577,6 +580,7 @@
       "uninstall_cancelled": "{actor} hat die Entfernung von Paddock von {hostname} zurückgezogen",
       "uninstalled": "Das Gerät {target} hat Paddock entfernt ({mode}, {outcome})",
       "uninstall_failed": "Das Gerät {target} hat die Entfernung von Paddock abgelehnt ({reason}); die Anforderung ist beendet",
+      "release_file_downloaded": "{actor} hat die Freigabedatei von {hostname} heruntergeladen",
       "encrypt_requested": "{actor} hat angefordert, die Festplatte von {hostname} nachträglich zu verschlüsseln",
       "encrypt_cancelled": "{actor} hat die nachträgliche Verschlüsselung von {hostname} abgebrochen ({mode})",
       "disk_conversion_prepared": "Das Gerät {target} hat die nachträgliche Verschlüsselung seiner Festplatte vorbereitet und wartet auf einen Neustart",
@@ -711,7 +715,8 @@
       "privacy_changed": "{actor} hat die Datenschutzeinstellungen geändert: Inventar außer Betrieb genommener Geräte wird {retired_inventory_days, number} Tage aufbewahrt, Suchen im Audit-Protokoll werden {audit_search_recorded, select, true {protokolliert} other {nicht protokolliert}}, Inventaransichten werden {inventory_view_recorded, select, true {protokolliert} other {nicht protokolliert}}",
       "rollout_changed": "{actor} hat die Rollout-Einstellungen geändert: gestufte Rollouts {enabled, select, true {ein} other {aus}}",
       "patch_sla_changed": "{actor} hat die Patch-SLA geändert: kritisch {critical_days, number} Tage, hoch {high_days, number} Tage, mittel {medium_days, number} Tage, niedrig {low_days, number} Tage (0 = keine SLA)",
-      "baseline_changed": "{actor} hat die Compliance-Baseline geändert: {enabled, select, true {an} other {aus}}"
+      "baseline_changed": "{actor} hat die Compliance-Baseline geändert: {enabled, select, true {an} other {aus}}",
+      "approvals_changed": "{actor} hat die Vier-Augen-Freigabe {four_eyes_enabled, select, true {eingeschaltet} other {ausgeschaltet}}"
     },
     "package_hold": {
       "created": "{actor} hält das Paket {package} zurück",
@@ -810,6 +815,13 @@
     "patch_compliance": {
       "viewed": "{actor} hat den Patch-Compliance-Bericht geöffnet",
       "exported": "{actor} hat den Patch-Compliance-Bericht vom {from} bis {to} als {format} exportiert"
+    },
+    "change_request": {
+      "requested": "{actor} hat die Freigabe von {operation} beantragt: {reason}",
+      "approved": "{actor} hat den Änderungsantrag von {requested_by} für {operation} freigegeben",
+      "rejected": "{actor} hat den Änderungsantrag von {requested_by} für {operation} abgelehnt: {decision_reason}",
+      "cancelled": "{actor} hat den Änderungsantrag für {operation} zurückgezogen",
+      "expired": "{interrupted, select, true {Der freigegebene Änderungsantrag von {requested_by} für {operation} wurde unterbrochen, bevor die Änderung ausgeführt war} other {Der Änderungsantrag von {requested_by} für {operation} ist ohne Entscheidung abgelaufen}}"
     }
   },
   "organizations": {
@@ -1481,7 +1493,8 @@
       "diagnostics": "Diagnose",
       "commands": "Befehle",
       "audit": "Audit",
-      "managedSoftware": "Verwaltete Software"
+      "managedSoftware": "Verwaltete Software",
+      "baseline": "Baseline"
     },
     "health": {
       "title": "Zustand und Konformität",
@@ -1535,6 +1548,17 @@
       "keepLocalAdmin": {
         "label": "Das Konto des lokalen Administrators behalten"
       },
+      "delivery": {
+        "label": "Zustellung",
+        "online": {
+          "label": "Beim nächsten Check-in des Geräts",
+          "explanation": "Das Gerät erhält den Befehl, wenn es sich beim Server meldet, und entfernt Paddock."
+        },
+        "release_file": {
+          "label": "Zusätzlich als Freigabedatei für ein Gerät ohne Verbindung",
+          "explanation": "Nach der Anforderung können Sie eine signierte Freigabedatei herunterladen, sobald Sie Ihre Identität erneut bestätigt haben. Auf dem Gerät führt root aus: sudo paddockd unenroll --release gefolgt vom Pfad der Datei. Die Datei gilt nur für dieses Gerät, nur einmal und nur bis zum Ablauf des Befehls nach 7 Tagen. Eine heruntergeladene Datei lässt sich nicht zurückholen: Bewahren Sie sie wie einen Schlüssel auf. Erreicht das Gerät zuerst den Server, entfernt es Paddock wie gewohnt online."
+        }
+      },
       "confirmLabel": "Paddock entfernen",
       "typed": "Geben Sie den Hostnamen zur Bestätigung ein. Das Gerät wird außer Betrieb genommen, sobald es die Entfernung meldet.",
       "pending": "Entfernung angefordert ({mode}) — {status}.",
@@ -1567,7 +1591,14 @@
         "not_requested": "nicht angefordert",
         "failed": "Löschen fehlgeschlagen"
       },
-      "offboarding": "Entfernung wegen der Löschung der Organisation: Das Gerät entfernt Paddock, weil seine Organisation gelöscht wird. Nur das Abbrechen der Löschung der Organisation nimmt sie zurück."
+      "offboarding": "Entfernung wegen der Löschung der Organisation: Das Gerät entfernt Paddock, weil seine Organisation gelöscht wird. Nur das Abbrechen der Löschung der Organisation nimmt sie zurück.",
+      "releaseFile": {
+        "pending": "Für diese Entfernung wird eine Freigabedatei angeboten: Kopieren Sie sie auf das Gerät und führen Sie dort als root sudo paddockd unenroll --release mit dem Pfad der Datei aus.",
+        "download": "Freigabedatei herunterladen",
+        "downloaded": "Freigabedatei heruntergeladen. Sie entfernt Paddock nur von {hostname} und läuft am {at} ab.",
+        "title": "Freigabedatei von {hostname} herunterladen",
+        "confirm": "Die Freigabedatei entfernt Paddock von {hostname}, wenn root sie auf diesem Gerät ausführt. Einmal heruntergeladen lässt sie sich nicht zurückholen: Sie bleibt gültig, bis der Entfernungsbefehl abläuft. Bewahren Sie sie wie einen Schlüssel auf und geben Sie sie nur so weiter."
+      }
     },
     "components": {
       "title": "Komponenten",
@@ -3398,6 +3429,150 @@
     "emptySection": {
       "title": "Nichts anzuzeigen",
       "description": "Keine Zeilen passen zur Gerätegruppe oder zur Suche."
+    }
+  },
+  "baseline": {
+    "title": "Baseline",
+    "disclaimer": "An CIS und BSI orientierte Baseline-Prüfungen. Dies ist weder eine Bewertung nach CIS-Benchmark noch eine BSI-Zertifizierung.",
+    "switch": "Compliance-Baseline verwenden",
+    "stateOn": "Die Baseline ist eingeschaltet.",
+    "stateOff": "Die Baseline ist ausgeschaltet.",
+    "offHint": "Die Baseline ist ausgeschaltet, daher werden keine Ergebnisse gespeichert und die Zähler sind null. Ein Administrator kann sie einschalten.",
+    "off": {
+      "title": "Baseline ausschalten?",
+      "confirm": "Die gespeicherten Ergebnisse aller Geräte werden in der nächsten Inventarrunde gelöscht und die Zähler fallen auf null.",
+      "label": "Ausschalten"
+    },
+    "severity": "Schweregrad",
+    "result": "Ergebnis",
+    "failingSince": "Fehlgeschlagen seit",
+    "help": "Was geprüft wird und wie man es behebt",
+    "excepted": "Ausnahme",
+    "exceptionReason": "Begründung der Ausnahme: {reason}",
+    "references": "ISO {iso} · CIS {cis} · BSI {bsi}",
+    "backToBaseline": "Zurück zur Baseline",
+    "results": {
+      "failing": "Fehlgeschlagen",
+      "passing": "Bestanden",
+      "unanswered": "Keine Antwort"
+    },
+    "columns": {
+      "check": "Prüfung",
+      "severity": "Schweregrad",
+      "references": "Referenzen",
+      "sets": "Gesetzt durch",
+      "failing": "Fehlgeschlagen",
+      "passing": "Bestanden",
+      "unanswered": "Keine Antwort",
+      "actions": "Aktionen"
+    },
+    "exception": {
+      "reason": "Begründung",
+      "reasonHint": "Warum die Prüfung für Ihre Organisation nicht gilt; ein Auditor kann sie lesen.",
+      "add": {
+        "action": "Ausnahme hinzufügen",
+        "title": "„{check}“ aus der Baseline ausnehmen?",
+        "confirm": "Die Prüfung wird nicht mehr ausgewertet, ihre Ergebnisse werden gelöscht und sie bleibt aus den Zählern, bis die Ausnahme entfernt wird.",
+        "label": "Ausnahme hinzufügen"
+      },
+      "remove": {
+        "action": "Ausnahme entfernen",
+        "title": "„{check}“ wieder auswerten?",
+        "confirm": "Die Prüfung wird wieder auf jedem Gerät ausgewertet.",
+        "label": "Ausnahme entfernen"
+      }
+    },
+    "empty": {
+      "title": "Keine Prüfungen",
+      "description": "Keine Prüfung passt zur Suche oder zu den Filtern.",
+      "devices": {
+        "title": "Keine Geräte",
+        "description": "Kein Gerät hat dieses Ergebnis für die Prüfung."
+      },
+      "device": {
+        "title": "Keine Ergebnisse",
+        "description": "Die Baseline ist ausgeschaltet oder keine Prüfung gilt für dieses Gerät."
+      }
+    },
+    "bl_apparmor_enforcing": {
+      "title": "AppArmor erzwingt mindestens ein Profil",
+      "help": "AppArmor erzwingt kein Profil. AppArmor installieren und aktivieren, die Profile der installierten Dienste in den Enforce-Modus setzen (aa-enforce) und bei fehlendem Kernelmodul neu starten."
+    },
+    "bl_aslr_enabled": {
+      "title": "Zufällige Adressraumverteilung (ASLR) ist aktiv",
+      "help": "Der Kernel randomisiert den Adressraum nicht vollständig (kernel.randomize_va_space ist nicht 2). kernel.randomize_va_space=2 in einer Datei unter /etc/sysctl.d/ setzen und mit sysctl --system anwenden."
+    },
+    "bl_auto_updates_active": {
+      "title": "Automatische Sicherheitsupdates sind aktiv",
+      "help": "Der Timer apt-daily-upgrade.timer ist nicht aktiv oder unattended-upgrades ist nicht installiert. unattended-upgrades installieren und apt-daily-upgrade.timer aktivieren oder die Updates von Paddock in den Update-Einstellungen verwalten lassen."
+    },
+    "bl_core_dumps_restricted": {
+      "title": "Core Dumps privilegierter Programme sind eingeschränkt",
+      "help": "Privilegierte Programme dürfen Core Dumps schreiben (fs.suid_dumpable ist nicht 0). fs.suid_dumpable=0 in einer Datei unter /etc/sysctl.d/ setzen und mit sysctl --system anwenden."
+    },
+    "bl_dmesg_restricted": {
+      "title": "Das Kernel-Log ist auf privilegierte Benutzer beschränkt",
+      "help": "Unprivilegierte Benutzer können das Kernel-Log lesen (kernel.dmesg_restrict ist nicht 1). kernel.dmesg_restrict=1 in einer Datei unter /etc/sysctl.d/ setzen und mit sysctl --system anwenden."
+    },
+    "bl_firewall_enabled": {
+      "title": "Host-Firewall ist aktiv",
+      "help": "ufw ist nicht aktiv oder seine Konfiguration aktiviert es nicht. ufw installieren, ENABLED=yes in /etc/ufw/ufw.conf setzen und ufw.service starten; Paddock kann Datei und Unit als verwaltete Konfiguration pflegen."
+    },
+    "bl_ip_forwarding_disabled": {
+      "title": "IPv4-Weiterleitung ist deaktiviert",
+      "help": "Das Gerät leitet IPv4-Pakete weiter (net.ipv4.ip_forward ist nicht 0). net.ipv4.ip_forward=0 in einer Datei unter /etc/sysctl.d/ setzen und mit sysctl --system anwenden, sofern das Gerät kein Router sein soll."
+    },
+    "bl_legacy_services_absent": {
+      "title": "Keine veralteten Netzwerkdienste installiert",
+      "help": "Eines der Pakete telnetd, rsh-server, nis oder tftpd-hpa ist installiert. Das Paket entfernen oder im Softwarekatalog verbieten, damit Paddock es entfernt."
+    },
+    "bl_no_empty_passwords": {
+      "title": "Kein lokales Konto hat ein leeres Passwort",
+      "help": "Mindestens ein lokales Konto hat ein leeres Passwort oder die Shadow-Datei war nicht lesbar. Ein Passwort setzen oder das Konto sperren (passwd -l)."
+    },
+    "bl_no_reboot_pending": {
+      "title": "Kein Neustart steht aus",
+      "help": "Auf dem Gerät sind Updates installiert, die einen Neustart brauchen (/var/run/reboot-required existiert). Das Gerät neu starten; die Neustart-Richtlinie von Paddock kann Neustarts außerhalb der Arbeitszeit planen."
+    },
+    "bl_ptrace_restricted": {
+      "title": "ptrace ist eingeschränkt",
+      "help": "Jeder Prozess darf seine Geschwisterprozesse verfolgen (kernel.yama.ptrace_scope ist 0). kernel.yama.ptrace_scope=1 in einer Datei unter /etc/sysctl.d/ setzen und mit sysctl --system anwenden."
+    },
+    "bl_root_account_locked": {
+      "title": "Das Root-Konto hat kein nutzbares Passwort",
+      "help": "Das Root-Konto hat ein nutzbares Passwort. Das Root-Passwort mit passwd -l root sperren und sudo verwenden."
+    },
+    "bl_secure_boot_enabled": {
+      "title": "Secure Boot ist aktiviert",
+      "help": "Secure Boot ist aus oder die Firmware meldet es nicht. Secure Boot im Firmware-Setup aktivieren. Virtuelle Maschinen und manche Hardware können es nicht; dafür eine Ausnahme erfassen."
+    },
+    "bl_shadow_permissions": {
+      "title": "/etc/shadow ist geschützt",
+      "help": "/etc/shadow gehört nicht root oder ist für andere zugänglich. chown root /etc/shadow und chmod o-rwx /etc/shadow ausführen (üblich ist 0640 root:shadow)."
+    },
+    "bl_ssh_empty_passwords_disabled": {
+      "title": "SSH akzeptiert keine leeren Passwörter",
+      "help": "Der SSH-Server akzeptiert Konten mit leerem Passwort. PermitEmptyPasswords no in der SSH-Server-Konfiguration setzen, zum Beispiel als verwaltete Datei."
+    },
+    "bl_ssh_password_auth_disabled": {
+      "title": "SSH-Passwortanmeldung ist deaktiviert",
+      "help": "Der SSH-Server akzeptiert Passwörter. PasswordAuthentication no in der SSH-Server-Konfiguration setzen, zum Beispiel als verwaltete Datei, und Schlüssel verwenden."
+    },
+    "bl_ssh_root_login_disabled": {
+      "title": "SSH-Anmeldung als root ist deaktiviert",
+      "help": "Der SSH-Server erlaubt die Anmeldung als root. PermitRootLogin no in der SSH-Server-Konfiguration setzen, zum Beispiel als verwaltete Datei."
+    },
+    "bl_sudoers_permissions": {
+      "title": "/etc/sudoers gehört root mit Modus 0440",
+      "help": "/etc/sudoers hat einen anderen Eigentümer oder Modus. chown root:root /etc/sudoers und chmod 0440 /etc/sudoers ausführen; die sudo-Konfiguration von Paddock hält die Datei in diesem Zustand."
+    },
+    "bl_time_sync_active": {
+      "title": "Zeitsynchronisation ist aktiv",
+      "help": "Weder systemd-timesyncd noch chrony läuft. systemd-timesyncd oder chrony aktivieren oder die Zeitquelle von Paddock verwalten lassen."
+    },
+    "disk_encrypted": {
+      "title": "Das Root-Dateisystem ist verschlüsselt",
+      "help": "Das Root-Dateisystem liegt nicht auf einem verschlüsselten Volume. Die Festplatte verschlüsseln; die Geräteseite bietet die Verschlüsselung im laufenden Betrieb für unterstützte Geräte an."
     }
   },
   "mcp": {

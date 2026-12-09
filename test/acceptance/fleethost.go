@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -141,6 +143,9 @@ func waitFleetVulnerabilityData(t *testing.T, findings ...fleetOSVFinding) {
 			if waited := time.Since(begin); waited > time.Second {
 				t.Logf("Fleet's vulnerability data loaded after %s", waited.Round(time.Second))
 			}
+			if drift := fleetOSVArtifactDrift(t, findings); drift != "" {
+				t.Fatal(drift)
+			}
 			return
 		}
 		if time.Since(begin) > fleetDataTimeout {
@@ -172,7 +177,7 @@ const fleetOSVSeedName = "osv-ubuntu-2404-2000-01-01.json.gz"
 // vulnerability path. Fleet v4.96.0 matches deb packages only through OSV (or OVAL), never through the CPE dictionary
 // (server/vulnerabilities/nvd/cpe.go, TranslateSoftwareToCPE), and finds its OSV artifacts only through GitHub's API
 // (server/vulnerabilities/vulnrepo, LatestRelease), which shared CI runners exhaust anonymously; without an artifact
-// on disk no host gets an Ubuntu finding (PDK-1093). The records are copied from Fleet's artifact of 2026-11-24.
+// on disk no host gets an Ubuntu finding (PDK-1093). The records are copied from Fleet's artifacts (f3OSVFindings).
 // The seed is never removed: on a stack that never reaches GitHub it stays the only Ubuntu 24.04 artifact, which
 // covers just these findings (ADR 0009 amendment 2026-11-24 (c)).
 func seedFleetOSVArtifact(t *testing.T, findings []fleetOSVFinding) {
@@ -216,6 +221,66 @@ func fleetOSVArtifact(findings []fleetOSVFinding) ([]byte, error) {
 		return nil, fmt.Errorf("compress OSV artifact: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// fleetOSVArtifactDrift describes how the Ubuntu 24.04 OSV artifact Fleet analyses with differs from the findings,
+// empty when it lists all of them or is the seed. An artifact Fleet downloaded wins over the seed (ADR 0009 amendment
+// 2026-11-24 (c), point 3), so a record Ubuntu has since withdrawn never becomes a finding and the gate's records need
+// copying again from Fleet's current artifact (PDK-1274). Fleet reads the artifact named for the current day and
+// otherwise the newest by name; the newest by name is today's whenever that exists.
+func fleetOSVArtifactDrift(t *testing.T, findings []fleetOSVFinding) string {
+	t.Helper()
+	script := `cd "$FLEET_VULNERABILITIES_DATABASES_PATH" && ` +
+		`f=$(ls | grep '^osv-ubuntu-2404-.*\.json\.gz$' | grep -v delta | sort | tail -n 1) && echo "$f" && base64 "$f"`
+	out, err := stack.Compose(testContext(t, time.Minute), nil, "exec", "-T", "fleet", "sh", "-c", script)
+	if err != nil {
+		return fmt.Sprintf("read Fleet's OSV artifact: %v", err)
+	}
+	name, encoded, _ := strings.Cut(out, "\n")
+	if name == fleetOSVSeedName {
+		return ""
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return fmt.Sprintf("read Fleet's OSV artifact %s: %v", name, err)
+	}
+	missing, err := fleetOSVArtifactMissing(raw, findings)
+	if err != nil {
+		return fmt.Sprintf("read Fleet's OSV artifact %s: %v", name, err)
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Fleet analyses with its own artifact %s, which no longer lists %+v: Ubuntu's data changed, "+
+		"copy current records into the gate (ADR 0009 amendment 2026-11-24 (c))", name, missing)
+}
+
+// fleetOSVArtifactMissing returns the findings a gzipped Ubuntu OSV artifact in Fleet's format has no record for: a
+// record of the finding's CVE whose versions contain the finding's package version, which Fleet matches exactly.
+func fleetOSVArtifactMissing(artifact []byte, findings []fleetOSVFinding) ([]fleetOSVFinding, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(artifact))
+	if err != nil {
+		return nil, fmt.Errorf("decompress OSV artifact: %w", err)
+	}
+	type record struct {
+		CVE      string   `json:"cve"`
+		Versions []string `json:"versions"`
+	}
+	var decoded struct {
+		Vulnerabilities map[string][]record `json:"vulnerabilities"`
+	}
+	if err := json.NewDecoder(zr).Decode(&decoded); err != nil {
+		return nil, fmt.Errorf("decode OSV artifact: %w", err)
+	}
+	var missing []fleetOSVFinding
+	for _, f := range findings {
+		if !slices.ContainsFunc(decoded.Vulnerabilities[f.Package], func(v record) bool {
+			return v.CVE == f.CVE && slices.Contains(v.Versions, f.Version)
+		}) {
+			missing = append(missing, f)
+		}
+	}
+	return missing, nil
 }
 
 // fleetVulnerabilityDataMissing lists the files of Fleet's vulnerability data that findings of the CVEs need and Fleet

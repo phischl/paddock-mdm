@@ -74,7 +74,7 @@ const clearDeviceUninstall = `-- name: ClearDeviceUninstall :one
 UPDATE device SET uninstall_requested_at = NULL, uninstall_mode = NULL, uninstall_command_id = NULL, uninstalled_at = NULL,
   uninstall_reason = NULL
 WHERE id = $1
-RETURNING id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason
+RETURNING id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason, hardware_uuid_shared_since, hardware_uuid_shared_reported_at
 `
 
 func (q *Queries) ClearDeviceUninstall(ctx context.Context, id uuid.UUID) (Device, error) {
@@ -110,6 +110,8 @@ func (q *Queries) ClearDeviceUninstall(ctx context.Context, id uuid.UUID) (Devic
 		&i.CompiledAgentVersion,
 		&i.DenialLockCheckedAt,
 		&i.UninstallReason,
+		&i.HardwareUuidSharedSince,
+		&i.HardwareUuidSharedReportedAt,
 	)
 	return i, err
 }
@@ -169,7 +171,8 @@ SELECT d.uninstall_mode::text AS mode, d.uninstall_requested_at::timestamptz AS 
        d.uninstalled_at, coalesce(c.result ->> 'local_admin', '')::text AS local_admin,
        coalesce(c.result ->> 'tpm', '')::text AS tpm, c.delivered_at AS command_delivered_at,
        c.finished_at AS command_finished_at,
-       CASE WHEN c.status = 'failed' THEN left(coalesce(c.result ->> 'reason', ''), 256) ELSE '' END::text AS refused_reason
+       CASE WHEN c.status = 'failed' THEN left(coalesce(c.result ->> 'reason', ''), 256) ELSE '' END::text AS refused_reason,
+       CASE WHEN c.params ->> 'delivery' = 'release_file' THEN 'release_file' ELSE 'online' END::text AS delivery
 FROM device d LEFT JOIN device_command c ON c.id = d.uninstall_command_id
 WHERE d.id = $1 AND d.uninstall_requested_at IS NOT NULL
 `
@@ -186,6 +189,7 @@ type GetDeviceUninstallRow struct {
 	CommandDeliveredAt *time.Time
 	CommandFinishedAt  *time.Time
 	RefusedReason      string
+	Delivery           string
 }
 
 // The uninstall of a device with its command; local_admin and tpm are the outcome the device reported, and
@@ -205,6 +209,7 @@ func (q *Queries) GetDeviceUninstall(ctx context.Context, id uuid.UUID) (GetDevi
 		&i.CommandDeliveredAt,
 		&i.CommandFinishedAt,
 		&i.RefusedReason,
+		&i.Delivery,
 	)
 	return i, err
 }
@@ -411,7 +416,7 @@ const setDeviceUninstall = `-- name: SetDeviceUninstall :one
 UPDATE device SET uninstall_requested_at = $1, uninstall_mode = $2, uninstall_command_id = $3,
   uninstalled_at = NULL, uninstall_reason = NULL
 WHERE id = $4
-RETURNING id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason
+RETURNING id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason, hardware_uuid_shared_since, hardware_uuid_shared_reported_at
 `
 
 type SetDeviceUninstallParams struct {
@@ -460,6 +465,8 @@ func (q *Queries) SetDeviceUninstall(ctx context.Context, arg SetDeviceUninstall
 		&i.CompiledAgentVersion,
 		&i.DenialLockCheckedAt,
 		&i.UninstallReason,
+		&i.HardwareUuidSharedSince,
+		&i.HardwareUuidSharedReportedAt,
 	)
 	return i, err
 }

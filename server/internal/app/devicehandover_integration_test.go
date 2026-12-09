@@ -125,6 +125,13 @@ func TestDeviceHandOver(t *testing.T) {
 	if err != nil || listed.Count != 1 || listed.Items[0].ID != rec.ID {
 		t.Fatalf("list = %+v, %v", listed, err)
 	}
+	for q, want := range map[string]int{"%prev-%": 1, "%next-%": 1, "%laptop moves%": 1, "%no-such-name%": 0} {
+		pat := q
+		got, err := w.handovers.List(ctx, w.device, app.ListPage{Sort: "-created_at", Limit: 10, QPattern: &pat})
+		if err != nil || got.Count != want || len(got.Items) != want {
+			t.Fatalf("list q=%s = %+v, %v; want %d", q, got, err, want)
+		}
+	}
 }
 
 // TestDeviceHandOverWithoutMoves: with both flags false the login assignments stay and no command is issued.

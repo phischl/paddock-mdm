@@ -91,8 +91,8 @@ no configuration, agent update or time ticket; its final report `agent.uninstall
   administrator issued, which is valid for 7 days) is replaced at the step `devices` by one with the same mode that
   is valid for the full period; the deletion request's own removal is kept.
 - The count `devices_offboarded` of `organization.deleted` is an upper bound (RR-143).
-- A device that refused the removal (unfinished in-place encryption, a revocation just handed to `paddock-revoke`)
-  keeps an inert agent (RR-142): remove the packages by hand, `sudo apt purge paddock-agent paddock-supervisor`.
+- A device that refuses the removal tries again at every contact (RR-142); see [Devices that refuse the
+  removal](#devices-that-refuse-the-removal).
 - **Devices still pending approval get no removal** (RR-141): they never received a bundle and cannot verify a command.
   Before the deletion, approve and then delete them (they then receive the removal), or have their owners run
   `sudo apt purge paddock-agent paddock-supervisor`; the grace-period banner counts them. After the deletion their
@@ -100,6 +100,23 @@ no configuration, agent update or time ticket; its final report `agent.uninstall
   the agent keeps polling at its maximum interval, harmlessly and inert, until the packages are purged. The number is `devices_pending_dropped` in
   `organization.deleted` (PDK-1061).
 - Monitor `platform.offboarded_device_uninstalled` in the platform audit log to see devices return.
+
+### Devices that refuse the removal
+
+A device of a deleted organization may refuse the removal when it receives it: a revocation (Lock or Destroy) was
+handed to `paddock-revoke` in the last 24 hours, an in-place disk encryption is in progress, or the removal could not
+be prepared. It may also fail to delete its dead man's switch token. Such a device tries again at every check-in
+until the removal and the disarm succeed; the same rules apply at every attempt, so a removal never starts within 24
+hours of a Lock or Destroy. A removal with invalid parameters is not retried.
+
+The gateway counts every refused or failed result in `paddock_gateway_offboarded_command_failures_total{type,reason}`
+(`type` `uninstall` or `delete_self_lock`; `reason` `revocation_pending`, `conversion_pending`, `helper_failed`,
+`invalid_params`, `remove_failed` or `other`) and logs it at `Warn` with the device and command ID. A device that
+retries shows a count that rises at each of its check-ins. Alert `PaddockOffboardedDisarmFailing` fires while a disarm
+fails: until it succeeds, the device still holds an armed self-lock token and no server renews its time tickets.
+
+There is nothing to do on the server. The device's owner can read the cause with `journalctl -u paddock-supervisor`;
+a device that keeps refusing can be cleaned up by hand with `sudo apt purge paddock-agent paddock-supervisor`.
 
 ## The steps and their failures
 
@@ -111,6 +128,11 @@ round without any action; `organization.deletion_step_failed` is recorded once p
 succeeds, so a repeated identical failure does not flood the log. A finished step records
 `organization.deletion_step_completed` with its count. The last event is `organization.deleted` with the counts per
 store.
+For each page of devices the step `devices` hands over, the worker logs `organization deletion handed over a page of
+devices` with the time spent reading the page (`list`), freeing its live cache entries (`free`), signing (`sign`),
+caching (`cache`) and recording (`record`); when the step completes it logs `organization deletion step devices
+finished` with its `duration`, the `reissue`, the number of `yields` and the `remainder` no page line accounts for
+(PDK-1193).
 
 | Error code | Step | Meaning | Operator action |
 | --- | --- | --- | --- |

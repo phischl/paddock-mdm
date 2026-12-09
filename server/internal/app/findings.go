@@ -46,6 +46,7 @@ var tamperFindingCodes = map[audit.Code]string{
 	audit.CodeDeviceTamperAgentBinaryChanged:   "",
 	audit.CodeDeviceTamperFleetHostClaimed:     "",
 	audit.CodeDeviceTamperFleetdSilent:         "",
+	audit.CodeDeviceTamperHardwareUUIDShared:   "",
 	audit.CodeDeviceTamperInventoryRejected:    "",
 }
 

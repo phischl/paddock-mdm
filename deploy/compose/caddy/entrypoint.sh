@@ -99,6 +99,9 @@ for p in $proxies; do
 	*) valid_range "$p" || fail "PADDOCK_EDGE_TRUSTED_PROXIES: not an address or CIDR: $p" ;;
 	esac
 done
+# Word splitting is the point: it collapses the list to single-space separated entries. Globbing cannot match, the
+# entries were validated above.
+# shellcheck disable=SC2116,SC2086
 proxies=$(echo $proxies)
 
 if [ -z "$headers" ] && [ -n "$proxies" ]; then

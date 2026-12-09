@@ -290,7 +290,8 @@ func (l *Login) reportDaemon(ctx context.Context) {
 }
 
 // Apply implements Reconciler: package, deny list, configuration with daemon restart, sessions, PAM check. The deny
-// list and the sessions do not depend on the package: a failed installation never delays a lock.
+// list and the sessions do not depend on the package: neither a failed installation nor a failed configuration write
+// before it delays a lock (PDK-1126e).
 func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 	s, err := l.spec(r)
 	if err != nil {
@@ -318,9 +319,6 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 	if !l.installed(s.Himmelblau.PackageVersion) {
 		var installed bool
 		installed, confWritten, aptErr = l.installPackages(ctx, s.Himmelblau.PackageVersion, st.wantConf)
-		if errors.Is(aptErr, errConfig) {
-			return l.fail(r.ID, protocol.LoginStageConfig, aptErr)
-		}
 		if installed {
 			changed = append(changed, "package")
 		}
@@ -366,7 +364,11 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 		return l.fail(r.ID, protocol.LoginStageSessions, err)
 	}
 	if aptErr != nil {
-		return l.fail(r.ID, protocol.LoginStageApt, aptErr)
+		stage := protocol.LoginStageApt
+		if errors.Is(aptErr, errConfig) {
+			stage = protocol.LoginStageConfig
+		}
+		return l.fail(r.ID, stage, aptErr)
 	}
 	if res, ok := l.checkPAM(r.ID); !ok {
 		return res
@@ -508,7 +510,7 @@ func (l *Login) installPackages(ctx context.Context, version string, conf []byte
 		confWritten = true
 	}
 	if _, err := l.ensureSocketDropIn(ctx); err != nil {
-		// Not errConfig: Apply would return before the deny list. The drift step after the installation retries it.
+		// Not errConfig: that skips the installation. The drift step after the installation retries it.
 		slog.WarnContext(ctx, "writing the himmelblaud socket drop-ins before the installation failed", "error", err)
 	}
 	err = l.install(ctx, version)

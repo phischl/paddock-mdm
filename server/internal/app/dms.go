@@ -105,6 +105,9 @@ func (d *DMS) Update(ctx context.Context, in DMSSettings) (DMSSettings, error) {
 			if err := rec.RequireStepUp(); err != nil {
 				return err
 			}
+			if err := approvalGate(ctx, q, rec); err != nil {
+				return err
+			}
 		}
 		cur, err := currentDMS(ctx, q)
 		if err != nil {

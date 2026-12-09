@@ -13,6 +13,57 @@ import (
 	"github.com/google/uuid"
 )
 
+const clearBundleObjectsPruned = `-- name: ClearBundleObjectsPruned :execrows
+UPDATE bundle SET object_prune_due_at = NULL
+FROM (SELECT unnest($1::uuid[]) AS device_id, unnest($2::bigint[]) AS version) AS p
+WHERE bundle.device_id = p.device_id AND bundle.version = p.version AND bundle.object_prune_due_at IS NOT NULL
+`
+
+type ClearBundleObjectsPrunedParams struct {
+	DeviceIds []uuid.UUID
+	Versions  []int64
+}
+
+// The pairs are zipped with two unnest calls in the select list: sqlc cannot type the multi-argument unnest.
+func (q *Queries) ClearBundleObjectsPruned(ctx context.Context, arg ClearBundleObjectsPrunedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, clearBundleObjectsPruned, arg.DeviceIds, arg.Versions)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const countDueBundleObjects = `-- name: CountDueBundleObjects :one
+SELECT count(*) FROM bundle WHERE object_prune_due_at IS NOT NULL AND object_prune_due_at <= $1::timestamptz
+`
+
+func (q *Queries) CountDueBundleObjects(ctx context.Context, now time.Time) (int64, error) {
+	row := q.db.QueryRow(ctx, countDueBundleObjects, now)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const deferBundleObjectsPrune = `-- name: DeferBundleObjectsPrune :execrows
+UPDATE bundle SET object_prune_due_at = $1::timestamptz
+FROM (SELECT unnest($2::uuid[]) AS device_id, unnest($3::bigint[]) AS version) AS p
+WHERE bundle.device_id = p.device_id AND bundle.version = p.version AND bundle.object_prune_due_at IS NOT NULL
+`
+
+type DeferBundleObjectsPruneParams struct {
+	DueAt     time.Time
+	DeviceIds []uuid.UUID
+	Versions  []int64
+}
+
+func (q *Queries) DeferBundleObjectsPrune(ctx context.Context, arg DeferBundleObjectsPruneParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deferBundleObjectsPrune, arg.DueAt, arg.DeviceIds, arg.Versions)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertBundle = `-- name: InsertBundle :exec
 INSERT INTO bundle (device_id, version, organization_id, content_sha256, envelope_sha256, object_key, schema_version,
   config_rollout_id, icons)
@@ -255,6 +306,43 @@ func (q *Queries) ListDevicesWithOutdatedSchema(ctx context.Context) ([]uuid.UUI
 	return items, nil
 }
 
+const listDueBundleObjects = `-- name: ListDueBundleObjects :many
+SELECT device_id, version FROM bundle
+WHERE object_prune_due_at IS NOT NULL AND object_prune_due_at <= $1::timestamptz
+ORDER BY object_prune_due_at, device_id, version
+LIMIT $2
+`
+
+type ListDueBundleObjectsParams struct {
+	Now      time.Time
+	RowLimit int32
+}
+
+type ListDueBundleObjectsRow struct {
+	DeviceID uuid.UUID
+	Version  int64
+}
+
+func (q *Queries) ListDueBundleObjects(ctx context.Context, arg ListDueBundleObjectsParams) ([]ListDueBundleObjectsRow, error) {
+	rows, err := q.db.Query(ctx, listDueBundleObjects, arg.Now, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDueBundleObjectsRow{}
+	for rows.Next() {
+		var i ListDueBundleObjectsRow
+		if err := rows.Scan(&i.DeviceID, &i.Version); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLatestBundleContents = `-- name: ListLatestBundleContents :many
 SELECT d.id AS device_id, lb.content_sha256 FROM device d
 JOIN LATERAL (SELECT b.content_sha256 FROM bundle b WHERE b.device_id = d.id ORDER BY b.version DESC LIMIT 1) lb ON true
@@ -289,7 +377,7 @@ func (q *Queries) ListLatestBundleContents(ctx context.Context, ids []uuid.UUID)
 }
 
 const listLatestBundles = `-- name: ListLatestBundles :many
-SELECT DISTINCT ON (device_id) device_id, version, organization_id, content_sha256, envelope_sha256, object_key, created_at, schema_version, config_rollout_id, icons FROM bundle ORDER BY device_id, version DESC
+SELECT DISTINCT ON (device_id) device_id, version, organization_id, content_sha256, envelope_sha256, object_key, created_at, schema_version, config_rollout_id, icons, object_prune_due_at FROM bundle ORDER BY device_id, version DESC
 `
 
 func (q *Queries) ListLatestBundles(ctx context.Context) ([]Bundle, error) {
@@ -312,6 +400,7 @@ func (q *Queries) ListLatestBundles(ctx context.Context) ([]Bundle, error) {
 			&i.SchemaVersion,
 			&i.ConfigRolloutID,
 			&i.Icons,
+			&i.ObjectPruneDueAt,
 		); err != nil {
 			return nil, err
 		}
@@ -321,6 +410,26 @@ func (q *Queries) ListLatestBundles(ctx context.Context) ([]Bundle, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const markBundleObjectSuperseded = `-- name: MarkBundleObjectSuperseded :exec
+UPDATE bundle SET object_prune_due_at = $1::timestamptz
+WHERE device_id = $2::uuid AND object_prune_due_at IS NULL
+  AND version = (SELECT b.version FROM bundle b WHERE b.device_id = $2::uuid AND b.version < $3::bigint
+                 ORDER BY b.version DESC OFFSET 1 LIMIT 1)
+`
+
+type MarkBundleObjectSupersededParams struct {
+	DueAt      time.Time
+	DeviceID   uuid.UUID
+	NewVersion int64
+}
+
+// The publish that makes a version its device's third-newest marks it due at @due_at (plan M17 amendment w point 1).
+// The version is found from the rows, never computed: versions have gaps after a restore (admin raise-bundle-seq).
+func (q *Queries) MarkBundleObjectSuperseded(ctx context.Context, arg MarkBundleObjectSupersededParams) error {
+	_, err := q.db.Exec(ctx, markBundleObjectSuperseded, arg.DueAt, arg.DeviceID, arg.NewVersion)
+	return err
 }
 
 const setDeviceBundleSeq = `-- name: SetDeviceBundleSeq :execrows

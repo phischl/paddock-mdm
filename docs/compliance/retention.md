@@ -114,7 +114,8 @@ records as evidence for A.8.10 (information deletion).
 ## Deletion lag
 
 A purged row survives in the backup set until its full backups, snapshots and dumps have expired (up to 30 days with
-the default schedule, `docs/operations/backup.md`, "Schedule and retention") and in the
+the default schedule, and on a versioned S3 target up to 30 days more (its noncurrent-version window; 60 days with the
+recommended rule), `docs/operations/backup.md`, "Schedule and retention", "S3 targets") and in the
 audit index copy of the event that proves its deletion. State this lag in your privacy notice; it is accepted as
 residual risk RR-94 ([residual-risks.md](residual-risks.md)). If you lengthen the retention of the schedule, the lag grows
 accordingly; document the value you chose.
@@ -160,7 +161,7 @@ the kept evidence.
 | Audit evidence: audit index rows, `audit_object`, `audit_manifest`, `audit_org_seq`, `audit_verification_run` and the WORM objects of the organization | `paddock_audit`, WORM bucket `org/<id>/` | **Kept**, readable only by platform administrators (an evidence export for auditors, verified offline) | WORM retention (`PADDOCK_AUDIT_RETENTION_DAYS`, ≥ 400); index retention is at least as long (ADR 0032). One final chain verification is recorded, then the organization is no longer verified or written to | Art. 17(3)(b) and (e); A.5.33, A.5.28 | `audit.chain_verified` with `final: true`, reads recorded as `platform.deleted_organization_audit_read` |
 | Platform events about the deletion (`organization.deletion_*`, `organization.deleted`, `organization.inactive_denied`, `platform.offboarded_device_uninstalled`) | Platform pseudo-organization | **Kept** | As the audit evidence | Art. 17(3)(b) and (e) | the events themselves |
 | `offboarded_device`: device ID, key IDs with public keys, the signed removal and disarm commands, the tombstone's ID. No personal data | Platform table | **Kept** so that a device that was offline still removes Paddock at its next contact | Until the device reports its removal, at most **365 days** (`OffboardedDeviceRetention`); then `retention.purged` (store `offboarded_device`). A row can also remain for a device whose removal report arrived while the deletion started; `devices_offboarded` is an upper bound | Art. 6(1)(f); no personal data | `platform.offboarded_device_uninstalled`, `retention.purged` |
-| Backup sets taken before the deletion | Backup repository and mirrors | **Kept, never edited** | Their own retention (`docs/operations/backup.md`, default 30 days) | Art. 17(3)(b); RR-138 | the backup manifest |
+| Backup sets taken before the deletion | Backup repository and mirrors | **Kept, never edited** | Their own retention (`docs/operations/backup.md`, default 30 days; on a versioned S3 target up to 30 days more, 60 days with the recommended rule) | Art. 17(3)(b); RR-138 | the backup manifest |
 | Recovery export (encrypted to the requester's key or passphrase) | Nowhere | **Not stored**: built in memory and streamed to the requester | The requester's copy | Art. 28(3)(g) | `organization.recovery_exported` in the organization's log |
 
 Who can read what stays: a deleted organization's audit log only for platform administrators, in the platform portal

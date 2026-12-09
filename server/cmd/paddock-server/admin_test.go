@@ -58,6 +58,7 @@ func TestParseAdmin(t *testing.T) {
 		{[]string{"upgrade-check", "--json", "--target-version=0.1.0-alpha.9"}, adminCommand{name: "upgrade-check", version: "0.1.0-alpha.9", json: true}},
 		{[]string{"enrolment-link", "--username", "root@example.test"}, adminCommand{name: "enrolment-link", user: "root@example.test"}},
 		{[]string{"enrolment-link", "--username=root@example.test"}, adminCommand{name: "enrolment-link", user: "root@example.test"}},
+		{[]string{"four-eyes", "disable", "--org", "acme", "--reason", "second admin left"}, adminCommand{name: "four-eyes", sub: "disable", org: "acme", reason: "second admin left"}},
 	} {
 		got, err := parseAdmin(c.args)
 		if err != nil || !reflect.DeepEqual(got, c.want) {
@@ -108,6 +109,9 @@ func TestParseAdmin(t *testing.T) {
 		{"enrolment-link"}, {"enrolment-link", "root@example.test"}, {"enrolment-link", "--username", ""},
 		{"enrolment-link", "--username", " "}, {"enrolment-link", "--username", "a", "--username", "b"},
 		{"enrolment-link", "--username", "a", "extra"}, {"enrolment-link", "--user", "a"},
+		{"four-eyes"}, {"four-eyes", "enable", "--org", "acme", "--reason", "x"}, {"four-eyes", "disable", "--org", "acme"},
+		{"four-eyes", "disable", "--reason", "x"}, {"four-eyes", "disable", "--org", "acme", "--reason", " "},
+		{"four-eyes", "disable", "--org", "a", "--org", "b", "--reason", "x"}, {"four-eyes", "disable", "--org", "acme", "--reason", "x", "extra"},
 	} {
 		if _, err := parseAdmin(args); !errors.Is(err, errUsage) {
 			t.Errorf("parseAdmin(%q) = %v, want a usage error", args, err)
@@ -205,5 +209,32 @@ func TestRunEnrolmentLink(t *testing.T) {
 		"https://auth.example.test/if/flow/paddock-recovery/?flow_token=x\n"
 	if out.String() != want {
 		t.Fatalf("passkey-only output %q, want %q", out.String(), want)
+	}
+}
+
+type fakeFourEyes struct {
+	slug, reason string
+	err          error
+}
+
+func (f *fakeFourEyes) DisableByPlatform(_ context.Context, slug, reason string) error {
+	f.slug, f.reason = slug, reason
+	return f.err
+}
+
+func TestRunFourEyesDisable(t *testing.T) {
+	f := &fakeFourEyes{}
+	var out bytes.Buffer
+	cmd := adminCommand{name: "four-eyes", sub: "disable", org: "acme", reason: " second admin left "}
+	if err := runFourEyesDisable(context.Background(), f, cmd, &out); err != nil {
+		t.Fatal(err)
+	}
+	if f.slug != "acme" || f.reason != "second admin left" || out.String() != "four-eyes approval is off for acme\n" {
+		t.Fatalf("disabled %q with %q, output %q", f.slug, f.reason, out.String())
+	}
+	f.err = app.ErrUnknownOrganization
+	out.Reset()
+	if err := runFourEyesDisable(context.Background(), f, cmd, &out); !errors.Is(err, app.ErrUnknownOrganization) || out.Len() != 0 {
+		t.Fatalf("unknown organization: %v, output %q", err, out.String())
 	}
 }

@@ -419,7 +419,7 @@ func recordMembershipChange(ctx context.Context, q *pgstore.Queries, rec Recorde
 	rec.SetParam("effective_class_after", string(after.HighestClass(userID)))
 	// Joining a Paddock group that carries a root grant grants root (plan M8s decision 7g).
 	if add && subjectsGain(guard.before, after) {
-		return requireRootGrant(ctx, rec)
+		return requireRootGrant(ctx, q, rec)
 	}
 	return nil
 }

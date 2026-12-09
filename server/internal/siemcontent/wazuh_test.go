@@ -470,6 +470,7 @@ var informational = map[audit.Code]bool{
 	"device.reboot_failed":                          true,
 	"device.reboot_performed":                       true,
 	"device.rejected":                               true,
+	"device.release_file_downloaded":                true,
 	"device.retired":                                true,
 	"device.software_apply_failed":                  true,
 	"device.software_installed":                     true,
