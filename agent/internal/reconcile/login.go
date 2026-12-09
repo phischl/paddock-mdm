@@ -292,7 +292,8 @@ func (l *Login) reportDaemon(ctx context.Context) {
 
 // Apply implements Reconciler: package, deny list, configuration with daemon restart, sessions, PAM check. The deny
 // list and the sessions do not depend on the package: neither a failed installation nor a failed configuration write
-// before it delays a lock (PDK-1126e).
+// before it delays a lock (PDK-1126e). Neither does a suspension or its lifting while an installed Himmelblau fails to
+// upgrade (PDK-1126f): the configuration that changes it is applied anyway.
 func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 	s, err := l.spec(r)
 	if err != nil {
@@ -316,10 +317,14 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 	var changed []string
 	var aptErr error
 	wasSuspended := suspendedConf(l.read(HimmelblauConf))
+	// A suspension and its lifting must not wait for an upgrade that may fail for hours (apt back-off): the packages
+	// already installed read pam_allow_groups too. Without them there is no directory login to suspend, and the
+	// configuration still never stays without the package (plan M4b.1 step 6).
+	suspensionChanges := suspendedConf(st.wantConf) != wasSuspended && l.packagesPresent()
 	confWritten := false
 	if !l.installed(s.Himmelblau.PackageVersion) {
 		var installed bool
-		installed, confWritten, aptErr = l.installPackages(ctx, s.Himmelblau.PackageVersion, st.wantConf)
+		installed, confWritten, aptErr = l.installPackages(ctx, s.Himmelblau.PackageVersion, st.wantConf, suspensionChanges)
 		if installed {
 			changed = append(changed, "package")
 		}
@@ -335,7 +340,8 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 	// as denied already and would never run the session action of the lock (PDK-1126d).
 	var confErr error
 	confStage := protocol.LoginStageConfig
-	if aptErr == nil && (confWritten || !l.fileIs(HimmelblauConf, st.wantConf)) {
+	applyConf := aptErr == nil || suspensionChanges
+	if applyConf && (confWritten || !l.fileIs(HimmelblauConf, st.wantConf)) {
 		if confErr = l.writeManaged(HimmelblauConf, st.wantConf); confErr == nil {
 			changed = append(changed, "config")
 			l.restartPending.Store(true)
@@ -348,7 +354,9 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 		}
 		confErr = err
 	}
-	if aptErr == nil && confErr == nil && l.restartPending.Load() {
+	// A restart that failed after the suspension's configuration was written must be retried while the upgrade still
+	// fails: himmelblaud reads pam_allow_groups only at start, and the suspension no longer changes on later passes.
+	if (applyConf || l.packagesPresent()) && confErr == nil && l.restartPending.Load() {
 		confErr, confStage = l.restartAfterHolds(ctx), protocol.LoginStageRestart
 	}
 	noticeChanged, noticeErr := l.applyNotice(ctx, s.Notice)
@@ -503,8 +511,9 @@ const aptBackoffMax = 4 * time.Hour
 // and the installation waits for sshd: SSH stays down and the installation never ends (plan M4b.1 step 6). No
 // Himmelblau package ships the file, so dpkg leaves it alone. A failed installation takes it back, so there is no
 // configuration without the package — except after a timeout, which may leave the packages half configured and their
-// maintainer scripts in need of it. After a timeout the installation waits for a back-off before it is tried again.
-func (l *Login) installPackages(ctx context.Context, version string, conf []byte) (installed, confWritten bool, err error) {
+// maintainer scripts in need of it, and a configuration that keepConf keeps for the packages already installed. After a
+// timeout the installation waits for a back-off before it is tried again.
+func (l *Login) installPackages(ctx context.Context, version string, conf []byte, keepConf bool) (installed, confWritten bool, err error) {
 	now := l.now()
 	if now.Before(l.aptRetryAt) {
 		return false, false, l.aptTimeoutErr
@@ -524,9 +533,9 @@ func (l *Login) installPackages(ctx context.Context, version string, conf []byte
 		slog.WarnContext(ctx, "writing the himmelblaud socket drop-ins before the installation failed", "error", err)
 	}
 	err = l.install(ctx, version)
-	// The guard records the configuration only once it stays: a failed installation takes it back, a timeout keeps it
-	// (plan M5a amendment 2026-11-17 f).
-	if confWritten && l.Guard != nil && (err == nil || errors.Is(err, context.DeadlineExceeded)) {
+	// The guard records the configuration only once it stays: a failed installation takes it back, a timeout or keepConf
+	// keeps it (plan M5a amendment 2026-11-17 f).
+	if confWritten && l.Guard != nil && (err == nil || keepConf || errors.Is(err, context.DeadlineExceeded)) {
 		l.Guard.Written(HimmelblauConf, conf)
 	}
 	switch {
@@ -542,6 +551,8 @@ func (l *Login) installPackages(ctx context.Context, version string, conf []byte
 		l.aptRetryAt = now.Add(backoff)
 		l.aptTimeoutErr = fmt.Errorf("killed after %s, next attempt in %s: %w", PackageTimeout, backoff, err)
 		return false, confWritten, l.aptTimeoutErr
+	case keepConf:
+		return false, confWritten, err
 	case confWritten && readErr == nil:
 		return false, confWritten, errors.Join(err, l.Sys.WriteFileAtomic(HimmelblauConf, previous, 0o644, 0, 0))
 	case confWritten:
@@ -642,6 +653,11 @@ func (l *Login) installed(version string) bool {
 		}
 	}
 	return true
+}
+
+// packagesPresent reports whether every Himmelblau package is installed, in any version.
+func (l *Login) packagesPresent() bool {
+	return !slices.ContainsFunc(HimmelblauPackages, func(p string) bool { return l.Sys.PackageVersion(p) == "" })
 }
 
 // install adds the official repository of version with the embedded key, updates only that source and installs the
