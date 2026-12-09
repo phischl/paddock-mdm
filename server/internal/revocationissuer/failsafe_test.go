@@ -2,65 +2,46 @@ package revocationissuer_test
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/phischl/paddock-mdm/pkg/revocation"
-	"github.com/phischl/paddock-mdm/server/internal/app"
-	"github.com/phischl/paddock-mdm/server/internal/platform/bao"
 	"github.com/phischl/paddock-mdm/server/internal/platform/db"
-	"github.com/phischl/paddock-mdm/server/internal/platform/httpx"
-	"github.com/phischl/paddock-mdm/server/internal/platform/valkey"
-	"github.com/phischl/paddock-mdm/server/internal/revocationissuer"
-	"github.com/phischl/paddock-mdm/server/internal/testsupport/pgtest"
-	"github.com/phischl/paddock-mdm/server/internal/testsupport/valkeytest"
 )
 
-// slowSigner signs like signer, but its first slow calls sleep for delay first: an OpenBao that answers late, so the
-// issuing transaction, which signs inside it, outlives the pool's transaction_timeout.
-type slowSigner struct {
-	signer
-	delay time.Duration
-	slow  atomic.Int32
-}
-
-func (s *slowSigner) SignBatch(ctx context.Context, key string, messages [][]byte) ([]bao.RawSignature, error) {
-	if s.slow.Add(-1) >= 0 {
-		time.Sleep(s.delay)
-	}
-	return s.signer.SignBatch(ctx, key, messages)
-}
-
-// timeoutIssuer replaces w's issuer with one on an organization pool capped at limit whose signer is slow for the
-// first slow signatures, and returns that signer.
-func (w *world) timeoutIssuer(limit time.Duration, slow int32) *slowSigner {
+// timeOutIssue makes the next transaction that records request id as issued exceed transaction_timeout, and
+// returns the function that lifts this again. A trigger on that update lowers the transaction's own
+// transaction_timeout (set_config with is_local, as SET LOCAL) and then sleeps until PostgreSQL ends the session.
+// The cap is set inside the one transaction instead of on the pool (PDK-1273): a pool cap also bounds the
+// issuer's reads, the failure record and the retry, which on a loaded host outlasted it, so the failure event was
+// lost. The session ends during the update, so the issuer reads SQLSTATE 25P04 as the answer to that statement.
+func (w *world) timeOutIssue(id uuid.UUID) (lift func()) {
 	w.t.Helper()
-	ctx := context.Background()
-	pg := pgtest.SharedPaddock(w.t)
-	pool, err := db.NewOrgPool(ctx, pg.Revocation, db.Options{MaxConns: 2, TransactionTimeout: limit})
-	if err != nil {
-		w.t.Fatal(err)
+	name := "issue_timeout_" + strings.ReplaceAll(id.String(), "-", "")
+	w.exec(`CREATE FUNCTION ` + name + `() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			PERFORM set_config('transaction_timeout', '1', true);
+			PERFORM pg_sleep(60);
+			RETURN NEW;
+		END $$`)
+	w.exec(`CREATE TRIGGER ` + name + ` BEFORE UPDATE ON revocation_request FOR EACH ROW
+		WHEN (NEW.id = '` + id.String() + `' AND NEW.status = 'issued') EXECUTE FUNCTION ` + name + `()`)
+	lifted := false
+	lift = func() {
+		if lifted {
+			return
+		}
+		lifted = true
+		w.exec(`DROP TRIGGER ` + name + ` ON revocation_request`)
+		w.exec(`DROP FUNCTION ` + name + `()`)
 	}
-	w.t.Cleanup(pool.Close)
-	vk, err := valkey.New(valkeytest.Start(w.t).Config)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	w.t.Cleanup(vk.Close)
-	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-	w.trust, _ = revocation.TrustFromKeys([]revocation.Key{{KeyID: "revocation-signing:v1", PublicKey: base64.StdEncoding.EncodeToString(pub)}})
-	s := &slowSigner{signer: signer{priv}, delay: 3 * limit}
-	s.slow.Store(slow)
-	w.issuer = revocationissuer.New(pool, app.NewActionRunner(pool, nil, httpx.RequestID), w.proofs,
-		revocationissuer.NewJTIClaims(vk), s, w.commands, w.shredder, true)
-	return s
+	w.t.Cleanup(lift)
+	return lift
 }
 
 // TestIssueFailSafeOnTransactionTimeout (plan M17 amendment r, main §65 condition 2): when PostgreSQL ends the
@@ -69,11 +50,12 @@ func (w *world) timeoutIssuer(limit time.Duration, slow int32) *slowSigner {
 // transaction_timeout, and the next attempt issues it exactly once with a token the device accepts.
 func TestIssueFailSafeOnTransactionTimeout(t *testing.T) {
 	w := newWorld(t, true)
-	w.timeoutIssuer(300*time.Millisecond, 1)
 	dev := w.device()
 	id := w.lock(dev, w.alice)
+	lift := w.timeOutIssue(id)
 
 	err := w.issuer.Issue(context.Background(), w.org, id)
+	lift()
 	if !errors.Is(err, db.ErrTransactionTimeout) {
 		t.Fatalf("Issue = %v, want ErrTransactionTimeout", err)
 	}
@@ -117,7 +99,6 @@ func TestIssueFailSafeOnTransactionTimeout(t *testing.T) {
 // transaction is idempotent and is repeated.
 func TestIssueDestroyFailSafeOnTransactionTimeout(t *testing.T) {
 	w := newWorld(t, true)
-	w.timeoutIssuer(300*time.Millisecond, 1)
 	dev := w.device()
 	w.exec(`INSERT INTO escrow_secret (id, organization_id, device_id, kind, generation, status, ciphertext, key_version)
 		VALUES (gen_random_uuid(), $1, $2, 'luks_recovery_key', 1, 'stored', '\x01', 1)`, w.org, dev)
@@ -130,7 +111,10 @@ func TestIssueDestroyFailSafeOnTransactionTimeout(t *testing.T) {
 		return n
 	}
 
-	if err := w.issuer.Issue(context.Background(), w.org, id); !errors.Is(err, db.ErrTransactionTimeout) {
+	lift := w.timeOutIssue(id)
+	err := w.issuer.Issue(context.Background(), w.org, id)
+	lift()
+	if !errors.Is(err, db.ErrTransactionTimeout) {
 		t.Fatalf("Issue = %v, want ErrTransactionTimeout", err)
 	}
 	if s, _ := w.status(id); s != "approved" {

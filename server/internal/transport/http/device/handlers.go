@@ -468,9 +468,10 @@ func (g *gateway) commandResult(w http.ResponseWriter, r *http.Request) {
 
 // offboardedResult accepts the result of the uninstall or the disarm a device of a deleted organization holds, and
 // refuses every other command with 401 identity_revoked (plan M17 decision 15, amendments m point 3.2 and n point 3).
-// The agent starts its removal only after the server accepted the uninstall's result, so it must be answered 2xx; it
-// is claimed for idempotency but not published, because nothing of the organization is recorded any more (its removal
-// report is, through agent.uninstalled).
+// The agent starts its removal only after the server accepted the uninstall's result, so it must be answered 2xx; a
+// succeeded result is claimed for idempotency, a failed one is only counted and logged so the agent can retry the
+// command (amendment y decisions 3 and 5); neither is published, because nothing of the organization is recorded any
+// more (its removal report is, through agent.uninstalled).
 func (g *gateway) offboardedResult(w http.ResponseWriter, r *http.Request, dev device, id uuid.UUID, req protocol.CommandResult) {
 	cmd, pending, err := g.d.Cache.PendingCommand(r.Context(), dev.id, id)
 	if err != nil {
@@ -481,10 +482,27 @@ func (g *gateway) offboardedResult(w http.ResponseWriter, r *http.Request, dev d
 		g.fail(w, r, errIdentityRevoked.with("the device identity is not active"))
 		return
 	}
-	owner, status, err := g.d.Cache.ClaimResult(r.Context(), dev.id, id, req.Status)
+	owner, status, claimed, err := g.d.Cache.Result(r.Context(), id)
 	switch {
 	case err != nil:
 		g.fail(w, r, err)
+		return
+	case !claimed && req.Status == protocol.CommandFailed:
+		// Not claimed, so the agent's retry may still report succeeded later (plan M17 amendment y decision 3).
+		typ, reason := commandType(cmd.Envelope), offboardedFailureReason(req.Result)
+		metricOffboardedFailures.WithLabelValues(typ, reason).Inc()
+		slog.WarnContext(r.Context(), "a device of a deleted organization reported a failed command",
+			"device_id", dev.id, "command_id", id, "type", typ, "reason", reason)
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusAccepted)
+		return
+	case !claimed:
+		if owner, status, err = g.d.Cache.ClaimResult(r.Context(), dev.id, id, req.Status); err != nil {
+			g.fail(w, r, err)
+			return
+		}
+	}
+	switch {
 	case owner != dev.id:
 		g.fail(w, r, errIdentityRevoked.with("the device identity is not active"))
 	case status != req.Status:
@@ -493,6 +511,20 @@ func (g *gateway) offboardedResult(w http.ResponseWriter, r *http.Request, dev d
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusAccepted)
 	}
+}
+
+// offboardedFailureReason returns the reason of a failed leaving command's result for the metric label: one of the
+// known reasons, otherwise "other", so the device's free text never becomes a label (plan M17 amendment y decision 5).
+func offboardedFailureReason(result json.RawMessage) string {
+	var r struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(result, &r)
+	switch r.Reason {
+	case "revocation_pending", "conversion_pending", "helper_failed", "invalid_params", "remove_failed":
+		return r.Reason
+	}
+	return "other"
 }
 
 // validateResult checks the status and that the result is a JSON object of at most protocol.MaxCommandResult bytes.

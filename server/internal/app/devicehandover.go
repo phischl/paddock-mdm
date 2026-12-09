@@ -303,13 +303,13 @@ func (h *DeviceHandovers) List(ctx context.Context, deviceID uuid.UUID, page Lis
 		if _, err := q.GetDevice(ctx, deviceID); err != nil {
 			return notFound(err)
 		}
-		n, err := q.CountDeviceHandovers(ctx, pgstore.CountDeviceHandoversParams{DeviceID: deviceID, CountLimit: countLimit})
+		n, err := q.CountDeviceHandovers(ctx, pgstore.CountDeviceHandoversParams{DeviceID: deviceID, QPattern: page.QPattern, CountLimit: countLimit})
 		if err != nil {
 			return fmt.Errorf("count hand-overs: %w", err)
 		}
 		out.Count = int(n)
 		out.Items, err = q.ListDeviceHandovers(ctx, pgstore.ListDeviceHandoversParams{
-			DeviceID: deviceID, Sort: page.Sort, SkipRows: page.Offset, MaxRows: page.Limit,
+			DeviceID: deviceID, QPattern: page.QPattern, Sort: page.Sort, SkipRows: page.Offset, MaxRows: page.Limit,
 		})
 		if err != nil {
 			return fmt.Errorf("list hand-overs: %w", err)

@@ -120,11 +120,17 @@ func (c *Commands) result(ctx context.Context, messageID string, body []byte) ou
 	return ack
 }
 
-// publish signs a command and writes it to cmd:<device_id>.
+// publish signs a command and writes it to cmd:<device_id>; the envelope of an uninstall with delivery release_file
+// is stored first for its download (plan M20 decision 36), so a published release-file command always has its file.
 func (c *Commands) publish(ctx context.Context, cmd pgstore.DeviceCommand) error {
 	env, err := commandsign.Sign(ctx, c.signer, app.Payload(cmd))
 	if err != nil {
 		return err
+	}
+	if app.ReleaseFileDelivery(cmd) {
+		if err := c.commands.StoreReleaseFile(ctx, cmd, env); err != nil {
+			return fmt.Errorf("store release file: %w", err)
+		}
 	}
 	return c.cache.PutCommand(ctx, cmd.DeviceID, cmd.ID, devicecache.Command{ExpiresAt: cmd.ExpiresAt, Envelope: env})
 }
@@ -189,6 +195,11 @@ func (c *Commands) roundOrg(ctx context.Context, org uuid.UUID) error {
 		if err := c.cache.DeleteCommand(ctx, e.DeviceID, e.ID); err != nil {
 			return err
 		}
+	}
+	if n, err := c.commands.DeleteEndedReleaseFiles(ctx); err != nil {
+		return err
+	} else if n > 0 {
+		slog.InfoContext(ctx, "release files of ended uninstalls deleted", "organization_id", org, "count", n)
 	}
 	// Update-now requests end after 24 hours (plan M8d decision 29); the cache sync removes their au: keys.
 	if n, err := c.commands.ExpireAgentUpdateRequests(ctx, now); err != nil {

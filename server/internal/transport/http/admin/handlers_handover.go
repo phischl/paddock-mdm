@@ -39,7 +39,7 @@ func (h *handlers) SetDeviceHandoverChecklist(ctx context.Context, req adminapi.
 
 func (h *handlers) ListDeviceHandovers(ctx context.Context, req adminapi.ListDeviceHandoversRequestObject) (adminapi.ListDeviceHandoversResponseObject, error) {
 	params, err := listing.Parse(deviceHandoverList, listing.Query{
-		Page: req.Params.Page, PageSize: (*int)(req.Params.PageSize), Sort: (*string)(req.Params.Sort),
+		Page: req.Params.Page, PageSize: (*int)(req.Params.PageSize), Sort: (*string)(req.Params.Sort), Q: req.Params.Q,
 	})
 	if err != nil {
 		return nil, err

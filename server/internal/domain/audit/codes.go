@@ -40,20 +40,22 @@ const (
 	// Adoption (plan M11 decision 42).
 	CodeDeviceEnforcementEnabled Code = "device.enforcement_enabled"
 	// Uninstall (plan M8d decisions 37, 38 and 41).
-	CodeDeviceUninstallRequested   Code = "device.uninstall_requested"
-	CodeDeviceUninstallCancelled   Code = "device.uninstall_cancelled"
-	CodeDeviceUninstalled          Code = "device.uninstalled"
-	CodeDeviceUninstallFailed      Code = "device.uninstall_failed"
-	CodeDeviceAgentUpdateRequested Code = "device.agent_update_requested"
-	CodeDeviceCloneSuspected       Code = "device.clone_suspected"
-	CodeDeviceBundleApplied        Code = "device.bundle_applied"
-	CodeDeviceBundleRejected       Code = "device.bundle_rejected"
-	CodeDeviceConfigDriftCorrected Code = "device.config_drift_corrected"
-	CodeDeviceAgentUpdated         Code = "device.agent_updated"
-	CodeDeviceAgentUpdateFailed    Code = "device.agent_update_failed"
-	CodeDeviceAgentRolledBack      Code = "device.agent_rolled_back"
-	CodeDeviceAgentRollbackFailed  Code = "device.agent_rollback_failed"
-	CodeDeviceAgentEventsDropped   Code = "device.agent_events_dropped"
+	CodeDeviceUninstallRequested Code = "device.uninstall_requested"
+	CodeDeviceUninstallCancelled Code = "device.uninstall_cancelled"
+	CodeDeviceUninstalled        Code = "device.uninstalled"
+	CodeDeviceUninstallFailed    Code = "device.uninstall_failed"
+	// Offline release (plan M20 decision 37, ADR 0059 decision 3).
+	CodeDeviceReleaseFileDownloaded Code = "device.release_file_downloaded"
+	CodeDeviceAgentUpdateRequested  Code = "device.agent_update_requested"
+	CodeDeviceCloneSuspected        Code = "device.clone_suspected"
+	CodeDeviceBundleApplied         Code = "device.bundle_applied"
+	CodeDeviceBundleRejected        Code = "device.bundle_rejected"
+	CodeDeviceConfigDriftCorrected  Code = "device.config_drift_corrected"
+	CodeDeviceAgentUpdated          Code = "device.agent_updated"
+	CodeDeviceAgentUpdateFailed     Code = "device.agent_update_failed"
+	CodeDeviceAgentRolledBack       Code = "device.agent_rolled_back"
+	CodeDeviceAgentRollbackFailed   Code = "device.agent_rollback_failed"
+	CodeDeviceAgentEventsDropped    Code = "device.agent_events_dropped"
 
 	// In-place encryption (plan M8e decisions 7–9).
 	CodeDeviceEncryptRequested        Code = "device.encrypt_requested"
@@ -631,7 +633,15 @@ var registry = map[Code]Definition{
 	CodeDeviceUninstallRequested: {
 		Code: CodeDeviceUninstallRequested, Emitted: true,
 		Description: "An organization administrator asked, with a step-up, to remove Paddock from a device; mode leave keeps everything else working, mode reset also removes Himmelblau, the managed files and the managed local administrator.",
-		Params:      []string{"hostname", "mode", "clear_tpm", "keep_local_admin", "reason", "command_id", "report_overdue"},
+		Params:      []string{"hostname", "mode", "clear_tpm", "keep_local_admin", "reason", "command_id", "report_overdue", "delivery"},
+		Note:        "delivery is online or release_file; with release_file an organization administrator can also download the signed command as a release file (device.release_file_downloaded).",
+		Outcomes:    adminOutcomes,
+	},
+	CodeDeviceReleaseFileDownloaded: {
+		Code: CodeDeviceReleaseFileDownloaded, Emitted: true,
+		Description: "An organization administrator downloaded, after a step-up, the release file of an uninstall requested with delivery release_file: the signed uninstall command that root runs with paddockd unenroll --release on a device that cannot reach the server.",
+		Params:      []string{"hostname", "command_id", "expires_at"},
+		Note:        "Every download is recorded; a downloaded file cannot be recalled before it expires (expires_at). Failure with invalid_state when no open uninstall with delivery release_file exists or the worker has not stored its envelope yet.",
 		Outcomes:    adminOutcomes,
 	},
 	CodeDeviceUninstallCancelled: {

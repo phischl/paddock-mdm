@@ -230,6 +230,29 @@ attaches it to the compiler user next to `paddock-bundles-compiler`, which stays
 `compiler prune credential of paddock-bundles verified` (with the bucket of `PADDOCK_BUNDLES_S3_BUCKET`). A rollback
 to 0.1.0-alpha.11 leaves the policy attached: 0.1.0-alpha.11's compiler never deletes.
 
+**The compiler removes superseded configuration versions (plan M17 amendment w).** From 0.1.0-alpha.12 on, the compiler
+keeps the objects of every device's newest two bundle versions and deletes the others 10 minutes after they were
+superseded; the portal's bundle history stays.
+
+- In the step `up`, the bundle object prune migration adds the column `bundle.object_prune_due_at` and marks the
+  backlog: every existing version beyond its device's newest two becomes due 10 minutes after the migration. It updates those rows once and
+  builds a small index concurrently, so the database keeps serving writes; do not interrupt it (an interrupted run is
+  repeated by the next `./paddock up` and changes nothing it already did).
+- The compiler then removes the backlog at up to 5 000 objects per organization per minute (about 40 minutes for
+  195 000); `paddock_compiler_bundle_objects_pruned_total{result="deleted"}` rises and the compiler logs one line
+  `bundle versions pruned` per organization and round, with the backlog left. It has finished when
+  `./paddock bundles prune` (dry run) reports `would delete 0`.
+- Between the steps `up` and `buckets` the new compiler does not hold its delete right yet: the object store refuses
+  every key, and each round stops without deleting or postponing anything. The removal starts in the first round after
+  the step `buckets`. If the step is skipped, the alert `PaddockBundlePruneFailing` fires after 2 hours.
+- **Risk RR-147:** after a large catch-up the object store can lag behind the deletions; its usage figures and its memory
+  stay at the old object count. If the bucket held more objects before the upgrade than `PADDOCK_RUSTFS_MEM_LIMIT` is
+  sized for (20 000 per GiB), follow [Object store after a large deletion](capacity.md#object-store-after-a-large-deletion)
+  once the dry run reports `would delete 0`.
+- A rollback to 0.1.0-alpha.11 leaves the column, its marks and the policy in place; 0.1.0-alpha.11 neither reads the
+  column nor deletes anything. After upgrading again, run `./paddock bundles prune --yes` once: it removes the versions
+  that were superseded while 0.1.0-alpha.11 was running, because the migration does not mark them a second time.
+
 ### 0.1.0-alpha.11, from 0.1.0-alpha.10
 
 **Third-party images (2026-11-24).** Fleet moves to v4.96.0; because `FLEET_IMAGE` changed, a rollback restores the
