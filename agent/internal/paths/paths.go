@@ -8,6 +8,10 @@ import "path/filepath"
 // agent's delete_self_lock and the removal helper both delete it.
 const SelfLockFile = "/var/lib/paddock/revoke/self-lock.dsse"
 
+// DMSIssueFile is the login-screen warning of the dead man's switch; the agent writes and removes it, the removal
+// helper removes it.
+const DMSIssueFile = "/etc/issue.d/80-paddock-dms.issue"
+
 // Layout resolves the agent's files below Root.
 type Layout struct{ Root string }
 
