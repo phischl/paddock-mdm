@@ -4,10 +4,16 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"time"
 )
+
+// listenLocal keeps the package's own tests independent of Docker.
+func listenLocal(_ string, port int) (net.Listener, error) {
+	return net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+}
 
 func frame(content string) string { return fmt.Sprintf("%d %s", len(content), content) }
 
@@ -47,7 +53,7 @@ func TestParse(t *testing.T) {
 }
 
 func TestSinkReceivesFramesAndSurvivesRestart(t *testing.T) {
-	s := Start(t)
+	s := newSink(t, listenLocal)
 	msg := func(id string) string {
 		return "<133>1 2026-11-06T10:00:00Z h paddock o " + id + " - \xef\xbb\xbf{\"id\":\"" + id + "\"}"
 	}
@@ -86,7 +92,7 @@ func TestSinkReceivesFramesAndSurvivesRestart(t *testing.T) {
 }
 
 func TestSinkRecordsMalformedFraming(t *testing.T) {
-	s := Start(t)
+	s := newSink(t, listenLocal)
 	c, err := dial(t, s)
 	if err != nil {
 		t.Fatal(err)

@@ -1,12 +1,12 @@
-// Package syslogsink is the acceptance gates' syslog receiver (plan M12 §9, gates S1–S3): a TLS listener on the test
-// host that reads RFC 5424 messages in octet-counting framing (RFC 6587 section 3.4.1) and records them. Like the
-// webhook sink it runs on a port the test chooses and is reached by the stack's api and notifier as acceptance-host
-// through the Docker host gateway. It can be stopped and started again on the same port, to make a destination stall
+// Package syslogsink is the acceptance gates' syslog receiver (plan M12 §9, gates S1–S3): a TLS listener that reads RFC 5424 messages in octet-counting framing (RFC 6587 section 3.4.1) and records them. Like the
+// webhook sink it runs in the test process and is reached by the stack's api and notifier under a network alias of the
+// compose network, through a relay container (package tunnel, PDK-1065). It can be stopped and started again on the same port, to make a destination stall
 // and recover.
 package syslogsink
 
 import (
 	"bufio"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -24,11 +24,12 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/phischl/paddock-mdm/test/acceptance/internal/tunnel"
 )
 
-// Host is the name under which the development stack reaches the test host (compose.dev.yaml extra_hosts) and the
-// name the sink's certificate carries.
-const Host = "acceptance-host"
+// syslogPort is the port inside the relay container; the alias is unique per sink, so it never clashes.
+const syslogPort = 6514
 
 // maxFrame bounds one message so that a broken sender cannot make the sink allocate without limit.
 const maxFrame = 1 << 20
@@ -120,7 +121,9 @@ func readFrame(r *bufio.Reader) ([]byte, error) {
 
 // Sink is a running receiver.
 type Sink struct {
+	host   string
 	port   int
+	listen func(host string, port int) (net.Listener, error)
 	cert   tls.Certificate
 	caPEM  string
 	tlsCfg *tls.Config
@@ -134,27 +137,41 @@ type Sink struct {
 	wg       sync.WaitGroup
 }
 
-// Start listens on an ephemeral port of every interface of the test host (the stack's containers arrive through the
-// Docker bridge gateway, not through loopback) and stops when the test ends.
+// Start makes the sink reachable on the compose network under an alias of its own and stops when the test ends.
 func Start(t testing.TB) *Sink {
 	t.Helper()
-	cert, caPEM, err := selfSigned()
+	return newSink(t, listenTunnel)
+}
+
+// listenTunnel listens inside the compose network; port 0 selects the default.
+func listenTunnel(host string, port int) (net.Listener, error) {
+	if port == 0 {
+		port = syslogPort
+	}
+	return tunnel.Listen(context.Background(), host, port)
+}
+
+// newSink is Start with the listener supplied, so that the package's own tests need no Docker.
+func newSink(t testing.TB, listen func(host string, port int) (net.Listener, error)) *Sink {
+	t.Helper()
+	host := tunnel.Alias()
+	cert, caPEM, err := selfSigned(host)
 	if err != nil {
 		t.Fatalf("syslogsink: certificate: %v", err)
 	}
 	s := &Sink{
-		cert: cert, caPEM: caPEM, conns: map[net.Conn]struct{}{},
+		host: host, listen: listen, cert: cert, caPEM: caPEM, conns: map[net.Conn]struct{}{},
 		tlsCfg: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
 	}
-	if err := s.listen(0); err != nil {
+	if err := s.listenOn(0); err != nil {
 		t.Fatalf("syslogsink: listen: %v", err)
 	}
 	t.Cleanup(s.Stop)
 	return s
 }
 
-func (s *Sink) listen(port int) error {
-	ln, err := net.Listen("tcp", ":"+strconv.Itoa(port)) //nolint:gosec // a test receiver on the test host only
+func (s *Sink) listenOn(port int) error {
+	ln, err := s.listen(s.host, port)
 	if err != nil {
 		return err
 	}
@@ -236,10 +253,10 @@ func (s *Sink) record(m *Message, err error) {
 }
 
 // Host is the syslog_host and ServerName the syslog_server_name of a destination that targets the sink.
-func (s *Sink) Host() string { return Host }
+func (s *Sink) Host() string { return s.host }
 
 // ServerName is the name the sink's certificate carries.
-func (s *Sink) ServerName() string { return Host }
+func (s *Sink) ServerName() string { return s.host }
 
 // Port is the port the stack reaches the sink on; it stays the same across Stop and Restart.
 func (s *Sink) Port() int {
@@ -285,7 +302,7 @@ func (s *Sink) Restart(t testing.TB) {
 	var err error
 	// The port may linger briefly after the close; a new listener on it is normally immediate.
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		if err = s.listen(port); err == nil {
+		if err = s.listenOn(port); err == nil {
 			return
 		}
 	}
@@ -322,9 +339,9 @@ func (s *Sink) Wait(t testing.TB, timeout time.Duration, what string, cond func(
 	}
 }
 
-// selfSigned returns a certificate for Host, valid for a day, and its PEM; it is its own CA, so the PEM is what a
+// selfSigned returns a certificate for host, valid for a day, and its PEM; it is its own CA, so the PEM is what a
 // destination trusts.
-func selfSigned() (tls.Certificate, string, error) {
+func selfSigned(host string) (tls.Certificate, string, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, "", err
@@ -334,11 +351,11 @@ func selfSigned() (tls.Certificate, string, error) {
 		return tls.Certificate{}, "", err
 	}
 	tpl := &x509.Certificate{
-		SerialNumber: serial, Subject: pkix.Name{CommonName: Host},
+		SerialNumber: serial, Subject: pkix.Name{CommonName: host},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
 		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true,
-		DNSNames: []string{Host},
+		DNSNames: []string{host},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
 	if err != nil {
