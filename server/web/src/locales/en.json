@@ -187,7 +187,9 @@
     "platformAccessReview": "Platform access review",
     "softwareRequests": "Software requests",
     "baseline": "Baseline",
-    "compliance": "Compliance"
+    "compliance": "Compliance",
+    "approvals": "Approvals",
+    "approvalSettings": "Approval setting"
   },
   "roles": {
     "org_admin": "Organization administrator",
@@ -358,7 +360,12 @@
     "backup_key_mismatch": "The characters do not match the key.",
     "backup_target_state_unchanged": "The target is already in this state.",
     "backup_key_discarded_after_mismatches": "The key was discarded after three wrong confirmations. Generate a new key.",
-    "export_limit": "The recovery export was taken five times during this grace period already."
+    "export_limit": "The recovery export was taken five times during this grace period already.",
+    "approval_required": "This change needs a second administrator's approval. Nothing was saved.",
+    "approval_requested": "Nothing was saved. The change was sent for approval and takes effect once a second administrator approves it.",
+    "second_admin_required": "Four-eyes approval needs at least two active organization administrators.",
+    "self_approval": "You cannot approve your own request.",
+    "stale_request": "The target changed after the request was made. Request the change again."
   },
   "audit": {
     "vulnerability": {
@@ -4278,5 +4285,114 @@
       "title": "Export",
       "description": "The stored days from {from} to {to} as a file for a management review or an audit: one line per day with the headline numbers and the hash."
     }
+  },
+  "approvals": {
+    "title": "Approvals",
+    "back": "Back to approvals",
+    "hint": "Changes that grant administrator rights on devices or write a sensitive file wait here for a second organization administrator.",
+    "tabs": {
+      "waiting": "Waiting for me",
+      "mine": "My requests",
+      "all": "All"
+    },
+    "state": "State",
+    "operation": "Change",
+    "requestedBy": "Requested by",
+    "requestedAt": "Requested",
+    "expiresAt": "Expires",
+    "reason": "Reason",
+    "reference": "Reference",
+    "decidedBy": "Decided by",
+    "decisionReason": "Reason of the decision",
+    "summary": "What the change contains",
+    "states": {
+      "requested": "Waiting",
+      "executed": "Executed",
+      "failed": "Failed",
+      "rejected": "Rejected",
+      "cancelled": "Cancelled",
+      "expired": "Expired"
+    },
+    "operations": {
+      "createPermissionProfile": "Create a permission profile",
+      "updatePermissionProfile": "Change a permission profile",
+      "createProfileAssignment": "Assign a permission profile",
+      "updateProfileAssignment": "Change a profile assignment",
+      "createUser": "Create a user",
+      "createUserGroup": "Create a user group",
+      "addUserGroupMember": "Add a user to a group",
+      "setDeviceGroups": "Change a device's groups",
+      "approveDevice": "Approve a device",
+      "releaseDeviceQuarantine": "Release a device from quarantine",
+      "createManagedFile": "Create a managed file",
+      "updateManagedFile": "Change a managed file",
+      "updateDMSSettings": "Change the dead man's switch",
+      "createSoftwareSource": "Create a software source",
+      "updateSoftwareSource": "Change a software source",
+      "updateManagedFileSettings": "Change the operator root settings",
+      "updateApprovalSettings": "Change the approval setting"
+    },
+    "empty": {
+      "waiting": {
+        "title": "Nothing waits for you",
+        "description": "Requests of other administrators that you can approve appear here."
+      },
+      "mine": {
+        "title": "You have made no requests",
+        "description": "A change that needs a second administrator is requested when you save it."
+      },
+      "all": {
+        "title": "No requests yet",
+        "description": "Requests appear once four-eyes approval is on and a change is held back."
+      }
+    },
+    "request": {
+      "title": "Request approval",
+      "message": "Four-eyes approval is on. \"{operation}\" takes effect only after a second administrator approved it. Nothing has been saved yet.",
+      "label": "Request approval",
+      "reason": "Reason",
+      "reasonHint": "Explain the change, including any administrator rights it grants. At least 2 characters.",
+      "reference": "Reference (optional)",
+      "referenceHint": "For example the ticket number of your organization's change record.",
+      "created": "Approval requested.",
+      "open": "Open the request"
+    },
+    "approveNotice": "Approving carries out this change now, with the profiles, assignments and groups as they are at this moment – not as they were when it was requested. Open the profiles and groups it names before you approve.",
+    "selfApproval": "You made this request. A second organization administrator must approve or reject it; you can cancel it.",
+    "userSetupLinkHint": "The user was created without a setup link being shown. Issue one on the user's page.",
+    "review": {
+      "approve": {
+        "title": "Approve this change?",
+        "message": "\"{operation}\" is carried out now.",
+        "label": "Approve"
+      },
+      "reject": {
+        "title": "Reject this change?",
+        "message": "\"{operation}\" is not carried out.",
+        "label": "Reject",
+        "reason": "Reason"
+      },
+      "cancel": {
+        "title": "Cancel this request?",
+        "message": "\"{operation}\" is not carried out. You can request it again.",
+        "label": "Cancel request"
+      }
+    },
+    "done": {
+      "approve": "The request was approved.",
+      "reject": "The request was rejected.",
+      "cancel": "The request was cancelled."
+    },
+    "result": {
+      "executed": "The change was carried out.",
+      "failed": "The change was approved but not carried out ({code})."
+    }
+  },
+  "approvalSettings": {
+    "title": "Approvals",
+    "enabled": "Require approval by a second administrator (four-eyes)",
+    "notice": "With four-eyes approval, a change that grants administrator rights on devices or writes a sensitive file takes effect only after a second organization administrator approved it. Requests expire after 7 days. If your organization loses its second administrator, the platform operator can switch this off.",
+    "readOnly": "Only organization administrators can change this setting.",
+    "saved": "Saved."
   }
 }

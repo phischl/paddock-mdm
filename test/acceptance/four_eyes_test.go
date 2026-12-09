@@ -13,9 +13,24 @@ import (
 // changeRequestView is the part of a ChangeRequest the gate reads.
 type changeRequestView struct {
 	ID              string  `json:"id"`
+	RequestedByID   string  `json:"requested_by_id"`
 	State           string  `json:"state"`
 	ResultCode      *string `json:"result_code"`
 	ExecutedEventID *string `json:"executed_event_id"`
+}
+
+// changeRequestTotal is the total of a change-request list query.
+func changeRequestTotal(t *testing.T, p *env.Portal, query string) int {
+	t.Helper()
+	res := call(t, p, http.MethodGet, "/api/v1/change-requests?"+query, nil)
+	expectStatus(t, res, http.StatusOK, "")
+	var page struct {
+		Total int `json:"total"`
+	}
+	if err := res.JSON(&page); err != nil {
+		t.Fatal(err)
+	}
+	return page.Total
 }
 
 func readChangeRequest(t *testing.T, res env.Response) changeRequestView {
@@ -122,6 +137,23 @@ func TestFourEyes(t *testing.T) {
 	expectStatus(t, call(t, auditor, http.MethodGet, "/api/v1/change-requests?state=requested", nil), http.StatusOK, "")
 	expectStatus(t, call(t, auditor, http.MethodGet, "/api/v1/change-requests/"+r.ID, nil), http.StatusOK, "")
 	expectStatus(t, call(t, login(t, env.Alice), http.MethodGet, "/api/v1/change-requests/"+r.ID, nil), http.StatusNotFound, "not_found")
+
+	// The list answers by identity (AUD-15-6): the request waits for bob, not for its requester.
+	if r.RequestedByID == "" {
+		t.Fatal("the change request names no requester ID")
+	}
+	if n := changeRequestTotal(t, bob.portal, "waiting_for_me=true&page_size=10"); n != 1 {
+		t.Fatalf("waiting for bob: %d, want 1", n)
+	}
+	if n := changeRequestTotal(t, alice.portal, "waiting_for_me=true&page_size=10"); n != 0 {
+		t.Fatalf("waiting for alice: %d, want 0", n)
+	}
+	if n := changeRequestTotal(t, auditor, "waiting_for_me=true&page_size=10"); n != 0 {
+		t.Fatalf("waiting for the auditor: %d, want 0", n)
+	}
+	if n := changeRequestTotal(t, bob.portal, "requested_by_id="+r.RequestedByID+"&state=requested"); n != 1 {
+		t.Fatalf("requests of alice: %d, want 1", n)
+	}
 
 	// Who may not decide.
 	alice.stepUp(t)

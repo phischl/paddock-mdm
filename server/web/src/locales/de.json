@@ -187,7 +187,9 @@
     "platformAccessReview": "Plattform-Zugriffsprüfung",
     "softwareRequests": "Softwareanfragen",
     "baseline": "Baseline",
-    "compliance": "Compliance"
+    "compliance": "Compliance",
+    "approvals": "Freigaben",
+    "approvalSettings": "Freigabe-Einstellung"
   },
   "roles": {
     "org_admin": "Organisationsadministrator",
@@ -358,7 +360,12 @@
     "backup_key_mismatch": "Die Zeichen passen nicht zum Schlüssel.",
     "backup_target_state_unchanged": "Das Ziel hat diesen Zustand bereits.",
     "backup_key_discarded_after_mismatches": "Der Schlüssel wurde nach drei falschen Bestätigungen verworfen. Erzeugen Sie einen neuen.",
-    "export_limit": "Der Wiederherstellungsexport wurde in dieser Frist bereits fünfmal erstellt."
+    "export_limit": "Der Wiederherstellungsexport wurde in dieser Frist bereits fünfmal erstellt.",
+    "approval_required": "Diese Änderung braucht die Freigabe eines zweiten Administrators. Es wurde nichts gespeichert.",
+    "approval_requested": "Es wurde nichts gespeichert. Die Änderung wurde zur Freigabe gesendet und wird wirksam, sobald ein zweiter Administrator zustimmt.",
+    "second_admin_required": "Die Vier-Augen-Freigabe braucht mindestens zwei aktive Organisationsadministratoren.",
+    "self_approval": "Sie können Ihren eigenen Antrag nicht freigeben.",
+    "stale_request": "Das Ziel hat sich seit dem Antrag geändert. Beantragen Sie die Änderung erneut."
   },
   "audit": {
     "vulnerability": {
@@ -4278,5 +4285,114 @@
       "title": "Export",
       "description": "Die gespeicherten Tage vom {from} bis {to} als Datei für ein Management-Review oder ein Audit: eine Zeile pro Tag mit den Kennzahlen und dem Hash."
     }
+  },
+  "approvals": {
+    "title": "Freigaben",
+    "back": "Zurück zu den Freigaben",
+    "hint": "Änderungen, die Administratorrechte auf Geräten gewähren oder eine sensible Datei schreiben, warten hier auf einen zweiten Organisationsadministrator.",
+    "tabs": {
+      "waiting": "Warten auf mich",
+      "mine": "Meine Anträge",
+      "all": "Alle"
+    },
+    "state": "Status",
+    "operation": "Änderung",
+    "requestedBy": "Beantragt von",
+    "requestedAt": "Beantragt",
+    "expiresAt": "Läuft ab",
+    "reason": "Begründung",
+    "reference": "Referenz",
+    "decidedBy": "Entschieden von",
+    "decisionReason": "Begründung der Entscheidung",
+    "summary": "Inhalt der Änderung",
+    "states": {
+      "requested": "Wartet",
+      "executed": "Ausgeführt",
+      "failed": "Fehlgeschlagen",
+      "rejected": "Abgelehnt",
+      "cancelled": "Zurückgezogen",
+      "expired": "Abgelaufen"
+    },
+    "operations": {
+      "createPermissionProfile": "Berechtigungsprofil anlegen",
+      "updatePermissionProfile": "Berechtigungsprofil ändern",
+      "createProfileAssignment": "Berechtigungsprofil zuweisen",
+      "updateProfileAssignment": "Profilzuweisung ändern",
+      "createUser": "Benutzer anlegen",
+      "createUserGroup": "Benutzergruppe anlegen",
+      "addUserGroupMember": "Benutzer zu einer Gruppe hinzufügen",
+      "setDeviceGroups": "Gerätegruppen eines Geräts ändern",
+      "approveDevice": "Gerät freigeben",
+      "releaseDeviceQuarantine": "Gerät aus der Quarantäne holen",
+      "createManagedFile": "Verwaltete Datei anlegen",
+      "updateManagedFile": "Verwaltete Datei ändern",
+      "updateDMSSettings": "Totmannschalter ändern",
+      "createSoftwareSource": "Softwarequelle anlegen",
+      "updateSoftwareSource": "Softwarequelle ändern",
+      "updateManagedFileSettings": "Einstellungen der Operator-Wurzeln ändern",
+      "updateApprovalSettings": "Freigabe-Einstellung ändern"
+    },
+    "empty": {
+      "waiting": {
+        "title": "Nichts wartet auf Sie",
+        "description": "Anträge anderer Administratoren, die Sie freigeben können, erscheinen hier."
+      },
+      "mine": {
+        "title": "Sie haben keine Anträge gestellt",
+        "description": "Eine Änderung, die einen zweiten Administrator braucht, beantragen Sie beim Speichern."
+      },
+      "all": {
+        "title": "Noch keine Anträge",
+        "description": "Anträge erscheinen, sobald die Vier-Augen-Freigabe eingeschaltet ist und eine Änderung zurückgehalten wird."
+      }
+    },
+    "request": {
+      "title": "Freigabe beantragen",
+      "message": "Die Vier-Augen-Freigabe ist eingeschaltet. „{operation}“ wird erst wirksam, wenn ein zweiter Administrator zugestimmt hat. Bisher wurde nichts gespeichert.",
+      "label": "Freigabe beantragen",
+      "reason": "Begründung",
+      "reasonHint": "Erklären Sie die Änderung, auch welche Administratorrechte sie gewährt. Mindestens 2 Zeichen.",
+      "reference": "Referenz (optional)",
+      "referenceHint": "Zum Beispiel die Ticketnummer des Änderungsdatensatzes Ihrer Organisation.",
+      "created": "Freigabe beantragt.",
+      "open": "Antrag öffnen"
+    },
+    "approveNotice": "Die Freigabe führt diese Änderung jetzt aus, mit den Profilen, Zuweisungen und Gruppen, wie sie in diesem Moment sind – nicht wie bei der Beantragung. Öffnen Sie die Profile und Gruppen, die sie nennt, bevor Sie freigeben.",
+    "selfApproval": "Sie haben diesen Antrag gestellt. Ein zweiter Organisationsadministrator muss ihn freigeben oder ablehnen; Sie können ihn zurückziehen.",
+    "userSetupLinkHint": "Der Benutzer wurde angelegt, ohne dass ein Einrichtungslink angezeigt wurde. Stellen Sie auf der Seite des Benutzers einen aus.",
+    "review": {
+      "approve": {
+        "title": "Diese Änderung freigeben?",
+        "message": "„{operation}“ wird jetzt ausgeführt.",
+        "label": "Freigeben"
+      },
+      "reject": {
+        "title": "Diese Änderung ablehnen?",
+        "message": "„{operation}“ wird nicht ausgeführt.",
+        "label": "Ablehnen",
+        "reason": "Begründung"
+      },
+      "cancel": {
+        "title": "Diesen Antrag zurückziehen?",
+        "message": "„{operation}“ wird nicht ausgeführt. Sie können ihn erneut beantragen.",
+        "label": "Antrag zurückziehen"
+      }
+    },
+    "done": {
+      "approve": "Der Antrag wurde freigegeben.",
+      "reject": "Der Antrag wurde abgelehnt.",
+      "cancel": "Der Antrag wurde zurückgezogen."
+    },
+    "result": {
+      "executed": "Die Änderung wurde ausgeführt.",
+      "failed": "Die Änderung wurde freigegeben, aber nicht ausgeführt ({code})."
+    }
+  },
+  "approvalSettings": {
+    "title": "Freigaben",
+    "enabled": "Freigabe durch einen zweiten Administrator verlangen (Vier-Augen-Prinzip)",
+    "notice": "Mit der Vier-Augen-Freigabe wird eine Änderung, die Administratorrechte auf Geräten gewährt oder eine sensible Datei schreibt, erst wirksam, wenn ein zweiter Organisationsadministrator zugestimmt hat. Anträge laufen nach 7 Tagen ab. Verliert Ihre Organisation ihren zweiten Administrator, kann der Plattformbetreiber die Freigabe ausschalten.",
+    "readOnly": "Nur Organisationsadministratoren können diese Einstellung ändern.",
+    "saved": "Gespeichert."
   }
 }

@@ -55,6 +55,10 @@ type ChangeRequestQuery struct {
 	Page       ListPage
 	States     []string
 	Operations []string
+	// RequestedBy limits the page to the requests of one administrator.
+	RequestedBy uuid.NullUUID
+	// WaitingForMe limits the page to the requests the caller can approve now (true) or to the others (false).
+	WaitingForMe *bool
 }
 
 // ChangeRequests are the four-eyes change requests (ADR 0061 decision 3).
@@ -147,13 +151,16 @@ func (c *ChangeRequests) Create(ctx context.Context, in ChangeRequestInput, reso
 // List returns one page of the organization's change requests (org_admin, org_auditor).
 func (c *ChangeRequests) List(ctx context.Context, query ChangeRequestQuery) (Listed[pgstore.ChangeRequest], error) {
 	var out Listed[pgstore.ChangeRequest]
-	if _, err := RequireOrg(ctx, RolesAudit); err != nil {
+	p, err := RequireOrg(ctx, RolesAudit)
+	if err != nil {
 		return out, err
 	}
-	err := c.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+	now, canApprove := c.now(), p.Role == principal.RoleOrgAdmin
+	err = c.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
 		states, operations := nilIfEmpty(query.States), nilIfEmpty(query.Operations)
 		n, err := q.CountChangeRequests(ctx, pgstore.CountChangeRequestsParams{
 			QPattern: query.Page.QPattern, States: states, Operations: operations, CountLimit: countLimit,
+			RequestedBy: query.RequestedBy, WaitingForMe: query.WaitingForMe, CallerCanApprove: canApprove, Now: now, Caller: p.ID,
 		})
 		if err != nil {
 			return fmt.Errorf("count change requests: %w", err)
@@ -161,6 +168,7 @@ func (c *ChangeRequests) List(ctx context.Context, query ChangeRequestQuery) (Li
 		out.Count = int(n)
 		out.Items, err = q.ListChangeRequests(ctx, pgstore.ListChangeRequestsParams{
 			QPattern: query.Page.QPattern, States: states, Operations: operations,
+			RequestedBy: query.RequestedBy, WaitingForMe: query.WaitingForMe, CallerCanApprove: canApprove, Now: now, Caller: p.ID,
 			Sort: query.Page.Sort, SkipRows: query.Page.Offset, MaxRows: query.Page.Limit,
 		})
 		if err != nil {
@@ -205,6 +213,9 @@ func requireOpen(r pgstore.ChangeRequest, now time.Time) error {
 	return nil
 }
 
+// changeRequestBookkeepingTimeout bounds the bookkeeping that ends an approved request after its execution.
+const changeRequestBookkeepingTimeout = 30 * time.Second
+
 // Approve approves an open request (org_admin other than the requester, with a step-up; audited:
 // change_request.approved) and executes it at once in this order (plan M21 decision 28): the approval is recorded,
 // the stored fingerprint is compared with the target's current one (different: failed with stale_request), the
@@ -242,7 +253,10 @@ func (c *ChangeRequests) Approve(ctx context.Context, id uuid.UUID, resolve Chan
 	}
 	m, execErr := c.execute(ctx, claimed, resolve)
 	var out pgstore.ChangeRequest
-	err = c.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+	// A client that disconnects after the execution must not leave the request claimed until the interruption sweep.
+	bookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), changeRequestBookkeepingTimeout)
+	defer cancel()
+	err = c.org.InOrg(bookCtx, func(ctx context.Context, q *pgstore.Queries) error {
 		if m.finished && execErr == nil {
 			r, err := q.GetChangeRequest(ctx, id)
 			out = r

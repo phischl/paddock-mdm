@@ -66,6 +66,7 @@ export const router = createRouter({
     { path: '/settings/rollout', name: 'rollout-settings', component: () => import('./views/RolloutSettings.vue') },
     { path: '/settings/privacy', name: 'privacy-settings', component: () => import('./views/PrivacySettings.vue') },
     { path: '/settings/patch-sla', name: 'patch-sla-settings', component: () => import('./views/PatchSlaSettings.vue') },
+    { path: '/settings/approvals', name: 'approval-settings', component: () => import('./views/ApprovalSettings.vue') },
     { path: '/settings/mcp', name: 'mcp-settings', component: () => import('./views/McpSettings.vue') },
     { path: '/settings/notifications', name: 'notification-destinations', component: () => import('./views/NotificationDestinations.vue') },
     { path: '/software-sources', name: 'software-sources', component: () => import('./views/SoftwareSources.vue') },
@@ -74,6 +75,8 @@ export const router = createRouter({
     { path: '/software-requests', name: 'software-requests', component: () => import('./views/SoftwareRequests.vue') },
     { path: '/package-holds', name: 'package-holds', component: () => import('./views/PackageHolds.vue') },
     { path: '/revocations', name: 'revocations', component: () => import('./views/RevocationRequests.vue') },
+    { path: '/approvals', name: 'approvals', component: () => import('./views/Approvals.vue'), meta: { approvals: true } },
+    { path: '/approvals/:id', name: 'approval', component: () => import('./views/ApprovalDetail.vue'), meta: { approvals: true } },
     { path: '/audit', name: 'audit', component: () => import('./views/Audit.vue') },
     { path: '/audit/integrity', name: 'audit-integrity', component: () => import('./views/AuditIntegrity.vue') },
     { path: '/audit/exports', name: 'audit-exports', component: () => import('./views/AuditExports.vue') },
@@ -115,5 +118,7 @@ router.beforeEach(async (to) => {
   if (to.name === 'home' && (me.role === 'platform_admin' || me.role === 'org_auditor')) return homeFor(me.role)
   // Pages for administrators and operators only (diagnostics bundles, ADR 0048 decision 4); the API refuses the rest.
   if (to.meta.writers && me.role !== 'org_admin' && me.role !== 'org_operator') return homeFor(me.role)
+  // Change requests are for administrators and auditors; operators have no use for them (plan M21 decision 38).
+  if (to.meta.approvals && me.role !== 'org_admin' && me.role !== 'org_auditor') return homeFor(me.role)
   return true
 })

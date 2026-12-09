@@ -10255,6 +10255,11 @@ export interface components {
             reason: string;
             change_ref: string | null;
             state: components["schemas"]["ChangeRequestState"];
+            /**
+             * Format: uuid
+             * @description The requesting administrator; the id of GET /api/v1/me.
+             */
+            requested_by_id: string;
             requested_by_name: string;
             /** Format: date-time */
             requested_at: string;
@@ -15461,6 +15466,10 @@ export interface operations {
                 state?: components["schemas"]["ChangeRequestState"][];
                 /** @description Repeatable; an operation ID of the admin API. */
                 operation?: string[];
+                /** @description Only requests of the administrator with this ID (the id of GET /api/v1/me). */
+                requested_by_id?: string;
+                /** @description true lists the requests the caller can approve: open, not being executed, not expired and requested by another administrator; none for a caller who is not org_admin. false lists the others. */
+                waiting_for_me?: boolean;
             };
             header?: never;
             path?: never;

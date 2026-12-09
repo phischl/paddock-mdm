@@ -5,7 +5,7 @@ package mcpcatalog
 import "encoding/json"
 
 // Version identifies this catalog: the SHA-256 of the JSON encoding of the tool table.
-const Version = "0b9fba23fefdc085c5107c1b2d5f9dd85be7430dd892d71b852304091e318d95"
+const Version = "cdbe3288bdbaad71634d01480362f6603c4b593271ed9ea49bf344b8d53e0f10"
 
 var tools = []Tool{
 	{
@@ -3372,7 +3372,7 @@ var tools = []Tool{
 		AuditCode:   "",
 		Summary:     "",
 		Description: "Roles: org_admin, org_auditor. The organization's change requests of four-eyes approval with their stored operation, path parameters and body, reason and decision.\n\nRead-only. Paged: page, page_size (10/25/50/100), sort (allow list: requested_at), q (search over: reason, requested_by_name).",
-		InputSchema: json.RawMessage("{\"properties\":{\"operation\":{\"description\":\"Repeatable; an operation ID of the admin API.\",\"items\":{\"maxLength\":100,\"type\":\"string\"},\"type\":\"array\"},\"page\":{\"default\":1,\"description\":\"Page number. page × page_size may not exceed 10000 (400 page_out_of_range).\",\"minimum\":1,\"type\":\"integer\"},\"page_size\":{\"default\":25,\"enum\":[10,25,50,100],\"type\":\"integer\"},\"q\":{\"description\":\"Case-insensitive substring search over the fields listed in x-paddock-list.search.\",\"maxLength\":100,\"minLength\":2,\"type\":\"string\"},\"sort\":{\"default\":\"-requested_at\",\"description\":\"Sort field; \\\"-\\\" prefix sorts descending. The id is the tie-breaker.\",\"enum\":[\"requested_at\",\"-requested_at\"],\"type\":\"string\"},\"state\":{\"description\":\"Repeatable.\",\"items\":{\"enum\":[\"requested\",\"executed\",\"failed\",\"rejected\",\"cancelled\",\"expired\"],\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}"),
+		InputSchema: json.RawMessage("{\"properties\":{\"operation\":{\"description\":\"Repeatable; an operation ID of the admin API.\",\"items\":{\"maxLength\":100,\"type\":\"string\"},\"type\":\"array\"},\"page\":{\"default\":1,\"description\":\"Page number. page × page_size may not exceed 10000 (400 page_out_of_range).\",\"minimum\":1,\"type\":\"integer\"},\"page_size\":{\"default\":25,\"enum\":[10,25,50,100],\"type\":\"integer\"},\"q\":{\"description\":\"Case-insensitive substring search over the fields listed in x-paddock-list.search.\",\"maxLength\":100,\"minLength\":2,\"type\":\"string\"},\"requested_by_id\":{\"description\":\"Only requests of the administrator with this ID (the id of GET /api/v1/me).\",\"format\":\"uuid\",\"type\":\"string\"},\"sort\":{\"default\":\"-requested_at\",\"description\":\"Sort field; \\\"-\\\" prefix sorts descending. The id is the tie-breaker.\",\"enum\":[\"requested_at\",\"-requested_at\"],\"type\":\"string\"},\"state\":{\"description\":\"Repeatable.\",\"items\":{\"enum\":[\"requested\",\"executed\",\"failed\",\"rejected\",\"cancelled\",\"expired\"],\"type\":\"string\"},\"type\":\"array\"},\"waiting_for_me\":{\"description\":\"true lists the requests the caller can approve: open, not being executed, not expired and requested by another administrator; none for a caller who is not org_admin. false lists the others.\",\"type\":\"boolean\"}},\"type\":\"object\"}"),
 	},
 	{
 		Name:        "listChangeSets",
