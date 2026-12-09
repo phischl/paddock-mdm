@@ -380,6 +380,16 @@ func (w *identityWorld) seat0Session(t *testing.T, u *directoryUser) Session {
 // (password + TOTP at Authentik) and enrolls a Hello PIN; a globex user and an unassigned user are refused; the
 // login reaches device_user_seen.
 func gateL1(t *testing.T, w *identityWorld) {
+	// A failed wait leaves no other trace of the agent's session detection (PDK-774); the agent logs it to the
+	// supervisor's journal.
+	defer func() {
+		if t.Failed() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			out, err := w.SSH(ctx, nil, "sudo loginctl list-sessions --no-legend; sudo journalctl -b -u paddock-supervisor --no-pager -o cat | grep -e 'session.login' -e 'session not reported' -e 'directory session found' | tail -50")
+			t.Logf("%s: session evidence (%v):\n%s", w.Name, err, strings.TrimSpace(out))
+		}
+	}()
 	session := w.gdmLogin(t, w.dave, 1)
 	t.Logf("%s logged in at GDM: session %+v", w.dave.name, session)
 	// The fixed idmap_range keeps directory UIDs within the 9 digits sudo-rs handles.

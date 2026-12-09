@@ -648,3 +648,31 @@ func TestSessionLoginRedeliveryDeduplicated(t *testing.T) {
 		t.Fatalf("device_login_event %d (%v), want 1", logins, err)
 	}
 }
+
+// TestSessionLoginDuplicateAndMalformedStayQuiet (PDK-774): the log lines for an ignored session.login change no
+// behaviour. A malformed login only claims its number, and a login delivered again under its number is no error and
+// records nothing more.
+func TestSessionLoginDuplicateAndMalformedStayQuiet(t *testing.T) {
+	w := newGapWorld(t)
+	ctx := context.Background()
+	w.login(t, 1, `{"username":""}`)
+	w.login(t, 2, `not json`)
+	w.login(t, 3, `{"username":"dave@acme.test"}`)
+	w.login(t, 3, `{"username":"eve@acme.test"}`)
+	count := func(query string) int {
+		var n int
+		if err := w.super.QueryRow(ctx, query, w.dev).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count("SELECT count(*) FROM device_event_seen WHERE device_id = $1"); n != 3 {
+		t.Fatalf("device_event_seen %d, want 3 (every number claimed once)", n)
+	}
+	if n := count("SELECT count(*) FROM device_user_seen WHERE device_id = $1"); n != 1 {
+		t.Fatalf("device_user_seen %d, want 1 (only the valid first delivery of number 3)", n)
+	}
+	if n := count("SELECT count(*) FROM device_user_seen WHERE device_id = $1 AND username = 'dave@acme.test'"); n != 1 {
+		t.Fatalf("dave not recorded")
+	}
+}
