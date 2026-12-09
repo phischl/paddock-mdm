@@ -45,12 +45,13 @@ export function useDeviceGroupPage(reload: () => void) {
 
   async function openEdit(group: DeviceGroup): Promise<void> {
     editProblem.value = ''
+    pageProblem.value = ''
     editReboot.value = undefined
     editTarget.value = group
     const policy = await getGroupRebootPolicy(group.id)
     if (editTarget.value?.id !== group.id) return
     if (typeof policy === 'string') {
-      editProblem.value = policy
+      pageProblem.value = policy
       closeEdit()
       return
     }

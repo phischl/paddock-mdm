@@ -345,13 +345,15 @@ const (
 	// plan M19 D8).
 	CodeDeviceSoftwareRequestWithdrawn Code = "device.software_request_withdrawn"
 	CodeSoftwareRequestOpened          Code = "software_request.opened"
+	CodeSoftwareRequestApproved        Code = "software_request.approved"
+	CodeSoftwareRequestDenied          Code = "software_request.denied"
+	CodeSoftwareRequestExpired         Code = "software_request.expired"
+
 	// Reboot management events reported by a device that has a reboot section in its bundle (PDK-1168, ADR 0058).
-	CodeDeviceRebootDeferred    Code = "device.reboot_deferred"
-	CodeDeviceRebootPerformed   Code = "device.reboot_performed"
-	CodeDeviceRebootFailed      Code = "device.reboot_failed"
-	CodeSoftwareRequestApproved Code = "software_request.approved"
-	CodeSoftwareRequestDenied   Code = "software_request.denied"
-	CodeSoftwareRequestExpired  Code = "software_request.expired"
+	CodeDeviceRebootDeferred  Code = "device.reboot_deferred"
+	CodeDeviceRebootPerformed Code = "device.reboot_performed"
+	CodeDeviceRebootFailed    Code = "device.reboot_failed"
+
 	// Patch SLA and the patch compliance report (plan M13c decisions 17 and 18): the settings, the report's view and
 	// export, and the worker's daily summary of findings open longer than the SLA (a notification code).
 	CodeSettingsPatchSLAChanged  Code = "settings.patch_sla_changed"

@@ -318,8 +318,8 @@ const nullKey = "<nil>"
 
 // nullsLast are the sort fields whose missing values sort last in both directions: findings without CVSS score
 // (Fleet free reports none) stay below the scored ones also when sorted by descending score, findings of unknown
-// severity below the rated ones.
-var nullsLast = map[string]bool{"cvss_score": true, "severity": true}
+// severity below the rated ones, devices without a pending restart below the waiting ones.
+var nullsLast = map[string]bool{"cvss_score": true, "severity": true, "reboot_pending_since": true}
 
 // ranks are the sort fields that order by rank rather than by value, lowest first (plan M5c decision 5); the values
 // missing from a rank are the field's missing values.

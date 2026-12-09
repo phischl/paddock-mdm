@@ -79,6 +79,11 @@ func TestRecordStatusRebootColumns(t *testing.T) {
 		t.Fatalf("object gone, still required: %+v", r)
 	}
 
+	beat(`{"reboot_required":true,"reboot":{"pending_since":"not a time","deferrals_used":"x"}}`)
+	if r := rebootRowOf(t, h, dev); !rebootNear(r.since, pending) || r.due != nil || r.deferrals != nil {
+		t.Fatalf("a malformed reboot object cleared or moved the pending restart: %+v", r)
+	}
+
 	beat(string(object))
 	beat(`{"reboot_required":false}`)
 	if r := rebootRowOf(t, h, dev); r.since != nil || r.due != nil || r.deferrals != nil {
@@ -243,6 +248,13 @@ func TestRebootEventsRecorded(t *testing.T) {
 		ev(3, protocol.EventRebootFailed, `{"reason":"inhibited"}`),
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if err := h.reports.RecordEvents(systemCtx(org), dev, now, []protocol.Event{ev(1, protocol.EventRebootDeferred, `{"deferrals_used":2,"max_deferrals":3}`)}); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := h.super.QueryRow(context.Background(), `SELECT count(*) FROM action WHERE organization_id = $1 AND code LIKE 'device.reboot_%'`, org).Scan(&n); err != nil || n != 3 {
+		t.Fatalf("%d audit rows for three events, one of them replayed (%v)", n, err)
 	}
 	rows, err := h.super.Query(context.Background(),
 		`SELECT code, actor ->> 'type', params::text FROM action WHERE organization_id = $1 AND code LIKE 'device.reboot_%' ORDER BY code`, org)

@@ -144,24 +144,27 @@ type reportedReboot struct {
 	deferralsUsed *int32
 }
 
-// healthReboot reads the restart state of a health report; an unreadable report reads as nothing pending.
+// healthReboot reads the restart state of a health report; an unreadable report reads as nothing pending. A reboot
+// object that cannot be read is ignored: the device still reports reboot_required, and a restart that was pending
+// stays pending (fail safe).
 func healthReboot(health json.RawMessage) reportedReboot {
 	var h struct {
-		RebootRequired bool                   `json:"reboot_required"`
-		Reboot         *protocol.RebootStatus `json:"reboot"`
+		RebootRequired bool            `json:"reboot_required"`
+		Reboot         json.RawMessage `json:"reboot"`
 	}
 	if json.Unmarshal(health, &h) != nil || !h.RebootRequired {
 		return reportedReboot{}
 	}
 	out := reportedReboot{required: true}
-	if h.Reboot == nil {
+	var status protocol.RebootStatus
+	if len(h.Reboot) == 0 || json.Unmarshal(h.Reboot, &status) != nil {
 		return out
 	}
-	if !h.Reboot.PendingSince.IsZero() {
-		out.pendingSince = &h.Reboot.PendingSince
+	if !status.PendingSince.IsZero() {
+		out.pendingSince = &status.PendingSince
 	}
-	out.dueAt = h.Reboot.DueAt
-	n := int32(min(max(h.Reboot.DeferralsUsed, 0), 1000)) //nolint:gosec // bounded above
+	out.dueAt = status.DueAt
+	n := int32(min(max(status.DeferralsUsed, 0), 1000)) //nolint:gosec // bounded above
 	out.deferralsUsed = &n
 	return out
 }
