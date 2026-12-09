@@ -427,7 +427,7 @@ func TestLoginSuspensionWithAHeldRestart(t *testing.T) {
 		t.Fatalf("calls with the lock free %v", calls)
 	}
 	if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); !slices.Equal(got,
-		[]event{{protocol.EventLoginsSuspensionApplied, `{"sessions_terminated":6}`}}) {
+		[]event{{protocol.EventLoginsSuspensionApplied, `{"sessions_terminated":3}`}}) {
 		t.Fatalf("logins.suspension_applied %v", got)
 	}
 }

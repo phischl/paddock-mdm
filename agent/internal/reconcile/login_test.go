@@ -1280,7 +1280,7 @@ func TestLoginSuspensionIsReportedAfterTheRestart(t *testing.T) {
 	if got := string(sys.Files[reconcile.HimmelblauConf].Data); got != suspendedConfText {
 		t.Fatalf("himmelblau.conf\n%s", got)
 	}
-	if got := pendingRecord(sys); got != `{"restart":true,"suspension":true,"sessions_terminated":3}` {
+	if got := pendingRecord(sys); got != `{"restart":true,"suspension":true,"sessions_terminated":3,"terminated_sessions":["7","9","11"]}` {
 		t.Fatalf("record %q", got)
 	}
 	if changes, err := l.Plan(ctx, r); err != nil || !slices.Contains(changes, "restart himmelblaud") {
@@ -1300,7 +1300,7 @@ func TestLoginSuspensionIsReportedAfterTheRestart(t *testing.T) {
 		t.Fatalf("terminations %v", got)
 	}
 	if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); !slices.Equal(got,
-		[]event{{protocol.EventLoginsSuspensionApplied, `{"sessions_terminated":6}`}}) {
+		[]event{{protocol.EventLoginsSuspensionApplied, `{"sessions_terminated":3}`}}) {
 		t.Fatalf("logins.suspension_applied %v", got)
 	}
 	if got := pendingRecord(sys); got != "" {
@@ -1427,7 +1427,7 @@ func TestLoginPendingSuspensionSurvivesAnAgentRestart(t *testing.T) {
 		t.Fatalf("calls %v", calls)
 	}
 	if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); !slices.Equal(got,
-		[]event{{protocol.EventLoginsSuspensionApplied, `{"sessions_terminated":6}`}}) {
+		[]event{{protocol.EventLoginsSuspensionApplied, `{"sessions_terminated":3}`}}) {
 		t.Fatalf("logins.suspension_applied %v", got)
 	}
 	if got := pendingRecord(sys); got != "" {
@@ -1727,5 +1727,42 @@ func TestLoginPendingSuspensionWithoutASuspendedBundleEndsNothing(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+// TestLoginSuspensionCountsEachSessionOnce (PDK-1126g review of the plan, L2): a session logind still lists on the
+// next pass of a pending suspension is terminated again but counted once, also across an agent restart; a session
+// that appears later is added.
+func TestLoginSuspensionCountsEachSessionOnce(t *testing.T) {
+	ctx := context.Background()
+	sys, l, events := suspensionFixture(t)
+	r := loginResource(t, suspendedSpec())
+	sys.FailCmd = "systemctl restart himmelblaud.service"
+	l.Apply(ctx, r)
+	if got := terminations(sys.TakeCalls()); !slices.Equal(got, bothTerminations) {
+		t.Fatalf("first pass: terminations %v", got)
+	}
+	sys.Sessions = append(slices.Clone(deviceSessions), fakesys.Session{ID: "12", UID: 923001122, User: "erin@acme.test", Class: "user"})
+	l.Apply(ctx, r)
+	if got := terminations(sys.TakeCalls()); !slices.Equal(got, bothTerminations) {
+		t.Fatalf("second pass: terminations %v", got)
+	}
+	if got := pendingRecord(sys); got != `{"restart":true,"suspension":true,"sessions_terminated":4,"terminated_sessions":["7","9","11","12"]}` {
+		t.Fatalf("record %q", got)
+	}
+	takeEvents(events)
+
+	sys.FailCmd = ""
+	l = agentRestart(l)
+	l.Apply(ctx, r)
+	if got := terminations(sys.TakeCalls()); !slices.Equal(got, bothTerminations) {
+		t.Fatalf("pass with the restart: terminations %v", got)
+	}
+	if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); !slices.Equal(got,
+		[]event{{protocol.EventLoginsSuspensionApplied, `{"sessions_terminated":4}`}}) {
+		t.Fatalf("logins.suspension_applied %v", got)
+	}
+	if got := pendingRecord(sys); got != "" {
+		t.Fatalf("record left: %q", got)
 	}
 }

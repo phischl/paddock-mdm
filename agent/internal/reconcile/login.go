@@ -105,12 +105,18 @@ const himmelblauNoSudoGroup = "paddock-no-sudo"
 // amendment 2026-12-09).
 const LoginPendingRecord = "/var/lib/paddock/state/login-pending.json"
 
-// loginPending is the content of the LoginPendingRecord.
+// loginPending is the content of the LoginPendingRecord. TerminatedSessions are the logind IDs of the sessions
+// SessionsTerminated counts, at most maxTerminatedSessions: a session that logind still lists while it closes is
+// terminated again on the next pass but counted once.
 type loginPending struct {
-	Restart            bool `json:"restart"`
-	Suspension         bool `json:"suspension"`
-	SessionsTerminated int  `json:"sessions_terminated"`
+	Restart            bool     `json:"restart"`
+	Suspension         bool     `json:"suspension"`
+	SessionsTerminated int      `json:"sessions_terminated"`
+	TerminatedSessions []string `json:"terminated_sessions,omitempty"`
 }
+
+// maxTerminatedSessions bounds the session IDs a pending suspension keeps; sessions beyond it are still counted.
+const maxTerminatedSessions = 1024
 
 // restartWait bounds the wait for himmelblaud to become active after a restart.
 const restartWait = 30 * time.Second
@@ -142,10 +148,11 @@ type Login struct {
 	// reloadPending marks socket drop-ins written whose daemon-reload failed; the next pass retries it.
 	reloadPending atomic.Bool
 	// suspensionPending marks a suspension whose himmelblau.conf is written but not yet in effect in a restarted
-	// himmelblaud, suspensionTerminated the sessions terminated for it so far; pendingLoaded that the
-	// LoginPendingRecord was read. Only Apply uses them.
+	// himmelblaud, suspensionTerminated the distinct sessions terminated for it so far and suspensionSessions their
+	// IDs; pendingLoaded that the LoginPendingRecord was read. Only Apply uses them.
 	suspensionPending    bool
 	suspensionTerminated int
+	suspensionSessions   []string
 	pendingLoaded        bool
 	// Guard sees every write of the LoginManagedFiles; nil: they are not checked.
 	Guard FileGuard
@@ -396,10 +403,10 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 	}
 	switch {
 	case !s.Suspended && l.suspensionPending:
-		l.suspensionPending, l.suspensionTerminated = false, 0
+		l.suspensionPending, l.suspensionTerminated, l.suspensionSessions = false, 0, nil
 		l.persistPending(ctx)
 	case s.Suspended && !wasSuspended && suspendedConf(l.read(HimmelblauConf)):
-		l.suspensionPending, l.suspensionTerminated = true, 0
+		l.suspensionPending, l.suspensionTerminated, l.suspensionSessions = true, 0, nil
 		l.restartPending.Store(true)
 		l.persistPending(ctx)
 	case intentWritten && !confApplied:
@@ -857,7 +864,7 @@ func (l *Login) restart(ctx context.Context) error {
 }
 
 // sessions locks or terminates the sessions of newly locked users (not in wasDenied) and, when suspended, terminates
-// the sessions of all directory users (plan M3b decision 10) and adds them to suspensionTerminated. Once himmelblaud
+// the sessions of all directory users (plan M3b decision 10) and counts those not counted before. Once himmelblaud
 // restarted with the suspension (no restart pending), it reports logins.suspension_applied with the total and ends
 // the pending suspension. A failed session listing terminates and reports nothing: the suspension stays pending.
 func (l *Login) sessions(ctx context.Context, s bundle.LoginSpec, local map[string]int, wasDenied map[string]bool, suspended bool) error {
@@ -885,8 +892,8 @@ func (l *Login) sessions(ctx context.Context, s bundle.LoginSpec, local map[stri
 		}
 		ev := protocol.UserLockApplied{Username: u}
 		if s.SessionAction == bundle.SessionActionTerminate {
-			n, err := l.terminate(ctx, own)
-			ev.SessionsTerminated, errs = n, append(errs, err)
+			ended, err := l.terminate(ctx, own)
+			ev.SessionsTerminated, errs = len(ended), append(errs, err)
 		} else {
 			for _, ss := range own {
 				err := l.loginctl(ctx, "lock-session", ss.ID)
@@ -905,12 +912,20 @@ func (l *Login) sessions(ctx context.Context, s bundle.LoginSpec, local map[stri
 				dir = append(dir, ss)
 			}
 		}
-		n, err := l.terminate(ctx, dir)
+		ended, err := l.terminate(ctx, dir)
 		errs = append(errs, err)
-		l.suspensionTerminated += n
+		for _, ss := range ended {
+			if slices.Contains(l.suspensionSessions, ss.ID) {
+				continue
+			}
+			l.suspensionTerminated++
+			if len(l.suspensionSessions) < maxTerminatedSessions {
+				l.suspensionSessions = append(l.suspensionSessions, ss.ID)
+			}
+		}
 		if !l.restartPending.Load() {
 			l.Events.emit(protocol.EventLoginsSuspensionApplied, protocol.LoginsSuspensionApplied{SessionsTerminated: l.suspensionTerminated})
-			l.suspensionPending, l.suspensionTerminated = false, 0
+			l.suspensionPending, l.suspensionTerminated, l.suspensionSessions = false, 0, nil
 		}
 	}
 	return errors.Join(errs...)
@@ -936,6 +951,7 @@ func (l *Login) loadPending(ctx context.Context) {
 		l.restartPending.Store(true)
 	}
 	l.suspensionPending, l.suspensionTerminated = p.Suspension, p.SessionsTerminated
+	l.suspensionSessions = p.TerminatedSessions[:min(len(p.TerminatedSessions), maxTerminatedSessions)]
 }
 
 // persistPending writes the LoginPendingRecord while a restart or a suspension is pending and removes it otherwise.
@@ -951,7 +967,8 @@ func (l *Login) persistPending(ctx context.Context) {
 
 // writePending writes the LoginPendingRecord with the given restart and the pending suspension.
 func (l *Login) writePending(ctx context.Context, restart bool) {
-	l.writeRecord(ctx, loginPending{Restart: restart, Suspension: l.suspensionPending, SessionsTerminated: l.suspensionTerminated})
+	l.writeRecord(ctx, loginPending{Restart: restart, Suspension: l.suspensionPending, SessionsTerminated: l.suspensionTerminated,
+		TerminatedSessions: l.suspensionSessions})
 }
 
 // writeRecord writes p to the LoginPendingRecord. A failure only costs the pending state across an agent restart: the
@@ -966,12 +983,11 @@ func (l *Login) writeRecord(ctx context.Context, p loginPending) {
 	}
 }
 
-// terminate ends the sessions' users (`loginctl terminate-user`, once per UID) and returns the number of sessions
-// ended.
-func (l *Login) terminate(ctx context.Context, list []sessions.Session) (int, error) {
+// terminate ends the sessions' users (`loginctl terminate-user`, once per UID) and returns the sessions ended.
+func (l *Login) terminate(ctx context.Context, list []sessions.Session) ([]sessions.Session, error) {
 	var errs []error
 	done := map[int]bool{}
-	n := 0
+	var ended []sessions.Session
 	for _, ss := range list {
 		if !done[ss.UID] {
 			done[ss.UID] = true
@@ -980,9 +996,9 @@ func (l *Login) terminate(ctx context.Context, list []sessions.Session) (int, er
 				continue
 			}
 		}
-		n++
+		ended = append(ended, ss)
 	}
-	return n, errors.Join(errs...)
+	return ended, errors.Join(errs...)
 }
 
 func (l *Login) loginctl(ctx context.Context, args ...string) error {

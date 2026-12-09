@@ -227,7 +227,7 @@ check-in the device refuses every directory login and ends the sessions of all d
 device ends the sessions at once. It reports `device.logins_suspension_applied` only after its login service restarted
 with the empty allow list. While that restart fails or waits for a package transaction, the device ends directory
 sessions again at every pass, reports `device.login_apply_failed` with stage `restart` for a failure, and tries the
-restart again. The reported number of sessions is the total.
+restart again. The reported number counts every session ended for the suspension once.
 
 ## Break-glass accounts and sudo
 
