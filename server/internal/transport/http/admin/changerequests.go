@@ -46,6 +46,14 @@ var operations = map[string]operation{
 			if err := decodeStrict(body, &b); err != nil {
 				return nil, err
 			}
+			// The strict server validates enums of a direct request; a stored body is decoded here only, so a value outside
+			// the enum must be refused at create, not first at approval.
+			if b.Class != nil && !b.Class.Valid() {
+				return nil, problem.InvalidRequestUnprocessed.WithDetail("body.class: unknown value " + string(*b.Class))
+			}
+			if b.Lecture != nil && !b.Lecture.Valid() {
+				return nil, problem.InvalidRequestUnprocessed.WithDetail("body.lecture: unknown value " + string(*b.Lecture))
+			}
 			return profileUpdate{id: id, body: b}, nil
 		},
 		Fingerprint: func(h *handlers, ctx context.Context, input any) (string, error) {

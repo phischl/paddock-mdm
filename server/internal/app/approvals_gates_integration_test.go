@@ -339,7 +339,7 @@ func TestChangeRequestExecutedEndsInTheSameTransaction(t *testing.T) {
 
 // TestChangeRequestInterrupted: a claimed request whose execution never finished (the server stopped between the
 // approval and the execution) ends an hour later, before its expiry, failed with result_code interrupted and keeps the
-// approver's decided_at.
+// approver's decided_at; a claim younger than an hour is left alone.
 func TestChangeRequestInterrupted(t *testing.T) {
 	w := newFourEyesWorld(t)
 	w.setFourEyes(t, true)
@@ -353,9 +353,22 @@ func TestChangeRequestInterrupted(t *testing.T) {
 		WHERE id = $1`, r.ID, w.bob.ID, decided); err != nil {
 		t.Fatal(err)
 	}
+	// A claim younger than an hour is an execution still running: the round leaves it alone, also past its expiry.
+	running, err := w.requests.Create(w.ctx(w.alice), w.fullRequest(), w.resolve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.super.Exec(context.Background(), `UPDATE change_request SET decided_by = $2, decided_by_name = 'bob',
+		decided_at = now() - interval '10 minutes', expires_at = now() - interval '1 minute' WHERE id = $1`, running.ID, w.bob.ID); err != nil {
+		t.Fatal(err)
+	}
 	sys := principal.With(context.Background(), principal.Principal{Kind: principal.KindSystem, Display: "worker", OrganizationID: w.org})
 	if n, err := w.requests.Expire(sys, time.Now()); err != nil || n != 1 {
 		t.Fatalf("expire = %d, %v", n, err)
+	}
+	if got, err := w.requests.Get(w.ctx(w.auditor), running.ID); err != nil || got.State != changerequest.StateRequested ||
+		!got.DecidedBy.Valid || got.ResultCode != nil {
+		t.Fatalf("running execution after the round = %+v, %v", got, err)
 	}
 	got, err := w.requests.Get(w.ctx(w.auditor), r.ID)
 	if err != nil || got.State != changerequest.StateFailed || got.ResultCode == nil || *got.ResultCode != changerequest.ResultInterrupted ||
