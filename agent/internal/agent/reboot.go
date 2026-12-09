@@ -121,7 +121,7 @@ func (a *Agent) rebootBlocked(context.Context) string {
 	switch {
 	case a.conversionBusy || a.helperRunning || conversionActive(a.st.Conversion):
 		return rebootHeldConversion
-	case update.Pending(a.d.Layout) || exists(a.d.Layout.Probation()) || a.supervisorMarkerHolds():
+	case a.agentUpdateRuns() || a.supervisorMarkerHolds():
 		return rebootHeldUpdate
 	case a.st.PendingUninstall != nil:
 		return rebootHeldUninstall
@@ -146,6 +146,12 @@ func conversionActive(c *state.DiskConversion) bool {
 		return true
 	}
 	return c.CleanupPending
+}
+
+// agentUpdateRuns reports an agent update waiting for the supervisor or a new agent version in its A/B trial: a
+// restart or the removal of Paddock now would race the supervisor's switch or rollback (agent design contract 2, 4).
+func (a *Agent) agentUpdateRuns() bool {
+	return update.Pending(a.d.Layout) || exists(a.d.Layout.Probation())
 }
 
 // supervisorMarkerHolds reports a fresh supervisor-upgrade marker; an unreadable one counts as holding.

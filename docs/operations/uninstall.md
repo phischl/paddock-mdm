@@ -101,9 +101,11 @@ of the file and are only a hint.
 | `0` | The removal started. |
 | `1` | Refused (the failed check and its reason are printed), or no agent answered; nothing was removed unless the output says the outcome is unknown. |
 | `2` | Usage error. |
-| `3` | Deferred: the removal is accepted and starts by itself as soon as the printed cause has passed (`supervisor_upgrade_running`, `start_deferred`), also without a connection to the server. Do not cancel it in the portal expecting nothing to happen; running the file again reports the state. |
+| `3` | Deferred: the removal is accepted and starts by itself as soon as the printed cause has passed (`agent_update_running`: a new agent version waits for or is in its trial; `supervisor_upgrade_running`; `start_deferred`: the start was interrupted), also without a connection to the server, unless the request is cancelled in the portal before it starts and the device reaches the server. |
 
-Only one `unenroll --release` runs at a time; a second one is refused and hands nothing over. Accepted residual risk:
+Running a file again reports the removal accepted earlier first (exit 0 started, 3 deferred), also when this file has
+expired or belongs to another request; such a file is printed as refused and not used. Only one
+`unenroll --release` runs at a time; a second one is refused and hands nothing over. Accepted residual risk:
 the agent accepts any validly signed, unexpired uninstall command for its device from a file, also one requested for
 online delivery. Root, who could capture such a command, keeps local administrator rights by design.
 

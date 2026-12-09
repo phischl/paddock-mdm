@@ -59,10 +59,11 @@ const (
 	ReasonNotStarted       = "removal_not_started" // the removal could not be started and was given up
 )
 
-// Reasons of a deferred release: the removal is accepted and starts on its own once the cause has passed, also while
+// Holds of a deferred release: the removal is accepted and starts on its own once the cause has passed, also while
 // the server cannot be reached.
 const (
 	ReasonSupervisorUpgrade = "supervisor_upgrade_running" // a supervisor upgrade must end first
+	ReasonAgentUpdate       = "agent_update_running"       // a new agent version must pass or end its trial first
 	ReasonStartDeferred     = "start_deferred"             // the start was interrupted; the agent retries every 10 seconds
 )
 
@@ -74,13 +75,15 @@ type Request struct {
 }
 
 // Response is /var/lib/paddock/release.response: running once the agent claimed the request, done with the outcome.
-// Checks are the checks that passed, in order; Failed names the check that refused the file. Deferred means the
-// removal is accepted but starts later (Reason says why); it is never a refusal.
+// Checks are the checks that passed, in order; Failed and Reason name the check that refused the file. Started and
+// Deferred describe the removal pending on the device (CommandID, Mode), also when this file was refused because a
+// removal was accepted earlier: Deferred means it is accepted and starts later, Hold says what it waits for.
 type Response struct {
 	Nonce     string   `json:"nonce"`
 	State     string   `json:"state"`
 	Started   bool     `json:"started"`
 	Deferred  bool     `json:"deferred,omitempty"`
+	Hold      string   `json:"hold,omitempty"`
 	CommandID string   `json:"command_id,omitempty"`
 	Mode      string   `json:"mode,omitempty"`
 	Checks    []string `json:"checks,omitempty"`

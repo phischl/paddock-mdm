@@ -142,7 +142,7 @@ func TestHandSerialised(t *testing.T) {
 		t.Fatalf("first request %+v %v", req, err)
 	}
 	if err := release.Answer(l, release.Response{Nonce: req.Nonce, State: release.StateDone, Deferred: true,
-		Reason: release.ReasonSupervisorUpgrade}); err != nil {
+		Hold: release.ReasonSupervisorUpgrade}); err != nil {
 		t.Fatal(err)
 	}
 	if got := <-first; got.err != nil || !got.resp.Deferred {

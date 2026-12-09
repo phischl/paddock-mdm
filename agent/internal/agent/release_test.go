@@ -1,12 +1,15 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -197,7 +200,7 @@ func TestReleaseFileDeferredBySupervisorUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp := handRelease(t, a, releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, now.Add(time.Hour)))
-	if resp.Started || !resp.Deferred || resp.Failed != "" || resp.Reason != release.ReasonSupervisorUpgrade || len(*launched) != 0 {
+	if resp.Started || !resp.Deferred || resp.Failed != "" || resp.Hold != release.ReasonSupervisorUpgrade || len(*launched) != 0 {
 		t.Fatalf("response %+v, launched %v", resp, *launched)
 	}
 	if st, _ := state.Load(a.d.Layout.State()); st.PendingUninstall == nil || !st.PendingUninstall.Released {
@@ -273,12 +276,117 @@ func TestReleaseFileDeferredByInterruptedStart(t *testing.T) {
 		return errors.New("signal: terminated")
 	}
 	resp := a.release(ctx, releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour)))
-	if resp.Started || !resp.Deferred || resp.Reason != release.ReasonStartDeferred || resp.Failed != "" {
+	if resp.Started || !resp.Deferred || resp.Hold != release.ReasonStartDeferred || resp.Failed != "" {
 		t.Fatalf("response %+v", resp)
 	}
 	a.d.RunUnit = run
 	a.launchReleased(context.Background())
 	if len(*launched) != 1 || a.st.PendingUninstall == nil || a.st.PendingUninstall.LaunchedAt == nil {
 		t.Fatalf("launched %v, pending %+v", *launched, a.st.PendingUninstall)
+	}
+}
+
+// TestReleaseFileWaitsForAgentTrial (review 2 finding 1): while a new agent version is in its A/B trial (or an agent
+// update waits for the supervisor), a released removal is deferred and the tick does not start it, so it cannot race
+// the supervisor's switch or rollback; once the trial ended, the tick starts it under the version then running.
+func TestReleaseFileWaitsForAgentTrial(t *testing.T) {
+	for _, hold := range []func(a *Agent) string{
+		func(a *Agent) string { return a.d.Layout.Probation() },
+		func(a *Agent) string { return a.d.Layout.UpdateRequest() },
+	} {
+		a, launched, g := releaseAgent(t)
+		g.ResultFail = http.StatusServiceUnavailable
+		if err := fsutil.WriteFile(hold(a), []byte(`{"version":"1.2.0"}`), 0o600, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		resp := handRelease(t, a, releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour)))
+		if !resp.Deferred || resp.Hold != release.ReasonAgentUpdate || resp.Failed != "" || len(*launched) != 0 {
+			t.Fatalf("response %+v, launched %v", resp, *launched)
+		}
+		a.launchReleased(context.Background())
+		if len(*launched) != 0 {
+			t.Fatal("started during the agent trial")
+		}
+		if err := os.Remove(hold(a)); err != nil {
+			t.Fatal(err)
+		}
+		a.launchReleased(context.Background())
+		if len(*launched) != 1 || a.st.PendingUninstall.LaunchedAt == nil {
+			t.Fatalf("launched %v after the trial ended", *launched)
+		}
+	}
+}
+
+// TestReleaseFileRerunReportsPending (review 2 finding 2): after a deferred answer, running a file again reports the
+// pending removal before anything else; an expired file or another command's file is not used, and the answer says
+// so without claiming that nothing will be removed. Once started, a re-run reports it started.
+func TestReleaseFileRerunReportsPending(t *testing.T) {
+	a, launched, g := releaseAgent(t)
+	g.ResultFail = http.StatusServiceUnavailable
+	if err := fsutil.WriteFile(a.d.Layout.Probation(), []byte(`{"version":"1.2.0"}`), 0o600, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if resp := handRelease(t, a, releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour))); !resp.Deferred {
+		t.Fatalf("first run %+v", resp)
+	}
+	for name, tc := range map[string]struct {
+		envelope       []byte
+		failed, reason string
+	}{
+		"same file":    {envelope: releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour))},
+		"expired file": {releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(-10*time.Minute)), checkLifetime, release.ReasonExpired},
+		"other file": {releaseEnvelope(t, "0190f000-0000-7000-8000-0000000000e2", testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour)),
+			checkExecuted, release.ReasonUninstallPending},
+	} {
+		resp := handRelease(t, a, tc.envelope)
+		if !resp.Deferred || resp.Started || resp.Hold != release.ReasonAgentUpdate || resp.CommandID != releaseCmdID ||
+			resp.Failed != tc.failed || resp.Reason != tc.reason || len(*launched) != 0 {
+			t.Fatalf("%s: %+v, launched %v", name, resp, *launched)
+		}
+	}
+	if err := os.Remove(a.d.Layout.Probation()); err != nil {
+		t.Fatal(err)
+	}
+	a.launchReleased(context.Background())
+	resp := handRelease(t, a, releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(-10*time.Minute)))
+	if !resp.Started || resp.Deferred || resp.Reason != release.ReasonExpired || len(*launched) != 1 {
+		t.Fatalf("after the start: %+v, launched %v", resp, *launched)
+	}
+}
+
+// TestReleaseFileWaitLoggedOnce (review 2 finding 5): the tick retries a held removal every 10 seconds but logs the
+// wait once per change of its cause.
+func TestReleaseFileWaitLoggedOnce(t *testing.T) {
+	a, _, g := releaseAgent(t)
+	g.ResultFail = http.StatusServiceUnavailable
+	if err := fsutil.WriteFile(a.d.Layout.Probation(), []byte(`{"version":"1.2.0"}`), 0o600, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if resp := handRelease(t, a, releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour))); !resp.Deferred {
+		t.Fatalf("response %+v", resp)
+	}
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	for range 3 {
+		a.launchReleased(context.Background())
+	}
+	if n := strings.Count(buf.String(), "removal of Paddock waits"); n != 0 {
+		t.Fatalf("an unchanged wait logged %d times: %s", n, buf.String())
+	}
+	now := time.Now().UTC()
+	marker := `{"version":"1.2.0","from_version":"1.1.0","started_at":"` + now.Add(-time.Minute).Format(time.RFC3339) + `"}`
+	if err := fsutil.WriteFile(a.d.Layout.SupervisorUpgrade(), []byte(marker), 0o600, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(a.d.Layout.Probation()); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		a.launchReleased(context.Background())
+	}
+	if n := strings.Count(buf.String(), "removal of Paddock waits"); n != 1 {
+		t.Fatalf("a changed wait logged %d times: %s", n, buf.String())
 	}
 }

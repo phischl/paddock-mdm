@@ -105,7 +105,11 @@ func TestUnenrollRelease(t *testing.T) {
 	for _, answer := range []release.Response{
 		{Started: true, CommandID: "c-1", Mode: "leave", Checks: []string{"signature", "device and organization"}},
 		{Failed: "device and organization", Reason: release.ReasonWrongDevice, Checks: []string{"signature", "payload"}},
-		{Deferred: true, Reason: release.ReasonSupervisorUpgrade, CommandID: "c-1", Mode: "leave", Checks: []string{"signature"}},
+		{Deferred: true, Hold: release.ReasonSupervisorUpgrade, CommandID: "c-1", Mode: "leave", Checks: []string{"signature"}},
+		{Deferred: true, Hold: release.ReasonAgentUpdate, CommandID: "c-1", Mode: "leave", Failed: "lifetime", Reason: release.ReasonExpired,
+			Checks: []string{"signature", "payload", "device and organization"}},
+		{Started: true, CommandID: "c-1", Mode: "leave", Failed: "not executed before", Reason: release.ReasonUninstallPending,
+			Checks: []string{"signature"}},
 	} {
 		go func() {
 			for range 10000 {
@@ -134,11 +138,14 @@ func TestUnenrollRelease(t *testing.T) {
 		if code != want || strings.Count(out.String(), "ok ") != len(answer.Checks) || !strings.Contains(out.String(), "not verified yet") {
 			t.Fatalf("answer %+v: exit %d, output %s", answer, code, out.String())
 		}
-		if !answer.Started && !strings.Contains(out.String(), answer.Reason) {
+		if !strings.Contains(out.String(), answer.Reason) || !strings.Contains(out.String(), answer.Hold) {
 			t.Fatalf("reason not printed: %s", out.String())
 		}
-		if answer.Deferred && strings.Contains(out.String(), "nothing was removed") {
+		if (answer.Deferred || answer.Started) && strings.Contains(out.String(), "nothing was removed") {
 			t.Fatalf("a deferred removal reported as nothing removed: %s", out.String())
+		}
+		if answer.Deferred && !strings.Contains(out.String(), "unless the request is cancelled in the portal") {
+			t.Fatalf("the deferred answer omits that a cancel can still stop it: %s", out.String())
 		}
 	}
 }

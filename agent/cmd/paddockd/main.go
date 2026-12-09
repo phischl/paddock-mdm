@@ -397,9 +397,22 @@ func runUnenroll(ctx context.Context, layout paths.Layout, args []string, stdout
 	for _, c := range resp.Checks {
 		_, _ = fmt.Fprintln(stdout, "ok     ", c)
 	}
+	pending := resp.Started || resp.Deferred
+	switch {
+	case resp.Failed != "" && pending:
+		_, _ = fmt.Fprintf(stdout, "refused %s: %s - this file was not used; a removal accepted earlier is pending\n", resp.Failed, resp.Reason)
+	case resp.Failed != "" && resp.Reason == release.ReasonUninstallPending:
+		_, _ = fmt.Fprintf(stdout, "refused %s: %s - this file was not used; a removal requested online is pending and starts "+
+			"once the server confirms it\n", resp.Failed, resp.Reason)
+		return 1
+	case resp.Failed != "":
+		_, _ = fmt.Fprintf(stdout, "refused %s: %s - nothing was removed\n", resp.Failed, resp.Reason)
+		return 1
+	}
 	if resp.Deferred {
 		_, _ = fmt.Fprintf(stdout, "deferred %s: the removal of Paddock (command %s, mode %s) is accepted and starts on its own "+
-			"once this has passed, also without a connection to the server\n", resp.Reason, resp.CommandID, resp.Mode)
+			"once this has passed, also without a connection to the server, unless the request is cancelled in the portal "+
+			"before it starts\n", resp.Hold, resp.CommandID, resp.Mode)
 		return 3
 	}
 	if !resp.Started {

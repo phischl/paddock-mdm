@@ -128,13 +128,15 @@ type Deps struct {
 
 // Agent is the run loop. All state is owned by the goroutine that calls Run.
 type Agent struct {
-	d           Deps
-	st          state.State
-	current     *bundle.Bundle // last applied bundle (drift loop)
-	failures    int
-	lastAttempt time.Time
-	localAdmin  *localadmin.Manager
-	luks        *reconcile.LUKS
+	d       Deps
+	st      state.State
+	current *bundle.Bundle // last applied bundle (drift loop)
+	// uninstallWait is the last logged hold of the removal of Paddock, so the tick logs a wait once per change.
+	uninstallWait string
+	failures      int
+	lastAttempt   time.Time
+	localAdmin    *localadmin.Manager
+	luks          *reconcile.LUKS
 	// ticketAccepted is set by a check-in that accepted a time ticket: the loop restarts the dead man's switch ticks
 	// from it, so that the count reaches each lead time at a tick, not up to a tick later (gate R6).
 	ticketAccepted bool
