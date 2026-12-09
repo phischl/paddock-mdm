@@ -8,12 +8,14 @@ import ConfirmDialog from './components/ConfirmDialog.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import ShortcutHelpDialog from './components/ShortcutHelpDialog.vue'
 import McpWriteDialog from './components/McpWriteDialog.vue'
+import ApprovalRequestHost from './components/ApprovalRequestHost.vue'
 import OrganizationDeletionBanner from './components/OrganizationDeletionBanner.vue'
 import MfaEnrolmentBanner from './components/MfaEnrolmentBanner.vue'
 import PdIcon from './components/PdIcon'
 import { pendingConfirm, settleConfirm, useConfirm } from './composables/useConfirm'
 import { modifierLabel, useShortcuts } from './composables/useShortcuts'
 import { attentionCount } from './lib/updates'
+import { waitingApprovals } from './lib/approvals'
 import { formatTime } from './lib/format'
 import { shortcutRoutes, visibleNavigation } from './lib/navigation'
 import { fetchPaletteDevices, fetchPaletteGroups, type Density, type PaletteContext } from './lib/commands'
@@ -145,6 +147,15 @@ watch(
   () => [route.fullPath, session.canReadGroups] as const,
   async ([, canRead]) => {
     attention.value = canRead ? await attentionCount() : 0
+  },
+  { immediate: true },
+)
+// The change requests this administrator can approve, shown next to Approvals in the navigation (plan M21 decision 38).
+const approvals = ref(0)
+watch(
+  () => [route.fullPath, session.canDelete, session.me?.display_name] as const,
+  async ([, canApprove, name]) => {
+    approvals.value = canApprove ? await waitingApprovals(name) : 0
   },
   { immediate: true },
 )
@@ -670,6 +681,11 @@ onBeforeUnmount(() => observer.disconnect())
             >
               <PdIcon :name="item.icon" />
               <span class="pd-nav-label">{{ t(item.label) }}</span>
+              <span
+                v-if="item.badge === 'approvals' && approvals > 0"
+                class="pd-chip pd-chip--warn pd-nav-count"
+                data-testid="nav-approvals-count"
+              >{{ approvals }}</span>
               <kbd
                 v-if="item.shortcut"
                 class="pd-nav-shortcut pd-type-kbd"
@@ -758,6 +774,7 @@ onBeforeUnmount(() => observer.disconnect())
         v-if="showMcpWrite"
         v-model="mcpWriteOpen"
       />
+      <ApprovalRequestHost v-if="showChrome" />
       <ConfirmDialog
         v-if="pendingConfirm"
         :key="pendingConfirm.id"

@@ -17,6 +17,8 @@ export interface NavigationItem {
   shortcut?: string
   visible: (access: NavigationAccess) => boolean
   testid?: string
+  /** A count the shell shows next to the label (plan M21 decision 38). */
+  badge?: 'approvals'
 }
 
 /** A titled group of the navigation drawer; label is a message key. */
@@ -77,6 +79,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
       { to: '/security-review', label: 'nav.securityReview', icon: 'triangle-alert', visible: orgReader },
       { to: '/access-review', label: 'nav.accessReview', icon: 'users', visible: (a) => a.canReadAudit, testid: 'nav-access-review' },
       { to: '/revocations', label: 'nav.revocations', icon: 'lock', visible: (a) => a.canDelete },
+      { to: '/approvals', label: 'nav.approvals', icon: 'shield-check', visible: (a) => a.canReadAudit, testid: 'nav-approvals', badge: 'approvals' },
       { to: '/settings/dms', label: 'nav.dms', icon: 'timer', visible: orgReader },
       { to: '/settings/watched-units', label: 'nav.watchedUnits', icon: 'shield-check', visible: orgReader },
       { to: '/settings/login', label: 'nav.loginSettings', icon: 'log-in', visible: orgReader },
@@ -101,6 +104,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
       { to: '/user-offboardings', label: 'nav.userOffboardings', icon: 'user', visible: (a) => a.canDelete || a.canReadAudit, testid: 'nav-user-offboardings' },
       { to: '/api-tokens', label: 'nav.apiTokens', icon: 'key', visible: orgReader },
       { to: '/settings/notifications', label: 'nav.notifications', icon: 'bell', visible: (a) => a.canReadAudit, testid: 'nav-notifications' },
+      { to: '/settings/approvals', label: 'nav.approvalSettings', icon: 'shield-check', visible: orgReader, testid: 'nav-approval-settings' },
       { to: '/settings/mcp', label: 'nav.mcpSettings', icon: 'cog', visible: orgReader },
       { to: '/settings/updates', label: 'nav.updateSettings', icon: 'refresh-cw', visible: orgReader },
       { to: '/settings/rollout', label: 'nav.rolloutSettings', icon: 'rocket', visible: orgReader },
