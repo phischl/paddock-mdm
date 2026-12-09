@@ -35,8 +35,15 @@ func TestBaselineGates(t *testing.T) {
 		vm.Gate(t, "baseline")
 		fleetd := vm.Together(t, "baseline", "fleetd release", func() string { return s.PublishFleetd(t) })
 		vm.Fresh()
+		// Fresh masks the distribution's apt timers (aptUnits); bl_auto_updates_active needs apt-daily-upgrade.timer,
+		// and the agent never unmasks a timer. apt-daily.timer stays masked, so no package list refresh runs. The
+		// timer's stamp is set to now before anything starts it: its persistent catch-up of the days-old snapshot,
+		// delayed by up to RandomizedDelaySec, would otherwise run unattended-upgrade during the toggle phases.
+		vm.Must("sudo systemctl unmask apt-daily-upgrade.timer && sudo touch /var/lib/systemd/timers/stamp-apt-daily-upgrade.timer")
 		d := Install(t, s, vm, debDir(s))
 		gateF1(t, d, fleetd)
+		vm.Must("sudo systemctl start apt-daily-upgrade.timer")
+		vm.Must("timeout 240 sh -c 'while systemctl is-active " + aptServices + " | grep -qx \"active\\|activating\"; do sleep 2; done'")
 		vm.Together(t, "baseline", "baseline on", func() string {
 			setBaseline(t, s, true)
 			vm.AfterAll(t, func(t *testing.T) { setBaseline(t, s, false) })
@@ -92,7 +99,8 @@ if lsblk -nso TYPE "$src" | grep -qw crypt; then echo "passing / on $src ($types
 		},
 		{
 			key: "bl_secure_boot_enabled",
-			expect: `state=$(mokutil --sb-state 2>&1 | head -n 1 || true)
+			expect: `command -v mokutil >/dev/null || { echo "missing mokutil"; exit 0; }
+state=$(mokutil --sb-state 2>&1 | head -n 1 || true)
 case $state in "SecureBoot enabled"*) echo "passing mokutil: $state" ;; *) echo "failing mokutil: $state" ;; esac`,
 		},
 		{
@@ -119,10 +127,14 @@ else systemctl stop apt-daily-upgrade.timer; fi`,
 			// The check reads ufw.conf and the unit's state, not the packet filter: the gate edits the file only. In
 			// the passing state ufw.service must be active; a stopped one is started while the file says no, which
 			// loads no rules and so cannot lock the gate's SSH connection out.
+			// The package is held meanwhile: an upgrade of ufw restarts the unit, which would load the default DROP
+			// policy while the file says yes.
 			key: "bl_firewall_enabled",
 			save: `grep -q '^ENABLED=' /etc/ufw/ufw.conf
 cp -p /etc/ufw/ufw.conf "$dir/ufw.conf"
-systemctl is-active ufw.service > "$dir/active" || true`,
+systemctl is-active ufw.service > "$dir/active" || true
+apt-mark showhold ufw > "$dir/held"
+apt-mark hold ufw >/dev/null`,
 			fail: `grep -qx 'ENABLED=no' /etc/ufw/ufw.conf || sed -i 's/^ENABLED=.*/ENABLED=no/' /etc/ufw/ufw.conf`,
 			pass: `if ! systemctl is-active -q ufw.service; then
 sed -i 's/^ENABLED=.*/ENABLED=no/' /etc/ufw/ufw.conf
@@ -130,7 +142,8 @@ systemctl start ufw.service
 fi
 grep -qx 'ENABLED=yes' /etc/ufw/ufw.conf || sed -i 's/^ENABLED=.*/ENABLED=yes/' /etc/ufw/ufw.conf`,
 			restore: `cp -p "$dir/ufw.conf" /etc/ufw/ufw.conf
-if [ "$(cat "$dir/active")" != active ]; then systemctl stop ufw.service; fi`,
+if [ "$(cat "$dir/active")" != active ]; then systemctl stop ufw.service; fi
+if [ ! -s "$dir/held" ]; then apt-mark unhold ufw >/dev/null; fi`,
 			verify: func(t *testing.T, d *Device, state string) {
 				want := map[string]string{"failing": "no", "passing": "yes"}[state]
 				got := osqueryValues(t, d, "SELECT value AS v FROM augeas WHERE path = '/etc/ufw/ufw.conf' AND label = 'ENABLED';")
@@ -325,19 +338,10 @@ func deviceBaseline(t *testing.T, d *Device) map[string]string {
 	return out
 }
 
-// osqueryValues runs query in osquery's shell on the guest, with the augeas lenses of the running osqueryd, and
-// returns column v of every row.
+// osqueryValues runs query in osquery's shell on the guest and returns column v of every row.
 func osqueryValues(t *testing.T, d *Device, query string) []string {
 	t.Helper()
-	out := d.MustRootIn([]byte(query), `pid=$(pgrep -xo osqueryd || true)
-lenses=
-if [ -n "$pid" ]; then lenses=$(tr '\0' '\n' < "/proc/$pid/cmdline" | sed -n 's/^--augeas_lenses=//p' | head -n 1); fi
-q=$(cat)
-exec /opt/orbit/bin/osqueryd/linux/stable/osqueryd -S --json ${lenses:+"--augeas_lenses=$lenses"} "$q"`)
-	var rows []map[string]any
-	if err := json.Unmarshal([]byte(out), &rows); err != nil {
-		t.Fatalf("%s: osquery answered %q: %v", d.Name, out, err)
-	}
+	rows := osqueryShell(t, d, query)
 	values := make([]string, 0, len(rows))
 	for _, r := range rows {
 		values = append(values, fmt.Sprint(r["v"]))
