@@ -257,8 +257,9 @@ Pool modes (`db.openPool`; pinned by `TestPoolQueryExecModes`):
 
 Planning cost, measured read-only on the development stack for PDK-1079: median 0.11 ms per query, p99 3.9 ms,
 maximum 5.6 ms. The round trips are unchanged (one per query), so plan M17 amendment j's "no extra statement per
-transaction" still holds. `TestOrganizationPoolPlansPerExecution` seeds 70 000 devices and bounds each of the former
-catastrophic queries to 1 s in the large organization after six runs in a small one on the same connection.
+transaction" still holds. `TestOrganizationPoolPlansPerExecution` seeds 70 000 devices and bounds the tuples each of
+the former catastrophic queries reads in the large organization after six runs in a small one on the same connection
+(ADR 0055 amendment 2026-12-09 (7); a wall-clock bound measured the host's load, not the plan).
 
 Ingest CPU per event with and without per-execution planning (N2 method, ADR 0055 decision 3): +28 % CPU seconds per
 1 000 events (median, postgres +36 %; two pairs, +32 % and +24 %), far above the 5 % budget. This led to the
@@ -585,19 +586,22 @@ every bundle version that is stored, plus the escrow objects (one LUKS header pe
 they are retained). The store holds **two bundle objects per device** (its current and its previous version), plus the
 versions published in the last 10 minutes and those whose deletion failed and waits for a retry an hour later: a
 recompile marks the version it makes the third-newest, and the compiler deletes its object 10 minutes later by itself,
-at most 5 000 objects per organization per minute (counter `paddock_compiler_bundle_objects_pruned_total`, alert
-`PaddockBundlePruneFailing`, `docs/operations/monitoring.md`). The portal's bundle history stays. `./paddock bundles
+at most 2 000 objects per organization per prune round (one round a minute; counter
+`paddock_compiler_bundle_objects_pruned_total`, alert `PaddockBundlePruneFailing`, `docs/operations/monitoring.md`);
+after a recompile of a 20 000-device organization the superseded versions are gone about 25 minutes later. The
+portal's bundle history stays. `./paddock bundles
 prune` (a dry run) prints the number of versions beyond the newest two it would remove; in normal operation that is only
 versions younger than 10 minutes and deferred ones. It remains the check and the manual tool: `./paddock bundles prune
 --yes` removes every version but the newest two per device and anything younger than 10 minutes; run the dry run in the
 monthly capacity review. A `--yes` run is audited (`platform.bundle_versions_pruned`, system actor `paddock-server
 admin`; the person is known from the host's own access control, as for RR-90); the dry run and the compiler's own
-deletions are not (the compiler writes one log line `bundle versions pruned` per organization and round with work). After
+deletions are not (the compiler writes one log line `bundle versions pruned` per organization and round with work and
+one line `bundle prune round` per round, a warning when a round reached its time limit). After
 an in-place restore, do not run `bundles prune --yes` until the recompile that follows it has finished.
 
 After the upgrade to 0.1.0-alpha.12 the compiler removes an existing backlog by itself: the migration marks every
-version beyond each device's newest two as due 10 minutes later, and the compiler deletes them at up to 5 000 objects
-per organization per minute (about 40 minutes for 195 000). Risk RR-147: after such a large catch-up the store's usage
+version beyond each device's newest two as due 10 minutes later, and the compiler deletes them at up to 2 000 objects
+per organization and round (about two hours for 195 000). Risk RR-147: after such a large catch-up the store's usage
 figures and its memory can lag behind the deletions; an installation whose bucket held more objects than its limit is
 sized for follows "Object store after a large deletion" once `./paddock bundles prune` reports `would delete 0`.
 
@@ -637,7 +641,11 @@ prints the number it deleted; an organization deletion records it as the count o
 until the prune has returned or the step `objects` has completed. The store is down for about a minute; run the
 procedure outside the busiest hours.
 
-**Recognise.** On the control-plane host:
+**Recognise.** `./paddock check --online` reports the object store (`rustfs`, on the audit host `audit-rustfs`) as a
+WARN "object store: … restarts" when its last exit was an out-of-memory kill, when it restarted and started less than an
+hour ago, or when it uses more than 90 % of its memory limit; it is a WARN only and reads "not checked" when docker
+cannot be queried. `./paddock bundles prune --yes` prints a hint to this section when it deleted more than 20 000 objects
+per GiB of `PADDOCK_RUSTFS_MEM_LIMIT`. On the control-plane host:
 
 ```bash
 id="$(./paddock compose ps -q rustfs)"

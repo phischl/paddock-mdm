@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -137,6 +138,11 @@ func (e *EnrollmentTokens) Create(ctx context.Context, in TokenInput) (CreatedTo
 			return err
 		}
 		if err := requireTokenGroups(ctx, q, rec, optionalID(in.DeviceGroupID)); err != nil {
+			// The secret is answered only here, so a token cannot be requested for approval (plan M21 amendment
+			// 2026-12-09 b): the way forward is a token without that group and a requested change of the device's groups.
+			if errors.Is(err, problem.ApprovalRequired) {
+				return problem.ApprovalUnavailable.WithDetail("four-eyes approval is on: an enrollment token cannot put devices into a device group that grants administrator rights; create the token without that group and add the enrolled device to the group afterwards")
+			}
 			return err
 		}
 		keys, err := e.keys(ctx)

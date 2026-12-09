@@ -17,6 +17,7 @@ import (
 
 	"github.com/phischl/paddock-mdm/server/internal/compiler"
 	"github.com/phischl/paddock-mdm/server/internal/domain/statechange"
+	"github.com/phischl/paddock-mdm/server/internal/platform/objectstore"
 )
 
 // pruneWorld is a world whose compiler runs on a clock three days in the past. Every other test of the package
@@ -519,4 +520,226 @@ func prunedLines(t *testing.T, buf *bytes.Buffer) []map[string]any {
 		}
 	}
 	return out
+}
+
+// linesWith returns the records with the message msg.
+func linesWith(t *testing.T, buf *bytes.Buffer, msg string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range bytes.Split(buf.Bytes(), []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal(line, &rec); err != nil {
+			t.Fatalf("%s: %v", line, err)
+		}
+		if rec["msg"] == msg {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// slowPages makes every DeleteObjects request of w take step on a fake stopwatch of w's prune rounds.
+func (w *pruneWorld) slowPages(step time.Duration) {
+	clock := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	w.comp.SetPruneClock(func() time.Time { return clock })
+	w.store.deletes = func(ctx context.Context, keys []string) (map[string]string, error) {
+		clock = clock.Add(step)
+		return w.store.store.DeleteObjects(ctx, keys)
+	}
+}
+
+// TestPruneDefaultCapIsTwoPages (PDK-1100d test 1): a compiler from New deletes at most PrunePagesPerOrg pages of an
+// organization per round, 2 000 objects with the store's page size.
+func TestPruneDefaultCapIsTwoPages(t *testing.T) {
+	if compiler.PrunePagesPerOrg*objectstore.PurgeBatch != 2000 {
+		t.Fatalf("cap %d × %d, want 2 000 objects per organization and round", compiler.PrunePagesPerOrg, objectstore.PurgeBatch)
+	}
+	w := newPruneWorld(t)
+	w.comp.SetPruneBatch(1)
+	d := w.device("active")
+	w.publish(w.org, d, 6)
+	w.at = w.at.Add(compiler.PruneGrace + time.Minute)
+	if res := w.prune(); res.Deleted != 2 || res.Pages != 2 {
+		t.Fatalf("round over four due versions: %+v, want 2 deleted in 2 pages", res)
+	}
+	if left := w.versionsLeft(w.org, d, 6); !slices.Equal(left, []int64{3, 4, 5, 6}) {
+		t.Fatalf("objects left: %v", left)
+	}
+}
+
+// TestPruneStartGate (PDK-1100d tests 2 and 4): a page after the round's first starts only while the elapsed time
+// plus the round's longest page stays below the budget; an organization whose first page is refused is where the next
+// round starts; organizations with an empty listing add no page.
+func TestPruneStartGate(t *testing.T) {
+	w := newPruneWorld(t)
+	w.comp.SetPruneBatch(1)
+	w.slowPages(7 * time.Second)
+	// Empty organizations before a: an organization without due versions, and w.org with versions none of them due.
+	w.newOrg()
+	w.publish(w.org, w.device("active"), 2)
+	a, b := w.newOrg(), w.newOrg()
+	da, db := w.orgDevice(a), w.orgDevice(b)
+	w.publish(a, da, 5)
+	w.publish(b, db, 4)
+	w.at = w.at.Add(compiler.PruneGrace + time.Minute)
+	res := w.prune()
+	if res.Deleted != 2 || res.Pages != 2 || res.MaxPage != 7*time.Second || res.Ended != compiler.PruneEndBudget ||
+		res.Organizations != 1 {
+		t.Fatalf("first round: %+v, want a's 2 in 2 pages of 7 s, ended by the budget", res)
+	}
+	if left := w.versionsLeft(a, da, 5); !slices.Equal(left, []int64{3, 4, 5}) || len(w.versionsLeft(b, db, 4)) != 4 {
+		t.Fatalf("first round: a has %v, b has %v; want a capped at two and b untouched", left, w.versionsLeft(b, db, 4))
+	}
+	if len(w.due(db)) != 2 {
+		t.Fatalf("b's marks after the refused page: %v", w.due(db))
+	}
+	res = w.prune()
+	if res.Deleted != 2 || !slices.Equal(w.versionsLeft(b, db, 4), []int64{3, 4}) {
+		t.Fatalf("second round: %+v, b has %v; want it to start with b", res, w.versionsLeft(b, db, 4))
+	}
+}
+
+// TestPruneFirstPageAlwaysRuns (PDK-1100d test 3): with no budget at all the round's first page still runs and the
+// round ends by the budget.
+func TestPruneFirstPageAlwaysRuns(t *testing.T) {
+	w := newPruneWorld(t)
+	w.comp.SetPruneBatch(1)
+	w.comp.SetPruneBudget(0)
+	d := w.device("active")
+	w.publish(w.org, d, 4)
+	w.at = w.at.Add(compiler.PruneGrace + time.Minute)
+	if res := w.prune(); res.Deleted != 1 || res.Pages != 1 || res.Ended != compiler.PruneEndBudget {
+		t.Fatalf("round: %+v, want one page and ended by the budget", res)
+	}
+	if left := w.versionsLeft(w.org, d, 4); !slices.Equal(left, []int64{2, 3, 4}) {
+		t.Fatalf("objects left: %v", left)
+	}
+}
+
+// TestPruneRoundLimit (PDK-1100d tests 5 and 7): a page that outlasts the round limit ends the round at once without
+// an error; its keys count as failed and their rows stay due, and the next round deletes them. The round line of a
+// round ended by the limit is a warning.
+func TestPruneRoundLimit(t *testing.T) {
+	w := newPruneWorld(t)
+	// A round ended by the budget right after p's page makes the next round start with q, so the limit cuts q's page
+	// and not the listings of the organizations before it.
+	p, q := w.newOrg(), w.newOrg()
+	dp, dq := w.orgDevice(p), w.orgDevice(q)
+	w.publish(p, dp, 3)
+	w.publish(q, dq, 5)
+	w.at = w.at.Add(compiler.PruneGrace + time.Minute)
+	w.comp.SetPruneBudget(0)
+	for rounds := 0; len(w.versionsLeft(p, dp, 3)) == 3; rounds++ {
+		if rounds > 100 {
+			t.Fatal("no round reached p")
+		}
+		w.prune()
+	}
+	if len(w.versionsLeft(q, dq, 5)) != 5 {
+		t.Fatal("the round that pruned p went on to q")
+	}
+	w.comp.SetPruneBudget(compiler.PruneRoundBudget)
+	w.comp.SetPruneLimit(300 * time.Millisecond)
+	w.store.deletes = func(ctx context.Context, _ []string) (map[string]string, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	var buf bytes.Buffer
+	captureSlog(t, &buf)
+	_, failed0 := prunedCounters()
+	began := time.Now()
+	res, err := w.comp.Prune(context.Background())
+	if took := time.Since(began); err != nil || res.Ended != compiler.PruneEndLimit || took > 2*time.Second {
+		t.Fatalf("round with a page past the limit: %+v, %v after %v; want ended by the limit, no error, within 2 s", res, err, took)
+	}
+	if _, failed1 := prunedCounters(); failed1-failed0 != 3 || res.Failed != 3 || res.Deleted != 0 {
+		t.Fatalf("cut page: %+v, failed counter +%v; want its 3 keys failed", res, failed1-failed0)
+	}
+	if len(w.due(dq)) != 3 || len(w.versionsLeft(q, dq, 5)) != 5 {
+		t.Fatalf("q after the cut page: marks %v, objects %v; want everything still due", w.due(dq), w.versionsLeft(q, dq, 5))
+	}
+	rounds := linesWith(t, &buf, "bundle prune round")
+	if len(rounds) != 1 || rounds[0]["level"] != "WARN" || rounds[0]["ended"] != "limit" || rounds[0]["failed"] != float64(3) {
+		t.Fatalf("round lines %v, want one warning ended by the limit", rounds)
+	}
+
+	w.store.deletes = nil
+	w.comp.SetPruneLimit(compiler.PruneRoundLimit)
+	_, failed0 = prunedCounters()
+	for rounds := 0; len(w.versionsLeft(q, dq, 5)) == 5; rounds++ {
+		if rounds > 2 {
+			t.Fatal("no round deleted q's versions")
+		}
+		if res := w.prune(); res.Ended != compiler.PruneEndDone {
+			t.Fatalf("round without the hook: %+v, want done", res)
+		}
+	}
+	if _, failed1 := prunedCounters(); failed1-failed0 != 0 || !slices.Equal(w.versionsLeft(q, dq, 5), []int64{4, 5}) {
+		t.Fatalf("after the retry: failed +%v, q has %v", failed1-failed0, w.versionsLeft(q, dq, 5))
+	}
+}
+
+// TestPruneShutdownIsNoLimit (PDK-1100d test 6): the caller's context ending during a page returns the context error,
+// not a round ended by the limit.
+func TestPruneShutdownIsNoLimit(t *testing.T) {
+	w := newPruneWorld(t)
+	d := w.device("active")
+	w.publish(w.org, d, 3)
+	w.at = w.at.Add(compiler.PruneGrace + time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.store.deletes = func(dctx context.Context, _ []string) (map[string]string, error) {
+		cancel()
+		<-dctx.Done()
+		return nil, dctx.Err()
+	}
+	res, err := w.comp.Prune(ctx)
+	if !errors.Is(err, context.Canceled) || res.Ended == compiler.PruneEndLimit {
+		t.Fatalf("round cancelled during a page: %+v, %v; want the context error and not the limit", res, err)
+	}
+	if len(w.due(d)) != 1 || !w.exists(compiler.ObjectKey(w.org, d, 1)) {
+		t.Fatal("the cancelled page changed the due version")
+	}
+}
+
+// TestPruneLogsTheRoundLine (PDK-1100d test 7): the per-organization line carries pages and max_page, a round with a
+// page writes one round line, and a round without a page writes none.
+func TestPruneLogsTheRoundLine(t *testing.T) {
+	w := newPruneWorld(t)
+	w.comp.SetPruneBatch(1)
+	w.slowPages(7 * time.Second)
+	// A budget the two pages cannot exhaust lets the round visit every organization.
+	w.comp.SetPruneBudget(time.Minute)
+	d := w.device("active")
+	w.publish(w.org, d, 4)
+	var buf bytes.Buffer
+	captureSlog(t, &buf)
+	w.at = w.at.Add(compiler.PruneGrace + time.Minute)
+	w.prune()
+	orgs := linesWith(t, &buf, "bundle versions pruned")
+	if len(orgs) != 1 || orgs[0]["pages"] != float64(2) || orgs[0]["max_page"] != float64(7*time.Second) {
+		t.Fatalf("organization lines %v, want one with 2 pages and max_page 7 s", orgs)
+	}
+	rounds := linesWith(t, &buf, "bundle prune round")
+	if len(rounds) != 1 {
+		t.Fatalf("%d round lines: %v", len(rounds), rounds)
+	}
+	r := rounds[0]
+	if r["level"] != "INFO" || r["organizations"] != float64(1) || r["pages"] != float64(2) || r["deleted"] != float64(2) ||
+		r["failed"] != float64(0) || r["max_page"] != float64(7*time.Second) || r["ended"] != "done" {
+		t.Fatalf("round line %v, want INFO, 1 organization, 2 pages, 2 deleted, 0 failed, max_page 7 s, done", r)
+	}
+	if r["duration"] != float64(14*time.Second) {
+		t.Fatalf("round line %v, want the duration of the two pages, 14 s", r)
+	}
+	buf.Reset()
+	if res := w.prune(); res.Pages != 0 {
+		t.Fatalf("round without work: %+v", res)
+	}
+	if rounds := linesWith(t, &buf, "bundle prune round"); len(rounds) != 0 {
+		t.Fatalf("a round without a page logged %v", rounds)
+	}
 }

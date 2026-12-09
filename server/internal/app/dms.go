@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -98,6 +99,9 @@ func (d *DMS) Update(ctx context.Context, in DMSSettings) (DMSSettings, error) {
 	var out DMSSettings
 	var cancelled []pgstore.CancelSelfLocksRow
 	err := d.runner.RunTx(ctx, ScopeOrg, spec, func(ctx context.Context, q *pgstore.Queries, rec Recorder) error {
+		if err := q.LockSettings(ctx, "dms"); err != nil {
+			return fmt.Errorf("lock dead man's switch settings: %w", err)
+		}
 		if err := revocation.ValidateDMS(d.minPeriod, in.PeriodDays, in.WarnDays); err != nil {
 			return problem.InvalidRequest.WithDetail(err.Error())
 		}

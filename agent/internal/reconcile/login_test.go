@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -465,6 +466,39 @@ func TestLoginLockSurvivesConfigFailures(t *testing.T) {
 	}
 }
 
+func countConfigFailures(evs []event) int {
+	n := 0
+	for _, e := range evs {
+		if e.typ == protocol.EventLoginApplyFailed && strings.Contains(e.data, `"stage":"config"`) {
+			n++
+		}
+	}
+	return n
+}
+
+// TestLoginApplyFailedIgnoresTheChangingTemporaryName (PDK-1282): the error text of a failing file write carries a new
+// temporary name on every pass; the same cause is reported once, a different cause is reported again.
+func TestLoginApplyFailedIgnoresTheChangingTemporaryName(t *testing.T) {
+	ctx := context.Background()
+	sys, l, events := loginFixture(t)
+	r := loginResource(t, loginSpec())
+	sys.FailWrite = reconcile.HimmelblauConf
+	for range 3 {
+		l.Apply(ctx, r)
+	}
+	if n := countConfigFailures(takeEvents(events)); n != 1 {
+		t.Fatalf("%d events over three passes with the same cause, want 1", n)
+	}
+	sys.FailWriteErr = syscall.ENOSPC
+	for range 2 {
+		l.Apply(ctx, r)
+	}
+	evs := takeEvents(events)
+	if n := countConfigFailures(evs); n != 1 || !strings.Contains(evs[len(evs)-1].data, "no space left") {
+		t.Fatalf("a different cause gave %d events: %+v", n, evs)
+	}
+}
+
 // TestLoginLockSurvivesAConfigFailureBeforeTheInstallation (PDK-1126e): while himmelblau.conf cannot be written before
 // a first installation or an upgrade (read-only or full /etc/himmelblau), the deny list is written and the lock's
 // session action runs; the packages are left alone and the failure is reported as stage config. Once the write
@@ -500,12 +534,12 @@ func TestLoginLockSurvivesAConfigFailureBeforeTheInstallation(t *testing.T) {
 			if slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "apt-get install") }) {
 				t.Fatalf("installed without the configuration: %q", calls)
 			}
-			var failed bool
-			for _, e := range takeEvents(events) {
-				failed = failed || (e.typ == protocol.EventLoginApplyFailed && strings.Contains(e.data, `"stage":"config"`))
+			if n := countConfigFailures(takeEvents(events)); n != 1 {
+				t.Fatalf("%d login.apply_failed of stage config, want 1", n)
 			}
-			if !failed {
-				t.Fatal("no login.apply_failed of stage config")
+			l.Apply(ctx, r)
+			if n := countConfigFailures(takeEvents(events)); n != 0 {
+				t.Fatalf("%d login.apply_failed of stage config on the second failing pass, want none", n)
 			}
 
 			sys.FailWrite = ""

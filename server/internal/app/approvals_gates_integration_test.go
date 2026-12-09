@@ -12,6 +12,7 @@ import (
 
 	"github.com/phischl/paddock-mdm/pkg/protocol"
 
+	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
 	"github.com/phischl/paddock-mdm/server/internal/app"
 	"github.com/phischl/paddock-mdm/server/internal/domain/audit"
 	"github.com/phischl/paddock-mdm/server/internal/domain/changerequest"
@@ -38,9 +39,11 @@ type nopCommands struct{}
 
 func (nopCommands) DeleteCommand(context.Context, uuid.UUID, uuid.UUID) error { return nil }
 
-// TestFourEyesGateRootGrants: with four-eyes on, a stepped-up administrator's assignment, user group membership and
-// enrollment token that complete a root grant answer approval_required and store nothing; with four-eyes off they
-// pass (ADR 0061 decision 2, plan M21 decision 30).
+// TestFourEyesGateRootGrants: with four-eyes on, a stepped-up administrator's assignment and user group membership that
+// complete a root grant answer approval_required and store nothing; an enrollment token into a root-granting device
+// group answers approval_unavailable, because it cannot be requested (plan M21 amendment 2026-12-09 b), while a token
+// without a device group or with one that grants no root is created with its secret; with four-eyes off everything
+// passes (ADR 0061 decision 2, plan M21 decision 30).
 func TestFourEyesGateRootGrants(t *testing.T) {
 	w := newCombinationWorld(t)
 	pool, err := db.NewOrgPool(context.Background(), pgtest.SharedPaddock(t).API, db.Options{})
@@ -81,24 +84,40 @@ func TestFourEyesGateRootGrants(t *testing.T) {
 		if err := groups.AddMember(w.ctx(w.steppedUp), userGroup, w.user); !errors.Is(err, problem.ApprovalRequired) {
 			t.Errorf("membership completing the pair = %v", err)
 		}
-		if _, err := tokens.Create(w.ctx(w.steppedUp), token); !errors.Is(err, problem.ApprovalRequired) {
+		if _, err := tokens.Create(w.ctx(w.steppedUp), token); !errors.Is(err, problem.ApprovalUnavailable) {
 			t.Errorf("enrollment token into the grant = %v", err)
 		}
 		// The step-up rule answers first.
 		if err := w.assign(w.admin, w.runner, nil); !errors.Is(err, problem.StepUpRequired) {
 			t.Errorf("assignment without step-up = %v", err)
 		}
-	})
-	for _, a := range got[:3] {
-		if !strings.HasSuffix(a, ":failure:approval_required") {
-			t.Fatalf("actions %v", got)
+		if _, err := tokens.Create(w.ctx(w.admin), token); !errors.Is(err, problem.StepUpRequired) {
+			t.Errorf("enrollment token into the grant without step-up = %v", err)
 		}
+	})
+	want := []string{"profile_assignment.created:failure:approval_required", "user_group.member_added:failure:approval_required",
+		"enrollment_token.created:failure:approval_unavailable", "profile_assignment.created:denied:step_up_required",
+		"enrollment_token.created:denied:step_up_required"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("actions %v, want %v", got, want)
 	}
 	if n := w.count(t, "SELECT count(*) FROM profile_assignment WHERE profile_id = $1 AND subject_type = 'user' AND device_group_id IS NULL", w.runner); n != 0 {
 		t.Fatalf("refused assignment stored: %d", n)
 	}
 	if n := w.count(t, "SELECT count(*) FROM enrollment_token WHERE organization_id = $1", w.org); n != 0 {
 		t.Fatalf("refused enrollment token stored: %d", n)
+	}
+
+	plain := uuid.Must(uuid.NewV7())
+	if _, err := w.super.Exec(context.Background(), "INSERT INTO device_group (id, organization_id, name) VALUES ($1, $2, 'plain')", plain, w.org); err != nil {
+		t.Fatal(err)
+	}
+	for name, group := range map[string]*uuid.UUID{"without a device group": nil, "with a group that grants no root": &plain} {
+		in := token
+		in.Name, in.DeviceGroupID = "t-"+strings.ReplaceAll(name, " ", "-"), group
+		if created, err := tokens.Create(w.ctx(w.steppedUp), in); err != nil || created.Secret == "" {
+			t.Fatalf("token %s with four-eyes on = %v (secret %t)", name, err, created.Secret != "")
+		}
 	}
 
 	w.switchFourEyes(t, false)
@@ -381,5 +400,156 @@ func TestChangeRequestInterrupted(t *testing.T) {
 	}
 	if c := w.profileClass(t); c != string(privilege.ClassRestricted) {
 		t.Fatalf("interrupted request changed the class to %s", c)
+	}
+}
+
+// memberOperation is the stored addUserGroupMember operation, whose use case reaches the gate in RunExternal's
+// prepare transaction and calls the identity provider afterwards.
+type memberOperation struct {
+	groups      *app.UserGroups
+	group, user uuid.UUID
+}
+
+func (memberOperation) Fingerprint(context.Context) (string, error) { return "", nil }
+
+func (o memberOperation) Execute(ctx context.Context) error {
+	return o.groups.AddMember(ctx, o.group, o.user)
+}
+
+// TestChangeRequestExternalOutcome: an approved operation that calls the identity provider after its transaction ends
+// the request with the provider's outcome. A failing provider leaves the request failed with the problem code, no
+// executed event and no error from Approve, and records exactly one failed membership action; a working provider ends
+// it executed with the membership action's ID (PDK-1180, ADR 0061 decision 4).
+func TestChangeRequestExternalOutcome(t *testing.T) {
+	w := newCombinationWorld(t)
+	pool, err := db.NewOrgPool(context.Background(), pgtest.SharedPaddock(t).API, db.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	dir := newDirectory()
+	groups := app.NewUserGroups(w.privilegesHarness.runner, pool, dir)
+	requests := app.NewChangeRequests(w.privilegesHarness.runner, pool)
+	approver := w.account(t, principal.RoleOrgAdmin, true)
+	userGroup := uuid.Must(uuid.NewV7())
+	if _, err := w.super.Exec(context.Background(), `INSERT INTO user_group (id, organization_id, slug, name, source, authentik_pk)
+		VALUES ($1, $2, 'pair', 'Pair', 'local', 'gpk')`, userGroup, w.org); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.assign(w.operator, w.writer, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.privileges.CreateAssignment(w.ctx(w.steppedUp), app.NewAssignment{ProfileID: w.runner,
+		SubjectType: privilege.SubjectGroup, SubjectID: &userGroup}); err != nil {
+		t.Fatal(err)
+	}
+	op := memberOperation{groups: groups, group: userGroup, user: w.user}
+	resolve := func(string, map[string]string, json.RawMessage) (app.ChangeOperation, error) { return op, nil }
+	request := func() uuid.UUID {
+		t.Helper()
+		r, err := requests.Create(w.ctx(w.steppedUp), app.ChangeRequestInput{Operation: "addUserGroupMember",
+			PathParams: map[string]string{"id": userGroup.String()}, Body: json.RawMessage(`{"user_id":"` + w.user.String() + `"}`),
+			Reason: "pair the user"}, resolve)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.ID
+	}
+	w.switchFourEyes(t, true)
+
+	dir.memberFail = errors.New("identity provider down")
+	failing := request()
+	var out pgstore.ChangeRequest
+	got := w.during(t, func() {
+		if out, err = requests.Approve(w.ctx(approver), failing, resolve); err != nil {
+			t.Fatalf("approve with a failing identity provider = %v", err)
+		}
+	})
+	if out.State != changerequest.StateFailed || out.ExecutedEventID.Valid || out.ResultCode == nil {
+		t.Fatalf("request after a failed external call: state %s, executed %v, result %v", out.State, out.ExecutedEventID, out.ResultCode)
+	}
+	want := []string{"change_request.approved:success:", "user_group.member_added:failure:" + *out.ResultCode}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("actions %v, want %v", got, want)
+	}
+	if n := w.count(t, "SELECT count(*) FROM user_group_member WHERE group_id = $1", userGroup); n != 0 {
+		t.Fatalf("membership stored after the failed external call: %d", n)
+	}
+
+	dir.memberFail = nil
+	working := request()
+	got = w.during(t, func() {
+		if out, err = requests.Approve(w.ctx(approver), working, resolve); err != nil {
+			t.Fatalf("approve = %v", err)
+		}
+	})
+	if out.State != changerequest.StateExecuted || !out.ExecutedEventID.Valid || out.ResultCode != nil {
+		t.Fatalf("request after a successful external call: state %s, executed %v", out.State, out.ExecutedEventID)
+	}
+	want = []string{"change_request.approved:success:", "user_group.member_added:success:"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("actions %v, want %v", got, want)
+	}
+	if n := w.count(t, "SELECT count(*) FROM action WHERE id = $1 AND code = 'user_group.member_added' AND outcome = 'success'",
+		out.ExecutedEventID.UUID); n != 1 {
+		t.Fatalf("executed event %s is not the membership action", out.ExecutedEventID.UUID)
+	}
+}
+
+// sneakyRetire is the reviewer's reproduction of PDK-1180 review 1 finding M1: a handler of an operation outside the
+// change request registry that reaches the gate through a helper, invisible to the static call graph.
+func sneakyRetire(w combinationWorld) func(context.Context, uuid.UUID) (pgstore.Device, error) {
+	return w.devices.Approve
+}
+
+// TestGateRefusesUnregisteredOperation: with four-eyes on, an operation that the registry does not know and that
+// reaches the gate (here retireDevice through a helper to the device approval) is refused with approval_unavailable,
+// never approval_required, and changes nothing. The same use case under a registered operation answers
+// approval_required; with four-eyes off the unregistered operation passes unchanged.
+func TestGateRefusesUnregisteredOperation(t *testing.T) {
+	w := newCombinationWorld(t)
+	ctx := context.Background()
+	scoped, device := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	if _, err := w.super.Exec(ctx, "INSERT INTO device_group (id, organization_id, name) VALUES ($1, $2, 'scoped')", scoped, w.org); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.super.Exec(ctx, "INSERT INTO device (id, organization_id, hostname, state) VALUES ($1, $2, 'w', 'pending')", device, w.org); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.assign(w.operator, w.writer, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.assign(w.steppedUp, w.runner, &scoped); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.super.Exec(ctx, "INSERT INTO device_group_member (organization_id, device_group_id, device_id) VALUES ($1, $2, $3)",
+		w.org, scoped, device); err != nil {
+		t.Fatal(err)
+	}
+	retire := sneakyRetire(w)
+	as := func(operation string, registered bool) context.Context {
+		return app.WithGateOperation(w.ctx(w.steppedUp), operation, registered)
+	}
+
+	w.switchFourEyes(t, true)
+	got := w.during(t, func() {
+		if _, err := retire(as("retireDevice", false), device); !errors.Is(err, problem.ApprovalUnavailable) {
+			t.Errorf("unregistered operation through a helper = %v", err)
+		}
+		if _, err := w.devices.Approve(as("approveDevice", true), device); !errors.Is(err, problem.ApprovalRequired) {
+			t.Errorf("registered operation = %v", err)
+		}
+	})
+	want := []string{"device.approved:failure:approval_unavailable", "device.approved:failure:approval_required"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("actions %v, want %v", got, want)
+	}
+	if n := w.count(t, "SELECT count(*) FROM device WHERE id = $1 AND state = 'pending'", device); n != 1 {
+		t.Fatalf("refused approval changed the device: pending rows %d", n)
+	}
+
+	w.switchFourEyes(t, false)
+	if _, err := retire(as("retireDevice", false), device); err != nil {
+		t.Fatalf("unregistered operation with four-eyes off = %v", err)
 	}
 }
