@@ -579,6 +579,21 @@ var isolationFixtures = map[string]isolationFixture{
 	"GET /api/v1/patch-compliance/export": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/patch-compliance/export?format=json", nil
 	}},
+	"GET /api/v1/compliance/current": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/compliance/current", nil
+	}},
+	"GET /api/v1/compliance/snapshots": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/compliance/snapshots?page_size=100", nil
+	}},
+	"GET /api/v1/compliance/snapshots/export": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		now := time.Now().UTC()
+		return "/api/v1/compliance/snapshots/export?format=json&from=" + now.AddDate(0, 0, -30).Format(time.DateOnly) +
+			"&to=" + now.Format(time.DateOnly), nil
+	}},
+	// A day without a snapshot of the caller's organization is 404 whatever other organizations hold.
+	"GET /api/v1/compliance/snapshots/{day}": {kind: isoItem, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/compliance/snapshots/" + time.Now().UTC().AddDate(0, 0, 1).Format(time.DateOnly), nil
+	}},
 	"GET /api/v1/attention/devices": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/attention/devices?page_size=100", nil
 	}},
@@ -840,6 +855,9 @@ var isolationFixtures = map[string]isolationFixture{
 	"POST /api/v1/devices/{id}/update-agent":       itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/update-agent" }, nil),
 	"POST /api/v1/devices/{id}/uninstall": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/uninstall" },
 		map[string]any{"mode": "leave", "confirm_hostname": "x", "reason": "isolation"}),
+	"GET /api/v1/devices/{id}/uninstall/release-file": itemFixture(func(w *isolationWorld) string {
+		return "/api/v1/devices/" + w.globexDevice + "/uninstall/release-file"
+	}, nil),
 	"POST /api/v1/devices/{id}/uninstall/cancel": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/uninstall/cancel" }, nil),
 	"POST /api/v1/devices/{id}/encrypt": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/encrypt" },
 		map[string]any{"confirm_hostname": "x", "reason": "isolation", "backup_confirmed": true}),
@@ -1224,6 +1242,11 @@ var listIsolationQueries = map[string][]url.Values{
 	"/api/v1/device-groups": {
 		{"q": {"globex isolation"}},
 		{"q": {"isolation"}, "sort": {"-created_at"}, "page_size": {"100"}},
+	},
+	// The worker takes globex's snapshot of the day like acme's; a hash search and a day range must show alice her own.
+	"/api/v1/compliance/snapshots": {
+		{"q": {"0a"}, "page_size": {"100"}},
+		{"from": {isolationVerifyDay}, "sort": {"day"}, "page_size": {"100"}},
 	},
 	"/api/v1/audit-events": {
 		{"q": {"globex isolation"}},

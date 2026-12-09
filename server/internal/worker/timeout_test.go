@@ -3,10 +3,8 @@ package worker
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/phischl/paddock-mdm/server/internal/app"
-	"github.com/phischl/paddock-mdm/server/internal/platform/db"
 	"github.com/phischl/paddock-mdm/server/internal/platform/httpx"
 	"github.com/phischl/paddock-mdm/server/internal/testsupport/pgtest"
 )
@@ -17,17 +15,13 @@ import (
 func TestConsumerRequeuesOnTransactionTimeout(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	// 1 ms: every transaction of the enrollment takes longer, so the first delivery times out for certain.
-	capped, err := db.NewOrgPool(ctx, pgtest.SharedPaddock(t).Worker,
-		db.Options{MaxConns: 2, TransactionTimeout: time.Millisecond})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(capped.Close)
 	secret, _ := f.token(t, true)
 	req, body := f.message(t, secret)
+	// Only the insert of the device may time out: a cap on the pool would also bound the lookup before it and the
+	// failure record after it (PDK-1284).
+	lift := pgtest.TimeOutOn(t, f.super, "device", "NEW.id = '"+req.EnrollmentID.String()+"'")
 
-	timedOut := NewEnrollment(app.NewEnrollments(app.NewActionRunner(capped, nil, httpx.RequestID), capped), f.cache)
+	timedOut := NewEnrollment(app.NewEnrollments(app.NewActionRunner(f.pool, nil, httpx.RequestID), f.pool), f.cache)
 	if o := timedOut.process(ctx, req.EnrollmentID.String(), body); o != retry {
 		t.Fatalf("outcome of the timed-out delivery %v, want retry", o)
 	}
@@ -35,6 +29,7 @@ func TestConsumerRequeuesOnTransactionTimeout(t *testing.T) {
 		t.Fatalf("the timed-out delivery created %d devices", n)
 	}
 
+	lift()
 	redelivered := NewEnrollment(app.NewEnrollments(app.NewActionRunner(f.pool, nil, httpx.RequestID), f.pool), f.cache)
 	if o := redelivered.process(ctx, req.EnrollmentID.String(), body); o != ack {
 		t.Fatalf("outcome of the redelivery %v, want ack", o)

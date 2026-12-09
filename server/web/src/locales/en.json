@@ -15,6 +15,47 @@
     "readOnly": "Only organization administrators can change the privacy settings.",
     "saved": "The privacy settings were saved."
   },
+  "reboot": {
+    "title": "Restarts",
+    "intro": "What devices do once a restart is pending after updates. A device group can override this.",
+    "legend": "Pending restart",
+    "mode": "Mode",
+    "modes": { "off": "Off", "notify": "Notify", "enforce": "Enforce" },
+    "modeHint": {
+      "off": "Devices only report that a restart is pending.",
+      "notify": "Users are told once a restart has been pending longer than the notice period.",
+      "enforce": "Devices restart on their own after the deadline; users can postpone."
+    },
+    "fields": {
+      "notify_after_days": "Tell users after",
+      "deadline_days": "Restart after",
+      "max_deferrals": "Postponements allowed",
+      "deferral_hours": "Each postponement adds"
+    },
+    "units": { "notify_after_days": "days", "deadline_days": "days", "max_deferrals": "times", "deferral_hours": "hours" },
+    "hints": {
+      "notify_after_days": "Days after the restart became pending until the user is told (0 to 30).",
+      "deadline_days": "Days after which an enforcing device restarts; greater than the notice period (1 to 60).",
+      "max_deferrals": "How often users may postpone one pending restart (0 to 10).",
+      "deferral_hours": "Hours each postponement adds (1 to 72)."
+    },
+    "range": "Enter a whole number from {min} to {max}.",
+    "deadlineAfterNotify": "The deadline must be later than the notice period.",
+    "notice": "With \"Enforce\", a device restarts on its own after the deadline, also while it cannot reach the server. A device with a boot PIN then waits at the PIN prompt until its user enters it. Unsaved work in programs that do not block a shutdown can be lost; users are warned 24 hours, 1 hour and 15 minutes before.",
+    "groupsHint": "A device in several groups with an override takes the least intrusive mode and the largest value of each number.",
+    "readOnly": "Only administrators and operators change the reboot policy.",
+    "saved": "Reboot policy saved.",
+    "enforceConfirm": {
+      "title": "Restart devices automatically?",
+      "waiting": "{count, plural, =0 {No device waits for a restart right now.} one {# device waits for a restart and restarts after the deadline.} other {# devices wait for a restart and restart after the deadline.}}",
+      "confirm": "Enforce restarts"
+    },
+    "group": {
+      "title": "Restart policy",
+      "override": "Override the organization's restart policy",
+      "hint": "Without an override the group's devices follow the organization's restart policy."
+    }
+  },
   "patchSla": {
     "title": "Patch SLA",
     "intro": "How many days a vulnerability with an available fix may stay open on a device, per severity. The patch compliance report and the attention list count a finding as breached once it is open longer; a daily summary event names the breaches.",
@@ -157,6 +198,7 @@
     "updateSettings": "Updates",
     "privacySettings": "Privacy",
     "patchSlaSettings": "Patch SLA",
+    "rebootSettings": "Restarts",
     "rolloutSettings": "Rollouts",
     "apiTokens": "API tokens",
     "changeSets": "Change sets",
@@ -186,7 +228,10 @@
     "accessReview": "Access review",
     "platformAccessReview": "Platform access review",
     "softwareRequests": "Software requests",
-    "baseline": "Baseline"
+    "baseline": "Baseline",
+    "compliance": "Compliance",
+    "approvals": "Approvals",
+    "approvalSettings": "Approval setting"
   },
   "roles": {
     "org_admin": "Organization administrator",
@@ -357,7 +402,12 @@
     "backup_key_mismatch": "The characters do not match the key.",
     "backup_target_state_unchanged": "The target is already in this state.",
     "backup_key_discarded_after_mismatches": "The key was discarded after three wrong confirmations. Generate a new key.",
-    "export_limit": "The recovery export was taken five times during this grace period already."
+    "export_limit": "The recovery export was taken five times during this grace period already.",
+    "approval_required": "This change needs a second administrator's approval. Nothing was saved.",
+    "approval_requested": "Nothing was saved. The change was sent for approval and takes effect once a second administrator approves it.",
+    "second_admin_required": "Four-eyes approval needs at least two active organization administrators.",
+    "self_approval": "You cannot approve your own request.",
+    "stale_request": "The target changed after the request was made. Request the change again."
   },
   "audit": {
     "vulnerability": {
@@ -369,7 +419,8 @@
       "purged": "{deleted, plural, one {# expired entry} other {# expired entries}} of {store} were deleted"
     },
     "compliance": {
-      "snapshot_recorded": "Compliance snapshot of {day} recorded: {devices_active, plural, one {# active device} other {# active devices}}, {encryption_compliant, number} encrypted, {findings_tamper_open, number} open tamper findings"
+      "snapshot_recorded": "Compliance snapshot of {day} recorded: {devices_active, plural, one {# active device} other {# active devices}}, {encryption_compliant, number} encrypted, {findings_tamper_open, number} open tamper findings",
+      "exported": "{actor} exported the compliance snapshots of {from} to {to} as {format}"
     },
     "title": "Audit log",
     "from": "From",
@@ -529,6 +580,9 @@
       "software_self_service": "{outcome, select, succeeded {{user} {action, select, install {installed} update {updated} remove {removed} other {changed}} an application on the device {target} through self-service} refused {The device {target} refused the self-service {action} of {user} ({reason})} other {The self-service {action} of {user} failed on the device {target} ({reason})}}",
       "software_requested": "{user} asked on the device {target} for an application that needs approval",
       "software_request_withdrawn": "{user} withdrew a request on the device {target} for an application that needs approval",
+      "reboot_deferred": "The device {target} postponed its restart ({deferrals_used, number} of {max_deferrals, number} postponements used)",
+      "reboot_performed": "The device {target} restarted to finish installing updates (pending since {pending_since}, {deferrals_used, number} postponements used)",
+      "reboot_failed": "The device {target} did not restart at its deadline ({reason, select, inhibited {a session or a running operation held it back} command_failed {the restart command failed} other {{reason}}})",
       "stale_warning": "The device {target} has not contacted Paddock for {threshold_h, number} hours (warning)",
       "stale_critical": "The device {target} has not contacted Paddock for {threshold_h, number} hours and is presumed lost",
       "stale_cleared": "The device {target} contacted Paddock again",
@@ -1581,6 +1635,13 @@
       "targetHint": "Target = last completed release. A running rollout does not move it; a component newer than its target counts as up to date."
     },
     "componentFilter": "Component outdated",
+    "reboot": {
+      "filter": "Restart",
+      "pending": "Restart pending",
+      "pendingSince": "Restart pending since",
+      "dueAt": "Restarts on {at}",
+      "deferralsUsed": "{count, plural, one {# postponement used} other {# postponements used}}"
+    },
     "reportOnly": {
       "banner": "This device is in report-only mode: it reports what it would change and changes nothing. Pending rows list the planned changes.",
       "chip": "Report-only",
@@ -2822,7 +2883,7 @@
       "heldBack": "Kept back",
       "holds": "Held packages",
       "noHolds": "None",
-      "rebootRequired": "The device needs a reboot to finish its updates. Paddock never reboots devices for updates.",
+      "rebootRequired": "The device needs a reboot to finish its updates. Paddock restarts it only when a restart policy in enforce mode applies.",
       "conflict": "{package} is held with different versions ({versions}); the device keeps {chosen}."
     }
   },
@@ -2852,7 +2913,8 @@
       "report_only": "Report-only, waiting for enforcement",
       "software_requests_open": "Software requests waiting",
       "patch_sla_breached": "Patch SLA breached",
-      "baseline_failed": "Baseline check failing"
+      "baseline_failed": "Baseline check failing",
+      "reboot_overdue": "Restart overdue"
     },
     "action": {
       "stale_warning": "Open device",
@@ -2875,7 +2937,8 @@
       "report_only": "Open device",
       "software_requests_open": "Open device",
       "patch_sla_breached": "Open device",
-      "baseline_failed": "Open device"
+      "baseline_failed": "Open device",
+      "reboot_overdue": "Open device"
     },
     "more": "+{count}",
     "empty": {
@@ -4213,5 +4276,179 @@
     "passphraseNote": "Use a generated passphrase of at least 20 characters, for example from a password manager. A public key is safer.",
     "until": "Recovery export available until {time}.",
     "closed": "The recovery export closed 20 minutes before the deletion."
+  },
+  "compliance": {
+    "title": "Compliance",
+    "statement": "These numbers describe what the devices and Paddock reported on that day. A check on a device can be falsified by someone with administrator rights on that device. Each day's numbers are sealed in the audit log; the hash shown here must equal the hash in the linked audit event.",
+    "day": "Day",
+    "dayHint": "Empty shows today, live",
+    "backToLive": "Today (live)",
+    "forbidden": {
+      "title": "No access to the compliance numbers",
+      "description": "Only administrators, operators and auditors of the organization can see them."
+    },
+    "noSnapshot": {
+      "title": "No snapshot for this day",
+      "description": "Paddock stored no numbers for {day}. Snapshots are taken once per UTC day and kept for 1095 days."
+    },
+    "liveNote": "Live numbers, computed now. They are not stored and not sealed; the daily snapshot of today is taken after midnight UTC.",
+    "storedNote": "Stored numbers of {day}, taken",
+    "hash": "SHA-256 of the numbers",
+    "sealLink": "Open the sealing audit events",
+    "sealEvent": "Sealing event",
+    "cves": "Vulnerabilities, counted as CVEs and not as devices: {critical, number} critical and {high, number} high. A count of more than 10000 shows as 10000.",
+    "kpi": {
+      "devicesActive": "Active devices",
+      "devicesActiveNote": "Devices in state active",
+      "encryption": "Disks compliant",
+      "encryptionNote": "Active devices with a compliant disk",
+      "agent": "Agent current",
+      "agentNote": "Active devices on the current agent release",
+      "staleCritical": "Contact lost (critical)",
+      "staleCriticalNote": "Active devices silent beyond the critical limit",
+      "securityOverdue": "Security updates overdue",
+      "securityOverdueNote": "Active devices",
+      "pastSla": "Past the patch SLA",
+      "pastSlaNote": "Devices with a finding open longer than the SLA",
+      "baseline": "Baseline all passing",
+      "baselineNote": "Active devices passing every applicable check",
+      "tamper": "Open tamper findings",
+      "tamperNote": "Findings on devices of any state"
+    },
+    "trends": {
+      "title": "Trends",
+      "range": "Trend range",
+      "days": "{days, plural, one {# day} other {# days}}",
+      "stored": "{count, plural, =0 {No stored day in this range} one {# stored day in this range} other {# stored days in this range}}",
+      "notEnough": "At least two stored days are needed for a trend.",
+      "series": "{label}: from {first, number} to {last, number}, lowest {min, number}, highest {max, number}",
+      "summary": "{first, number} to {last, number} (lowest {min, number}, highest {max, number})"
+    },
+    "checks": {
+      "title": "Baseline checks",
+      "off": "The baseline was off on this day: no check result was counted.",
+      "check": "Check",
+      "failing": "Failing",
+      "passing": "Passing",
+      "unanswered": "Unanswered",
+      "empty": {
+        "title": "No checks",
+        "description": "No baseline check matches your search."
+      },
+      "excepted": "Excepted"
+    },
+    "export": {
+      "title": "Export",
+      "description": "The stored days from {from} to {to} as a file for a management review or an audit: one line per day with the headline numbers and the hash."
+    }
+  },
+  "approvals": {
+    "title": "Approvals",
+    "back": "Back to approvals",
+    "hint": "Changes that grant administrator rights on devices or write a sensitive file wait here for a second organization administrator.",
+    "tabs": {
+      "waiting": "Waiting for me",
+      "mine": "My requests",
+      "all": "All"
+    },
+    "state": "State",
+    "operation": "Change",
+    "requestedBy": "Requested by",
+    "requestedAt": "Requested",
+    "expiresAt": "Expires",
+    "reason": "Reason",
+    "reference": "Reference",
+    "decidedBy": "Decided by",
+    "decisionReason": "Reason of the decision",
+    "summary": "What the change contains",
+    "states": {
+      "requested": "Waiting",
+      "executed": "Executed",
+      "failed": "Failed",
+      "rejected": "Rejected",
+      "cancelled": "Cancelled",
+      "expired": "Expired"
+    },
+    "operations": {
+      "createPermissionProfile": "Create a permission profile",
+      "updatePermissionProfile": "Change a permission profile",
+      "createProfileAssignment": "Assign a permission profile",
+      "updateProfileAssignment": "Change a profile assignment",
+      "createUser": "Create a user",
+      "createUserGroup": "Create a user group",
+      "addUserGroupMember": "Add a user to a group",
+      "setDeviceGroups": "Change a device's groups",
+      "approveDevice": "Approve a device",
+      "releaseDeviceQuarantine": "Release a device from quarantine",
+      "createManagedFile": "Create a managed file",
+      "updateManagedFile": "Change a managed file",
+      "updateDMSSettings": "Change the dead man's switch",
+      "createSoftwareSource": "Create a software source",
+      "updateSoftwareSource": "Change a software source",
+      "updateManagedFileSettings": "Change the operator root settings",
+      "updateApprovalSettings": "Change the approval setting"
+    },
+    "empty": {
+      "waiting": {
+        "title": "Nothing waits for you",
+        "description": "Requests of other administrators that you can approve appear here."
+      },
+      "mine": {
+        "title": "You have made no requests",
+        "description": "A change that needs a second administrator is requested when you save it."
+      },
+      "all": {
+        "title": "No requests yet",
+        "description": "Requests appear once four-eyes approval is on and a change is held back."
+      }
+    },
+    "request": {
+      "title": "Request approval",
+      "message": "Four-eyes approval is on. \"{operation}\" takes effect only after a second administrator approved it. Nothing has been saved yet.",
+      "label": "Request approval",
+      "reason": "Reason",
+      "reasonHint": "Explain the change, including any administrator rights it grants. At least 2 characters.",
+      "reference": "Reference (optional)",
+      "referenceHint": "For example the ticket number of your organization's change record.",
+      "created": "Approval requested.",
+      "open": "Open the request"
+    },
+    "approveNotice": "Approving carries out this change now, with the profiles, assignments and groups as they are at this moment – not as they were when it was requested. Open the profiles and groups it names before you approve.",
+    "selfApproval": "You made this request. A second organization administrator must approve or reject it; you can cancel it.",
+    "userSetupLinkHint": "The user was created without a setup link being shown. Issue one on the user's page.",
+    "review": {
+      "approve": {
+        "title": "Approve this change?",
+        "message": "\"{operation}\" is carried out now.",
+        "label": "Approve"
+      },
+      "reject": {
+        "title": "Reject this change?",
+        "message": "\"{operation}\" is not carried out.",
+        "label": "Reject",
+        "reason": "Reason"
+      },
+      "cancel": {
+        "title": "Cancel this request?",
+        "message": "\"{operation}\" is not carried out. You can request it again.",
+        "label": "Cancel request"
+      }
+    },
+    "done": {
+      "approve": "The request was approved.",
+      "reject": "The request was rejected.",
+      "cancel": "The request was cancelled."
+    },
+    "result": {
+      "executed": "The change was carried out.",
+      "failed": "The change was approved but not carried out ({code})."
+    }
+  },
+  "approvalSettings": {
+    "title": "Approvals",
+    "enabled": "Require approval by a second administrator (four-eyes)",
+    "notice": "With four-eyes approval, a change that grants administrator rights on devices or writes a sensitive file takes effect only after a second organization administrator approved it. Requests expire after 7 days. If your organization loses its second administrator, the platform operator can switch this off.",
+    "readOnly": "Only organization administrators can change this setting.",
+    "saved": "Saved."
   }
 }

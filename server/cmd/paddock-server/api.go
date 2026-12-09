@@ -291,6 +291,7 @@ func serveAPI(ctx context.Context, l *config.Loader, common config.Common) error
 		Approvals:        app.NewApprovals(runner, orgPool, platformPool, ak),
 		ChangeRequests:   app.NewChangeRequests(runner, orgPool),
 		PatchCompliance:  app.NewPatchCompliance(runner, orgPool),
+		Compliance:       app.NewComplianceDashboard(runner, orgPool),
 		Diagnostics:      diagnostics,
 		MCPSettings:      app.NewMCPSettings(runner, orgPool, platformPool),
 		MCPAccess:        app.NewMCPAccessService(orgPool, platformPool, admin.PrivilegedRoles),

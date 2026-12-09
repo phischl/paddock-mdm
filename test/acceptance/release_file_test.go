@@ -54,7 +54,11 @@ func TestReleaseFile(t *testing.T) {
 	expectStatus(t, call(t, withoutStepUp(t, admin), http.MethodGet, download, nil), http.StatusForbidden, "step_up_required")
 	token := createAPIToken(t, alice, env.Alice, "org_admin")
 	expectStatus(t, call(t, tokenPortal(t, token.Secret), http.MethodGet, download, nil), http.StatusForbidden, "step_up_required")
-	expectStatus(t, call(t, login(t, env.Carol), http.MethodGet, download, nil), http.StatusNotFound, "not_found")
+	// Without a step-up every id gets the same 403, so nothing leaks; the 404 rule is asserted for a stepped-up caller.
+	expectStatus(t, call(t, login(t, env.Carol), http.MethodGet, download, nil), http.StatusForbidden, "step_up_required")
+	carol := login(t, env.Carol)
+	stepUp(t, carol, env.Carol, true)
+	expectStatus(t, call(t, carol, http.MethodGet, download, nil), http.StatusNotFound, "not_found")
 	expectStatus(t, call(t, login(t, env.Bob), http.MethodGet, download, nil), http.StatusForbidden, "")
 
 	// The worker stores the signed command when it publishes it; until then the download is 409.

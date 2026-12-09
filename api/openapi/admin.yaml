@@ -984,7 +984,7 @@ paths:
       tags: [device-groups]
       description: "Roles: org_admin, org_operator, org_auditor. The members of a device group. q matches the reported hostname, the managed name and the hardware UUID."
       x-paddock-list:
-        sort: [hostname, last_contact_at, enrolled_at, state]
+        sort: [hostname, last_contact_at, enrolled_at, state, reboot_pending_since]
         default_sort: hostname
         search: [hostname, name, hardware_uuid]
         filters: [state]
@@ -1631,11 +1631,11 @@ paths:
       tags: [devices]
       description: "Roles: org_admin, org_operator, org_auditor. q matches the reported hostname, the managed name and the hardware UUID."
       x-paddock-list:
-        sort: [hostname, last_contact_at, enrolled_at, state]
+        sort: [hostname, last_contact_at, enrolled_at, state, reboot_pending_since]
         default_sort: hostname
         search: [hostname, name, hardware_uuid, owners.username, owners.display_name, hardware.serial]
         filters: [state, device_group_id, disk_state, contact, security_updates, owner_id, component_outdated, enrollment_method,
-          config_mode]
+          config_mode, reboot_pending]
       parameters:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PageSize"
@@ -1692,6 +1692,10 @@ paths:
           schema:
             type: array
             items: { $ref: "#/components/schemas/ConfigMode" }
+        - name: reboot_pending
+          in: query
+          description: true lists the devices that wait for a restart (since when they wait is reboot_pending_since), false the others (plan M20 decision 19).
+          schema: { type: boolean }
       responses:
         "200":
           description: One page of devices.
@@ -3724,7 +3728,7 @@ paths:
         sort: [requested_at]
         default_sort: -requested_at
         search: [reason, requested_by_name]
-        filters: [state, operation]
+        filters: [state, operation, requested_by_id, waiting_for_me]
       parameters:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PageSize"
@@ -3746,6 +3750,16 @@ paths:
           schema:
             type: array
             items: { type: string, maxLength: 100 }
+        - name: requested_by_id
+          in: query
+          description: Only requests of the administrator with this ID (the id of GET /api/v1/me).
+          schema: { type: string, format: uuid }
+        - name: waiting_for_me
+          in: query
+          description: >-
+            true lists the requests the caller can approve: open, not being executed, not expired and requested by
+            another administrator; none for a caller who is not org_admin. false lists the others.
+          schema: { type: boolean }
       responses:
         "200":
           description: One page of change requests.
@@ -4983,6 +4997,119 @@ paths:
               schema: { $ref: "#/components/schemas/PatchComplianceReport" }
             text/csv:
               schema: { type: string }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+  /api/v1/compliance/current:
+    get:
+      operationId: getComplianceCurrent
+      tags: [overview]
+      description: |
+        Roles: org_admin, org_operator, org_auditor. The compliance numbers of the organization computed now, in the
+        shape of a stored snapshot (schema paddock.compliance.v1, plan M21 §3.5 and amendment 2026-12-08 a): the same
+        computation as the daily snapshot, not stored and not recorded. Counts that come from a list's count stop at
+        10001 (more than 10000). access.api_tokens_active is the total of the API token list with status active.
+      responses:
+        "200":
+          description: The metrics at the time of the request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ComplianceMetrics" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+  /api/v1/compliance/snapshots:
+    get:
+      operationId: listComplianceSnapshots
+      tags: [overview]
+      description: >-
+        Roles: org_admin, org_operator, org_auditor. The stored daily compliance snapshots of the organization (plan M21
+        §3.5), newest day first by default; from and to bound the day (inclusive). q matches the start or any part of the
+        metrics_sha256. A day without a snapshot has no row. Snapshots are kept 1095 days.
+      x-paddock-list:
+        sort: [day]
+        default_sort: -day
+        search: [metrics_sha256]
+        filters: [from, to]
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/ComplianceSnapshotSort"
+        - $ref: "#/components/parameters/Search"
+        - name: from
+          in: query
+          description: First day (inclusive).
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          description: Last day (inclusive).
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: One page of snapshots.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ComplianceSnapshotPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+  /api/v1/compliance/snapshots/export:
+    get:
+      operationId: exportComplianceSnapshots
+      x-paddock-mcp: { expose: false }
+      tags: [overview]
+      description: |
+        Roles: org_admin, org_operator, org_auditor. The snapshots of the days from to to (inclusive, at most 400 days;
+        a longer range is 422 invalid_request, a range that ends before it starts 400 invalid_request) as a download:
+        format json (an object with from, to and the snapshots as the single-day view returns them) or csv (a header and
+        one line per stored day with the day, taken_at, metrics_sha256, sealed_event_id and the headline numbers).
+        Content-Disposition names the file paddock-compliance-<organization slug>-<from>-<to>.<json|csv>.
+        Every export is recorded as compliance.exported with the range and the format.
+      x-paddock-audit: compliance.exported
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: First day (inclusive).
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          description: Last day (inclusive).
+          schema: { type: string, format: date }
+        - $ref: "#/components/parameters/AccessReviewFormat"
+      responses:
+        "200":
+          description: The exported snapshots.
+          headers:
+            Content-Disposition: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ComplianceExport" }
+            text/csv:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /api/v1/compliance/snapshots/{day}:
+    get:
+      operationId: getComplianceSnapshot
+      tags: [overview]
+      description: >-
+        Roles: org_admin, org_operator, org_auditor. The snapshot of one UTC day. A day without a snapshot, and a day of
+        another organization, is 404 not_found.
+      parameters:
+        - name: day
+          in: path
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: The snapshot.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ComplianceSnapshot" }
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
@@ -8908,6 +9035,14 @@ components:
         type: string
         enum: [day, -day]
         default: -day
+    ComplianceSnapshotSort:
+      name: sort
+      in: query
+      description: Sort field; "-" prefix sorts descending. The day is the primary key.
+      schema:
+        type: string
+        enum: [day, -day]
+        default: -day
     AuditExportSort:
       name: sort
       in: query
@@ -9056,10 +9191,10 @@ components:
     DeviceSort:
       name: sort
       in: query
-      description: Sort field; "-" prefix sorts descending. Devices without contact sort last. The id is the tie-breaker.
+      description: Sort field; "-" prefix sorts descending. Devices without contact sort last; so do devices without a pending restart when sorting by reboot_pending_since. The id is the tie-breaker.
       schema:
         type: string
-        enum: [hostname, -hostname, last_contact_at, -last_contact_at, enrolled_at, -enrolled_at, state, -state]
+        enum: [hostname, -hostname, last_contact_at, -last_contact_at, enrolled_at, -enrolled_at, state, -state, reboot_pending_since, -reboot_pending_since]
         default: hostname
     DeviceLoginSort:
       name: sort
@@ -10836,6 +10971,128 @@ components:
         total: { type: integer, description: "Matching items, counted up to 10000." }
         total_capped: { type: boolean, description: "More than 10000 items match; total is 10000." }
         sort: { type: string, description: Applied sort. }
+    ComplianceMetrics:
+      type: object
+      description: >-
+        The numbers of one day (schema paddock.compliance.v1, plan M21 amendment 2026-12-08 a): aggregate counts only, no
+        device or person. Counts that come from a list's count stop at 10001 (more than 10000).
+      required: [devices, encryption, agent, contact, updates, vulnerabilities, baseline, findings, configuration, access]
+      properties:
+        devices:
+          type: object
+          required: [active, pending, quarantined, report_only]
+          properties:
+            active: { type: integer }
+            pending: { type: integer }
+            quarantined: { type: integer }
+            report_only: { type: integer, description: Active devices in report-only mode. }
+        encryption:
+          type: object
+          required: [compliant, not_encrypted, partial, not_reported]
+          properties:
+            compliant: { type: integer }
+            not_encrypted: { type: integer }
+            partial: { type: integer }
+            not_reported: { type: integer }
+        agent:
+          type: object
+          required: [current, outdated]
+          properties:
+            current: { type: integer }
+            outdated: { type: integer }
+        contact:
+          type: object
+          required: [stale_warning, stale_critical]
+          properties:
+            stale_warning: { type: integer }
+            stale_critical: { type: integer }
+        updates:
+          type: object
+          required: [security_overdue, reboot_pending]
+          properties:
+            security_overdue: { type: integer }
+            reboot_pending: { type: integer }
+        vulnerabilities:
+          type: object
+          required: [cves_critical, cves_high, devices_past_sla]
+          properties:
+            cves_critical: { type: integer, description: "Critical CVEs, not devices." }
+            cves_high: { type: integer, description: "High CVEs, not devices." }
+            devices_past_sla: { type: integer }
+        baseline:
+          type: object
+          required: [enabled, devices_evaluated, devices_all_passing, checks]
+          properties:
+            enabled: { type: integer, description: "1 when the baseline is on, else 0." }
+            devices_evaluated: { type: integer }
+            devices_all_passing: { type: integer }
+            checks:
+              type: array
+              items: { $ref: "#/components/schemas/ComplianceBaselineCheck" }
+        findings:
+          type: object
+          required: [tamper_open, tamper_open_older_7d]
+          properties:
+            tamper_open: { type: integer }
+            tamper_open_older_7d: { type: integer }
+        configuration:
+          type: object
+          required: [devices_failed]
+          properties:
+            devices_failed: { type: integer }
+        access:
+          type: object
+          required: [org_admins, org_operators, org_auditors, api_tokens_active]
+          properties:
+            org_admins: { type: integer }
+            org_operators: { type: integer }
+            org_auditors: { type: integer }
+            api_tokens_active: { type: integer }
+    ComplianceBaselineCheck:
+      type: object
+      required: [key, excepted, passing, failing, unanswered]
+      properties:
+        key: { type: string }
+        excepted: { type: integer, description: "1 when the organization excepted the check, else 0." }
+        passing: { type: integer }
+        failing: { type: integer }
+        unanswered: { type: integer }
+    ComplianceSnapshot:
+      type: object
+      required: [day, taken_at, schema, metrics_sha256, sealed_event_id, metrics]
+      properties:
+        day: { type: string, format: date }
+        taken_at: { type: string, format: date-time }
+        schema: { type: string, description: "The metrics schema, paddock.compliance.v1." }
+        metrics_sha256:
+          type: string
+          description: SHA-256 of the RFC 8785 canonical JSON of metrics; equals metrics_sha256 of the sealing audit event.
+        sealed_event_id:
+          type: string
+          format: uuid
+          description: The audit event compliance.snapshot_recorded that sealed the snapshot.
+        metrics: { $ref: "#/components/schemas/ComplianceMetrics" }
+    ComplianceSnapshotPage:
+      type: object
+      required: [items, page, page_size, total, total_capped, sort]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ComplianceSnapshot" }
+        page: { type: integer }
+        page_size: { type: integer }
+        total: { type: integer, description: "Matching items, counted up to 10000." }
+        total_capped: { type: boolean, description: "More than 10000 items match; total is 10000." }
+        sort: { type: string, description: Applied sort. }
+    ComplianceExport:
+      type: object
+      required: [from, to, snapshots]
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        snapshots:
+          type: array
+          items: { $ref: "#/components/schemas/ComplianceSnapshot" }
     DeviceContact:
       type: string
       enum: [never, ok, unseen, stale_warning, stale_critical, presumed_lost]
@@ -10851,7 +11108,7 @@ components:
       required: [id, hostname, name, name_state, state, hardware_uuid, machine_id, os_release, enrollment_token_id,
                  enrolled_at, state_changed_at, bundle_version, last_contact_at, applied_bundle_version, agent_version,
                  contact, owners, hardware, components, components_outdated, enrollment_method, config_mode,
-                 config_mode_changed_at]
+                 config_mode_changed_at, reboot_pending_since, reboot_due_at, reboot_deferrals_used]
       properties:
         id: { type: string, format: uuid }
         hostname:
@@ -10931,6 +11188,20 @@ components:
           format: date-time
           nullable: true
           description: When enforcement was enabled; null while the mode is the one the device enrolled with.
+        reboot_pending_since:
+          type: string
+          format: date-time
+          nullable: true
+          description: Since when the device waits for a restart; null while none is pending. Kept for every agent, from its reboot report or the check-in that first reported reboot_required (plan M20 decision 18).
+        reboot_due_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the agent restarts the device; null unless the organization's policy enforces restarts and the agent reported it.
+        reboot_deferrals_used:
+          type: integer
+          nullable: true
+          description: How many postponements the users used for the pending restart; null without a reboot report of the agent.
     EnrollmentMethod:
       type: string
       enum: [autoinstall, adopted, unknown]
@@ -12476,7 +12747,7 @@ components:
           allOf:
             - $ref: "#/components/schemas/DeviceReport"
           nullable: true
-        reboot_required: { type: boolean, description: The last check-in reported a pending reboot; Paddock never reboots for updates. }
+        reboot_required: { type: boolean, description: The last check-in reported a pending reboot; Paddock restarts the device only under an organization or group restart policy in enforce mode (ADR 0058). }
         holds:
           type: array
           items: { $ref: "#/components/schemas/DeviceUpdateHold" }
@@ -12488,7 +12759,7 @@ components:
       enum: [stale_warning, stale_critical, presumed_lost, quarantined, disk_not_compliant, agent_outdated,
              login_apply_failed, sudo_apply_failed, revocation_pending, revocation_expired, agent_rollback_pending,
              agent_not_running, uninstall_pending, config_behind, disk_conversion_failed, clock_drift, event_gap, report_only,
-             software_requests_open, patch_sla_breached, baseline_failed]
+             software_requests_open, patch_sla_breached, baseline_failed, reboot_overdue]
     Attention:
       type: object
       required: [id, kind, device_id, hostname, since, detail, finding]
@@ -12505,7 +12776,7 @@ components:
         since: { type: string, format: date-time, description: When the condition began (for disk and agent the last contact; for a pending rollback the first rollback_failed report; for agent_not_running when the stopped agent was reported; for config_behind when the newest bundle was compiled; for clock_drift when the drift was first measured; for event_gap when the gap was reported; for report_only when the device enrolled; for software_requests_open when the oldest open request was made; for patch_sla_breached when the first of the device's findings exceeded its severity's SLA; for baseline_failed when the first of the device's baseline results had failed for 24 hours). }
         detail:
           type: string
-          description: "disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as \"<applied> < <newest>\"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as \"<seconds> s\" (server time minus device time); event_gap: the missing event sequence numbers as \"<from>-<to>\"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; baseline_failed: the number of the device's baseline checks failing for more than 24 hours; otherwise empty."
+          description: "disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as \"<applied> < <newest>\"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as \"<seconds> s\" (server time minus device time); event_gap: the missing event sequence numbers as \"<from>-<to>\"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; baseline_failed: the number of the device's baseline checks failing for more than 24 hours; reboot_overdue: the whole days the restart has been pending (since: when it crossed the device's resolved deadline_days); otherwise empty."
     FindingKind:
       type: string
       enum: [tamper, attention]
@@ -13902,7 +14173,7 @@ components:
         reason: { type: string, minLength: 2, maxLength: 500 }
     ChangeRequest:
       type: object
-      required: [id, operation, path_params, body, reason, change_ref, state, requested_by_name, requested_at, expires_at,
+      required: [id, operation, path_params, body, reason, change_ref, state, requested_by_id, requested_by_name, requested_at, expires_at,
         decided_by_name, decided_at, decision_reason, result_code, executed_event_id]
       properties:
         id: { type: string, format: uuid }
@@ -13918,6 +14189,7 @@ components:
         reason: { type: string }
         change_ref: { type: string, nullable: true }
         state: { $ref: "#/components/schemas/ChangeRequestState" }
+        requested_by_id: { type: string, format: uuid, description: The requesting administrator; the id of GET /api/v1/me. }
         requested_by_name: { type: string }
         requested_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time }

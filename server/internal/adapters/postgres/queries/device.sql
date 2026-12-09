@@ -34,7 +34,8 @@ SELECT sqlc.embed(device), device_status.last_contact_at, device_status.applied_
        inv.hardware_vendor, inv.hardware_model, inv.hardware_serial, inv.cpu_brand, inv.cpu_cores, inv.memory_bytes,
        inv.disk_total_bytes,
        -- The components older than their targets at the last heartbeat (plan M8d decision 54).
-       coalesce(device_status.components_outdated, '{}')::text[] AS components_outdated
+       coalesce(device_status.components_outdated, '{}')::text[] AS components_outdated,
+       device_status.reboot_pending_since, device_status.reboot_due_at, device_status.reboot_deferrals_used
 FROM device LEFT JOIN device_status ON device_status.device_id = device.id
 LEFT JOIN device_alert open_alert ON open_alert.device_id = device.id AND open_alert.cleared_at IS NULL
 LEFT JOIN device_inventory_ref inv ON inv.device_id = device.id
@@ -63,6 +64,8 @@ WHERE (sqlc.narg(q_pattern)::text IS NULL
        OR (cardinality(device_status.components_outdated) > 0) = sqlc.narg(component_outdated)::boolean)
   AND (sqlc.narg(enrollment_methods)::text[] IS NULL OR enrollment_method = ANY(sqlc.narg(enrollment_methods)::text[]))
   AND (sqlc.narg(config_modes)::text[] IS NULL OR config_mode = ANY(sqlc.narg(config_modes)::text[]))
+  AND (sqlc.narg(reboot_pending)::boolean IS NULL
+       OR (device_status.reboot_pending_since IS NOT NULL) = sqlc.narg(reboot_pending)::boolean)
 ORDER BY
   CASE WHEN @sort::text = 'hostname' THEN hostname END ASC,
   CASE WHEN @sort::text = '-hostname' THEN hostname END DESC,
@@ -72,6 +75,9 @@ ORDER BY
   CASE WHEN @sort::text = '-enrolled_at' THEN enrolled_at END DESC,
   CASE WHEN @sort::text = 'state' THEN state END ASC,
   CASE WHEN @sort::text = '-state' THEN state END DESC,
+  -- Devices without a pending restart sort last in both directions.
+  CASE WHEN @sort::text = 'reboot_pending_since' THEN reboot_pending_since END ASC NULLS LAST,
+  CASE WHEN @sort::text = '-reboot_pending_since' THEN reboot_pending_since END DESC NULLS LAST,
   device.id
 LIMIT @max_rows OFFSET @skip_rows;
 
@@ -104,6 +110,8 @@ SELECT count(*) FROM (
          OR (cardinality(device_status.components_outdated) > 0) = sqlc.narg(component_outdated)::boolean)
     AND (sqlc.narg(enrollment_methods)::text[] IS NULL OR enrollment_method = ANY(sqlc.narg(enrollment_methods)::text[]))
     AND (sqlc.narg(config_modes)::text[] IS NULL OR config_mode = ANY(sqlc.narg(config_modes)::text[]))
+    AND (sqlc.narg(reboot_pending)::boolean IS NULL
+         OR (device_status.reboot_pending_since IS NOT NULL) = sqlc.narg(reboot_pending)::boolean)
   LIMIT @count_limit
 ) matching;
 

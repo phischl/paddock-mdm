@@ -11,6 +11,13 @@ export interface ConfirmReason {
   minLength?: number
 }
 
+/** An optional second text field next to the reason, for example a reference to the organization's change record. */
+export interface ConfirmReference {
+  label: string
+  hint?: string
+  maxLength: number
+}
+
 /** What a confirmation asks; texts are already translated. */
 export interface ConfirmOptions {
   title: string
@@ -22,12 +29,14 @@ export interface ConfirmOptions {
   /** High-risk actions: the confirm button stays disabled until this text is typed exactly. */
   requireTypedText?: string
   reason?: ConfirmReason
+  /** Shown below the reason; its trimmed text is returned as `reference` (empty when left blank). */
+  reference?: ConfirmReference
   /** A warning shown above the fields (e.g. an in-place encryption in progress, plan M8e decision 39). */
   warning?: string
 }
 
 /** The answer of the dialog: cancelled, or confirmed with the reason typed (empty without a reason field). */
-export type ConfirmAnswer = false | { reason: string }
+export type ConfirmAnswer = false | { reason: string; reference?: string }
 
 interface PendingConfirm {
   /** Distinct per request; the host keys the dialog with it so each request starts from a fresh instance. */
@@ -75,7 +84,7 @@ function ask(options: ConfirmOptions): Promise<ConfirmAnswer> {
 
 export interface Confirm {
   /** With a reason field: false on cancel, else the reason (trimmed). */
-  (options: ConfirmOptions & { reason: ConfirmReason }): Promise<false | { reason: string }>
+  (options: ConfirmOptions & { reason: ConfirmReason }): Promise<false | { reason: string; reference?: string }>
   /** Without a reason field: true on confirm, false on cancel. */
   (options: Omit<ConfirmOptions, 'reason'>): Promise<boolean>
 }
@@ -86,7 +95,7 @@ export interface Confirm {
  * reason as a boolean.
  */
 export function useConfirm(): Confirm {
-  const confirm = async (options: ConfirmOptions): Promise<boolean | { reason: string }> => {
+  const confirm = async (options: ConfirmOptions): Promise<boolean | { reason: string; reference?: string }> => {
     const answer = await ask(options)
     if (options.reason) return answer
     return answer !== false
