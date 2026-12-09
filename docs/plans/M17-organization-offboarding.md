@@ -3465,3 +3465,241 @@ Gates: OF3L with the bounds of z-2 point 4, then OF1–OF9 (lead, devstack). `ma
 About 60 production lines (cache 40, job 20), about 250 test lines. Risk medium (offboarding, cache write order).
 Sonnet implementer is enough; the reviewer checks the per-device command order inside the pipeline and that no write
 was dropped. Stop at more than 120 production lines.
+
+## Amendment 2026-12-09 aa — the issue function walks the organization's index range, with three function settings and a cursor issue step (architect decision; main decisions-alpha12 §25; ticket PDK-1101)
+
+Status: Accepted (main, 2026-12-09, decisions-alpha12 §25, which approves the variant F4 and replaces §18 point 2).
+Binding. It overrides amendment x in these places only: x-3.3 steps 2 to 4 (the page walk and the issue step), the
+`CREATE FUNCTION` header in x-5, and the rows of `TestOffboardIssueFunctionRefuses` and
+`TestOffboardIssueFunctionOnlyRequestedOrganization` in x-7; it adds one test to x-7. Everything else in amendment x
+stays, in particular main's conditions of decisions-alpha12 §5: `SECURITY DEFINER`, owner `paddock_owner`, `EXECUTE`
+revoked from `PUBLIC` and granted only to `paddock_worker`, `p_org` checked against `paddock.org_id` (no `missing_ok`)
+and against the organization row that carries the deletion request, every statement filtered by `p_org`.
+
+### aa-1 Why
+
+The function of x-5 as written, and with the one extra setting `enable_sort = off` that main accepted first
+(decisions-alpha12 §18), does not keep a page bounded. Measured on a throwaway `postgres:18.7` container (never the
+devstack), 218 034 active devices in the deleting organization next to organizations of 2 000 to 218 034 devices,
+one page = `max_devices` 1000, device rows read per page from the transaction's own counters
+(`pg_stat_xact_user_tables.seq_tup_read + idx_tup_fetch` of `device`), every page as `paddock_worker` in one session:
+
+| Variant | no statistics | stale statistics (the organization added after `ANALYZE`) | current statistics (`ANALYZE` after the seed) |
+| --- | --- | --- | --- |
+| x-5 walk `organization_id = p_org AND id > cursor`, set-based issue, `search_path` + `enable_sort = off` (the pair) | at most 4 000 | **221 037 on every page** (31–36 s per page) | **428 170 on the last page** |
+| pair + row-comparison walk + cursor issue step (F3), PL/pgSQL's generic plan | — | — | **220 034** |
+| **F4**: the three settings + row-comparison walk + cursor issue step | **3 000** (102 on the last page of 34 devices) | **3 000** | **3 000** |
+
+The F4 row holds with PostgreSQL's default plan choice (`plan_cache_mode = auto`, the walk runs 221 pages in one
+session, so PL/pgSQL may switch to its generic plans after five calls, as on a pooled worker connection) and with the
+plans forced generic and forced custom. The re-check on 2026-12-09 is in aa-4.
+
+The cause is the plan the planner may pick for the walk:
+- `ORDER BY id` under `organization_id = p_org` with sorts allowed: a bitmap scan of `device_org_state_idx` over the
+  whole organization and a sort (generic plan).
+- With `enable_sort = off` only: an `Incremental Sort` on `id` over `device_org_state_idx`, presorted by
+  `organization_id`, which again reads the whole organization on every page (F3, 220 034).
+- With an estimate of almost no rows left (the last page after `ANALYZE`), a walk that reads far past the
+  organization's remaining devices (428 170).
+
+### aa-2 Binding decisions
+
+1. **Three function-local settings, exactly these.** The `CREATE FUNCTION` header of x-5 becomes:
+
+   ```sql
+   CREATE FUNCTION paddock_offboard_issue_uninstalls(p_org uuid, max_devices int)
+     RETURNS TABLE (issued int, skipped int, more boolean)
+     LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+     SET search_path = pg_catalog, public, pg_temp
+     SET enable_sort = off
+     SET enable_incremental_sort = off
+   AS $$ … aa-2.2 … $$;
+   ```
+
+   `pg_proc.proconfig` of the function is then exactly the three entries `search_path=pg_catalog, public, pg_temp`,
+   `enable_sort=off`, `enable_incremental_sort=off`. No other setting may be added. The two planner settings act only
+   while the function runs (PostgreSQL restores them on exit), change no privilege and no visibility, and are not
+   security settings. Reason: with both sort kinds disabled, the only access path that yields the walk's order without
+   a sort is the unique index `device_organization_id_id_key (organization_id, id)` (aa-2.3). In PostgreSQL 18 a
+   disabled node is not forbidden but counted; the planner takes a plan with a sort only if no plan without one
+   exists, and that index always exists (the composite foreign keys to `device (organization_id, id)` need it).
+2. **The function body is this text** (it replaces x-3.3 steps 2 to 4; steps 1, 5 and 6 and the checks before step 1
+   are unchanged and appear here as written in x-3.3):
+
+   ```sql
+   DECLARE
+     v_org        public.organization%ROWTYPE;
+     v_locked     uuid[];
+     v_issued_at  timestamptz := date_trunc('second', now());
+     v_issued     int;
+     v_cur        refcursor;
+     v_did        uuid;
+     v_cid        uuid;
+   BEGIN
+     IF max_devices IS NULL OR max_devices < 1 OR max_devices > 10000 THEN
+       RAISE EXCEPTION 'paddock_offboard_issue_uninstalls: max_devices % is outside 1..10000', max_devices
+         USING ERRCODE = 'invalid_parameter_value';
+     END IF;
+     IF p_org IS DISTINCT FROM current_setting('paddock.org_id')::uuid THEN
+       RAISE EXCEPTION 'paddock_offboard_issue_uninstalls: organization % is not the context organization', p_org
+         USING ERRCODE = 'insufficient_privilege';
+     END IF;
+
+     SELECT * INTO v_org FROM public.organization o WHERE o.id = p_org FOR NO KEY UPDATE;
+     IF NOT FOUND OR v_org.status NOT IN ('active', 'provisioning_failed') OR v_org.delete_after IS NULL
+        OR v_org.deletion_uninstalls_issued_at IS NOT NULL THEN
+       RETURN QUERY SELECT 0, 0, false;
+       RETURN;
+     END IF;
+
+     v_locked := ARRAY(
+       SELECT d.id FROM public.device d
+       WHERE (d.organization_id, d.id) > (p_org, coalesce(v_org.deletion_issue_cursor, '00000000-0000-0000-0000-000000000000'::uuid))
+         AND d.organization_id <= p_org AND d.state = 'active'
+       ORDER BY d.organization_id, d.id LIMIT max_devices FOR NO KEY UPDATE);
+
+     v_issued := 0;
+     OPEN v_cur FOR
+       SELECT d.id FROM public.device d
+       WHERE d.organization_id = p_org AND d.id = ANY(v_locked) AND d.state = 'active'
+         AND NOT (d.uninstall_requested_at IS NOT NULL AND d.uninstalled_at IS NULL)
+         AND NOT EXISTS (
+           SELECT 1 FROM public.revocation_request r
+           WHERE r.organization_id = p_org AND r.device_id = d.id AND r.action IN ('lock', 'destroy')
+             AND r.status IN ('requested', 'approved', 'issued', 'delivered'))
+       ORDER BY d.id
+       FOR NO KEY UPDATE OF d;
+     LOOP
+       FETCH v_cur INTO v_did;
+       EXIT WHEN NOT FOUND;
+       INSERT INTO public.device_command (id, organization_id, device_id, type, params, status, issued_at, expires_at)
+       VALUES (uuidv7(), p_org, v_did, 'uninstall', '{"mode":"leave"}'::jsonb, 'pending', v_issued_at,
+               v_issued_at + (v_org.delete_after - v_org.deletion_requested_at) + interval '365 days')
+       RETURNING id INTO v_cid;
+       UPDATE public.device SET uninstall_requested_at = now(), uninstall_mode = 'leave', uninstall_command_id = v_cid,
+         uninstalled_at = NULL, uninstall_reason = 'organization_offboarding'
+       WHERE CURRENT OF v_cur;
+       v_issued := v_issued + 1;
+     END LOOP;
+     CLOSE v_cur;
+
+     UPDATE public.organization o
+     SET deletion_issue_cursor = coalesce(v_locked[cardinality(v_locked)], o.deletion_issue_cursor),
+         deletion_uninstalls_issued = o.deletion_uninstalls_issued + v_issued,
+         deletion_uninstalls_skipped = o.deletion_uninstalls_skipped + (cardinality(v_locked) - v_issued)
+     WHERE o.id = p_org;
+
+     RETURN QUERY SELECT v_issued, cardinality(v_locked) - v_issued, cardinality(v_locked) = max_devices;
+   END
+   ```
+
+   The issue step's statements read and write single rows by key: the cursor reads the page's own locked devices by
+   `(organization_id, id)`, the `INSERT` writes one command, and `UPDATE … WHERE CURRENT OF` updates exactly the row
+   the cursor stands on, so no join of commands back to devices is left for the planner to get wrong. The skip
+   condition is that of x-3.3 step 3 (`InsertOffboardingUninstalls`), and the marks are those of x-3.3 step 4
+   (`SetOffboardingUninstalls`).
+3. **The walk is the x-3.3 walk, written as an index range.** For any `p_org` and cursor `c`,
+   `(organization_id, id) > (p_org, c)` means `organization_id > p_org OR (organization_id = p_org AND id > c)`. The
+   added `organization_id <= p_org` removes the first alternative, so the condition selects exactly the rows of
+   `organization_id = p_org AND id > c`, the predicate of x-3.3 step 2. Within those rows `organization_id` is
+   constant, so `ORDER BY organization_id, id` is the order `ORDER BY id`. Same rows, same order, same `LIMIT`, same
+   `FOR NO KEY UPDATE`: the page is the page of x-3.3. main accepted this deviation from the literal x-3.3 wording
+   (decisions-alpha12 §25 point 2).
+4. **The walk is bounded.** Both bounds are index conditions on `device_organization_id_id_key`: the scan starts at
+   the entry `(p_org, c)` and ends at the first entry whose `organization_id` is greater than `p_org` or when
+   `max_devices` active devices are locked. It reads only entries of `p_org` after the cursor, plus the
+   organization's non-active devices among them; it never reads, locks or returns a device of another organization,
+   neither of one whose id lies before `p_org` (excluded by the lower bound) nor after it (excluded by the upper
+   bound). The planner does not derive `organization_id = p_org` from the two bounds, so `device_pkey` (id order)
+   does not deliver the requested order, and the incremental sort over `device_org_state_idx` is disabled: the index
+   range is the only plan without a sort, in every statistics state (aa-4).
+
+### aa-3 Tests (binding; they change x-7)
+
+| Test | Level | Asserts |
+| --- | --- | --- |
+| `TestOffboardIssueFunctionRefuses` (changed) | integration | as in x-7; the `pg_proc` check asserts `prosecdef`, owner `paddock_owner` and that `proconfig` has exactly three entries, which as a set equal `search_path=pg_catalog, public, pg_temp`, `enable_sort=off` and `enable_incremental_sort=off` (an extra, a missing or a changed entry fails) |
+| `TestOffboardIssueFunctionPagesBoundedAndIsolated` (new; it is both the per-page read bound of decisions-alpha12 §25 point 4 and its isolation test) | integration, `-short` skips | seed and states as below; for every page of every walk: (1) the page reads at most 4 000 `device` rows (4 × `max_devices`); (2) `deletion_issue_cursor` after the page is a device of the walked organization; (3) before the page's transaction commits, a second connection locks every device of every other seeded organization with `FOR NO KEY UPDATE NOWAIT` without error (no row of another organization is locked by the page), then rolls back; after every walk: (4) the walked organization's active devices all carry the offboarding uninstall and the counts equal the seeded number; (5) every other seeded organization's row, devices and commands are byte-identical to a snapshot taken before the walk (`to_jsonb`, as in `TestOffboardIssueFunctionOnlyRequestedOrganization`), and it has no `device_command` row |
+| `TestOffboardIssueFunctionOnlyRequestedOrganization` | integration | unchanged |
+| `TestOrganizationDeletionTenThousandDevices` | integration | unchanged (its bound of 10 reads per device per page stays) |
+
+Seed and states of `TestOffboardIssueFunctionPagesBoundedAndIsolated`:
+- Five organizations whose ids are generated with `uuid.NewV7` and then sorted, so that `before < s < c < n < after`
+  holds by construction: `before` and `after` with 2 000 active devices each and no deletion request; `s`, `c` and
+  `n` with 8 000 active devices each, each with a pending deletion request in the issue phase. Each of `s`, `c`, `n`
+  is walked in one statistics state, so every walk has neighbours on both sides, and for `c` the neighbours are
+  themselves in the issue phase.
+- **stale** (`s`): seed `before` and `after`, `ANALYZE device, device_command, organization, revocation_request`,
+  then seed `s`; walk `s`.
+- **current** (`c`): seed `c`, `ANALYZE` the four tables; walk `c`.
+- **none** (`n`): seed `n`, then as the superuser `pg_clear_relation_stats('public', <table>)` and
+  `pg_clear_attribute_stats('public', <table>, <column>, false)` for every column of the four tables (PostgreSQL 18;
+  afterwards `pg_class.reltuples` is -1 and `pg_statistic` holds no row of them); walk `n`.
+- Each state is walked twice on one connection of `paddock_worker` (the test helper sets `paddock.org_id` and calls
+  the function directly, one transaction per page, `max_devices` 1000, until `more = false`): first with the session
+  setting `plan_cache_mode = force_custom_plan`, then, after a superuser reset of that organization (delete its
+  commands, clear the five `uninstall_*` columns, reset the cursor and the two counts), with `plan_cache_mode =
+  force_generic_plan`. The function's own `SET` clause does not touch `plan_cache_mode`, so the session setting
+  reaches PL/pgSQL's plans.
+- Reads are measured inside the page's transaction from `pg_stat_xact_user_tables` (`seq_tup_read + idx_tup_fetch`
+  of `device`, before and after the call), as `tuplesRead` in `server/internal/platform/db/planning_test.go` does;
+  `max_parallel_workers = 0` is set in the transaction for the same reason as there.
+- Cleanup deletes the seeded rows and runs `ANALYZE` on the four tables, so later tests of the package see
+  statistics again. The test MUST NOT call `t.Parallel()`.
+
+### aa-4 Re-check before the implementation (2026-12-09)
+
+Main accepted this re-check as the low-load measurement of decisions-alpha12 §18 point 3 and §25 point 4 (§27 point 1);
+the timings on the development stack (PDK-1101 AC7) stay with the lead.
+
+Throwaway container `postgres:18.7` (the image of `deploy/compose/versions.env`), F4 installed, autovacuum off. The
+walked organization (218 034 active devices, issue phase) was seeded after the last `ANALYZE`; seven organizations (2 000
+to 218 034 devices) have ids before it and one of 30 000 devices has an id after it. Before each walk the organization
+was reset (commands deleted, marks and cursor cleared, `VACUUM`) and the state set up. Each walk
+covers the whole organization (221 pages: 218 full ones, one of 34 devices, two empty ones after the end), one
+transaction per page as `paddock_worker`, all pages in one session. Each walk started at a one-minute host load below
+20 (22 cores):
+
+| Statistics state, `plan_cache_mode` | load at start | device rows read per page | slowest page | whole walk |
+| --- | --- | --- | --- | --- |
+| stale, auto | 11.8 | 3 000 (218 pages), 102 (34 devices), 0 (2 empty) | 280 ms | 28.1 s |
+| current, auto | 9.4 | same | 334 ms | 25.4 s |
+| none (`pg_clear_*_stats` on the four tables), auto | 10.2 | same | 160 ms | 23.2 s |
+| current, `force_generic_plan` | 7.4 | same | 168 ms | 22.4 s |
+| none, `force_generic_plan` | 5.8 | same | 166 ms | 24.9 s |
+| stale, `force_generic_plan` (a second 218 034-device organization seeded after an `ANALYZE` that knew the first, with a 30 000-device organization seeded after it) | 7.7 | same | 668 ms | 30.2 s |
+
+`EXPLAIN` of the walk in all three states: `Limit → LockRows → Index Scan using device_organization_id_id_key`,
+`Index Cond: ((ROW(organization_id, id) > ROW(p_org, cursor)) AND (organization_id <= p_org))`, `Filter: (state =
+'active')`. After every walk, the organizations before and after the walked one had no `device_command` row, no
+device with an uninstall mark and no device with a row lock or update (`xmax = 0` on all their rows); checked for the
+three organizations without a deletion request before it (2 000, 200 000 and 218 034 devices) and for the
+organizations after it (30 000 devices each). A first stale walk at load 26 read the same 3 000 per page; it was
+repeated at low load as required.
+
+This measurement is the low-load measurement of decisions-alpha12 §18 point 3 and §25 point 4 for F4 at 218 034
+devices. It does not replace the devstack measurements of x-7 and AC7 (request time, issue time and cancel time at
+218 034 devices), which stay with the lead.
+
+### aa-5 Guidance for the PDK-1101 implementation
+
+The work in progress (branch `PDK-1101-async-deletion-uninstalls`, read on 2026-12-09) needs these changes:
+1. `server/migrations/paddock/<number>_organization_deletion_issue.sql`: the function header becomes aa-2.1 and the
+   body between `$$` becomes aa-2.2 verbatim; the header comment gains one sentence: the walk is the organization's
+   range of `device_organization_id_id_key`, and the two planner settings keep it so in every statistics state (plan
+   M17 amendment aa). The rest of the migration (columns, constraint, backfills, owner, revoke, grant) stays.
+2. `TestOffboardIssueFunctionRefuses`: replace the check `len(config) != 1 || config[0] != …` by the set check of
+   aa-3.
+3. Add `TestOffboardIssueFunctionPagesBoundedAndIsolated` (aa-3) to
+   `server/internal/app/offboarding_issue_integration_test.go`. The existing `issuePage` commits at once; the new
+   test needs a variant that keeps the page's transaction open for check (3) and reads `pg_stat_xact_user_tables`
+   inside it. The superuser connection of `deletionWorld` (`d.super`) runs the `ANALYZE`, `pg_clear_*_stats`, reset
+   and snapshot statements.
+4. Nothing else in the work in progress changes because of this amendment: the queries, the app and worker code, the
+   audit code, the API, the portal and the other tests of x-7 stay as they are.
+5. Stop and report instead of deciding:
+   - a page in any state or mode of the new test reads more than 4 000 `device` rows, or a lock check fails;
+   - `EXPLAIN` of the walk inside the function (`auto_explain` with `log_nested_statements`) shows a plan other than
+     the index range of aa-4 on the integration database;
+   - `pg_clear_relation_stats` or `pg_clear_attribute_stats` is not available on the integration test image;
+   - the unique index `device_organization_id_id_key` does not exist or is not on `(organization_id, id)`.
