@@ -1682,6 +1682,12 @@ table) they would miss it in production too.
 
 Ticket: the implementer named by the lead on `alpha11-offboarding-integration` (high, Opus).
 
+**Note 2026-12-09 (plan M5a amendment 2026-12-09 j, PDK-1122e).** The organization index that point 1 built for
+`inventory_policy_result` (`inventory_policy_result_org_idx`, migration 00149) is replaced by
+`inventory_policy_result_org_passing_idx` on `(organization_id, passing)`. It is still a valid, non-partial index
+whose first key column is `organization_id`, so point 4 holds and the lookups of `paddock_offboard_delete_batch_from`
+and `paddock_offboard_finalize` use its first column.
+
 ## Amendment 2026-11-16 r — organization transactions are short and bounded (architect decision; main §64, alpha.11 blocker)
 
 Binding; it refines amendment j's quiescence wait and amendment p's 5-minute bound. OF3's bound stays at 5 minutes.

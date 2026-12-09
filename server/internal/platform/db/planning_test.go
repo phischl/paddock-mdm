@@ -156,15 +156,19 @@ func preparedStatements(t *testing.T, p *db.OrgPool, org uuid.UUID, pattern stri
 }
 
 const (
-	planSmallDevices = 5
-	planLargeDevices = 70000
-	planEventsPerDev = 10
+	planSmallDevices  = 5
+	planLargeDevices  = 70000
+	planEventsPerDev  = 10
+	planMarkedDevices = 3
 	// planDeadline ends one execution early: a plan built for the small organization ran for minutes in the large one.
 	planDeadline = 30 * time.Second
 )
 
-// planOrgs seeds a small organization and one of planLargeDevices devices, each device with status, a bundle and
-// planEventsPerDev seen events, set-based like the devstack's; it returns both organizations and a device of each.
+// planOrgs seeds a small organization and one of planLargeDevices devices, each device with status, a bundle,
+// planEventsPerDev seen events, an inventory reference and the passing results of the agent's two inventory policies,
+// set-based like the devstack's; it returns both organizations and a device of each. In the large organization
+// planMarkedDevices devices have a reported fleetd silence and planMarkedDevices an alerted unknown agent binary, so
+// the attention branches fleetd_silent and agent_binary_changed have rows (plan M5a amendment 2026-12-09 i, I-5).
 // The rows are removed again in Cleanup: the package's tests share one database.
 func planOrgs(t *testing.T) (small, large, smallDevice, largeDevice uuid.UUID) {
 	t.Helper()
@@ -178,7 +182,7 @@ func planOrgs(t *testing.T) (small, large, smallDevice, largeDevice uuid.UUID) {
 	orgs := []uuid.UUID{small, large}
 	t.Cleanup(func() {
 		// The settings rows come from the organization insert triggers (migrations 00007, 00074, 00130).
-		for _, table := range []string{"device_event_seen", "bundle", "device_status", "device",
+		for _, table := range []string{"device_event_seen", "bundle", "inventory_policy_result", "device_inventory_ref", "device_status", "device",
 			"organization_login_settings", "organization_privacy_settings", "organization_patch_sla"} {
 			if _, err := super.Exec(ctx, "DELETE FROM "+table+" WHERE organization_id = ANY($1)", orgs); err != nil {
 				t.Errorf("remove the seeded %s rows: %v", table, err)
@@ -187,7 +191,8 @@ func planOrgs(t *testing.T) (small, large, smallDevice, largeDevice uuid.UUID) {
 		if _, err := super.Exec(ctx, "DELETE FROM organization WHERE id = ANY($1)", orgs); err != nil {
 			t.Errorf("remove the seeded organizations: %v", err)
 		}
-		if _, err := super.Exec(ctx, "ANALYZE device; ANALYZE device_status; ANALYZE bundle; ANALYZE device_event_seen"); err != nil {
+		if _, err := super.Exec(ctx, "ANALYZE device; ANALYZE device_status; ANALYZE bundle; ANALYZE device_event_seen; "+
+			"ANALYZE device_inventory_ref; ANALYZE inventory_policy_result"); err != nil {
 			t.Errorf("analyze after removing the seed: %v", err)
 		}
 	})
@@ -209,6 +214,16 @@ func planOrgs(t *testing.T) (small, large, smallDevice, largeDevice uuid.UUID) {
 		{"INSERT INTO device_event_seen (device_id, event_seq, organization_id, received_at) " +
 			"SELECT d.id, s, d.organization_id, now() - interval '1 day' FROM device d, generate_series(1, $2::int) s " +
 			"WHERE d.organization_id = ANY($1)", []any{orgs, planEventsPerDev}},
+		{"INSERT INTO device_inventory_ref (device_id, organization_id, external_id) " +
+			"SELECT id, organization_id, 'plan-' || id FROM device WHERE organization_id = ANY($1)", []any{orgs}},
+		{"INSERT INTO inventory_policy_result (device_id, organization_id, policy_key, passing, updated_at) " +
+			"SELECT d.id, d.organization_id, k, true, now() FROM device d, " +
+			"unnest(ARRAY['paddock_agent_running', 'paddock_agent_binary_known']) k WHERE d.organization_id = ANY($1)", []any{orgs}},
+		{"UPDATE device_inventory_ref SET fleet_silent_reported_at = now() " +
+			"WHERE device_id IN (SELECT id FROM device WHERE organization_id = $1 ORDER BY id LIMIT $2)", []any{large, planMarkedDevices}},
+		{"UPDATE inventory_policy_result SET passing = false, failing_since = now(), alerted_at = now() " +
+			"WHERE policy_key = 'paddock_agent_binary_known' " +
+			"AND device_id IN (SELECT id FROM device WHERE organization_id = $1 ORDER BY id DESC LIMIT $2)", []any{large, planMarkedDevices}},
 	} {
 		if _, err := super.Exec(ctx, stmt.sql, stmt.args...); err != nil {
 			t.Fatalf("seed: %s: %v", stmt.sql, err)
@@ -216,7 +231,8 @@ func planOrgs(t *testing.T) (small, large, smallDevice, largeDevice uuid.UUID) {
 	}
 	// VACUUM, not only ANALYZE: the first read of freshly inserted rows sets their hint bits and took seconds, which
 	// a long-lived organization's rows do not cost.
-	for _, table := range []string{"device", "device_status", "bundle", "device_event_seen"} {
+	for _, table := range []string{"device", "device_status", "bundle", "device_event_seen", "device_inventory_ref",
+		"inventory_policy_result"} {
 		if _, err := super.Exec(ctx, "VACUUM ANALYZE "+table); err != nil {
 			t.Fatalf("vacuum %s: %v", table, err)
 		}
