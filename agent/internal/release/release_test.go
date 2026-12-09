@@ -185,6 +185,22 @@ func TestHandWriteFault(t *testing.T) {
 		"sync fails, withdrawal unconfirmed": {syncDir: func(paths.Layout) func(string) error {
 			return func(string) error { return syncErr }
 		}, unknown: true},
+		"rename fails but the request is in place, withdrawn": {rename: func(from, to string) error {
+			if err := os.Rename(from, to); err != nil {
+				return err
+			}
+			return syncErr
+		}, syncDir: func(paths.Layout) func(string) error {
+			return func(string) error { return nil }
+		}},
+		"rename fails but the request is in place, withdrawal unconfirmed": {rename: func(from, to string) error {
+			if err := os.Rename(from, to); err != nil {
+				return err
+			}
+			return syncErr
+		}, syncDir: func(paths.Layout) func(string) error {
+			return func(string) error { return syncErr }
+		}, unknown: true},
 		"rename fails": {rename: func(string, string) error { return syncErr }, syncDir: func(paths.Layout) func(string) error {
 			return func(string) error { return nil }
 		}},

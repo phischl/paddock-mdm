@@ -184,16 +184,26 @@ func place(l paths.Layout, nonce string, data []byte, ops fileOps) error {
 	}
 	if err := ops.rename(staged, l.ReleaseRequest()); err != nil {
 		_ = os.Remove(staged)
+		// Only a corrupt file system reports a failed rename yet leaves the request in place; then the agent may take it.
+		if _, statErr := os.Lstat(l.ReleaseRequest()); statErr == nil {
+			return takeBack(l, nonce, ops, fmt.Errorf("place release request: %w", err))
+		}
 		return fmt.Errorf("place release request: %w", err)
 	}
 	err := ops.syncDir(filepath.Dir(l.ReleaseRequest()))
 	if err == nil {
 		return nil
 	}
+	return takeBack(l, nonce, ops, err)
+}
+
+// takeBack withdraws a request that may be in place after cause and syncs the withdrawal; only a confirmed withdrawal
+// is reported as not handed over, anything else as unknown.
+func takeBack(l paths.Layout, nonce string, ops fileOps, cause error) error {
 	if withdraw(l, nonce) && ops.syncDir(filepath.Dir(l.ReleaseRequest())) == nil {
-		return fmt.Errorf("place release request (withdrawn): %w", err)
+		return fmt.Errorf("%w (withdrawn)", cause)
 	}
-	return fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
+	return fmt.Errorf("%w: %w", ErrOutcomeUnknown, cause)
 }
 
 // withdraw takes back the unclaimed request with nonce; false when the agent claimed it first (the rename is the
