@@ -465,6 +465,7 @@ var informational = map[audit.Code]bool{
 	"device.presumed_self_locked":                   true,
 	"device.quarantine_released":                    true,
 	"device.rejected":                               true,
+	"device.release_file_downloaded":                true,
 	"device.retired":                                true,
 	"device.software_apply_failed":                  true,
 	"device.software_installed":                     true,

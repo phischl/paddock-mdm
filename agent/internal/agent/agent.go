@@ -493,6 +493,7 @@ func (a *Agent) loop(ctx context.Context, logins <-chan localadmin.Login) error 
 		case <-sessionPoll.C:
 			a.trackSessions(ctx)
 			a.tickConversionSessions(ctx)
+			a.handleReleaseRequest(ctx)
 			a.softwareSessions(ctx)
 		case <-dms.C:
 			a.tickDMS(ctx)

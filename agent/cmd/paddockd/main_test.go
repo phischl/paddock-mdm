@@ -6,9 +6,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/paths"
+	"github.com/phischl/paddock-mdm/agent/internal/release"
+	"github.com/phischl/paddock-mdm/pkg/command"
 )
 
 // TestUninstallUnreadablePlanDiscards (PDK-341): a helper that gives up on the agent's unreadable plan removes the plan,
@@ -66,5 +70,68 @@ func TestPreflightJSON(t *testing.T) {
 	}
 	if code := run([]string{"preflight", "--bogus"}, &out); code != 1 {
 		t.Errorf("unknown flag exit %d", code)
+	}
+}
+
+// TestUnenrollRelease (plan M20 decision 38): a usage error exits 2; a file that is no release file is refused with
+// exit 1 before anything reaches the agent; the agent's answer decides exit 0 (started) or 1 (refused, reason
+// printed), with one line per passed check.
+func TestUnenrollRelease(t *testing.T) {
+	layout := paths.Layout{Root: t.TempDir()}
+	var out bytes.Buffer
+	if code := runUnenroll(context.Background(), layout, nil, &out); code != 2 {
+		t.Fatalf("without --release: exit %d", code)
+	}
+	bad := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(bad, []byte(`{"paddock_release":7}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := runUnenroll(context.Background(), layout, []string{"--release", bad}, &out); code != 1 ||
+		!strings.Contains(out.String(), "refused") {
+		t.Fatalf("bad file: exit %d, %s", code, out.String())
+	}
+	if _, err := os.Stat(layout.ReleaseRequest()); !os.IsNotExist(err) {
+		t.Fatalf("a bad file reached the agent: %v", err)
+	}
+	data, err := json.Marshal(command.ReleaseFile{PaddockRelease: 1, DeviceID: "d", Hostname: "pc-1",
+		ExpiresAt: time.Now().Add(time.Hour), Command: []byte("envelope")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "release.json")
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, answer := range []release.Response{
+		{Started: true, CommandID: "c-1", Mode: "leave", Checks: []string{"signature", "device and organization"}},
+		{Failed: "device and organization", Reason: release.ReasonWrongDevice, Checks: []string{"signature", "payload"}},
+	} {
+		go func() {
+			for range 10000 {
+				req, err := release.Claim(layout, time.Now())
+				if err != nil || req != nil {
+					if req == nil || string(req.Envelope) != "envelope" {
+						t.Errorf("request %+v %v", req, err)
+						return
+					}
+					answer.Nonce, answer.State = req.Nonce, release.StateDone
+					_ = release.Answer(layout, answer)
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+		out.Reset()
+		code := runUnenroll(context.Background(), layout, []string{"--release", file}, &out)
+		want := 1
+		if answer.Started {
+			want = 0
+		}
+		if code != want || strings.Count(out.String(), "ok ") != len(answer.Checks)+1 {
+			t.Fatalf("answer %+v: exit %d, output %s", answer, code, out.String())
+		}
+		if !answer.Started && !strings.Contains(out.String(), release.ReasonWrongDevice) {
+			t.Fatalf("reason not printed: %s", out.String())
+		}
 	}
 }

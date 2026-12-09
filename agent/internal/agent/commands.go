@@ -58,7 +58,8 @@ func (a *Agent) postResults(ctx context.Context) {
 			}
 		case errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusConflict):
 			slog.WarnContext(ctx, "command result refused; dropped", "command_id", r.CommandID, "error", err)
-			if pending != nil {
+			// A removal released by file may have started before its result reached the server; it is not undone.
+			if pending != nil && pending.LaunchedAt == nil {
 				a.withdrawUninstall(ctx)
 			}
 		default:

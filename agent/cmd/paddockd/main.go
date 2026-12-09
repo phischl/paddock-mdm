@@ -31,11 +31,13 @@ import (
 	"github.com/phischl/paddock-mdm/agent/internal/paths"
 	"github.com/phischl/paddock-mdm/agent/internal/preflight"
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
+	"github.com/phischl/paddock-mdm/agent/internal/release"
 	"github.com/phischl/paddock-mdm/agent/internal/selftest"
 	"github.com/phischl/paddock-mdm/agent/internal/state"
 	"github.com/phischl/paddock-mdm/agent/internal/supervisorpkg"
 	"github.com/phischl/paddock-mdm/agent/internal/triggers"
 	"github.com/phischl/paddock-mdm/agent/internal/uninstall"
+	"github.com/phischl/paddock-mdm/pkg/command"
 	"github.com/phischl/paddock-mdm/pkg/protocol"
 )
 
@@ -58,6 +60,9 @@ commands:
   uninstall --plan FILE
                  remove Paddock from this device as the accepted uninstall command says and report it
                  (started by the agent in the transient unit paddock-uninstall)
+  unenroll --release FILE
+                 remove Paddock with a release file an administrator downloaded (root only): the running agent
+                 verifies the signed command and starts the removal; exit 0 started, 1 refused or error, 2 usage
   encrypt-abort  abandon a prepared in-place encryption before the restart (root only): the running agent removes
                  the module and the conversion key and rebuilds the initrd; exit 0 aborted, 2 refused, 1 error
   encrypt-resume [--partition DEV]
@@ -103,6 +108,8 @@ func run(args []string, stdout io.Writer) int {
 		return runSupervisorUpgrade(ctx, layout, rest)
 	case "uninstall":
 		return runUninstall(ctx, layout, rest)
+	case "unenroll":
+		return runUnenroll(ctx, layout, rest, stdout)
 	case "encrypt-abort":
 		return runEncryptAbort(ctx, layout, rest)
 	case "encrypt-resume":
@@ -342,6 +349,70 @@ func runUninstall(ctx context.Context, layout paths.Layout, args []string) int {
 	}
 	h.Execute(ctx, plan)
 	return 0
+}
+
+// runUnenroll hands an offline release file to the running agent (plan M20 decision 38, ADR 0059 decision 3) and
+// prints one line per check. Exit 0: the removal started; 1: refused or no answer (the reason is printed; nothing was
+// removed unless the message says the outcome is unknown); 2: usage error.
+func runUnenroll(ctx context.Context, layout paths.Layout, args []string, stdout io.Writer) int {
+	fs := flag.NewFlagSet("unenroll", flag.ContinueOnError)
+	file := fs.String("release", "", "the release file downloaded from the portal")
+	if err := fs.Parse(args); err != nil || *file == "" || fs.NArg() != 0 {
+		fmt.Fprint(os.Stderr, usage)
+		return 2
+	}
+	if layout.Root == "/" && os.Geteuid() != 0 {
+		fmt.Fprintln(os.Stderr, "paddockd unenroll must run as root")
+		return 1
+	}
+	data, err := readLimited(*file, command.MaxReleaseFileSize)
+	if err == nil {
+		var f command.ReleaseFile
+		if f, err = command.ParseReleaseFile(data); err == nil {
+			_, _ = fmt.Fprintf(stdout, "ok      release file for %s (device %s), expires %s\n", f.Hostname, f.DeviceID,
+				f.ExpiresAt.UTC().Format(time.RFC3339))
+			data = f.Command
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stdout, "refused release file:", err, "- nothing was removed")
+		return 1
+	}
+	resp, err := release.Hand(ctx, layout, data, time.Now, sleep)
+	switch {
+	case errors.Is(err, release.ErrNoAgent):
+		_, _ = fmt.Fprintln(stdout, "refused no running Paddock agent answered; nothing was removed (systemctl status paddock-supervisor)")
+		return 1
+	case err != nil:
+		_, _ = fmt.Fprintln(stdout, "unknown", err, "- check the agent's log (journalctl -u paddock-supervisor)")
+		return 1
+	}
+	for _, c := range resp.Checks {
+		_, _ = fmt.Fprintln(stdout, "ok     ", c)
+	}
+	if !resp.Started {
+		_, _ = fmt.Fprintf(stdout, "refused %s: %s - nothing was removed\n", resp.Failed, resp.Reason)
+		return 1
+	}
+	_, _ = fmt.Fprintf(stdout, "Paddock is being removed (command %s, mode %s)\n", resp.CommandID, resp.Mode)
+	return 0
+}
+
+// readLimited reads at most limit bytes of a file and fails when it is larger.
+func readLimited(name string, limit int) ([]byte, error) {
+	f, err := os.Open(name) //nolint:gosec // the operator names the file
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
+		return nil, fmt.Errorf("%s is larger than %d bytes", name, limit)
+	}
+	return data, nil
 }
 
 // runEncryptAbort hands an abort of the prepared in-place encryption to the running agent and waits for its answer

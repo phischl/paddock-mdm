@@ -15,6 +15,8 @@ import { useSessionStore } from '../stores/session'
 const started: string[] = []
 const requested: unknown[] = []
 const cancelled: string[] = []
+const saved: string[] = []
+let releaseAnswer: string | { blob: Blob; filename: string; expiresAt: string } = 'step_up_required'
 let resumeFor: string | null = null
 vi.mock('../lib/revocations', async (original) => ({
   ...(await original<typeof import('../lib/revocations')>()),
@@ -40,6 +42,11 @@ vi.mock('../lib/uninstall', async (original) => ({
     cancelled.push(id)
     return Promise.resolve(null)
   },
+  downloadReleaseFile: () => Promise.resolve(releaseAnswer),
+}))
+vi.mock('../lib/disk', async (original) => ({
+  ...(await original<typeof import('../lib/disk')>()),
+  saveFile: (f: { filename: string }) => saved.push(f.filename),
 }))
 
 let wrapper: VueWrapper | null = null
@@ -50,6 +57,8 @@ afterEach(() => {
   started.length = 0
   requested.length = 0
   cancelled.length = 0
+  saved.length = 0
+  releaseAnswer = 'step_up_required'
   resumeFor = null
 })
 
@@ -85,7 +94,7 @@ async function type(testid: string, value: string): Promise<void> {
 
 const pending: DeviceUninstall = {
   mode: 'leave', requested_at: '2026-10-18T09:00:00Z', command_id: 'c1', command_status: 'pending', uninstalled_at: null,
-  local_admin: null, tpm: null, report_overdue: false, refused_reason: null, reason: null,
+  local_admin: null, tpm: null, report_overdue: false, refused_reason: null, reason: null, delivery: 'online',
 }
 
 describe('remove Paddock (plan M8d decision 42)', () => {
@@ -130,7 +139,7 @@ describe('remove Paddock (plan M8d decision 42)', () => {
     expect(accept.disabled).toBe(false)
     accept.click()
     await flushPromises()
-    expect(requested).toEqual([['d1', 'lt-1', { mode: 'leave', clearTpm: false, keepLocalAdmin: false, reason: 'returned' }]])
+    expect(requested).toEqual([['d1', 'lt-1', { mode: 'leave', clearTpm: false, keepLocalAdmin: false, delivery: 'online', reason: 'returned' }]])
     expect(onChanged).toHaveBeenCalledTimes(1)
   })
 
@@ -151,7 +160,56 @@ describe('remove Paddock (plan M8d decision 42)', () => {
     await type('uninstall-typed', 'lt-1')
     ;(el('uninstall-accept') as HTMLButtonElement).click()
     await flushPromises()
-    expect(requested).toEqual([['d1', 'lt-1', { mode: 'reset', clearTpm: false, keepLocalAdmin: true, reason: 'reissue' }]])
+    expect(requested).toEqual([['d1', 'lt-1', { mode: 'reset', clearTpm: false, keepLocalAdmin: true, delivery: 'online', reason: 'reissue' }]])
+  })
+
+  it('requests the removal with a release file when the administrator chooses it (plan M20 decision 35)', async () => {
+    resumeFor = 'uninstall'
+    await mountZone()
+    expect(text('uninstall-delivery-explanation')).toContain('receives the command when it contacts the server')
+    ;(el('uninstall-delivery-release_file')!.querySelector('input') as HTMLInputElement).click()
+    await flushPromises()
+    expect(text('uninstall-delivery-explanation')).toContain('A downloaded file cannot be recalled')
+    await type('uninstall-reason', 'sold')
+    await type('uninstall-typed', 'lt-1')
+    ;(el('uninstall-accept') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(requested).toEqual([['d1', 'lt-1', { mode: 'leave', clearTpm: false, keepLocalAdmin: false, delivery: 'release_file', reason: 'sold' }]])
+  })
+
+  it('offers the release file of a pending removal and downloads it after a step-up (plan M20 decision 37)', async () => {
+    const w = await mountZone({ uninstall: { ...pending, delivery: 'release_file' } })
+    expect(text('uninstall-release-file')).toContain('sudo paddockd unenroll --release')
+    await w.find('[data-testid="uninstall-release-file-download"]').trigger('click')
+    await flushPromises()
+    expect(started).toEqual(['release-file'])
+    expect(saved).toEqual([])
+    w.unmount()
+    wrapper = null
+
+    resumeFor = 'release-file'
+    releaseAnswer = { blob: new Blob(['{}']), filename: 'paddock-release-lt-1.json', expiresAt: '2026-10-25T09:00:00Z' }
+    await mountZone({ uninstall: { ...pending, delivery: 'release_file' } })
+    expect(saved).toEqual(['paddock-release-lt-1.json'])
+    expect(text('uninstall-release-file-downloaded')).toContain('It removes Paddock only from lt-1')
+  })
+
+  it('shows why a release file cannot be downloaded', async () => {
+    resumeFor = 'release-file'
+    releaseAnswer = 'invalid_state'
+    await mountZone({ uninstall: { ...pending, delivery: 'release_file' } })
+    expect(saved).toEqual([])
+    expect(el('uninstall-release-file-downloaded')).toBeNull()
+    expect(document.querySelector('[role="alert"]')?.textContent?.trim()).toBeTruthy()
+  })
+
+  it('offers no release file for an online removal or a removal that no longer runs', async () => {
+    await mountZone({ uninstall: pending })
+    expect(el('uninstall-release-file-download')).toBeNull()
+    wrapper?.unmount()
+    wrapper = null
+    await mountZone({ uninstall: { ...pending, delivery: 'release_file', command_status: 'expired' } })
+    expect(el('uninstall-release-file-download')).toBeNull()
   })
 
   it('shows a pending removal with its mode and command status and cancels it after a confirmation', async () => {

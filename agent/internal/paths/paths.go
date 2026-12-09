@@ -176,6 +176,13 @@ func (l Layout) EncryptBootResult() string { return l.Join("/run/paddock/encrypt
 // corrected on 2026-10-21: the agent stays the only writer of its state and its spool).
 func (l Layout) EncryptAbortRequest() string { return l.Join("/var/lib/paddock/encrypt-abort.request") }
 
+// ReleaseRequest is the release file `paddockd unenroll --release` hands to the running agent (plan M20 decision 38;
+// the agent stays the only writer of its state and its spool).
+func (l Layout) ReleaseRequest() string { return l.Join("/var/lib/paddock/release.request") }
+
+// ReleaseResponse is the running agent's answer to ReleaseRequest.
+func (l Layout) ReleaseResponse() string { return l.Join("/var/lib/paddock/release.response") }
+
 // EncryptAbortResponse is the running agent's answer to EncryptAbortRequest.
 func (l Layout) EncryptAbortResponse() string {
 	return l.Join("/var/lib/paddock/encrypt-abort.response")

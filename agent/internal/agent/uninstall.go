@@ -35,7 +35,8 @@ func (a *Agent) uninstallCommand(ctx context.Context, c *command.Command) (strin
 	dec := json.NewDecoder(bytes.NewReader(c.Params))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&p) != nil || (p.Mode != command.UninstallLeave && p.Mode != command.UninstallReset) ||
-		(p.Mode == command.UninstallLeave && (p.ClearTPM || p.KeepLocalAdmin)) {
+		(p.Mode == command.UninstallLeave && (p.ClearTPM || p.KeepLocalAdmin)) ||
+		(p.Delivery != "" && p.Delivery != command.DeliveryOnline && p.Delivery != command.DeliveryReleaseFile) {
 		return protocol.CommandFailed, map[string]any{"accepted": false, "reason": "invalid_params"}
 	}
 	now := a.d.Now()
@@ -95,7 +96,8 @@ func (a *Agent) removeUninstallPreparation(ctx context.Context) {
 	uninstall.Discard(ctx, a.d.Layout.UninstallPlan(), a.d.Layout.UninstallBinary())
 }
 
-// launchUninstall starts the accepted removal once the server accepted its command result (2xx), exactly once.
+// launchUninstall starts the accepted removal once the server accepted its command result (2xx), or at once for a
+// removal released by file (plan M20 decision 38), exactly once.
 // LaunchedAt is saved only after systemd-run succeeded, so a crash before the start retries it. A start that fails is
 // reported as agent.uninstalled with outcome helper_failed, and the mark is cleared. The start waits while a supervisor
 // upgrade runs: its helper restores and restarts the previous supervisor on a rollback, which would bring back what
@@ -107,8 +109,8 @@ func (a *Agent) launchUninstall(ctx context.Context) {
 		a.reapStoppedUninstall(ctx)
 		return
 	}
-	if p == nil || !p.Reported ||
-		slices.ContainsFunc(a.st.CommandResults, func(r state.CommandResult) bool { return r.CommandID == p.CommandID }) {
+	if p == nil || (!p.Released && (!p.Reported ||
+		slices.ContainsFunc(a.st.CommandResults, func(r state.CommandResult) bool { return r.CommandID == p.CommandID }))) {
 		return
 	}
 	if a.supervisorUpgradeRuns(ctx, p.CommandID) {

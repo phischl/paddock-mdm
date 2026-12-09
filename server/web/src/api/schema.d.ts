@@ -1269,9 +1269,41 @@ export interface paths {
          *     2–500 characters, a wrong confirm_hostname, or clear_tpm or keep_local_admin with mode leave. 409 invalid_state:
          *     the device is not active, an uninstall is already requested, an in-place encryption is active
          *     (disk_conversion.active, plan M8e §14.5 decision 36), or a Lock or Destroy is pending; 409
-         *     tpm_in_use_by_disk: clear_tpm while the last health report lists a TPM keyslot on any volume.
+         *     tpm_in_use_by_disk: clear_tpm while the last health report lists a TPM keyslot on any volume. With delivery
+         *     release_file (plan M20 decision 35) the command is also offered as a release file
+         *     (GET /api/v1/devices/{id}/uninstall/release-file) for a device that cannot reach the server; the device still
+         *     receives it at its next check-in, and the command ID makes both paths one execution. Agents before 0.1.0-alpha.12
+         *     refuse a release-file uninstall with invalid_params.
          */
         post: operations["uninstallDevice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{id}/uninstall/release-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /**
+         * @description Roles: org_admin, with a step-up within the last 300 s (403 step_up_required; API tokens and MCP sessions never
+         *     complete one). Returns the release file of the device's open uninstall requested with delivery release_file
+         *     (plan M20 decision 37, ADR 0059 decision 3): the signed uninstall command as the worker published it, which
+         *     root runs with `paddockd unenroll --release <file>` on a device that cannot reach the server. The file is
+         *     named paddock-release-<hostname>.json; device_id, hostname and expires_at are unsigned hints, the device trusts
+         *     only the verified command. Every download is recorded; a downloaded file cannot be recalled before it expires.
+         *     409 invalid_state: no open uninstall with delivery release_file, its command is no longer open, or the worker
+         *     has not stored the signed command yet (try again within a minute). HEAD is refused with 405 (Allow: GET).
+         */
+        get: operations["downloadDeviceReleaseFile"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -6972,6 +7004,11 @@ export interface components {
             /** @enum {string} */
             mode: "leave" | "reset";
             /**
+             * @description release_file when the uninstall is also offered as a release file (plan M20 decision 35).
+             * @enum {string}
+             */
+            delivery: "online" | "release_file";
+            /**
              * @description organization_offboarding when the deletion of the organization issued the uninstall (ADR 0052); only
              *     cancelling the deletion withdraws it (409 invalid_state on the device's cancel). null for an uninstall an
              *     administrator requested.
@@ -7014,6 +7051,27 @@ export interface components {
              * @default false
              */
             keep_local_admin: boolean;
+            /**
+             * @description release_file also offers the signed command as a release file for a device that cannot reach the server (plan M20 decision 35).
+             * @default online
+             * @enum {string}
+             */
+            delivery: "online" | "release_file";
+        };
+        /** @description The offline release file (plan M20 decision 37). command is the signed DSSE envelope of the uninstall command; device_id, hostname and expires_at are unsigned hints for the person handling the file. */
+        DeviceReleaseFile: {
+            /** @enum {integer} */
+            paddock_release: 1;
+            /** Format: uuid */
+            device_id: string;
+            hostname: string;
+            /** Format: date-time */
+            expires_at: string;
+            /**
+             * Format: byte
+             * @description The DSSE envelope, base64.
+             */
+            command: string;
         };
         /** @description An in-place encryption of the device's root volume (ADR 0039, plan M8e decision 10). done_bytes, eta_s and progress_at come from the last check-in while the phase is encrypting and are null otherwise. paused_reason and paused_since, cleanup_error and the initrd issue come from the last check-in where the phase has them (plan M8e amendment 2026-10-21, items 17 to 19) and are absent otherwise. */
         DeviceDiskConversion: {
@@ -12673,6 +12731,33 @@ export interface operations {
             404: components["responses"]["Problem"];
             409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
+        };
+    };
+    downloadDeviceReleaseFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The release file. */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceReleaseFile"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
         };
     };
     cancelDeviceUninstall: {

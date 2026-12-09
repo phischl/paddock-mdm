@@ -92,6 +92,49 @@ func (e *Executor) Run(ctx context.Context, envelopes []json.RawMessage, keys *b
 	return results, nil
 }
 
+// Release-file refusals besides the verification errors of command.Verify.
+var (
+	ErrNotUninstall = errors.New("commands: the release file does not carry an uninstall command")
+	ErrExecuted     = errors.New("commands: the command was executed before")
+)
+
+// RunRelease verifies the envelope of a release file exactly as Run verifies a delivered one (plan M20 decision 38),
+// refuses a command of another type than uninstall and one executed before, and executes it through the uninstall
+// handler under the same at-most-once record. It returns the verification error, ErrNoKeys, ErrNotUninstall,
+// ErrExecuted or the error of mark; a command the handler refused is a Result with status failed. A delivered copy of
+// the same command is skipped by Run afterwards, so both paths are one execution.
+func (e *Executor) RunRelease(ctx context.Context, envelope []byte, keys *bundle.Keys, deviceID, orgID string,
+	executed map[string]time.Time, mark func() error) (Result, error) {
+	if keys == nil || len(keys.CommandSigning) == 0 {
+		return Result{}, ErrNoKeys
+	}
+	trust, err := command.TrustFromKeys(keys.CommandSigning)
+	if err != nil {
+		return Result{}, err
+	}
+	now := e.now()
+	c, err := command.Verify(envelope, trust, deviceID, orgID, now)
+	if err != nil {
+		return Result{}, err
+	}
+	if c.Type != command.TypeUninstall {
+		return Result{}, ErrNotUninstall
+	}
+	if _, done := executed[c.CommandID]; done {
+		return Result{}, ErrExecuted
+	}
+	executed[c.CommandID] = now
+	if err := mark(); err != nil {
+		delete(executed, c.CommandID)
+		return Result{}, err
+	}
+	r, ok := e.execute(ctx, c)
+	if !ok {
+		return Result{}, errors.New("commands: the uninstall handler deferred its result")
+	}
+	return r, nil
+}
+
 func (e *Executor) execute(ctx context.Context, c *command.Command) (Result, bool) {
 	status, result := protocol.CommandFailed, map[string]any{"reason": "unsupported_type"}
 	if h, ok := e.handlers[c.Type]; ok {

@@ -199,6 +199,7 @@ var privileged = map[string]struct {
 	"POST /api/v1/devices/{id}/update-agent":                               {app.ScopeOrg, app.SpecAgentUpdateRequest},
 	"POST /api/v1/devices/{id}/uninstall":                                  {app.ScopeOrg, app.SpecUninstallRequest},
 	"POST /api/v1/devices/{id}/uninstall/cancel":                           {app.ScopeOrg, app.SpecUninstallCancel},
+	"GET /api/v1/devices/{id}/uninstall/release-file":                      {app.ScopeOrg, app.SpecReleaseFileDownload},
 	"POST /api/v1/devices/{id}/encrypt":                                    {app.ScopeOrg, app.SpecDiskConversionRequest},
 	"POST /api/v1/devices/{id}/encrypt/cancel":                             {app.ScopeOrg, app.SpecDiskConversionCancel},
 	"PUT /api/v1/devices/{id}/name":                                        {app.ScopeOrg, app.SpecDeviceSetName},

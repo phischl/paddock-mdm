@@ -1,0 +1,182 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/phischl/paddock-mdm/agent/internal/fsutil"
+	"github.com/phischl/paddock-mdm/agent/internal/release"
+	"github.com/phischl/paddock-mdm/agent/internal/testgw"
+	"github.com/phischl/paddock-mdm/pkg/bundle"
+	"github.com/phischl/paddock-mdm/pkg/command"
+	"github.com/phischl/paddock-mdm/pkg/protocol"
+)
+
+const releaseCmdID = "0190f000-0000-7000-8000-0000000000e1"
+
+func releaseEnvelope(t *testing.T, id, device, typ string, expires time.Time) []byte {
+	t.Helper()
+	return testgw.SignedCommand(t, command.Command{CommandID: id, DeviceID: device, OrganizationID: testgw.OrgID, Type: typ,
+		Params:   json.RawMessage(`{"mode":"leave","delivery":"release_file"}`),
+		IssuedAt: time.Now().UTC().Add(-time.Hour).Truncate(time.Second), ExpiresAt: expires})
+}
+
+// handRelease writes a release request as `paddockd unenroll --release` does and lets the agent answer it.
+func handRelease(t *testing.T, a *Agent, envelope []byte) release.Response {
+	t.Helper()
+	data, err := json.Marshal(release.Request{Nonce: "n1", Envelope: envelope, RequestedAt: a.d.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fsutil.WriteFile(a.d.Layout.ReleaseRequest(), data, 0o600, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a.handleReleaseRequest(context.Background())
+	raw, err := os.ReadFile(a.d.Layout.ReleaseResponse())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resp release.Response
+	if err := json.Unmarshal(raw, &resp); err != nil || resp.Nonce != "n1" || resp.State != release.StateDone {
+		t.Fatalf("response %s: %v", raw, err)
+	}
+	if _, err := os.Stat(a.d.Layout.ReleaseRequest()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("request not claimed: %v", err)
+	}
+	return resp
+}
+
+func releaseAgent(t *testing.T) (*Agent, *[][]string, *testgw.Gateway) {
+	t.Helper()
+	a, launched, g := uninstallAgentGW(t)
+	a.current = &bundle.Bundle{Keys: testgw.CommandKeys()}
+	return a, launched, g
+}
+
+// TestReleaseFileOffline (plan M20 decision 38, F-21-2): with the server unreachable, a valid release file starts the
+// removal at once; the result is kept for the server, and the same command delivered online afterwards is not
+// executed again.
+func TestReleaseFileOffline(t *testing.T) {
+	a, launched, g := releaseAgent(t)
+	g.ResultFail = http.StatusServiceUnavailable
+	env := releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour))
+	resp := handRelease(t, a, env)
+	if !resp.Started || resp.CommandID != releaseCmdID || resp.Mode != command.UninstallLeave || resp.Failed != "" ||
+		!slices.Equal(resp.Checks, releaseChecks) {
+		t.Fatalf("response %+v", resp)
+	}
+	if len(*launched) != 1 || a.st.PendingUninstall == nil || !a.st.PendingUninstall.Released || a.st.PendingUninstall.LaunchedAt == nil {
+		t.Fatalf("launched %v, pending %+v", *launched, a.st.PendingUninstall)
+	}
+	if len(a.st.CommandResults) != 1 || a.st.CommandResults[0].CommandID != releaseCmdID {
+		t.Fatalf("result not kept for the server: %+v", a.st.CommandResults)
+	}
+	a.handleCommands(context.Background(), []json.RawMessage{env})
+	if len(a.st.CommandResults) != 1 || len(*launched) != 1 {
+		t.Fatalf("executed twice: results %+v, launched %v", a.st.CommandResults, *launched)
+	}
+	// A refusal of the result after the removal started does not undo it.
+	g.ResultFail = http.StatusConflict
+	a.postResults(context.Background())
+	if a.st.PendingUninstall == nil {
+		t.Fatal("a started removal was withdrawn")
+	}
+}
+
+// TestReleaseFileServerReachable: the result reaches the server before the removal starts; a server that refuses it
+// (the request was cancelled) withdraws the removal as for a delivered command.
+func TestReleaseFileServerReachable(t *testing.T) {
+	a, launched, g := releaseAgent(t)
+	resp := handRelease(t, a, releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour)))
+	if !resp.Started || len(*launched) != 1 || len(a.st.CommandResults) != 0 || !a.st.PendingUninstall.Reported {
+		t.Fatalf("response %+v, launched %v, state %+v", resp, *launched, a.st.PendingUninstall)
+	}
+	if _, ok := g.Results[releaseCmdID]; !ok {
+		t.Fatalf("result not reported: %v", g.Results)
+	}
+
+	a, launched, g = releaseAgent(t)
+	g.ResultFail = http.StatusConflict
+	resp = handRelease(t, a, releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour)))
+	if resp.Started || resp.Failed != checkAccepted || resp.Reason != release.ReasonWithdrawn || len(*launched) != 0 ||
+		a.st.PendingUninstall != nil {
+		t.Fatalf("cancelled: %+v, launched %v", resp, *launched)
+	}
+	if _, err := os.Stat(a.d.Layout.UninstallPlan()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("plan kept: %v", err)
+	}
+}
+
+// TestReleaseFileRefused (plan M20 decision 38): a file for another device, of another type, expired, tampered, or
+// already executed is refused with the failed check; nothing is prepared or started.
+func TestReleaseFileRefused(t *testing.T) {
+	valid := releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour))
+	tampered := append([]byte(nil), valid...)
+	tampered[len(tampered)-5] ^= 0x01
+	for name, tc := range map[string]struct {
+		env            []byte
+		failed, reason string
+	}{
+		"other device": {releaseEnvelope(t, releaseCmdID, "0190f000-0000-7000-8000-00000000ffff", command.TypeUninstall,
+			time.Now().Add(time.Hour)), checkDevice, release.ReasonWrongDevice},
+		"wrong type": {releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeRotateAdminPassword, time.Now().Add(time.Hour)),
+			checkType, release.ReasonWrongType},
+		"expired": {releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(-10*time.Minute)),
+			checkLifetime, release.ReasonExpired},
+		"tampered": {tampered, "", ""},
+	} {
+		a, launched, _ := releaseAgent(t)
+		resp := handRelease(t, a, tc.env)
+		if resp.Started || resp.Failed == "" || (tc.failed != "" && (resp.Failed != tc.failed || resp.Reason != tc.reason)) {
+			t.Errorf("%s: %+v", name, resp)
+		}
+		if len(*launched) != 0 || a.st.PendingUninstall != nil || len(a.st.CommandResults) != 0 {
+			t.Errorf("%s: launched %v, pending %+v", name, *launched, a.st.PendingUninstall)
+		}
+		if _, err := os.Stat(a.d.Layout.UninstallPlan()); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: plan written: %v", name, err)
+		}
+	}
+
+	a, launched, _ := releaseAgent(t)
+	a.st.ExecutedCommands = map[string]time.Time{releaseCmdID: a.d.Now()}
+	if resp := handRelease(t, a, valid); resp.Started || resp.Failed != checkExecuted || resp.Reason != release.ReasonExecuted ||
+		len(*launched) != 0 {
+		t.Fatalf("replayed: %+v, launched %v", resp, *launched)
+	}
+	a.current = &bundle.Bundle{}
+	a.st.ExecutedCommands = nil
+	if resp := handRelease(t, a, valid); resp.Started || resp.Reason != release.ReasonNoKeys {
+		t.Fatalf("without command keys: %+v", resp)
+	}
+}
+
+// TestReleaseFileUninstallRefusal: the uninstall handler's own refusal (a revocation handed within 24 hours) is
+// reported with its reason, and the result is kept for the server as for a delivered command.
+func TestReleaseFileUninstallRefusal(t *testing.T) {
+	a, launched, g := releaseAgent(t)
+	g.ResultFail = http.StatusServiceUnavailable
+	a.st.HandedRevocations = map[string]time.Time{"h": a.d.Now().Add(-time.Hour)}
+	resp := handRelease(t, a, releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour)))
+	if resp.Started || resp.Failed != checkAccepted || resp.Reason != "revocation_pending" || len(*launched) != 0 ||
+		len(a.st.CommandResults) != 1 || a.st.CommandResults[0].Status != protocol.CommandFailed {
+		t.Fatalf("response %+v, launched %v, results %+v", resp, *launched, a.st.CommandResults)
+	}
+}
+
+// TestUninstallDeliveryParam: delivery online and release_file are valid params; any other value is invalid_params.
+func TestUninstallDeliveryParam(t *testing.T) {
+	for params, want := range map[string]string{`{"mode":"leave","delivery":"online"}`: protocol.CommandSucceeded,
+		`{"mode":"leave","delivery":"release_file"}`: protocol.CommandSucceeded, `{"mode":"leave","delivery":"usb"}`: protocol.CommandFailed} {
+		a, _ := uninstallAgent(t)
+		if status, _ := a.uninstallCommand(context.Background(), uninstallCmd(params)); status != want {
+			t.Errorf("%s: %s, want %s", params, status, want)
+		}
+	}
+}

@@ -1,0 +1,115 @@
+package release_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/phischl/paddock-mdm/agent/internal/paths"
+	"github.com/phischl/paddock-mdm/agent/internal/release"
+)
+
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *clock) Sleep(_ context.Context, d time.Duration) error {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+	time.Sleep(time.Millisecond)
+	return nil
+}
+
+type handResult struct {
+	resp release.Response
+	err  error
+}
+
+func hand(l paths.Layout, c *clock) <-chan handResult {
+	out := make(chan handResult, 1)
+	go func() {
+		resp, err := release.Hand(context.Background(), l, []byte("envelope"), c.Now, c.Sleep)
+		out <- handResult{resp, err}
+	}()
+	return out
+}
+
+// TestHandAnswered: the agent claims the request with the envelope, answers running and then done; the subcommand
+// returns the outcome and removes the response.
+func TestHandAnswered(t *testing.T) {
+	l := paths.Layout{Root: t.TempDir()}
+	c := &clock{now: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)}
+	out := hand(l, c)
+	var req *release.Request
+	for range 5000 {
+		r, err := release.Claim(l, c.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r != nil {
+			req = r
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if req == nil || string(req.Envelope) != "envelope" {
+		t.Fatalf("request %+v", req)
+	}
+	if err := release.Answer(l, release.Response{Nonce: req.Nonce, State: release.StateRunning}); err != nil {
+		t.Fatal(err)
+	}
+	if err := release.Answer(l, release.Response{Nonce: req.Nonce, State: release.StateDone, Started: true, CommandID: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	got := <-out
+	if got.err != nil || !got.resp.Started || got.resp.CommandID != "c" {
+		t.Fatalf("hand: %+v %v", got.resp, got.err)
+	}
+	if info, err := os.Stat(l.ReleaseResponse()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("response kept: %v %v", info, err)
+	}
+}
+
+// TestHandNoAgent: without an agent the request is withdrawn after Pickup, so a later agent never acts on it.
+func TestHandNoAgent(t *testing.T) {
+	l := paths.Layout{Root: t.TempDir()}
+	c := &clock{now: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)}
+	got := <-hand(l, c)
+	if !errors.Is(got.err, release.ErrNoAgent) {
+		t.Fatalf("hand: %v", got.err)
+	}
+	if req, err := release.Claim(l, c.Now()); req != nil || err != nil {
+		t.Fatalf("withdrawn request claimed: %+v %v", req, err)
+	}
+}
+
+// TestClaimStale: a request older than Stale is removed and not executed.
+func TestClaimStale(t *testing.T) {
+	l := paths.Layout{Root: t.TempDir()}
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	c := &clock{now: now}
+	out := hand(l, c)
+	for range 5000 {
+		if _, err := os.Stat(l.ReleaseRequest()); err == nil {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if req, err := release.Claim(l, now.Add(release.Stale+time.Hour)); req != nil || err == nil {
+		t.Fatalf("stale request: %+v %v", req, err)
+	}
+	if got := <-out; got.err == nil {
+		t.Fatal("the subcommand got an answer to a stale request")
+	}
+}
