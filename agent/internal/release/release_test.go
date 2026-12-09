@@ -159,6 +159,7 @@ func TestHandSerialised(t *testing.T) {
 func TestHandWriteFault(t *testing.T) {
 	syncErr := errors.New("sync: input/output error")
 	c := &clock{now: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)}
+	var cur paths.Layout
 	for name, tc := range map[string]struct {
 		rename  func(from, to string) error
 		syncDir func(l paths.Layout) func(string) error
@@ -201,11 +202,23 @@ func TestHandWriteFault(t *testing.T) {
 		}, syncDir: func(paths.Layout) func(string) error {
 			return func(string) error { return syncErr }
 		}, unknown: true},
+		"rename fails but the agent claimed the request meanwhile": {rename: func(from, to string) error {
+			if err := os.Rename(from, to); err != nil {
+				return err
+			}
+			if req, err := release.Claim(cur, c.Now()); err != nil || req == nil {
+				t.Errorf("agent claim: %+v %v", req, err)
+			}
+			return syncErr
+		}, syncDir: func(paths.Layout) func(string) error {
+			return func(string) error { return nil }
+		}, unknown: true},
 		"rename fails": {rename: func(string, string) error { return syncErr }, syncDir: func(paths.Layout) func(string) error {
 			return func(string) error { return nil }
 		}},
 	} {
 		l := paths.Layout{Root: t.TempDir()}
+		cur = l
 		rename := os.Rename
 		if tc.rename != nil {
 			rename = tc.rename
