@@ -625,7 +625,9 @@ export interface paths {
         /**
          * @description Roles: org_admin. The response carries the token secret and the enrollment configuration exactly once; only
          *     a hash of the secret is stored. A token whose device group would give an enrolled device root grants needs a
-         *     step-up within the last 300 s (403 step_up_required; API tokens cannot satisfy it).
+         *     step-up within the last 300 s (403 step_up_required; API tokens cannot satisfy it). While four-eyes approval is
+         *     on, such a token is refused (409 approval_unavailable; it cannot be requested, because the secret is shown only
+         *     in this response): create the token without that device group and change the device's groups afterwards.
          */
         post: operations["createEnrollmentToken"];
         delete?: never;
@@ -12183,6 +12185,7 @@ export interface operations {
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
             502: components["responses"]["Problem"];
         };
     };
@@ -13196,6 +13199,7 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
         };
     };
     listDeviceLogins: {
@@ -14732,6 +14736,7 @@ export interface operations {
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
         };
     };
     getManagedFileSettings: {
@@ -14783,6 +14788,7 @@ export interface operations {
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
         };
     };
