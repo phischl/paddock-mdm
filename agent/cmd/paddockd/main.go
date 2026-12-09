@@ -506,7 +506,7 @@ func readSummary(layout paths.Layout) (uninstall.Summary, bool) {
 
 // uninstallUnitState is the ActiveState of the uninstall unit, "" when systemd cannot tell.
 func uninstallUnitState(ctx context.Context) string {
-	out, err := exec.CommandContext(ctx, "systemctl", "show", "--property=ActiveState", "--value", agent.UninstallUnit+".service").Output()
+	out, err := exec.CommandContext(ctx, "systemctl", "show", "--property=ActiveState", "--value", agent.UninstallUnit+".service").Output() //nolint:gosec // fixed tool, fixed arguments and a constant unit name
 	if err != nil {
 		return ""
 	}
