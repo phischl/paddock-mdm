@@ -840,6 +840,9 @@ var isolationFixtures = map[string]isolationFixture{
 	"POST /api/v1/devices/{id}/update-agent":       itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/update-agent" }, nil),
 	"POST /api/v1/devices/{id}/uninstall": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/uninstall" },
 		map[string]any{"mode": "leave", "confirm_hostname": "x", "reason": "isolation"}),
+	"GET /api/v1/devices/{id}/uninstall/release-file": itemFixture(func(w *isolationWorld) string {
+		return "/api/v1/devices/" + w.globexDevice + "/uninstall/release-file"
+	}, nil),
 	"POST /api/v1/devices/{id}/uninstall/cancel": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/uninstall/cancel" }, nil),
 	"POST /api/v1/devices/{id}/encrypt": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/encrypt" },
 		map[string]any{"confirm_hostname": "x", "reason": "isolation", "backup_confirmed": true}),
