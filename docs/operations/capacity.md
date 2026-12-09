@@ -582,17 +582,29 @@ limit, clients see failed uploads and the audit writer retries; raise `PADDOCK_A
 
 The control plane's `rustfs` needs **1 GiB of `PADDOCK_RUSTFS_MEM_LIMIT` per 20 000 objects, at least 2 GiB**. Count
 every bundle version that is stored, plus the escrow objects (one LUKS header per encrypted disk, diagnostics while
-they are retained). A device gets a new bundle version with every recompile, and until it is pruned every version stays:
-a test installation held about 69 per device after twelve days. `./paddock bundles prune` (a dry run) prints the number
-it would remove; `./paddock bundles prune --yes` removes every version but the newest two per device and anything younger
-than 10 minutes. Run it after large recompiles and in the monthly capacity review. A `--yes` run is audited
-(`platform.bundle_versions_pruned`, system actor `paddock-server admin`; the person is known from the host's own access
-control, as for RR-90); the dry run is not. The portal's bundle history stays. After an in-place restore, do not run `bundles prune --yes` until the recompile that follows it has finished. Automatic pruning is planned for
-0.1.0-alpha.12. The figure comes from the §62 measurement of plan M17 amendment s on RustFS 1.0.4: at 2 GiB the
+they are retained). The store holds **two bundle objects per device** (its current and its previous version), plus the
+versions published in the last 10 minutes and those whose deletion failed and waits for a retry an hour later: a
+recompile marks the version it makes the third-newest, and the compiler deletes its object 10 minutes later by itself,
+at most 5 000 objects per organization per minute (counter `paddock_compiler_bundle_objects_pruned_total`, alert
+`PaddockBundlePruneFailing`, `docs/operations/monitoring.md`). The portal's bundle history stays. `./paddock bundles
+prune` (a dry run) prints the number of versions beyond the newest two it would remove; in normal operation that is only
+versions younger than 10 minutes and deferred ones. It remains the check and the manual tool: `./paddock bundles prune
+--yes` removes every version but the newest two per device and anything younger than 10 minutes; run the dry run in the
+monthly capacity review. A `--yes` run is audited (`platform.bundle_versions_pruned`, system actor `paddock-server
+admin`; the person is known from the host's own access control, as for RR-90); the dry run and the compiler's own
+deletions are not (the compiler writes one log line `bundle versions pruned` per organization and round with work). After
+an in-place restore, do not run `bundles prune --yes` until the recompile that follows it has finished.
+
+After the upgrade to 0.1.0-alpha.12 the compiler removes an existing backlog by itself: the migration marks every
+version beyond each device's newest two as due 10 minutes later, and the compiler deletes them at up to 5 000 objects
+per organization per minute (about 40 minutes for 195 000). Risk RR-147: after such a large catch-up the store's usage
+figures and its memory can lag behind the deletions; an installation whose bucket held more objects than its limit is
+sized for follows "Object store after a large deletion" once `./paddock bundles prune` reports `would delete 0`.
+
+The figure comes from the §62 measurement of plan M17 amendment s on RustFS 1.0.4: at 2 GiB the
 store was killed in a loop with 110 000 bundle objects (330 000 directories), from RustFS's own scanner, and stayed
 below the limit from about 55 000 objects on; 20 000 per GiB leaves headroom. For example, 70 000 devices with two
-bundle versions (the floor after a prune; it grows by one per device with every recompile until the next prune) and one
-LUKS header each hold 210 000 objects and need 11 GiB. The default of 2 GiB fits about 40 000 objects. OpenBao holds its keys and the Raft index in memory and stays
+bundle versions and one LUKS header each hold 210 000 objects and need 11 GiB. The default of 2 GiB fits about 40 000 objects. OpenBao holds its keys and the Raft index in memory and stays
 small.
 
 After a prune or an organization deletion that removed more objects than the limit is sized for, follow section

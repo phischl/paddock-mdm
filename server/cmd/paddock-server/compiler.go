@@ -89,6 +89,7 @@ func serveCompiler(ctx context.Context, l *config.Loader, common config.Common) 
 	var consumers []*mq.Consumer
 	fns := []func(context.Context) error{
 		func(ctx context.Context) error { comp.RunReconcile(ctx); return nil },
+		func(ctx context.Context) error { comp.RunPrune(ctx); return nil },
 		func(ctx context.Context) error { comp.RunTimeTickets(ctx); return nil },
 	}
 	for _, key := range mq.StateRoutingKeys() {
