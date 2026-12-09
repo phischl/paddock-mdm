@@ -21,8 +21,8 @@ import (
 )
 
 // holdLock takes the flock on path the way a local administrator can (`flock <path> sleep infinity`) until the test
-// ends.
-func holdLock(t *testing.T, path string) {
+// ends or release is called.
+func holdLock(t *testing.T, path string) (release func()) {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // a test temp file
 	if err != nil {
@@ -32,6 +32,7 @@ func holdLock(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.Close() })
+	return func() { _ = f.Close() }
 }
 
 func markerStartedAt(at time.Time) []byte {
@@ -397,20 +398,6 @@ func TestNSSShieldSendsLeftoverRecords(t *testing.T) {
 	}
 }
 
-// holdShieldLock takes the flock on path like holdLock and returns its release.
-func holdShieldLock(t *testing.T, path string) (release func()) {
-	t.Helper()
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // a test temp file
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = f.Close() })
-	return func() { _ = f.Close() }
-}
-
 // TestLoginSuspensionWithAHeldRestart (PDK-1126g): while a package transaction holds himmelblaud, a suspension
 // terminates the directory sessions at once and the plan shows the owed restart; the pass that restarts himmelblaud
 // once the hold ended terminates again and reports the suspension once with the total.
@@ -419,7 +406,7 @@ func TestLoginSuspensionWithAHeldRestart(t *testing.T) {
 	sys, l, events := suspensionFixture(t)
 	lock := filepath.Join(t.TempDir(), "nss-shield.lock")
 	l.Shield = &reconcile.NSSShield{Sys: sys, Events: l.Events, LockFile: lock, LockWait: 10 * time.Millisecond}
-	release := holdShieldLock(t, lock)
+	release := holdLock(t, lock)
 	r := loginResource(t, suspendedSpec())
 	if res := l.Apply(ctx, r); res.Status == reconcile.Error {
 		t.Fatalf("apply behind the held lock %+v", res)

@@ -342,6 +342,14 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 	var changed []string
 	var aptErr error
 	wasSuspended := suspendedConf(l.read(HimmelblauConf))
+	// The suspension intent goes first, before either writer of the suspended configuration (installPackages before a
+	// package installation, then Apply): a process that dies after that write leaves a successor that finds the
+	// configuration suspended already and would otherwise neither terminate nor report.
+	suspensionIntent := s.Suspended && !wasSuspended && suspendedConf(st.wantConf)
+	intentWritten := suspensionIntent
+	if suspensionIntent {
+		l.writeRecord(ctx, loginPending{Restart: true, Suspension: true})
+	}
 	// A suspension and its lifting must not wait for an upgrade that may fail for hours (apt back-off): the packages
 	// already installed read pam_allow_groups too. Without them there is no directory login to suspend, and the
 	// configuration still never stays without the package (plan M4b.1 step 6).
@@ -366,14 +374,17 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 	var confErr error
 	confStage := protocol.LoginStageConfig
 	applyConf := aptErr == nil || suspensionChanges
+	confApplied := false
 	if applyConf && (confWritten || !l.fileIs(HimmelblauConf, st.wantConf)) {
 		// The intent goes first: a process that dies between this write and the restart must still owe the restart.
-		l.writePending(ctx, true)
+		if !suspensionIntent {
+			l.writePending(ctx, true)
+			intentWritten = true
+		}
 		if confErr = l.writeManaged(HimmelblauConf, st.wantConf); confErr == nil {
 			changed = append(changed, "config")
 			l.restartPending.Store(true)
-		} else {
-			l.persistPending(ctx)
+			confApplied = true
 		}
 	}
 	if aptErr == nil && confErr == nil {
@@ -383,8 +394,6 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 		}
 		confErr = err
 	}
-	// A restart that failed after the suspension's configuration was written must be retried while the upgrade still
-	// fails: himmelblaud reads pam_allow_groups only at start, and the suspension no longer changes on later passes.
 	switch {
 	case !s.Suspended && l.suspensionPending:
 		l.suspensionPending, l.suspensionTerminated = false, 0
@@ -393,7 +402,13 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 		l.suspensionPending, l.suspensionTerminated = true, 0
 		l.restartPending.Store(true)
 		l.persistPending(ctx)
+	case intentWritten && !confApplied:
+		// The configuration write failed or a failed first installation took the configuration back: the intent
+		// owes nothing.
+		l.persistPending(ctx)
 	}
+	// A restart that failed after the suspension's configuration was written must be retried while the upgrade still
+	// fails: himmelblaud reads pam_allow_groups only at start, and the suspension no longer changes on later passes.
 	if (applyConf || l.packagesPresent()) && confErr == nil && l.restartPending.Load() {
 		confErr, confStage = l.restartAfterHolds(ctx), protocol.LoginStageRestart
 		if !l.restartPending.Load() {
@@ -407,8 +422,8 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 	if len(changed) > 0 {
 		l.Events.emit(protocol.EventLoginApplied, protocol.LoginApplied{Changed: changed})
 	}
-	// Sessions end only while himmelblau.conf denies everyone: while its write fails, every pass would otherwise
-	// terminate them although a new login is still admitted.
+	// Sessions end only once the suspension the server ordered is written to himmelblau.conf: before that the device
+	// does not carry it yet, and the pass that writes it starts the terminations.
 	pending := l.suspensionPending
 	err = l.sessions(ctx, s, st.local, wasDenied, pending && suspendedConf(l.read(HimmelblauConf)))
 	if pending {
@@ -934,10 +949,15 @@ func (l *Login) persistPending(ctx context.Context) {
 	}
 }
 
-// writePending writes the LoginPendingRecord with the given restart and the pending suspension. A failure only costs
-// the pending state across an agent restart: the running process keeps it in memory, so the pass goes on.
+// writePending writes the LoginPendingRecord with the given restart and the pending suspension.
 func (l *Login) writePending(ctx context.Context, restart bool) {
-	data, err := json.Marshal(loginPending{Restart: restart, Suspension: l.suspensionPending, SessionsTerminated: l.suspensionTerminated})
+	l.writeRecord(ctx, loginPending{Restart: restart, Suspension: l.suspensionPending, SessionsTerminated: l.suspensionTerminated})
+}
+
+// writeRecord writes p to the LoginPendingRecord. A failure only costs the pending state across an agent restart: the
+// running process keeps it in memory, so the pass goes on.
+func (l *Login) writeRecord(ctx context.Context, p loginPending) {
+	data, err := json.Marshal(p)
 	if err == nil {
 		err = l.Sys.WriteFileAtomic(LoginPendingRecord, data, 0o600, 0, 0)
 	}
