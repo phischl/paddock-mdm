@@ -335,7 +335,7 @@ The message body always carries the full code in `event.code`.
 | `organization.audit_retirement_requested` | `organization.audit_retire_req` |
 | `organization.deletion_step_completed` | `organization.deletion_step_done` |
 | `organization.deletion_step_failed` | `organization.deletion_step_fail` |
-| `organization.deletion_uninstalls_issued` | `organization.deletion_issued` |
+| `organization.deletion_uninstalls_issued` | `organization.deletion_uninstalls` |
 | `organization.four_eyes_disabled_by_platform` | `organization.four_eyes_disabled` |
 | `organization.security_review_required` | `organization.sec_review_required` |
 | `permission_profile.root_grant_confirmed` | `permission_profile.root_grant_ok` |
