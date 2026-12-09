@@ -586,7 +586,7 @@ type OffboardIssueUninstallsRow struct {
 	More    bool
 }
 
-// One page of the issue phase of a pending deletion (plan M17 amendment x, migration 00199): issues uninstall leave to
+// One page of the issue phase of a pending deletion (plan M17 amendment x, migration 00188): issues uninstall leave to
 // the next max_devices active devices after the stored cursor. Only paddock_worker may call it, inside InOrg of the
 // organization org.
 func (q *Queries) OffboardIssueUninstalls(ctx context.Context, arg OffboardIssueUninstallsParams) (OffboardIssueUninstallsRow, error) {

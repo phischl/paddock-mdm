@@ -135,7 +135,7 @@ SELECT device_id FROM offboarded_device WHERE device_id = ANY(@device_ids::uuid[
 -- name: CountPendingDevices :one
 SELECT count(*)::bigint FROM device WHERE state = 'pending';
 
--- One page of the issue phase of a pending deletion (plan M17 amendment x, migration 00199): issues uninstall leave to
+-- One page of the issue phase of a pending deletion (plan M17 amendment x, migration 00188): issues uninstall leave to
 -- the next max_devices active devices after the stored cursor. Only paddock_worker may call it, inside InOrg of the
 -- organization org.
 -- name: OffboardIssueUninstalls :one

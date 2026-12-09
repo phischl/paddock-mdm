@@ -261,7 +261,7 @@ type LockOffboardingUninstallsRow struct {
 
 // Organization offboarding (plan M17 decisions 3 and 4, amendment e points 1, 4–6, amendment x): the worker issues
 // uninstall leave to every active device as the system and marks it with its reason (paddock_offboard_issue_uninstalls,
-// migration 00199); cancelling the deletion withdraws exactly the marked ones, set-based with a constant number of
+// migration 00188); cancelling the deletion withdraws exactly the marked ones, set-based with a constant number of
 // statements. The locks are FOR NO KEY UPDATE: they serialize with LockDevice and the other uninstall writers but not
 // with the FOR KEY SHARE of foreign-key checks, so the organization's devices keep reporting meanwhile.
 func (q *Queries) LockOffboardingUninstalls(ctx context.Context) ([]LockOffboardingUninstallsRow, error) {
