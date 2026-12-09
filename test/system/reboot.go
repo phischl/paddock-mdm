@@ -194,17 +194,44 @@ func rebootStateTime(raw []byte, key string) (time.Time, error) {
 }
 
 // notificationCount counts the Notify calls of a dbus-monitor log (ssNotifyMonitor) whose summary is one of summaries:
-// dbus-monitor prints each string argument on a line of its own.
+// dbus-monitor prints each string argument on a line of its own. A Notify sent by a connection that itself received a
+// Notify before is the notification server handing the same notification on (GNOME forwards it to the shell within
+// a millisecond) and is not counted again.
 func notificationCount(log string, summaries []string) int {
 	n := 0
+	received := map[string]bool{}
+	counting := false
 	for _, line := range strings.Split(log, "\n") {
 		arg := strings.TrimSpace(line)
+		if f := strings.Fields(arg); len(f) > 0 && (f[0] == "method" || f[0] == "signal" || f[0] == "error") {
+			counting = false
+			if f[0] == "method" && strings.HasSuffix(arg, "member=Notify") {
+				sender, dest := busField(f, "sender="), busField(f, "destination=")
+				counting = !received[sender]
+				received[dest] = true
+			}
+			continue
+		}
+		if !counting {
+			continue
+		}
 		for _, s := range summaries {
 			if arg == "string "+strconv.Quote(s) {
 				n++
+				counting = false
 				break
 			}
 		}
 	}
 	return n
+}
+
+// busField returns the value of the key=value field of a dbus-monitor header line, or "".
+func busField(fields []string, key string) string {
+	for _, f := range fields {
+		if v, ok := strings.CutPrefix(f, key); ok {
+			return v
+		}
+	}
+	return ""
 }

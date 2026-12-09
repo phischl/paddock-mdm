@@ -162,11 +162,18 @@ func TestRebootStateEditUnit(t *testing.T) {
 	}
 }
 
-// monitorLog is dbus-monitor output of ssNotifyMonitor: the connection line, a restart notice, two restart warnings
-// (one in German) and a foreign notification whose body names the warning's summary.
+// monitorLog is dbus-monitor output of ssNotifyMonitor: the connection line, a restart notice with the notification
+// server's hand-on of it, two restart warnings (one in German) and a foreign notification whose body names the
+// warning's summary.
 const monitorLog = `signal time=1765274400.1 sender=org.freedesktop.DBus -> destination=:1.80 serial=2 path=/org/freedesktop/DBus; interface=org.freedesktop.DBus; member=NameAcquired
    string ":1.80"
 method call time=1765274460.2 sender=:1.81 -> destination=:1.20 serial=7 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "notify-send"
+   uint32 0
+   string ""
+   string "Paddock: restart needed"
+   string "Updates were installed that need a restart. Please restart this device when it suits you."
+method call time=1765274460.3 sender=:1.20 -> destination=:1.10 serial=30 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
    string "notify-send"
    uint32 0
    string ""
