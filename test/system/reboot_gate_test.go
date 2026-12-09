@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -87,8 +88,8 @@ func TestRebootGates(t *testing.T) {
 		s.DeleteOnCleanup(t, g.policy)
 		s.DeleteOnCleanup(t, g.window)
 		t.Cleanup(func() {
-			_, _ = vm.SSH(context.Background(), nil, "sudo systemctl stop "+rebootInhibitUnit+" 2>/dev/null; sudo rm -f "+
-				rebootFlag+"; sudo systemctl start paddock-supervisor")
+			_, _ = vm.SSH(context.Background(), nil, "sudo rm -f "+rebootFlag+"; sudo systemctl stop "+
+				rebootInhibitUnit+" 2>/dev/null; sudo systemctl start paddock-supervisor")
 		})
 		t.Logf("%s: graphical session of %s: %+v", vm.Name, rebootUser.name, d.Autologin(t, rebootUser.name))
 		g.startMonitor(t)
@@ -458,6 +459,8 @@ func (g *rebootGate) resume(t *testing.T) {
 	Until(t, d.Name+": graphical session of "+rebootUser.name+" after the restart", 3*time.Minute, 5*time.Second, nil, func() bool {
 		return slices.ContainsFunc(d.UserSessions(rebootUser.name), graphicalActive)
 	})
+	// The log of the previous boot would pass startMonitor's readiness check before the new monitor connected.
+	d.MustRoot(`h=$(getent passwd ` + strconv.Itoa(rebootUser.uid) + ` | cut -d: -f6); rm -f "$h/` + ssNotifyLog + `"`)
 	g.startMonitor(t)
 }
 
@@ -472,7 +475,12 @@ func (g *rebootGate) inhibitor(t *testing.T) {
 	d.Must("sudo systemd-run --quiet --collect --unit=" + rebootInhibitUnit +
 		" systemd-inhibit --what=shutdown --mode=block --who=paddock-gate '--why=Paddock reboot gate' sleep infinity")
 	Until(t, d.Name+": block inhibitor listed", time.Minute, 2*time.Second, nil, func() bool {
-		return len(shutdownBlockers(d.Must("systemd-inhibit --list --no-pager"))) > 0
+		if d.Must("systemctl is-active "+rebootInhibitUnit+" || true") != "active" {
+			return false
+		}
+		return slices.ContainsFunc(shutdownBlockers(d.Must("systemd-inhibit --list --no-pager")), func(l string) bool {
+			return strings.HasPrefix(l, "paddock-gate ")
+		})
 	})
 	warnings := notificationCount(g.notifyLog(), rebootWarningSummaries)
 	boot := d.bootID(t)
