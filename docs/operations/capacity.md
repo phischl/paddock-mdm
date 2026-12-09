@@ -586,19 +586,22 @@ every bundle version that is stored, plus the escrow objects (one LUKS header pe
 they are retained). The store holds **two bundle objects per device** (its current and its previous version), plus the
 versions published in the last 10 minutes and those whose deletion failed and waits for a retry an hour later: a
 recompile marks the version it makes the third-newest, and the compiler deletes its object 10 minutes later by itself,
-at most 5 000 objects per organization per minute (counter `paddock_compiler_bundle_objects_pruned_total`, alert
-`PaddockBundlePruneFailing`, `docs/operations/monitoring.md`). The portal's bundle history stays. `./paddock bundles
+at most 2 000 objects per organization per prune round (one round a minute; counter
+`paddock_compiler_bundle_objects_pruned_total`, alert `PaddockBundlePruneFailing`, `docs/operations/monitoring.md`);
+after a recompile of a 20 000-device organization the superseded versions are gone about 25 minutes later. The
+portal's bundle history stays. `./paddock bundles
 prune` (a dry run) prints the number of versions beyond the newest two it would remove; in normal operation that is only
 versions younger than 10 minutes and deferred ones. It remains the check and the manual tool: `./paddock bundles prune
 --yes` removes every version but the newest two per device and anything younger than 10 minutes; run the dry run in the
 monthly capacity review. A `--yes` run is audited (`platform.bundle_versions_pruned`, system actor `paddock-server
 admin`; the person is known from the host's own access control, as for RR-90); the dry run and the compiler's own
-deletions are not (the compiler writes one log line `bundle versions pruned` per organization and round with work). After
+deletions are not (the compiler writes one log line `bundle versions pruned` per organization and round with work and
+one line `bundle prune round` per round, a warning when a round reached its time limit). After
 an in-place restore, do not run `bundles prune --yes` until the recompile that follows it has finished.
 
 After the upgrade to 0.1.0-alpha.12 the compiler removes an existing backlog by itself: the migration marks every
-version beyond each device's newest two as due 10 minutes later, and the compiler deletes them at up to 5 000 objects
-per organization per minute (about 40 minutes for 195 000). Risk RR-147: after such a large catch-up the store's usage
+version beyond each device's newest two as due 10 minutes later, and the compiler deletes them at up to 2 000 objects
+per organization and round (about two hours for 195 000). Risk RR-147: after such a large catch-up the store's usage
 figures and its memory can lag behind the deletions; an installation whose bucket held more objects than its limit is
 sized for follows "Object store after a large deletion" once `./paddock bundles prune` reports `would delete 0`.
 

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
@@ -114,6 +115,9 @@ type System struct {
 
 	// FailWrite is a path whose WriteFileAtomic fails; FailCmd "systemctl daemon-reload" fails the reload.
 	FailWrite string
+	// FailWriteErr replaces the errno of the FailWrite failure (default EROFS).
+	FailWriteErr syscall.Errno
+	failWrites   int
 }
 
 // OutputReply is a scripted Output answer: Data with Exit (non-zero: a *reconcile.ExitError), or Err.
@@ -193,7 +197,14 @@ func (s *System) WriteFileAtomic(path string, data []byte, mode fs.FileMode, uid
 	defer s.mu.Unlock()
 	s.Calls = append(s.Calls, "write "+path)
 	if path == s.FailWrite {
-		return fmt.Errorf("write %s: read-only file system", path)
+		errno := s.FailWriteErr
+		if errno == 0 {
+			errno = syscall.EROFS
+		}
+		// A new temporary name on every call, as fsutil.WriteFileOwned has: the text of the error never repeats.
+		s.failWrites++
+		tmp := fmt.Sprintf("%s/.%s.tmp-%d", filepath.Dir(path), filepath.Base(path), s.failWrites)
+		return fmt.Errorf("write %s: %w", path, &fs.PathError{Op: "create", Path: tmp, Err: errno})
 	}
 	s.Files[path] = &File{Data: append([]byte{}, data...), Mode: mode, UID: uid, GID: gid}
 	return nil

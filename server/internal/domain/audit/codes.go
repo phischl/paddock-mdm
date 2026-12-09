@@ -379,6 +379,7 @@ const (
 	CodeChangeRequestExpired                   Code = "change_request.expired"
 	// The daily compliance snapshot of an organization, sealed in the audit chain (plan M21 decision 14).
 	CodeComplianceSnapshotRecorded Code = "compliance.snapshot_recorded"
+	CodeComplianceExported         Code = "compliance.exported"
 
 	// The backup key (plan M15 §6.4).
 	CodePlatformBackupKeyGenerated Code = "platform.backup_key_generated"
@@ -590,6 +591,7 @@ var registry = map[Code]Definition{
 		Description: "An enrollment token was created. The token secret is never recorded.",
 		Params:      []string{"name", "expires_at", "max_uses", "auto_approve", "device_group_id"},
 		Outcomes:    adminOutcomes,
+		Note:        "Failure with approval_unavailable (409) while four-eyes approval is on and the token's device group would give an enrolled device root grants: such a token cannot be requested for approval (plan M21 amendment 2026-12-09 b).",
 	},
 	CodeEnrollmentTokenRevoked: {
 		Code: CodeEnrollmentTokenRevoked, Emitted: true,
@@ -2286,6 +2288,13 @@ var registry = map[Code]Definition{
 			"baseline_devices_all_passing", "findings_tamper_open"},
 		Outcomes: []Outcome{OutcomeSuccess},
 		Note:     "Recorded at most once per organization and UTC day, in the transaction that stores the snapshot; the snapshot row names this event as sealed_event_id. Target is the organization. Counts that come from a list's count stop at 10001 (more than 10000). Snapshots are kept 1095 days.",
+	},
+	CodeComplianceExported: {
+		Code: CodeComplianceExported, Emitted: true,
+		Description: "An administrator, operator, auditor or API token exported the stored daily compliance snapshots of the organization for a range of days as JSON or CSV. from and to are the first and last day, snapshots the number of days in the file; every export is recorded.",
+		Params:      []string{"from", "to", "format", "snapshots"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_request for an unknown format, a range that ends before it starts (400) or a range of more than 400 days (422). Target is the organization. The recorded event holds the range, not the numbers.",
 	},
 	CodePatchComplianceViewed: {
 		Code: CodePatchComplianceViewed, Emitted: true,

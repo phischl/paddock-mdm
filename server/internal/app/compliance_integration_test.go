@@ -21,6 +21,7 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/platform/db"
 	"github.com/phischl/paddock-mdm/server/internal/platform/httpx"
 	"github.com/phischl/paddock-mdm/server/internal/principal"
+	"github.com/phischl/paddock-mdm/server/internal/problem"
 	"github.com/phischl/paddock-mdm/server/internal/testsupport/pgtest"
 )
 
@@ -678,5 +679,219 @@ func TestComplianceWorkerTokenRead(t *testing.T) {
 	}
 	if err := asWorker(false, "SELECT paddock_compliance_active_api_tokens(10001)"); err == nil {
 		t.Fatal("the count without paddock.org_id succeeded, want an error")
+	}
+}
+
+// complianceTokens inserts an active, a revoked and an expired API token into org.
+func (h complianceHarness) complianceTokens(t *testing.T, org uuid.UUID, active, revoked, expired int) {
+	t.Helper()
+	creator := uuid.Must(uuid.NewV7())
+	h.exec(t, `INSERT INTO admin_account (id, organization_id, authentik_sub, username, display_name, role)
+		VALUES ($1, $2, $3, 'creator', 'Creator', 'org_admin')`, creator, org, creator.String())
+	n := 0
+	for range active {
+		h.token(t, org, creator, "1 day", false, n)
+		n++
+	}
+	for range revoked {
+		h.token(t, org, creator, "1 day", true, n)
+		n++
+	}
+	for range expired {
+		h.token(t, org, creator, "-1 day", false, n)
+		n++
+	}
+}
+
+func (h complianceHarness) token(t *testing.T, org, creator uuid.UUID, expires string, revoked bool, n int) {
+	t.Helper()
+	h.exec(t, `INSERT INTO api_token (id, organization_id, name, role, secret_sha256, prefix, created_by, expires_at, revoked_at)
+		VALUES ($1, $2, $3, 'org_auditor', $4, $5, $6, now() + $7::interval, CASE WHEN $8 THEN now() END)`,
+		uuid.Must(uuid.NewV7()), org, fmt.Sprintf("tok%d", n), []byte(uuid.NewString()), fmt.Sprintf("pdk_%08d", n), creator, expires, revoked)
+}
+
+// TestComplianceAPITokenCount (plan M21 amendment 2026-12-09 a point 5): the api role counts the active API tokens of
+// the organization of its context through the definer function, as the token list does; no context fails; the
+// grantees are exactly the api and the worker role, and the platform role is refused.
+func TestComplianceAPITokenCount(t *testing.T) {
+	h := newComplianceHarness(t)
+	ctx := context.Background()
+	a, b := h.org(t), h.org(t)
+	h.complianceTokens(t, a, 1, 1, 1)
+	h.complianceTokens(t, b, 1, 0, 0)
+
+	as := func(role string, org *uuid.UUID, stmt string, dest ...any) error {
+		t.Helper()
+		tx, err := h.super.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, "SET LOCAL ROLE "+role); err != nil {
+			t.Fatal(err)
+		}
+		if org != nil {
+			if _, err := tx.Exec(ctx, "SELECT set_config('paddock.org_id', $1, true)", org.String()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return tx.QueryRow(ctx, stmt).Scan(dest...)
+	}
+	for _, org := range []uuid.UUID{a, b} {
+		var counted, listed int
+		if err := as("paddock_api", &org, "SELECT paddock_compliance_active_api_tokens(10001)", &counted); err != nil {
+			t.Fatal(err)
+		}
+		if err := as("paddock_api", &org, "SELECT count(*) FROM api_token_listed WHERE status = 'active'", &listed); err != nil {
+			t.Fatal(err)
+		}
+		if counted != 1 || listed != 1 {
+			t.Fatalf("organization %s: function %d, token list %d, want 1 and 1", org, counted, listed)
+		}
+	}
+	var n int
+	if err := as("paddock_api", nil, "SELECT paddock_compliance_active_api_tokens(10001)", &n); err == nil {
+		t.Fatal("the api role counted without paddock.org_id, want an error")
+	}
+	var pgErr *pgconn.PgError
+	if err := as("paddock_platform", &a, "SELECT paddock_compliance_active_api_tokens(10001)", &n); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+		t.Fatalf("paddock_platform: %v, want insufficient_privilege (42501)", err)
+	}
+
+	rows, err := h.super.Query(ctx, `SELECT r.rolname FROM pg_roles r
+		JOIN pg_proc p ON p.oid = 'paddock_compliance_active_api_tokens(integer)'::regprocedure
+		WHERE r.rolname LIKE 'paddock\_%' AND NOT r.rolsuper AND r.oid <> p.proowner AND has_function_privilege(r.oid, p.oid, 'EXECUTE')
+		ORDER BY r.rolname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantees, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || strings.Join(grantees, ",") != "paddock_api,paddock_worker" {
+		t.Fatalf("grantees %v (%v), want paddock_api and paddock_worker", grantees, err)
+	}
+}
+
+func problemStatus(err error) int {
+	var p *problem.Error
+	if errors.As(err, &p) {
+		return p.Status
+	}
+	return 0
+}
+
+// TestComplianceDashboard (plan M21 §3.5): the live numbers are computed in the api role, the stored days are listed,
+// read and exported by every organization role of their organization only, and every export is recorded.
+func TestComplianceDashboard(t *testing.T) {
+	h := newComplianceHarness(t)
+	ctx := context.Background()
+	org, other := h.org(t), h.org(t)
+	now := time.Now().UTC()
+	h.device(t, org, "active", `{"disk":{"state":"compliant"}}`, now)
+	h.complianceTokens(t, org, 2, 1, 1)
+	days := []time.Time{now.AddDate(0, 0, -2), now.AddDate(0, 0, -1), now}
+	for i, d := range days {
+		if i == 2 {
+			// A different number on the last day, so that its hash differs from the earlier days'.
+			h.device(t, org, "pending", "", now)
+		}
+		if ok, err := h.snapshots.Record(systemCtx(org), d); err != nil || !ok {
+			t.Fatalf("recorded %v (%v)", ok, err)
+		}
+	}
+	if ok, err := h.snapshots.Record(systemCtx(other), now); err != nil || !ok {
+		t.Fatalf("recorded %v (%v)", ok, err)
+	}
+	dash := app.NewComplianceDashboard(h.apiRunner, h.api)
+	dash.SetClock(func() time.Time { return now })
+
+	for _, role := range []principal.Role{principal.RoleOrgAdmin, principal.RoleOrgOperator, principal.RoleOrgAuditor} {
+		ctx := adminCtx(org, role, string(role))
+		m, err := dash.Current(ctx)
+		if err != nil {
+			t.Fatalf("%s: %v", role, err)
+		}
+		if m.Devices.Active != 1 || m.Encryption.Compliant != 1 || m.Access.APITokensActive != 2 {
+			t.Fatalf("%s: live metrics %+v", role, m)
+		}
+		page := app.ListPage{Sort: "day", Offset: 0, Limit: 10}
+		listed, err := dash.List(ctx, app.ComplianceSnapshotQuery{Page: page})
+		if err != nil || listed.Count != 3 || len(listed.Items) != 3 || !listed.Items[0].Day.Before(listed.Items[2].Day) {
+			t.Fatalf("%s: list %d/%d (%v)", role, listed.Count, len(listed.Items), err)
+		}
+	}
+	if _, err := dash.Current(context.Background()); problemStatus(err) != 401 {
+		t.Fatalf("live view without a principal: %v", err)
+	}
+	if _, err := dash.Current(adminCtx(org, principal.RolePlatform, "pa")); problemStatus(err) != 403 {
+		t.Fatalf("live view as the platform role: %v", err)
+	}
+
+	admin := adminCtx(org, principal.RoleOrgAuditor, "auditor")
+	from, to := days[1].Truncate(24*time.Hour), days[2].Truncate(24*time.Hour)
+	ranged, err := dash.List(admin, app.ComplianceSnapshotQuery{From: &from, To: &to, Page: app.ListPage{Sort: "-day", Limit: 10}})
+	if err != nil || ranged.Count != 2 || !ranged.Items[0].Day.Equal(to) {
+		t.Fatalf("range %d (%v)", ranged.Count, err)
+	}
+	rows := h.snapshotRows(t, org)
+	prefix := "%" + rows[2].sum[:12] + "%"
+	hashed, err := dash.List(admin, app.ComplianceSnapshotQuery{Page: app.ListPage{Sort: "-day", Limit: 10, QPattern: &prefix}})
+	if err != nil || hashed.Count != 1 || hashed.Items[0].MetricsSha256 != rows[2].sum {
+		t.Fatalf("hash search %d (%v)", hashed.Count, err)
+	}
+	got, err := dash.Get(admin, to)
+	if err != nil || got.MetricsSha256 != rows[2].sum || got.SealedEventID != rows[2].sealedEventID {
+		t.Fatalf("day %v: %+v (%v)", to, got, err)
+	}
+	if _, err := dash.Get(admin, to.AddDate(0, 0, 1)); problemStatus(err) != 404 {
+		t.Fatalf("a day without a snapshot: %v", err)
+	}
+	if _, err := dash.Get(adminCtx(other, principal.RoleOrgAuditor, "other"), days[0].Truncate(24*time.Hour)); problemStatus(err) != 404 {
+		t.Fatalf("another organization's day: %v", err)
+	}
+
+	first := days[0].Truncate(24 * time.Hour)
+	exp, err := dash.Export(admin, first, to, app.AccessReviewCSV)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(exp.CSV)), "\n")
+	if len(lines) != 4 || !strings.HasPrefix(lines[0], "day,taken_at,schema,metrics_sha256,sealed_event_id,devices_active") ||
+		!strings.Contains(lines[3], rows[2].sum) || !strings.HasPrefix(lines[3], to.Format(time.DateOnly)+",") ||
+		!strings.Contains(exp.Filename, first.Format(time.DateOnly)+"-"+to.Format(time.DateOnly)+".csv") {
+		t.Fatalf("csv export %q for %s", exp.CSV, exp.Filename)
+	}
+	if js, err := dash.Export(admin, first, to, app.AccessReviewJSON); err != nil || len(js.Snapshots) != 3 {
+		t.Fatalf("json export %d (%v)", len(js.Snapshots), err)
+	}
+	if _, err := dash.Export(admin, first, first.AddDate(0, 0, app.ComplianceExportMaxDays), app.AccessReviewCSV); problemStatus(err) != 422 {
+		t.Fatalf("401 days: %v", err)
+	}
+	if _, err := dash.Export(admin, first.AddDate(0, 0, app.ComplianceExportMaxDays-1), first, app.AccessReviewCSV); problemStatus(err) != 400 {
+		t.Fatalf("range that ends before it starts: %v", err)
+	}
+	if _, err := dash.Export(admin, first, first.AddDate(0, 0, app.ComplianceExportMaxDays-1), app.AccessReviewJSON); err != nil {
+		t.Fatalf("400 days: %v", err)
+	}
+	var success, failure int
+	for outcome, dest := range map[string]*int{"success": &success, "failure": &failure} {
+		if err := h.super.QueryRow(ctx, "SELECT count(*) FROM action WHERE organization_id = $1 AND code = 'compliance.exported' AND outcome = $2",
+			org, outcome).Scan(dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if success != 3 || failure != 2 {
+		t.Fatalf("%d successful and %d failed export events, want 3 and 2", success, failure)
+	}
+	var params map[string]any
+	if err := h.super.QueryRow(ctx, `SELECT params FROM action WHERE organization_id = $1 AND code = 'compliance.exported'
+		AND outcome = 'success' ORDER BY started_at LIMIT 1`, org).Scan(&params); err != nil {
+		t.Fatal(err)
+	}
+	if params["from"] != first.Format(time.DateOnly) || params["to"] != to.Format(time.DateOnly) || params["format"] != "csv" ||
+		params["snapshots"] != float64(3) {
+		t.Fatalf("export event params %v", params)
+	}
+	if _, err := dash.Export(adminCtx(org, principal.RolePlatform, "pa"), first, to, app.AccessReviewCSV); problemStatus(err) != 403 {
+		t.Fatalf("export as the platform role: %v", err)
 	}
 }

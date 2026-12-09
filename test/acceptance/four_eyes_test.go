@@ -13,9 +13,24 @@ import (
 // changeRequestView is the part of a ChangeRequest the gate reads.
 type changeRequestView struct {
 	ID              string  `json:"id"`
+	RequestedByID   string  `json:"requested_by_id"`
 	State           string  `json:"state"`
 	ResultCode      *string `json:"result_code"`
 	ExecutedEventID *string `json:"executed_event_id"`
+}
+
+// changeRequestTotal is the total of a change-request list query.
+func changeRequestTotal(t *testing.T, p *env.Portal, query string) int {
+	t.Helper()
+	res := call(t, p, http.MethodGet, "/api/v1/change-requests?"+query, nil)
+	expectStatus(t, res, http.StatusOK, "")
+	var page struct {
+		Total int `json:"total"`
+	}
+	if err := res.JSON(&page); err != nil {
+		t.Fatal(err)
+	}
+	return page.Total
 }
 
 func readChangeRequest(t *testing.T, res env.Response) changeRequestView {
@@ -61,7 +76,7 @@ func profileClass(t *testing.T, p *env.Portal, id string) string {
 // target fails the request with stale_request; reject, cancel and the expiry end it; API tokens and operators cannot
 // request or approve, an auditor reads, another organization gets 404 (pending stack run).
 func TestFourEyes(t *testing.T) {
-	slug, _ := gateOrganization(t)
+	slug, orgID := gateOrganization(t)
 	alice := newGateAdmin(t, slug)
 	operator := tempPortal(t, "fe-operator", env.RoleGroup(slug, "operators"))
 	auditor := tempPortal(t, "fe-auditor", env.RoleGroup(slug, "auditors"))
@@ -122,6 +137,23 @@ func TestFourEyes(t *testing.T) {
 	expectStatus(t, call(t, auditor, http.MethodGet, "/api/v1/change-requests?state=requested", nil), http.StatusOK, "")
 	expectStatus(t, call(t, auditor, http.MethodGet, "/api/v1/change-requests/"+r.ID, nil), http.StatusOK, "")
 	expectStatus(t, call(t, login(t, env.Alice), http.MethodGet, "/api/v1/change-requests/"+r.ID, nil), http.StatusNotFound, "not_found")
+
+	// The list answers by identity (AUD-15-6): the request waits for bob, not for its requester.
+	if r.RequestedByID == "" {
+		t.Fatal("the change request names no requester ID")
+	}
+	if n := changeRequestTotal(t, bob.portal, "waiting_for_me=true&page_size=10"); n != 1 {
+		t.Fatalf("waiting for bob: %d, want 1", n)
+	}
+	if n := changeRequestTotal(t, alice.portal, "waiting_for_me=true&page_size=10"); n != 0 {
+		t.Fatalf("waiting for alice: %d, want 0", n)
+	}
+	if n := changeRequestTotal(t, auditor, "waiting_for_me=true&page_size=10"); n != 0 {
+		t.Fatalf("waiting for the auditor: %d, want 0", n)
+	}
+	if n := changeRequestTotal(t, bob.portal, "requested_by_id="+r.RequestedByID+"&state=requested"); n != 1 {
+		t.Fatalf("requests of alice: %d, want 1", n)
+	}
 
 	// Who may not decide.
 	alice.stepUp(t)
@@ -221,6 +253,130 @@ func TestFourEyes(t *testing.T) {
 		if ev := requestEvent(t, alice.portal, "change_request.expired", r.ID); ev.Actor.Type != "system" {
 			t.Fatalf("change_request.expired actor %+v", ev.Actor)
 		}
+	})
+
+	// The registry (PDK-1180): one operation of three families is refused, requested and executed by the approval; the
+	// assignment is scoped to a device group, which then grants root to the devices that join it.
+	rootGroup := func() string {
+		res := call(t, alice.portal, http.MethodPost, "/api/v1/device-groups", map[string]any{"name": uniqueName("fe root")})
+		expectStatus(t, res, http.StatusCreated, "")
+		return createdID(t, alice.portal, "/api/v1/device-groups", res)
+	}()
+	t.Run("registry families", func(t *testing.T) {
+		suffix := uniqueSuffix()
+		for _, op := range []struct {
+			id, method, path string
+			body             map[string]any
+		}{
+			{"createProfileAssignment", http.MethodPost, "/api/v1/profile-assignments",
+				map[string]any{"profile_id": profile, "subject_type": "global", "device_group_id": rootGroup}},
+			{"createManagedFile", http.MethodPost, "/api/v1/managed-files",
+				map[string]any{"path": "/etc/cron.d/fe-" + suffix, "content": "* * * * * root true\n"}},
+			{"createSoftwareSource", http.MethodPost, "/api/v1/software-sources",
+				map[string]any{"slug": "fe-" + suffix, "name": "FE " + suffix, "uris": []string{"https://apt.gates.example/"},
+					"suites": []string{"stable"}, "components": []string{"main"}, "signing_key": gateSourceKey, "fingerprint": gateSourceFP}},
+		} {
+			alice.stepUp(t)
+			res := call(t, alice.portal, op.method, op.path, op.body)
+			expectStatus(t, res, http.StatusConflict, "approval_required")
+			res = call(t, alice.portal, http.MethodPost, "/api/v1/change-requests", map[string]any{
+				"operation": op.id, "body": op.body, "reason": "family walk"})
+			expectStatus(t, res, http.StatusCreated, "")
+			r := readChangeRequest(t, res)
+			bob.stepUp(t)
+			res = call(t, bob.portal, http.MethodPost, "/api/v1/change-requests/"+r.ID+"/approve", nil)
+			expectStatus(t, res, http.StatusOK, "")
+			if done := readChangeRequest(t, res); done.State != "executed" || done.ExecutedEventID == nil {
+				t.Fatalf("%s: approved request %+v", op.id, done)
+			}
+		}
+		alice.stepUp(t)
+		res := call(t, alice.portal, http.MethodPost, "/api/v1/change-requests", map[string]any{
+			"operation": "createPermissionProfile", "body": map[string]any{"name": "x", "class": "full", "sudo": "ALL"}, "reason": "unknown field"})
+		expectStatus(t, res, http.StatusUnprocessableEntity, "invalid_request")
+	})
+
+	// Enrollment tokens cannot be requested (plan M21 amendment 2026-12-09 b, AUD-15-4).
+	t.Run("enrollment token", func(t *testing.T) {
+		body := map[string]any{"name": uniqueName("fe token"), "max_uses": 1, "auto_approve": false,
+			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "device_group_id": rootGroup}
+		alice.stepUp(t)
+		res := call(t, alice.portal, http.MethodPost, "/api/v1/enrollment-tokens", body)
+		expectStatus(t, res, http.StatusConflict, "approval_unavailable")
+		expectOneEvent(t, alice.portal, res.RequestID, "enrollment_token.created", "failure")
+		res = call(t, alice.portal, http.MethodPost, "/api/v1/change-requests", map[string]any{
+			"operation": "createEnrollmentToken", "body": body, "reason": "enroll into root"})
+		expectStatus(t, res, http.StatusUnprocessableEntity, "invalid_request")
+		delete(body, "device_group_id")
+		res = call(t, alice.portal, http.MethodPost, "/api/v1/enrollment-tokens", body)
+		expectStatus(t, res, http.StatusCreated, "")
+		removeCreated(t, alice.portal, "/api/v1/enrollment-tokens", res)
+		var created struct {
+			Secret string `json:"secret"`
+		}
+		if err := res.JSON(&created); err != nil || created.Secret == "" {
+			t.Fatalf("token without the group: %s", res.Body)
+		}
+	})
+
+	// A user created through an approved request gets its setup link afterwards (amendment 2026-12-09 b point 7).
+	t.Run("user setup link", func(t *testing.T) {
+		domain := "fe-" + uniqueSuffix() + ".test"
+		expectStatus(t, call(t, login(t, env.PlatformAdmin), http.MethodPatch, "/api/platform/v1/organizations/"+orgID.String(),
+			map[string]any{"domains": []string{domain}}), http.StatusOK, "")
+		alice.stepUp(t)
+		res := call(t, alice.portal, http.MethodPost, "/api/v1/change-requests", map[string]any{
+			"operation": "createUser", "body": map[string]any{"username": "fe-new@" + domain, "display_name": "FE New"}, "reason": "new hire"})
+		expectStatus(t, res, http.StatusCreated, "")
+		r := readChangeRequest(t, res)
+		bob.stepUp(t)
+		res = call(t, bob.portal, http.MethodPost, "/api/v1/change-requests/"+r.ID+"/approve", nil)
+		expectStatus(t, res, http.StatusOK, "")
+		if done := readChangeRequest(t, res); done.State != "executed" {
+			t.Fatalf("approved user request %+v", done)
+		}
+		res = call(t, alice.portal, http.MethodGet, "/api/v1/users?q=fe-new@"+domain, nil)
+		expectStatus(t, res, http.StatusOK, "")
+		var page struct {
+			Items []struct {
+				ID string `json:"id"`
+			} `json:"items"`
+		}
+		if err := res.JSON(&page); err != nil || len(page.Items) != 1 {
+			t.Fatalf("users after the approval: %s", res.Body)
+		}
+		alice.stepUp(t)
+		expectStatus(t, call(t, alice.portal, http.MethodPost, "/api/v1/users/"+page.Items[0].ID+"/enrolment-link", nil), http.StatusCreated, "")
+	})
+
+	// The declarative document answers 409 and applies nothing (plan M21 decision 30).
+	t.Run("declarative", func(t *testing.T) {
+		before := listTotal(t, alice.portal, "/api/v1/change-sets")
+		doc := getConfig(t, alice.portal)
+		doc["permission_profiles"] = append(doc["permission_profiles"].([]any), map[string]any{"name": "fe-doc-root", "class": "full"})
+		doc["profile_assignments"] = append(doc["profile_assignments"].([]any),
+			map[string]any{"profile": "fe-doc-root", "subject": map[string]any{"type": "global"}})
+		alice.stepUp(t)
+		expectStatus(t, putConfig(t, alice.portal, doc, false), http.StatusConflict, "approval_required")
+		if after := listTotal(t, alice.portal, "/api/v1/change-sets"); after != before {
+			t.Fatalf("change sets %d after a refused document, want %d", after, before)
+		}
+	})
+
+	// A hand-over by an operator never reaches the gate (plan M21 decision 36).
+	t.Run("hand-over", func(t *testing.T) {
+		alice.stepUp(t)
+		d := activeDevice(t, alice.portal, "", "fe-handover-"+uniqueSuffix())
+		res := call(t, operator, http.MethodGet, "/api/v1/devices/"+d.DeviceID, nil)
+		expectStatus(t, res, http.StatusOK, "")
+		var dev struct {
+			Hostname string `json:"hostname"`
+		}
+		if err := res.JSON(&dev); err != nil {
+			t.Fatal(err)
+		}
+		res = call(t, operator, http.MethodPost, "/api/v1/devices/"+d.DeviceID+"/hand-over", handoverBody(dev.Hostname, nil))
+		expectStatus(t, res, http.StatusOK, "")
 	})
 
 	// Switching off is a gated change too; the platform operator switches it off (plan M21 decision 26).
