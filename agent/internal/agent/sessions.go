@@ -76,7 +76,7 @@ func sessionAttrs(s sessions.Session) []any {
 	return []any{"user", s.User, "session_id", s.ID, "class", s.Class, "type", s.Type, "seat", s.Seat}
 }
 
-// logSkippedSessions logs, at debug level and once per session, why a session of the poll is no login to report. The
+// logSkippedSessions logs once per session, why a session of the poll is no login to report. The
 // sessions of logins are the new ones of this poll and are logged as found.
 func (a *Agent) logSkippedSessions(ctx context.Context, list, logins []sessions.Session, local map[string]int) {
 	reasons := map[string]string{}
@@ -91,7 +91,7 @@ func (a *Agent) logSkippedSessions(ctx context.Context, list, logins []sessions.
 		delete(reasons, sessions.Key(s))
 	}
 	for _, s := range a.skippedSessions.Fresh(list, reasons) {
-		slog.DebugContext(ctx, "session not reported", append(sessionAttrs(s), "reason", reasons[sessions.Key(s)])...)
+		slog.InfoContext(ctx, "session not reported", append(sessionAttrs(s), "reason", reasons[sessions.Key(s)])...)
 	}
 }
 
