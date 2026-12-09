@@ -173,8 +173,35 @@ func TestDMSPeriodEndsWithoutToken(t *testing.T) {
 		t.Fatal("fresh ticket not accepted")
 	}
 	w.advance(12 * day)
-	if r := w.refusedReasons(t); len(r) != 2 || w.a.loadDMS().Triggered {
-		t.Fatalf("second silence: reported %v, state %+v", r, w.a.loadDMS())
+	if r := w.refusedReasons(t); len(r) != 2 || w.a.loadDMS().Triggered || len(w.elapsed) != 0 {
+		t.Fatalf("second silence: reported %v, state %+v, self-locks %v", r, w.a.loadDMS(), w.elapsed)
+	}
+}
+
+// TestDMSTokenStoredAfterThePeriod (PDK-1146): a token that becomes readable again after the period ended without a
+// newer ticket is handed over on the next tick, as for a device that never lost it; the old false Triggered flag
+// blocked that until the next ticket. The missing token is not reported a second time.
+func TestDMSTokenStoredAfterThePeriod(t *testing.T) {
+	w := newDMSWorld(t, true)
+	day := 24 * time.Hour
+	if err := os.Remove(w.a.d.Layout.Join(selfLockFile)); err != nil {
+		t.Fatal(err)
+	}
+	w.advance(12 * day)
+	if len(w.elapsed) != 0 {
+		t.Fatalf("handed over without a token: %v", w.elapsed)
+	}
+	if err := fsutil.WriteFile(w.a.d.Layout.Join(selfLockFile), []byte("self-lock-token"), 0o600, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w.advance(DMSTick)
+	st := w.a.loadDMS()
+	if len(w.elapsed) != 1 || w.elapsed[0] < 10*day || !st.Triggered {
+		t.Fatalf("token stored again: self-locks %v, state %+v", w.elapsed, st)
+	}
+	w.advance(day)
+	if r := w.refusedReasons(t); len(w.elapsed) != 1 || len(r) != 1 {
+		t.Fatalf("after the hand-over: self-locks %v, reported %v", w.elapsed, r)
 	}
 }
 
