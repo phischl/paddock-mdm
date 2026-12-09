@@ -163,6 +163,17 @@ func (f *fixture) waitProbed(t *testing.T) {
 	})
 }
 
+// waitIconsSynced waits until the icon round that the last SetBundle woke has ended. The rounds run one after the
+// other, so a round that starts after a second wake-up proves the one before it is over. Tests that assert an icon was
+// not fetched need this positive event: no condition can show that nothing more happens.
+func (f *fixture) waitIconsSynced(t *testing.T) {
+	t.Helper()
+	idle := func() bool { return len(f.svc.iconWake) == 0 }
+	eventually(t, idle)
+	signal(f.svc.iconWake)
+	eventually(t, idle)
+}
+
 // eventually waits up to five seconds for cond.
 func eventually(t *testing.T, cond func() bool) {
 	t.Helper()
@@ -597,7 +608,7 @@ func TestIcons(t *testing.T) {
 	}
 	f.svc.SetBundle(softwareBundle(sp), fetch)
 	f.waitRefreshed(t)
-	time.Sleep(50 * time.Millisecond)
+	f.waitIconsSynced(t)
 	mu.Lock()
 	defer mu.Unlock()
 	if fetched[entryB] != 1 || fetched[entryC] != 1 || fetched[bundle.SoftwareRuntimeEntryID] != 0 {
@@ -635,7 +646,7 @@ func TestIconsStopOn429(t *testing.T) {
 	eventually(t, func() bool { return count() == 1 })
 	f.svc.SetBundle(b, fetch)
 	f.waitRefreshed(t)
-	time.Sleep(50 * time.Millisecond)
+	f.waitIconsSynced(t)
 	if n := count(); n != 1 {
 		t.Fatalf("fetches after a 429: %d, want 1", n)
 	}
