@@ -778,3 +778,156 @@ it is not the plan-reuse defect decision 5 guards against.
   (decision 24); this is intended.
 - The statement in `docs/operations/capacity.md` ("Query planning") that the test bounds each query to 1 s is
   corrected with this amendment.
+
+## Amendment 2026-12-09 (8) — The attention view is planned without nested loops and reads each large table once (PDK-1283, PDK-1122e)
+
+Status of this amendment: Proposed (architect, 2026-12-09; alpha.12 blocker, decisions-alpha12 §26). It adds decisions
+25 to 29. Decisions 1 to 24 stay; the planner setting of decision 25 is scoped to one function, like the two settings
+of the deletion issue function (plan M17 amendment aa), and changes nothing on the pools. Implementation: PDK-1283,
+after PDK-1122e has merged. The index of decision 27 is added by PDK-1122e (plan M5a amendment 2026-12-09 j).
+
+### Finding
+
+The attention view `attention_condition` (newest definition: migration 00191 of PDK-1122e) is read by six queries:
+`ListAttention`, `CountAttention`, `ListAttentionDevices`, `CountAttentionDevices`, `ListAttentionConditionKeys`
+(worker findings loop) and `OverviewAttention`. All of them are planned per execution (decision 1). Their plans are
+bounded only while PostgreSQL's statistics know the organization.
+
+Measured on a throwaway `postgres:18.7` container (the image of `deploy/compose/versions.env`, schema of PDK-1122e's
+head 45a643db, never the devstack), autovacuum off. Seed as `planOrgs` plus plan M5a amendment i, I-5: per device a
+status row, a bundle, an inventory reference and two passing inventory policy results; 3 silent and 3 binary-alerted
+devices per organization of 70 000 devices; organizations of 5 and 2 000 devices next to them. Reads as `paddock_api`
+in the organization, `jit = off`, `max_parallel_workers = 0`, heap tuples plus index entries of the transaction
+(`tupleCount` of decision 22). States:
+- **current**: `VACUUM ANALYZE` after the seed;
+- **stale**: the organization of 70 000 devices was seeded after the last `ANALYZE` (the statistics know only the other
+  organizations), then `VACUUM`;
+- **none**: `pg_clear_relation_stats` and `pg_clear_attribute_stats` on every table (PostgreSQL 18), then `VACUUM`;
+  the state of a never-analyzed database after a bulk load.
+
+| Query, organization of 70 000 devices | current | stale | none |
+| --- | --- | --- | --- |
+| all six, view of 00191 | 716 113 (`CountAttention` 860 120) — over the budget of 700 000 | more than 10 s / 30 s / 60 s, aborted | more than 10 s, aborted |
+| five of them (`ListAttention`, `CountAttention`, `CountAttentionDevices`, `ListAttentionConditionKeys`, `OverviewAttention`), this amendment | 420 039, 0.18–0.25 s | 420 039, 0.28–0.33 s | 420 030, 0.23–0.28 s |
+| `ListAttentionDevices`, this amendment | 420 045 | 490 039 | 490 030 |
+| this amendment in the 5-device organization | 52 | — | 52 |
+
+The rows "this amendment" ran with the function of decision 25, the body of decision 26 and the index of decision 27,
+each state at a one-minute host load of 9.6 to 10.2 (22 cores). In the stale state the organizations of 70 000 devices
+already analyzed were neighbours of the measured one. Without decision 27 the same body read 1 260 024 tuples in the
+stale state: the planner, estimating one row for the organization, took `inventory_policy_result_org_idx
+(organization_id)` instead of the partial indexes for all three policy branches and read the organization's 140 000
+results three times. The function's rows equal the view's rows, checked with `EXCEPT ALL` in both directions on an
+organization with one device per kind (30 rows, 17 kinds, including a revocation request of a retired device).
+
+Per branch of the 00191 view (each branch's `SELECT` alone, 10 s limit):
+- **stale**: the five branches that join `device` and `device_status` (`presumed_lost`, `disk_not_compliant`,
+  `login/sudo_apply_failed`, `config_behind`, `clock_drift`) run longer than 10 s. The planner estimates one row for
+  an organization the statistics do not know, so every index led by `organization_id` costs as little as a key
+  lookup: it builds a nested loop over the organization's devices whose inner side scans
+  `device_status_disk_state_idx` by organization alone, with the device as a filter — 70 000 × 70 000 rows.
+- **none**: `config_behind` runs longer than 10 s (its `LATERAL` bundle lookup takes `bundle_org_idx` per device);
+  the others read 70 000 to 280 000 tuples.
+- **current**: within the budget only by a small margin; the four `device_status` branches each read all status rows
+  (72 005), `config_behind` 284 014, and `baseline_failed` 144 010, because it reads every inventory policy result of
+  the organization to find the failing baseline ones (the PDK-1122e stop).
+
+`SET enable_nestloop = off` alone (session-level, on the 00191 view) removes the quadratic shapes except the
+`LATERAL` of `config_behind`, but every branch then hash-joins the organization's devices again: about 140 000 tuples
+per branch, above the budget in every state.
+
+### Options
+
+- **A — Function-local `enable_nestloop = off` plus a view body that reads `device` and `device_status` once, without
+  `LATERAL` or correlated subqueries.** + Every join is a hash join whatever the estimates; each large table is read
+  once; the six queries keep their text. − A PL/pgSQL function between the queries and the view's SQL; filters of
+  the queries no longer reach into the branches. **Chosen.**
+- **B — `enable_nestloop = off` without restructuring.** − Measured above: over the budget, and `config_behind`
+  stays unbounded. Rejected.
+- **C — Statistics measures** (`ANALYZE` after a bulk load, `ALTER COLUMN organization_id SET STATISTICS 0` or an
+  `n_distinct` override). − Amendment 3 option 3 rejected them for the same class; the worker has no maintenance
+  right (amendment 6 option c); a statistics target of 0 on `organization_id` of every organization table would
+  change every plan of every pool, far beyond the attention view. Rejected.
+- **D — Indexes that contain the device as their second column.** − Rejected by amendment 3 for `device` and
+  `device_status`: those indexes exist for their second column. Rejected.
+- **E — A short `statement_timeout` for the attention queries.** − Fails the dashboard and the findings loop during
+  the whole stale window instead of answering. Rejected.
+
+### Decision
+
+25. **The attention view is computed by one function.** Migration (PDK-1283, number at merge) creates:
+
+    ```sql
+    CREATE FUNCTION paddock_attention_conditions()
+      RETURNS TABLE (kind text, device_id uuid, hostname text, since timestamptz, detail text, id text)
+      LANGUAGE plpgsql STABLE SECURITY INVOKER
+      SET search_path = pg_catalog, public, pg_temp
+      SET enable_nestloop = off
+    AS $fn$
+    BEGIN
+      RETURN QUERY EXECUTE '<the view body of decision 26, as one constant string>';
+    END $fn$;
+    REVOKE ALL ON FUNCTION paddock_attention_conditions() FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION paddock_attention_conditions() TO paddock_api, paddock_worker;
+    CREATE OR REPLACE VIEW attention_condition WITH (security_invoker = true) AS
+      SELECT kind, device_id, hostname, since, detail, id FROM paddock_attention_conditions();
+    ```
+
+    - `SECURITY INVOKER`: the caller's role and its row-level security apply, as with the view today.
+    - `RETURN QUERY EXECUTE`: the statement is planned at every call, in the caller's organization (decision 1). A
+      static statement without parameters in PL/pgSQL would keep one plan per connection, the trap decision 1
+      closes.
+    - `enable_nestloop = off` acts only while the function runs. In PostgreSQL 18 a disabled node is counted, not
+      forbidden: a nested loop remains only where no other join exists (the cross joins with the one-row release key
+      and with the two login areas), and those loop over one row or two values.
+    - The view keeps its name, columns, `security_invoker` and grants; the six queries are not changed.
+    - `proconfig` of the function is exactly `search_path=pg_catalog, public, pg_temp` and `enable_nestloop=off`.
+26. **Shape of the view body.** The body is the newest view definition with these changes and no others:
+    - It starts with `WITH d AS MATERIALIZED (SELECT <the device columns the branches use> FROM device), s AS
+      MATERIALIZED (SELECT <the status columns the branches use, health -> 'disk' ->> 'state' AS disk_state> FROM
+      device_status)`. `d` holds every device of the organization, in every state; each branch keeps its own state
+      condition unchanged (the revocation branch has none and lists requests of devices in any state).
+    - Every branch reads `d` instead of `device` and `s` instead of `device_status`.
+    - `config_behind` joins `(SELECT DISTINCT ON (device_id) device_id, version, created_at FROM bundle ORDER BY
+      device_id, version DESC) b ON b.device_id = d.id` instead of the `LATERAL` subquery.
+    - `disk_conversion_failed` reads `(SELECT DISTINCT ON (device_id) id, device_id, phase, phase_at, failure_stage,
+      failure_reason FROM device_disk_conversion ORDER BY device_id, (phase IN ('requested','prepared','encrypting'))
+      DESC, phase_at DESC, id DESC) c` with `c.phase = 'failed'` instead of the correlated subquery; that is the same
+      row (the device's first conversion in that order, and only if it failed).
+    - The body contains no `LATERAL` and no subquery that refers to an outer column.
+    - A new branch follows the same rules: it reads `d` and `s`, joins by device, contains no `LATERAL` or correlated
+      subquery, and reads a condition table whose rows are rare through a partial index led by `organization_id`.
+27. **No index led by `organization_id` alone on `inventory_policy_result`.** `inventory_policy_result_org_idx
+    (organization_id)` is replaced by `inventory_policy_result_org_passing_idx (organization_id, passing)`, built
+    concurrently before the old one is dropped concurrently. Every attention branch on that table filters `NOT
+    passing`, so whichever index the planner takes, it reads only the organization's failing results; the deletion's
+    lookups by organization (plan M17 amendment q point 1) use the prefix. With statistics a partial index is
+    preferred; without them an organization-only index looks as cheap and wins (measured above). PDK-1122e makes the
+    change in its index migration, because its seed exposes the cost (plan M5a amendment j); PDK-1283 relies on it.
+28. **Proof.** A new test in `server/internal/platform/db` runs the six queries once each on the organization pool in
+    the organization of `planLargeDevices` devices, with the seed of `planOrgs` (including M5a amendment i, I-5), in
+    the states stale, none and current as defined above, in this order, and asserts the attention budget of decision
+    22 (10 × `planLargeDevices` tuples) for each query in each state, with `max_parallel_workers = 0` and the
+    `planDeadline` abort. It also asserts `proconfig` of decision 25. `TestOrganizationPoolPlansPerExecution` stays as
+    it is.
+29. **Rules.** The budget is not raised. A change of the attention body that breaks decision 26 or the test of
+    decision 28 stops and goes to the architect.
+
+### Consequences
+
+- + The attention page, its counts, the overview and the findings loop answer in about half a second at 70 000
+  devices even before PostgreSQL has statistics of a new organization; at the measured size they read about 6 tuples
+  per device instead of 8 to 12.
+- + The PDK-1122e seed fits the budget without raising it (decision 27).
+- − Rare-condition tables that are not rare in a given organization (`device_command` behind `uninstall_pending`
+  during an organization's deletion, `vulnerability_finding` behind `patch_sla_breached`) are read once per call by a
+  hash join; that is linear in their rows of the organization, not quadratic. The seed has none of them; the risk is
+  named in plan M5a amendment j.
+- − Filters of `ListAttention` and `CountAttention` (`q`, `kinds`) no longer skip branches; every call computes the
+  whole view. The measurement above already includes that.
+- − `TestAttentionDevicesGenericPlan` (PDK-094) asserts that `device_alert` is scanned by exactly one plan node of
+  `ListAttentionDevices`. Behind a function scan no table node is visible; PDK-1283 restates that test as "the plan
+  contains exactly one function scan of `paddock_attention_conditions` and no table node that refers to a query
+  parameter", which is the same property (the filters stay outside the view's computation), now guaranteed by the
+  function boundary.
+- Follow-up: `docs/operations/capacity.md` ("Query planning") names the function and its setting.
