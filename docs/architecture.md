@@ -868,10 +868,12 @@ reports `bundle.rejected` with a reason code:
 > value with `ErrSchema`. An agent that does not know the field enforces, which is why the server sets
 > report-only only for devices whose agent declared `enrollment_method: adopted`.
 
-> **Amendment 2026-12-08 (planned: plan M20 for 0.1.0-alpha.12, plan M22 for 0.1.0-alpha.13; ADR 0058 and 0062 Accepted, ADR 0063 Proposed):** four optional additions, all
+> **Amendment 2026-12-08 (plan M20 shipped with 0.1.0-alpha.12; plan M22 planned for 0.1.0-alpha.13; ADR 0058 and 0062 Accepted, ADR 0063 Proposed):** four optional additions, all
 > additive (ADR 0013) and rendered only for agents of the release that ships them. `reboot: {mode, notify_after_days,
-> deadline_days, max_deferrals, deferral_hours, windows}`, the organization's reboot policy for the device, absent
-> while the mode is `off` (§12.5). `secrets: [{id, version, enc, ciphertext}]`, values sealed to the device
+> deadline_days, max_deferrals, deferral_hours, windows}`, the reboot policy the compiler resolved for the device
+> (`notify` or `enforce`; the organization's settings or, with overrides, the least intrusive mode and the largest value
+> of each number over the device groups' overrides), absent while the resolved mode is `off` and for agents before
+> 0.1.0-alpha.12; `windows` is the same union of maintenance windows as `software.windows` (§12.5). `secrets: [{id, version, enc, ciphertext}]`, values sealed to the device
 > encryption key of §6.2 with HPKE (the list shown in the example above, built by plan M22; until then no bundle
 > carries it). `network: {ca_certificates, wifi, wireguard}` and `desktop: {…}`, typed profiles mapped to the
 > internal resources `network` and `desktop` (§11.3). The `file` resource gains `content_base64` and `triggers`.
@@ -1633,11 +1635,16 @@ Expired commands are marked `expired` and never executed (platform outage questi
 > readable by the auditor or a platform role. Runbook `docs/operations/diagnostics.md`, privacy text
 > `docs/compliance/privacy.md`.
 
-> **Amendment 2026-12-08 (planned for 0.1.0-alpha.12: plan M20, ADR 0059 — Accepted):** an `uninstall` command can be requested with
-> `delivery: release_file`. The worker stores its signed envelope, an organization administrator downloads it after a
-> step-up (`device.release_file_downloaded`), and root runs `paddockd unenroll --release <file>` on a device that
-> cannot reach the server. The agent verifies the file like a delivered command (signature, device, organization,
-> expiry, not executed before) and runs the same removal. There is no removal without a signed command.
+> **Amendment 2026-12-08 (plan M20, ADR 0059; shipped with 0.1.0-alpha.12):** an `uninstall` command can be requested with
+> `delivery: release_file` (stored in the command's params; the command is still delivered online when the device checks
+> in first, and its ID makes both paths one execution). The worker stores its signed envelope in `device_release_file`
+> while the command is open, an organization administrator downloads it after a step-up
+> (`GET /api/v1/devices/{id}/uninstall/release-file`, `device.release_file_downloaded`), and root runs `paddockd
+> unenroll --release <file>` on a device that cannot reach the server; it exits 0 when the removal started, 1 on a
+> refusal, 2 on a usage error, 3 deferred, 4 when only the device's own evidence shows a removal and 5 when the outcome
+> is unknown. The agent verifies the file like a delivered command (signature, device, organization, type, expiry, not
+> executed before) and runs the same removal. There is no removal without a signed command. Runbook
+> `docs/operations/uninstall.md`.
 
 ### 11.5 Events and detection (layer 3)
 
@@ -1878,13 +1885,16 @@ test is replaced by the pilot feedback of the reference deployment.
 - Holds: `apt-mark hold` (no version) or an `apt_preferences` pin (`Pin-Priority: 1001` to a version).
 - Immediate install: command `install_now`; holds win over immediate install for the same package
   (the API returns 409 `package_on_hold`).
-- Reboot required: reported (`updates.reboot_required`); Paddock never reboots for updates in v1.
-  *(Planned for 0.1.0-alpha.12: plan M20, ADR 0058 — Accepted: the server keeps since when a restart is pending; an organization chooses
-  per organization and device group between `off` (default, as today), `notify` and `enforce`. Under `enforce` the
-  agent restarts the device after the deadline plus the user's deferrals, inside the device's maintenance window,
-  at least 15 minutes after a fresh final warning, never while logind holds a block inhibitor for shutdown (checked
-  by the agent, then `systemctl reboot --check-inhibitors=no`) and never with force, only for a restart the
-  operating system asked for. Design contract 8 is unchanged: a restart is not a lock, wipe or block.)*
+- Reboot required: reported (`updates.reboot_required`), and the server keeps since when a restart is pending for
+  every device (`device_status.reboot_pending_since`). **Paddock restarts a device only under an organization's
+  `enforce` policy, and only for a restart the operating system asked for** (`/var/run/reboot-required`; ADR 0058
+  decision 6). The organization chooses per organization and device group between `off` (default: report only),
+  `notify` and `enforce`. Under `enforce` the agent restarts the device after the deadline plus the user's postponements,
+  inside the device's maintenance window, 15 to 60 minutes after a fresh final warning that every signed-in graphical
+  user received, never while logind holds a block inhibitor for shutdown (checked by the agent, then `systemctl reboot
+  --check-inhibitors=no`), never with force, and not during a disk conversion, an agent update, a pending removal or
+  revocation or a package run. Design contract 8 is unchanged: a restart is not a lock, wipe or block, the default is
+  `off`, and an unreachable server neither triggers nor prevents it. Runbook `docs/operations/reboots.md`.
 
 Software catalog (M13a, ADR 0042): catalog entries with package names per distribution, release and architecture,
 assigned per device group with the intents required, uninstall, hold and forbid; `required latest` is installed and
@@ -1944,6 +1954,32 @@ the shared catalog follow (plan M13c §3.4 to §3.6).
   sequence follows, the confirmation POST is attempted once.
 - The worker marks devices silent past the period as `presumed_self_locked`.
 - A blocked connection triggers the switch like an outage; the portal says so at the setting.
+
+> **Amendment 2026-12-09 (ADR 0065, plan M4c.2) [Revised 2026-12-09, pass 3; revised 2026-12-09, pass 4]:** a stall in time-ticket issuance
+> (OpenBao sealed, compiler stopped, Transit failing) must not count as silence for a device that keeps checking in.
+> For every organization with the switch on, the compiler keeps a **ladder** of ordinary time tickets pre-signed for
+> future instants in Valkey `tt:<org>:ladder`, **[pass 4]** reaching seven rung spacings but at most 14 days ahead
+> (`H_org = min(14 d, 7·S)`; development at most 60 min). The rungs are spaced per
+> organization at about half the time between a ticket and the first warning (`S = min(7 d, max(6 h, (P − W)/2
+> rounded down to 6 h))`, 7 days at the default settings; development in minutes); they are stored under fixed
+> 6-hour slots, each slot holding the rung due at it, so the gateway needs no per-organization knowledge. An organization whose settings
+> give `S ≥ P − W` gets no ladder (not reachable in production today). Each value is sealed at rest (AES-256-GCM,
+> bound to organization and slot) with the ladder key `.secrets/time_ticket_ladder_key`, which only the compiler and
+> the gateway read; it is generated automatically and is not needed for a restore (a lost key means a budget-limited
+> rebuild). Key rotations rebuild a ladder out of place and swap it atomically; turning the switch off deletes the
+> ladder at once; ladders expire after their horizon. The gateway returns the newer of `tt:<org>` and the rung that is
+> due by the earlier of its own and Valkey's clock, and never a rung before its `issued_at`. The agent and
+> `paddock-revoke` are unchanged: a rung is a ticket like any other, and only a check-in obtains it through the
+> product, so a device that does not reach Paddock still locks after the period, up to a bounded residual for someone
+> who could read the stored ladder and also interpose on the device's connection: at most `⌈H_org / S⌉ + 1` periods,
+> **[pass 4]** at most 8 for every configuration in steady state, up to 16 for one round during a settings change or key rotation
+> with several compiler replicas (3 at the default settings; the regular ticket of the same read adds
+> one pre-existing period; RR-15). The worker probes ticket age and ladder end from metadata (`tts:<org>`, ladder
+> field names); Prometheus alerts `PaddockTimeTicketIssuanceStalled` (30 min), `PaddockTimeTicketIssuanceStalledLong`
+> (24 h), `PaddockTimeTicketLadderShort` (**[pass 4]** less than half of `H_org` left), `PaddockTimeTicketMissing`,
+> `PaddockTimeTicketLadderUnreadable` and `PaddockTimeTicketLadderDisabled` tell operators
+> (`docs/operations/revocation.md`, *Time-ticket issuance stalled*). A stall longer than **[pass 4]** `H_org − S + P`
+> (at least 3 days plus the period) still locks devices in contact (RR-15).
 
 ### 12.7 Adoption of existing devices
 
@@ -2454,6 +2490,15 @@ reason), `outbox`, `action`, `alert`, `device_status`, `tamper_finding`, `instal
 > `escrow_refusal` (PDK-794): one row per escrow upload refused after an issued Destroy, with the tenant policy.
 > Retention: ADR 0032 amendment 2026-11-06.
 
+> **Amendment 2026-12-09 (M20, ADR 0058, ADR 0059, plan M20 §6.1):** new organization-scoped tables in the database
+> `paddock`, all with RLS and registered in `offboarding_table`: `organization_reboot_settings` (one row per organization:
+> `mode`, `notify_after_days`, `deadline_days`, `max_deferrals`, `deferral_hours`), `device_group_reboot_policy` (the
+> same values as a full override per device group), `user_offboarding` (one row per offboarding run: user, reason, state
+> `running`, `completed` or `completed_with_errors`, `steps` as JSON, the correlation ID), `device_handover` (previous and
+> new owners, reason, the two flags and the checklist, per device) and `device_release_file` (the signed envelope of an
+> uninstall command with `delivery: release_file`, one row per command). `device_status` gains `reboot_pending_since`,
+> `reboot_due_at` and `reboot_deferrals_used`. Retention: ADR 0032 amendment 2026-12-09.
+
 ### 16.2 Conventions
 
 - Primary keys UUIDv7 (time-ordered) generated in Go; timestamps `timestamptz` in UTC.
@@ -2601,6 +2646,16 @@ reason), `outbox`, `action`, `alert`, `device_status`, `tamper_finding`, `instal
 > `oneOf`; secrets are `writeOnly`. The host commands that work without the portal are `./paddock backup now`,
 > `backup status`, `backup-target apply`, `backup-target export` and `restore` (§20, `docs/operations/backup.md`,
 > `docs/operations/restore.md`); they record their audit events through the system actor with the operator's name.
+
+> **Amendment 2026-12-09 (M20, ADR 0058, ADR 0059, plan M20 §6.4):** new endpoints `GET`/`PUT /api/v1/settings/reboot`,
+> `GET`/`PUT`/`DELETE /api/v1/device-groups/{id}/reboot-policy`, `GET /api/v1/users/{id}/offboarding-plan`, `POST
+> /api/v1/users/{id}/offboard` (`org_admin`), `GET /api/v1/user-offboardings`, `GET /api/v1/user-offboardings/{id}`,
+> `POST /api/v1/user-offboardings/{id}/retry`, `POST /api/v1/devices/{id}/hand-over`, `GET
+> /api/v1/devices/{id}/handovers`, `PUT /api/v1/devices/{id}/handovers/{handover_id}/checklist` (`org_admin`,
+> `org_operator`) and `GET /api/v1/devices/{id}/uninstall/release-file` (`org_admin`, step-up). `POST
+> /api/v1/devices/{id}/uninstall` gains `delivery`; `GET /api/v1/devices` gains the filter `reboot_pending`, the sort
+> `reboot_pending_since` and the fields `reboot_pending_since`, `reboot_due_at` and `reboot_deferrals_used`. The attention
+> kind `reboot_overdue` and the audit codes of these actions are in `docs/compliance/audit-codes.md`.
 
 ### 17.2 Device API
 
