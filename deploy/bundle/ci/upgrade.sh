@@ -214,8 +214,9 @@ ladder_key_generated() {
   local f="$W/cand/cp/.secrets/time_ticket_ladder_key"
   [[ -f "$f" && ! -L "$f" ]] || fail "the upgrade did not create .secrets/time_ticket_ladder_key"
   [[ "$(stat -c %a "$f")" == 644 ]] || fail ".secrets/time_ticket_ladder_key has mode $(stat -c %a "$f"), want 644"
-  grep -qxE '[A-Za-z0-9_-]{43}' "$f" && (($(wc -l <"$f") <= 1)) && [[ "$(tr -d '\n' <"$f" | wc -c)" -eq 43 ]] ||
+  if ! grep -qxE '[A-Za-z0-9_-]{43}' "$f" || (($(wc -l <"$f") > 1)) || [[ "$(tr -d '\n' <"$f" | wc -c)" -ne 43 ]]; then
     fail ".secrets/time_ticket_ladder_key is not a single 43-character base64url token"
+  fi
   [[ ! -e "$W/prev/cp/.secrets/time_ticket_ladder_key" ]] ||
     fail "the previous release's directory already has .secrets/time_ticket_ladder_key"
   echo "time-ticket ladder key generated"
