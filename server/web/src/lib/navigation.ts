@@ -108,6 +108,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
       { to: '/settings/approvals', label: 'nav.approvalSettings', icon: 'shield-check', visible: orgReader, testid: 'nav-approval-settings' },
       { to: '/settings/mcp', label: 'nav.mcpSettings', icon: 'cog', visible: orgReader },
       { to: '/settings/updates', label: 'nav.updateSettings', icon: 'refresh-cw', visible: orgReader },
+      { to: '/settings/reboot', label: 'nav.rebootSettings', icon: 'refresh-cw', visible: orgReader },
       { to: '/settings/rollout', label: 'nav.rolloutSettings', icon: 'rocket', visible: orgReader },
       { to: '/settings/privacy', label: 'nav.privacySettings', icon: 'shield', visible: orgReader },
       { to: '/settings/patch-sla', label: 'nav.patchSlaSettings', icon: 'timer', visible: orgReader },

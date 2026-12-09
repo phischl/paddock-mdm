@@ -353,6 +353,12 @@ const (
 	CodeSoftwareRequestApproved        Code = "software_request.approved"
 	CodeSoftwareRequestDenied          Code = "software_request.denied"
 	CodeSoftwareRequestExpired         Code = "software_request.expired"
+
+	// Reboot management events reported by a device that has a reboot section in its bundle (PDK-1168, ADR 0058).
+	CodeDeviceRebootDeferred  Code = "device.reboot_deferred"
+	CodeDeviceRebootPerformed Code = "device.reboot_performed"
+	CodeDeviceRebootFailed    Code = "device.reboot_failed"
+
 	// Patch SLA and the patch compliance report (plan M13c decisions 17 and 18): the settings, the report's view and
 	// export, and the worker's daily summary of findings open longer than the SLA (a notification code).
 	CodeSettingsPatchSLAChanged  Code = "settings.patch_sla_changed"
@@ -509,6 +515,7 @@ var deviceEventParams = []string{
 	"conversion_id", "layout", "data_bytes", "duration_s", "init_s", "init_result", "by", "state",
 	"package", "intent", "catalog_entry_id", "source",
 	"user", "entry_id", "flatpak_ref", "scope", "action",
+	"deferrals_used", "max_deferrals", "pending_since",
 }
 
 var registry = map[Code]Definition{
@@ -1477,7 +1484,7 @@ var registry = map[Code]Definition{
 		Description: "A device finished a run of regular updates (paddock-updates.timer) or of the daily security updates (unattended-upgrades) (actor: the device).",
 		Params:      deviceEventParams,
 		Outcomes:    []Outcome{OutcomeSuccess},
-		Note:        "result is ok, failed or timeout; reboot_required is reported, Paddock never reboots for updates.",
+		Note:        "result is ok, failed or timeout; reboot_required is reported; Paddock restarts the device only under a restart policy in enforce mode.",
 	},
 	CodeDeviceStaleWarning: {
 		Code: CodeDeviceStaleWarning, Emitted: true,
@@ -2161,6 +2168,27 @@ var registry = map[Code]Definition{
 		Params:      []string{"event_seq", "occurred_at", "user", "entry_id", "closed"},
 		Outcomes:    []Outcome{OutcomeSuccess},
 		Note:        "Recorded once per report; a redelivered report records nothing. closed is false when there was no open request the device reported before the withdrawal (an administrator decided it, it expired first, the user asked again afterwards, or the request has not been processed yet: it then never opens). Only an agent whose bundle carries the server's request_withdraw flag sends it; an older agent keeps the withdrawal on the device.",
+	},
+	CodeDeviceRebootDeferred: {
+		Code: CodeDeviceRebootDeferred, Emitted: true,
+		Description: "A user postponed the restart of a device that waits for one (actor: the device). deferrals_used is the number of postponements used so far, max_deferrals the number the policy allows.",
+		Params:      []string{"event_seq", "occurred_at", "deferrals_used", "max_deferrals"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "The user's name is not recorded. Only an agent whose bundle carries a reboot section (policy mode enforce) sends it.",
+	},
+	CodeDeviceRebootPerformed: {
+		Code: CodeDeviceRebootPerformed, Emitted: true,
+		Description: "A device restarted because its reboot policy required it and found a new boot afterwards (actor: the device). pending_since is when the restart became pending, deferrals_used the postponements used.",
+		Params:      []string{"event_seq", "occurred_at", "pending_since", "deferrals_used"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Only an agent whose bundle carries a reboot section sends it.",
+	},
+	CodeDeviceRebootFailed: {
+		Code: CodeDeviceRebootFailed, Emitted: true,
+		Description: "A device did not restart at its deadline (actor: the device): a session or a running operation held the restart back (reason inhibited) or the restart command failed (reason command_failed).",
+		Params:      []string{"event_seq", "occurred_at", "reason"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "The device never restarts past an inhibitor; it tries again later. Only an agent whose bundle carries a reboot section sends it.",
 	},
 	CodeSoftwareRequestOpened: {
 		Code: CodeSoftwareRequestOpened, Emitted: true,
