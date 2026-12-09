@@ -80,7 +80,15 @@ func (c *Compiler) RunPrune(ctx context.Context) {
 // (PruneRoundBudget) and the expiry of PruneRoundLimit end the round; an expired limit returns no error.
 func (c *Compiler) Prune(ctx context.Context) (PruneResult, error) {
 	res := PruneResult{Ended: PruneEndDone}
-	orgs, err := c.pool.OrganizationIDs(principal.With(ctx, principal.Principal{Kind: principal.KindSystem}))
+	// The organization listing runs under the round's limit too, so a stalled listing cannot stretch a round past it.
+	start := c.pruneClock()
+	rctx, cancel := context.WithTimeout(ctx, c.pruneLimit)
+	defer cancel()
+	orgs, err := c.pool.OrganizationIDs(principal.With(rctx, principal.Principal{Kind: principal.KindSystem}))
+	if err != nil && ctx.Err() == nil && rctx.Err() != nil {
+		res.Ended = PruneEndLimit
+		return res, nil
+	}
 	if err != nil || len(orgs) == 0 {
 		return res, err
 	}
@@ -92,9 +100,6 @@ func (c *Compiler) Prune(ctx context.Context) (PruneResult, error) {
 			break
 		}
 	}
-	start := c.pruneClock()
-	rctx, cancel := context.WithTimeout(ctx, c.pruneLimit)
-	defer cancel()
 	for i := range orgs {
 		org := orgs[(first+i)%len(orgs)]
 		began := c.pruneClock()
