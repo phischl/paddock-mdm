@@ -247,8 +247,10 @@ Binding rules:
 
 1. **Pending state.** `Login` keeps three values: the existing `restartPending atomic.Bool`, and the new fields
    `suspensionPending bool` and `suspensionTerminated int` (distinct sessions terminated so far for the pending
-   suspension), together with a set in memory of the logind session IDs already counted (not persisted; its name is
-   a freedom). The new fields are read and written by `Apply` and the session step it calls (corrected 2026-12-09 b, C5); `Plan` MUST NOT read them and MUST NOT read the record.
+   suspension), together with the logind session IDs already counted (`suspensionSessions []string`, at most 1024
+   IDs, kept in the record so that an agent restart does not count a session twice; sessions beyond the bound are
+   still terminated and counted). The new fields are read and written by `Apply` and the session step it calls
+   (corrected 2026-12-09 b, C3 and C5); `Plan` MUST NOT read them and MUST NOT read the record.
 2. **Record file.** `LoginPendingRecord = "/var/lib/paddock/state/login-pending.json"`, content the JSON encoding of
    `loginPending` (A7), mode `0600`, owner `0:0`, written with `l.Sys.WriteFileAtomic` and removed with
    `l.Sys.Remove`, never through `writeManaged` and never handed to `Guard`. One unexported method (referred to as
@@ -259,7 +261,8 @@ Binding rules:
 3. **Load.** The first `Apply` of a `Login` value that got past `l.state(s)` MUST read the record once (field
    `pendingLoaded bool`), before `wasSuspended` is computed. A record that decodes: `Restart == true` →
    `l.restartPending.Store(true)`; `suspensionPending` and `suspensionTerminated` are taken from it. A file that
-   exists and does not decode: `l.restartPending.Store(true)` only (one harmless restart). No file: nothing.
+   exists and does not decode: `l.restartPending.Store(true)` only (one harmless restart). No file: nothing. The
+   counted session IDs are taken from the record as well, at most 1024 (corrected 2026-12-09 b, C3).
 4. **Intent before the write.** A process that dies after a configuration write must leave in the record everything
    that write still owes. The record on disk is therefore written **before** the configuration, and it already
    carries what the pass is about to owe; the values in memory change only when the write happened (rule 5).
@@ -294,9 +297,9 @@ Binding rules:
    (corrected 2026-12-09 b, C3) — also when the restart failed, was deferred by a hold or was not attempted.
 8. **Report.** On such a pass, when `!l.restartPending.Load()` as well, `l.sessions` MUST emit
    `logins.suspension_applied {sessions_terminated: suspensionTerminated}` after the termination, once per process; then
-   `suspensionPending = false`, `suspensionTerminated = 0` and the set of counted session IDs is emptied. The order
+   `suspensionPending = false`, `suspensionTerminated = 0` and the counted session IDs are emptied. The order
    report, then record update (rule 9) is deliberate: the reverse would lose the report when the process ends in
-   between; this order repeats it (corrected 2026-12-09 b, C2). Rule 5 empties the set wherever it resets `suspensionTerminated`. `restartPending` is false only after `restartAfterHolds`
+   between; this order repeats it (corrected 2026-12-09 b, C2). Rule 5 empties them wherever it resets `suspensionTerminated`. `restartPending` is false only after `restartAfterHolds`
    ran the restart and `himmelblaud` became active. Single failed `loginctl terminate-user` calls do not hold the
    event back (as before). When `sessions.List` fails, nothing is terminated or emitted, the suspension stays pending
    and the next pass tries again.
@@ -327,7 +330,7 @@ A pass that changes no configuration, has nothing pending and wrote no intent MU
 | Path | Action | Purpose |
 | --- | --- | --- |
 | `agent/internal/reconcile/login.go` | change | rules 1–10 and 13; doc comments of `Login`, `Apply` and `sessions` |
-| `agent/internal/reconcile/login_test.go` | change | tests T1, T2, T4–T13; the adjusted assertions named in A8 |
+| `agent/internal/reconcile/login_test.go` | change | tests T1, T2, T4–T14; the adjusted assertions named in A8 |
 | `agent/internal/reconcile/shield_hold_test.go` | change | test T3 and subtest `deferred` of T7 |
 | `agent/internal/reconcile/fakesys/fakesys.go` | change | `Loginctl`: `list-sessions` returns `("Failed to connect to bus\n", 1, nil)` when `FailCmd == "loginctl list-sessions"`; new field `WriteHook func(path string)`, called by `WriteFileAtomic` with the path before the `FailWrite` check (test T10 reads the record at the moment of the configuration write) |
 | `docs/operations/device-login.md` | change | section "Suspending logins", text in A7 |
@@ -343,9 +346,11 @@ A pass that changes no configuration, has nothing pending and wrote no intent MU
 const LoginPendingRecord = "/var/lib/paddock/state/login-pending.json"
 
 type loginPending struct {
-	Restart            bool `json:"restart"`
-	Suspension         bool `json:"suspension"`
-	SessionsTerminated int  `json:"sessions_terminated"`
+	Restart            bool     `json:"restart"`
+	Suspension         bool     `json:"suspension"`
+	SessionsTerminated int      `json:"sessions_terminated"`
+	// logind IDs of the sessions SessionsTerminated counts, at most 1024; IDs only (corrected 2026-12-09 b, C3).
+	TerminatedSessions []string `json:"terminated_sessions,omitempty"`
 }
 
 type Login struct {
@@ -381,10 +386,12 @@ emitter>}` on the same `sys`.
   himmelblaud.service"`; one pass with the suspended spec: `Error` with message prefix `restart: `; both
   terminations; no `logins.suspension_applied`; one `login.apply_failed` with `"stage":"restart"`; `himmelblau.conf`
   on disk is the suspended render; `sys.Files[reconcile.LoginPendingRecord]` decodes to
-  `{"restart":true,"suspension":true,"sessions_terminated":3}`; `Plan` contains `restart himmelblaud`. Then
+  `{"restart":true,"suspension":true,"sessions_terminated":3,"terminated_sessions":["7","9","11"]}`; `Plan` contains
+  `restart himmelblaud`. Then
   `sys.FailCmd = ""`: the pass does not return `Error`; `systemctl restart himmelblaud.service` comes before the
   first `loginctl terminate-user`; both terminations again; exactly one `logins.suspension_applied` with
-  `{"sessions_terminated":3}` (the same three session IDs are counted once); the record file is gone. One more pass: no calls, no events.
+  `{"sessions_terminated":3}` (the same three session IDs are counted once); the record file is gone. One more
+  pass: no calls, no events.
 - **T2 `TestLoginSuspensionKeepsTerminatingWhileTheRestartFails`**. Three passes with the failing restart: each has
   both terminations and no `logins.suspension_applied`; over all three exactly one `login.apply_failed` with stage
   `restart`. Also with the setup of subtest `backoff` of `TestLoginSuspensionDoesNotWaitForAFailingUpgrade`
@@ -399,8 +406,8 @@ emitter>}` on the same `sys`.
   `logins.suspension_applied`, the record file is gone. A following pass with `loginSpec()`: no calls.
 - **T5 `TestLoginPendingSuspensionSurvivesAnAgentRestart`**. Failing restart on the suspended pass; then
   `sys.FailCmd = ""` and an agent restart: the first `Apply` of the suspended spec restarts `himmelblaud`, has both
-  terminations, emits one event with `{"sessions_terminated":6}` (3 from the record plus 3 of the new process: the
-  set of counted session IDs is not persisted) and removes the record file.
+  terminations, emits one event with `{"sessions_terminated":3}` (the record carries the counted session IDs, so
+  the new process counts none of them again) and removes the record file.
 - **T6 `TestLoginSuspensionRetriesAFailedSessionList`**. `sys.FailCmd = "loginctl list-sessions"`; the suspended
   pass returns `Error` with prefix `sessions: `, emits no `logins.suspension_applied`, and the record decodes to
   `{"restart":false,"suspension":true,"sessions_terminated":0}`. With `sys.FailCmd = ""` the next pass does not
@@ -459,6 +466,12 @@ emitter>}` on the same `sys`.
   `{"restart":true,"suspension":false,"sessions_terminated":0}`. With `sys.FailWrite = ""`, pass 2 of the same
   `Login` calls `systemctl restart himmelblaud.service` once, no `loginctl terminate-user`, no
   `logins.suspension_applied`; after it `Plan` does not contain `restart himmelblaud`.
+- **T14 `TestLoginSuspensionCountsEachSessionOnce`**. Failing restart; pass 1 with the suspended spec has both
+  terminations. A fourth session is added (`fakesys.Session{ID: "12", UID: 923001122, User: "erin@acme.test",
+  Class: "user"}`); pass 2 has both terminations and the record is
+  `{"restart":true,"suspension":true,"sessions_terminated":4,"terminated_sessions":["7","9","11","12"]}`. Then
+  `sys.FailCmd = ""` and an agent restart: the pass has both terminations, emits exactly one
+  `logins.suspension_applied` with `{"sessions_terminated":4}` and removes the record.
 - **Existing tests.** They MUST pass with these adjustments only:
   1. An assertion that compares a complete call list (`slices.Equal` on the calls of a pass that writes
      `himmelblau.conf`, restarts `himmelblaud` or applies a suspended bundle to a configuration that is not suspended) gains the calls `write /var/lib/paddock/state/login-pending.json`
@@ -525,7 +538,7 @@ cannot be met without changing a function listed in rule 12; a change outside th
 | R4 | A local root user creates or edits the record file | At most one restart, and with a suspended bundle one termination and event. Root can do both without the file |
 | R5 | The agent dies during a package installation, after `installPackages` wrote a configuration that is not a suspension | The package's own maintainer scripts start or restart the daemon; a reboot does too. Not covered by the record (A5). A suspension is covered (rule 4) |
 | R6 | The agent dies after the suspension intent and before any configuration write | The successor restarts `himmelblaud` once without need and applies the suspension as on a first pass (T11, second subtest) |
-| R7 | The set of counted session IDs is lost with the agent process | A session that logind still lists after an agent restart is counted a second time; the count is then an upper bound (corrected 2026-12-09 b, C3) |
+| R7 | Limits of the count: logind numbers its sessions anew after a reboot, so while a suspension stays pending across a reboot a new session that reuses a counted ID is terminated but not counted; the record keeps at most 1024 session IDs, and a session beyond that bound that logind still lists on a later pass is counted again | Accepted: both need a suspension that stays pending across a reboot or more than 1024 directory sessions on one device; terminations are never skipped, only the reported number is affected (corrected 2026-12-09 b, C3) |
 
 ## Amendment 2026-12-09 b (architect, PDK-1126i) — corrections to the amendment above; an early return keeps the suspension
 
@@ -539,7 +552,7 @@ that amendment stay the reference; this section does not repeat them.
 | --- | --- | --- |
 | C1 | introduction | The restart belongs to decision 7 ("Config"), not to a step; the amendment changes the files in A6, not `login.go` and its tests only |
 | C2 | A1, rule 8, R3 | "Exactly once" was wrong across the end of the agent process between report and record update. The report is once per process and at least once overall; the order report-then-update is kept on purpose |
-| C3 | A4, rules 1, 7, 8, A8 (T1, T3, T5), A9, R7 | `sessions_terminated` counts distinct logind sessions, not terminations. Before, a session that logind kept listing in state `closing` was counted on every pass |
+| C3 | A4, rules 1, 3, 7, 8, A7, A8 (T1, T3, T5, T14), A9, R7 | `sessions_terminated` counts distinct logind sessions, not terminations. Before, a session that logind kept listing in state `closing` was counted on every pass. The counted IDs (IDs only, at most 1024, field `terminated_sessions`, omitted when empty) are part of the record, so the count survives an agent restart |
 | C4 | A4 | The claim "a lifted suspension is no longer lost" holds for `Apply`'s own write; the write before a package installation is A5 and rule 13 |
 | C5 | rule 1 | The new fields are also written by the session step (rules 7 and 8 said so already) |
 | C6 | rule 4, A9 item 5 | The suspension intent covers a process that ends, not an early return in the same process; that is rule 13 |
