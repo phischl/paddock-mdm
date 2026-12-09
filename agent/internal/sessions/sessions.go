@@ -28,6 +28,8 @@ type Session struct {
 	Type string
 	// State is the session state: active (in the foreground of its seat), online or closing.
 	State string
+	// Seat is the seat of the session ("seat0"); empty for a session without one (ssh, background).
+	Seat string
 	// Started is the start of the session as logind reports it (Timestamp); zero when it could not be read.
 	Started time.Time
 }
@@ -53,7 +55,7 @@ func List(ctx context.Context, loginctl Loginctl) ([]Session, error) {
 		return nil, nil
 	}
 	args := append([]string{"show-session"}, ids...)
-	out, exit, err = loginctl(ctx, append(args, "-p", "Id", "-p", "Name", "-p", "User", "-p", "Class", "-p", "Type", "-p", "State", "-p", "Timestamp")...)
+	out, exit, err = loginctl(ctx, append(args, "-p", "Id", "-p", "Name", "-p", "User", "-p", "Class", "-p", "Type", "-p", "State", "-p", "Seat", "-p", "Timestamp")...)
 	if err == nil && exit != 0 {
 		err = fmt.Errorf("loginctl show-session: exit %d", exit) // a session ended in between: the next pass retries
 	}
@@ -131,6 +133,8 @@ func parseShow(out string) ([]Session, error) {
 			cur.Type = v
 		case "State":
 			cur.State = v
+		case "Seat":
+			cur.Seat = v
 		case "Timestamp":
 			cur.Started = parseTimestamp(v)
 		}
@@ -248,3 +252,59 @@ func NewLogins(sessions []Session, local map[string]int, seen map[string]time.Ti
 	}
 	return out
 }
+
+// Reasons a session is not reported as a login; SkipReason returns the first two, the caller knows the third.
+const (
+	SkipNotUserSession = "not a user session"
+	SkipLocalAccount   = "local account"
+	SkipAlreadyReported = "already reported"
+)
+
+// SkipReason says why a session is no directory user's login ("" when it is one), so that a login that never shows
+// up on the server can be told apart from one that was seen and deliberately skipped (PDK-774).
+func SkipReason(s Session, local map[string]int) string {
+	if !strings.HasPrefix(s.Class, "user") {
+		return SkipNotUserSession
+	}
+	if !IsDirectoryUser(s, local, nil) {
+		return SkipLocalAccount
+	}
+	return ""
+}
+
+// SkipLog remembers the skipped sessions that were logged, so that a skip is logged once per session and reason and
+// not on every poll. The zero value is ready.
+type SkipLog struct {
+	logged map[string]string
+}
+
+// Fresh returns the sessions whose skip with the given reason was not logged yet, and forgets the sessions that are
+// gone, so that a later session with a reused ID is logged again.
+func (l *SkipLog) Fresh(all []Session, reasons map[string]string) []Session {
+	if l.logged == nil {
+		l.logged = map[string]string{}
+	}
+	current := map[string]bool{}
+	for _, s := range all {
+		current[sessionKey(s)] = true
+	}
+	for key := range l.logged {
+		if !current[key] {
+			delete(l.logged, key)
+		}
+	}
+	var out []Session
+	for _, s := range all {
+		key := sessionKey(s)
+		reason, skipped := reasons[key]
+		if !skipped || l.logged[key] == reason {
+			continue
+		}
+		l.logged[key] = reason
+		out = append(out, s)
+	}
+	return out
+}
+
+// Key is the identifier of a session in the reasons map of SkipLog.Fresh.
+func Key(s Session) string { return sessionKey(s) }

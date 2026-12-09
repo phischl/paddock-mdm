@@ -43,13 +43,17 @@ func (a *Agent) trackSessions(ctx context.Context) {
 	}
 	now := a.d.Now().UTC()
 	before := len(a.st.SessionsReported)
+	local := sessions.LocalUIDs(passwd)
 	var logins []sessions.Session
 	if spec.ReportEverySession {
-		logins = sessions.NewSessionLogins(list, sessions.LocalUIDs(passwd), a.st.SessionsReported, now)
+		logins = sessions.NewSessionLogins(list, local, a.st.SessionsReported, now)
 	} else {
-		logins = sessions.NewLogins(list, sessions.LocalUIDs(passwd), a.st.SessionsReported, now)
+		logins = sessions.NewLogins(list, local, a.st.SessionsReported, now)
 	}
+	a.logSkippedSessions(ctx, list, logins, local)
 	for _, s := range logins {
+		// The user name stays out of this line: a UPN that does not resolve must not leak it.
+		slog.InfoContext(ctx, "directory session found", "uid", s.UID, "session_id", s.ID, "class", s.Class, "type", s.Type, "seat", s.Seat)
 		upn, err := a.upn(ctx, s, domain)
 		if err != nil {
 			// The error names the user and carries getent's passwd output, which stays out of the log.
@@ -60,10 +64,34 @@ func (a *Agent) trackSessions(ctx context.Context) {
 		if spec.ReportEverySession && !s.Started.IsZero() && !s.Started.After(now) {
 			at = s.Started
 		}
+		slog.InfoContext(ctx, "session.login queued for reporting", sessionAttrs(s)...)
 		a.event(protocol.EventSessionLogin, protocol.SessionLogin{Username: upn, At: at}) // persists the state
 	}
 	if len(logins) == 0 && len(a.st.SessionsReported) != before {
 		a.saveState() // pruned
+	}
+}
+
+func sessionAttrs(s sessions.Session) []any {
+	return []any{"user", s.User, "session_id", s.ID, "class", s.Class, "type", s.Type, "seat", s.Seat}
+}
+
+// logSkippedSessions logs, at debug level and once per session, why a session of the poll is no login to report. The
+// sessions of logins are the new ones of this poll and are logged as found.
+func (a *Agent) logSkippedSessions(ctx context.Context, list, logins []sessions.Session, local map[string]int) {
+	reasons := map[string]string{}
+	for _, s := range list {
+		reason := sessions.SkipReason(s, local)
+		if reason == "" {
+			reason = sessions.SkipAlreadyReported
+		}
+		reasons[sessions.Key(s)] = reason
+	}
+	for _, s := range logins {
+		delete(reasons, sessions.Key(s))
+	}
+	for _, s := range a.skippedSessions.Fresh(list, reasons) {
+		slog.DebugContext(ctx, "session not reported", append(sessionAttrs(s), "reason", reasons[sessions.Key(s)])...)
 	}
 }
 
