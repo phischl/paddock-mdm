@@ -157,14 +157,15 @@ if [ ! -s "$dir/held" ]; then apt-mark unhold ufw >/dev/null; fi`,
 		sysctlCase("bl_ip_forwarding_disabled", "net.ipv4.ip_forward", "1", "0"),
 		{
 			// A placeholder package under one of the four names, never a real one: the check reads deb_packages only,
-			// and a real legacy server would start listening on the VM.
+			// and a real legacy server would start listening on the VM. The epoch keeps the placeholder above the
+			// version ranges other packages declare Breaks against (hostname: Breaks nis (<< 3.17-30)).
 			key: "bl_legacy_services_absent",
 			save: `if dpkg-query -W -f '${Status}\n' telnetd rsh-server nis tftpd-hpa 2>/dev/null | grep -q 'ok installed'; then
 echo "a legacy package is installed before the gate" >&2; exit 1
 fi`,
 			fail: `if ! dpkg-query -W -f '${Status}' nis 2>/dev/null | grep -q 'ok installed'; then
 mkdir -p "$dir/pkg/DEBIAN"
-printf '%s\n' 'Package: nis' 'Version: 0.0.1~paddock.gate' 'Architecture: all' 'Maintainer: Paddock system gate <root@localhost>' \
+printf '%s\n' 'Package: nis' 'Version: 99:0.0.1~paddock.gate' 'Architecture: all' 'Maintainer: Paddock system gate <root@localhost>' \
   'Description: placeholder of the system gate TestBaselineGates' > "$dir/pkg/DEBIAN/control"
 dpkg-deb --build "$dir/pkg" "$dir/nis.deb" >/dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o DPkg::Lock::Timeout=120 "$dir/nis.deb" >/dev/null
