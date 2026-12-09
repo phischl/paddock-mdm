@@ -781,7 +781,7 @@ it is not the plan-reuse defect decision 5 guards against.
 
 ## Amendment 2026-12-09 (8) — The attention view is planned without nested loops and reads each large table once (PDK-1283, PDK-1122e)
 
-Status of this amendment: Proposed (architect, 2026-12-09; alpha.12 blocker, decisions-alpha12 §26). It adds decisions
+Status of this amendment: Accepted (architect, 2026-12-09; accepted with the conditions below; alpha.12 blocker). It adds decisions
 25 to 29. Decisions 1 to 24 stay; the planner setting of decision 25 is scoped to one function, like the two settings
 of the deletion issue function (plan M17 amendment aa), and changes nothing on the pools. Implementation: PDK-1283,
 after PDK-1122e has merged. The index of decision 27 is added by PDK-1122e (plan M5a amendment 2026-12-09 j).
@@ -931,3 +931,18 @@ per branch, above the budget in every state.
   parameter", which is the same property (the filters stay outside the view's computation), now guaranteed by the
   function boundary.
 - Follow-up: `docs/operations/capacity.md` ("Query planning") names the function and its setting.
+
+### Conditions of acceptance (2026-12-09)
+
+1. `paddock_attention_conditions()` stays `SECURITY INVOKER`, so row-level security applies to the caller.
+2. An isolation test shows that the function and the view return only rows of the caller's organization and fail
+   closed without organization context.
+3. `REVOKE EXECUTE … FROM PUBLIC`; `GRANT EXECUTE` only to `paddock_api` and `paddock_worker`.
+4. `RETURN QUERY EXECUTE` runs a constant query string; values reach it only through `USING`, never by concatenation.
+5. A test asserts the function's `proconfig`.
+6. `TestAttentionDevicesGenericPlan` is restated, not dropped: it asserts the same property in another form, a tuple
+   budget per organization call plus a check that a foreign organization's rows are never read or returned.
+7. The branches `uninstall_pending` (`device_command`) and `patch_sla_breached` (`vulnerability_finding`) are seeded
+   and measured before PDK-1283 merges.
+8. A branch added to the view before PDK-1283 is implemented (for example `reboot_overdue`, PDK-1168) moves into the
+   function body and is covered by the same equality test.
