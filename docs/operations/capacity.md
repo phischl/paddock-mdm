@@ -257,8 +257,9 @@ Pool modes (`db.openPool`; pinned by `TestPoolQueryExecModes`):
 
 Planning cost, measured read-only on the development stack for PDK-1079: median 0.11 ms per query, p99 3.9 ms,
 maximum 5.6 ms. The round trips are unchanged (one per query), so plan M17 amendment j's "no extra statement per
-transaction" still holds. `TestOrganizationPoolPlansPerExecution` seeds 70 000 devices and bounds each of the former
-catastrophic queries to 1 s in the large organization after six runs in a small one on the same connection.
+transaction" still holds. `TestOrganizationPoolPlansPerExecution` seeds 70 000 devices and bounds the tuples each of
+the former catastrophic queries reads in the large organization after six runs in a small one on the same connection
+(ADR 0055 amendment 2026-12-09 (7); a wall-clock bound measured the host's load, not the plan).
 
 Ingest CPU per event with and without per-execution planning (N2 method, ADR 0055 decision 3): +28 % CPU seconds per
 1 000 events (median, postgres +36 %; two pairs, +32 % and +24 %), far above the 5 % budget. This led to the

@@ -705,3 +705,76 @@ covered"), and goose 165 finishes it in 49.6 s (both under shared load, see abov
 - − Step `database` remains slower while a just bulk-loaded organization's statistics are stale (bounded by
   decision 17).
 - Follow-up: plan M17 amendment z (PDK-1193).
+
+## Amendment 2026-12-09 (7) — The regression test bounds tuples read, not wall-clock time (PDK-1243, PDK-1243a)
+
+Status of this amendment: Accepted (architect, 2026-12-09; alpha.12 blocker, decisions-alpha12 §26). It restates the
+proof of decision 5 (its time bound) and of decision 7. Decisions 1 to 4 and 6, the pool-mode test of decision 5 and
+the `EXPLAIN` check of decision 5 stay as they are. Implemented by PDK-1243 (PR #789, merged), which this amendment
+ratifies.
+
+### Finding
+
+Decision 5 bound each catastrophic query to 1 s of wall-clock time in the 70 000-device organization, and decision 7
+bound the attention view to 1 s on an organization pool. On the shared development host the bound failed without a
+regression (CountAttention 1.006 s and 2.305 s under load, decisions-alpha12 §22). It also failed to catch a real
+regression: with the pool forced back to pgx's statement cache (the state before this ADR), CountAttention and
+ListAttention read 1 120 000 tuples in 0.78 s and passed the 1 s bound. Elapsed time measures the host, not the plan.
+
+Measured by PDK-1243 (70 000-device organization next to a 5-device one, every device with a status row, a bundle and
+10 seen events; counts identical in every run, also at a one-minute load of 33):
+
+| Query | per-execution plan (heap + index) | budget | plan cached in the small organization |
+| --- | --- | --- | --- |
+| CountAttention, ListAttention, ListAttentionConditionKeys | 490 030 + 70 028 = 560 058 | 700 000 | 1 120 000 (Count, List), 980 000 (ConditionKeys) |
+| ListDevicesWithOutdatedSchema | 210 010 + 70 004 = 280 014 | 350 000 | ran into the 30 s deadline |
+| ListConfigRolloutDevices | 140 000 + 140 000 = 280 000 | 350 000 | as cheap as the good plan in that run; caught by "no generic plan cached" |
+| MaxDeviceEventSeenBefore, ListDeviceEventSeenAbove | 1 + 1 = 2 | 5 | 20 |
+
+### Decision
+
+22. **Proof of decision 5 (replaces "asserts a time bound: 1 s per query").** `TestOrganizationPoolPlansPerExecution`
+    (`server/internal/platform/db/planning_test.go`) runs each catastrophic query six times in the small organization
+    and then once in the 70 000-device organization on the same pooled connection, as decision 5 says. Each run is
+    one `db.InOrgTx` transaction, the same transaction setup as `InOrg`. The proof consists of four checks:
+    - **Tuple budget per query.** The test reads the transaction's own executor counters before and after the run in
+      the large organization: heap tuples (`seq_tup_read + idx_tup_fetch` of `pg_stat_xact_user_tables`) plus index
+      entries (`pg_stat_get_xact_tuples_returned` over `pg_stat_user_indexes`). The difference MUST NOT exceed the
+      query's budget: 10 × the large organization's devices for the attention queries, 5 × for the device lists, half
+      the events per device for the two event queries. The transaction first sets `SET LOCAL max_parallel_workers =
+      0`: the counters belong to the leader backend only, and without workers a parallel plan keeps its shape while
+      the leader reads every tuple itself, so the budget sees all of them. The counters depend only on the plan and
+      the data, not on host load or on other sessions.
+    - **Deadline as an abort.** Each run has a 30 s context deadline (`planDeadline`). It ends a plan that would run
+      for minutes; it is not a cheapness bound, and elapsed time is only logged.
+    - **No generic plan cached** (unchanged): after the runs, neither pool's connection holds a generic plan for a
+      pgstore statement.
+    - **Parameterless statement re-planned** (unchanged): a statement without parameters, run six times in the small
+      organization, is planned for the large organization when it runs there (the `EXPLAIN` check of decision 5).
+23. **Proof of decision 7 (replaces "stays under 1 s").** A subtest of the same test runs plain `EXPLAIN (FORMAT
+    JSON)` of the attention view in the large organization on the organization pool's connection. The plan MUST NOT
+    carry a `JIT` section. With `SET LOCAL jit = on` in the same transaction it MUST carry one: this positive control
+    proves that the seed still exceeds PostgreSQL's JIT thresholds, so the check cannot pass vacuously. The pool-mode
+    test of decision 5 keeps asserting `jit = off` on the organization pools and the default on the others.
+24. **Rules for the budgets.** A budget is never raised to make a change pass, and the 1 s wall-clock bound is not
+    reintroduced. A change that exceeds a budget stops and goes to the architect with the plan. A new query added to
+    the test gets a budget from its measured per-execution plan plus at most 25 %, and that budget MUST lie below
+    the tuples of the plan cached in the small organization (or that plan MUST run into the deadline).
+
+### Known limitation
+
+The tuple counters do not see work that never reaches a table or an index: in-memory rescans of a `Materialize`, CTE
+or hash node, sorts, and pure CPU cost. A plan that is slow only for those reasons passes the budget. Two checks cover
+it: the 30 s deadline aborts such a plan if it runs for long, and "no generic plan cached" catches the trap this ADR
+exists for (a plan built in one organization reused in another) whatever the plan reads. A plan that costs more than
+the old 1 s but less than 30 s only through in-memory rescans is not caught by this test; this is accepted, because
+it is not the plan-reuse defect decision 5 guards against.
+
+### Consequences
+
+- + The test no longer fails on a loaded host without a regression, and catches a regression that finishes quickly.
+- + The budgets document the expected read volume of each catastrophic query at 70 000 devices.
+- − A change to a query, the view or the seed that adds reads per device needs a budget decision by the architect
+  (decision 24); this is intended.
+- The statement in `docs/operations/capacity.md` ("Query planning") that the test bounds each query to 1 s is
+  corrected with this amendment.
