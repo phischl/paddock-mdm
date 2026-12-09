@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/phischl/paddock-mdm/server/internal/compiler"
 	"github.com/phischl/paddock-mdm/server/internal/domain/statechange"
@@ -283,6 +284,12 @@ func TestPruneStaysInsideEachOrganization(t *testing.T) {
 	}
 }
 
+// prunedCounters reads the global prune counter; tests compare deltas because the counter is shared by the package.
+func prunedCounters() (deleted, failed float64) {
+	return testutil.ToFloat64(compiler.MetricPruned.WithLabelValues("deleted")),
+		testutil.ToFloat64(compiler.MetricPruned.WithLabelValues("failed"))
+}
+
 // TestPruneDefersRefusedKeysAndStopsOnARefusedPage (PDK-1100b test 7, AC4): keys the store refuses individually are
 // deferred by PruneRetryAfter and the rest cleared; a page on which every key fails with one code, and a refused
 // request, end the round without deferring or clearing anything.
@@ -306,8 +313,12 @@ func TestPruneDefersRefusedKeysAndStopsOnARefusedPage(t *testing.T) {
 	}
 	published := w.at
 	w.at = published.Add(compiler.PruneGrace + time.Minute)
+	deleted0, failed0 := prunedCounters()
 	if res := w.prune(); res.Deleted != 1 || res.Failed != 1 {
 		t.Fatalf("round with one refused key: %+v, want 1 deleted and 1 failed", res)
+	}
+	if deleted1, failed1 := prunedCounters(); deleted1-deleted0 != 1 || failed1-failed0 != 1 {
+		t.Fatalf("counter deltas with one refused key: deleted %v, failed %v, want 1 and 1", deleted1-deleted0, failed1-failed0)
 	}
 	if m := w.due(d); len(m) != 0 || w.exists(compiler.ObjectKey(w.org, d, 1)) {
 		t.Fatalf("the deleted version: marks %v", m)
@@ -340,7 +351,11 @@ func TestPruneDefersRefusedKeysAndStopsOnARefusedPage(t *testing.T) {
 			calls++
 			return deletes(ctx, keys)
 		}
+		deleted0, failed0 := prunedCounters()
 		res, err := w.comp.Prune(context.Background())
+		if deleted1, failed1 := prunedCounters(); deleted1-deleted0 != 0 || failed1-failed0 != float64(res.Failed) {
+			t.Fatalf("%s: counter deltas: deleted %v, failed %v, want 0 and %d", name, deleted1-deleted0, failed1-failed0, res.Failed)
+		}
 		if err == nil || res.Deleted != 0 || res.Failed != 1 || calls != 1 {
 			t.Fatalf("%s: %+v, %v after %d requests; want an error, 1 failed and the round ended after one request", name, res, err, calls)
 		}

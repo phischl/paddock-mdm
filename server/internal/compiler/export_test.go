@@ -10,6 +10,9 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/domain/statechange"
 )
 
+// MetricPruned exposes the prune counter so a test can read its deltas.
+var MetricPruned = metricPruned
+
 // RecordWarningsAt records warnings with codes for device as a compile that saw bundle seq would, so a test can
 // replay an outdated compile's write after a newer one.
 func (c *Compiler) RecordWarningsAt(ctx context.Context, org, device uuid.UUID, seq int64, codes ...string) error {
