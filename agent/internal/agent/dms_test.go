@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -124,6 +125,66 @@ func TestDMSWarnsThenLocks(t *testing.T) {
 	w.a.tickDMS(context.Background())
 	if st := w.a.loadDMS(); st.Elapsed != 30*time.Second {
 		t.Fatalf("counted from the tick before the ticket: %+v", st)
+	}
+}
+
+// refusedReasons are the reasons of the spooled revocation.refused events.
+func (w *dmsWorld) refusedReasons(t *testing.T) []string {
+	t.Helper()
+	pending, err := w.a.d.Spool.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reasons []string
+	for _, e := range pending {
+		if e.Type != protocol.EventRevocationRefused {
+			continue
+		}
+		var data struct {
+			Reason string `json:"reason"`
+		}
+		if err := json.Unmarshal(e.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		reasons = append(reasons, data.Reason)
+	}
+	return reasons
+}
+
+// TestDMSPeriodEndsWithoutToken (PDK-1146): when the period ends with the switch still on in the applied bundle but
+// the self-lock token deleted (disarmed), nothing is handed over, so the state does not claim the switch triggered;
+// the missing token is reported once per silence, not on every tick, and again after a fresh ticket.
+func TestDMSPeriodEndsWithoutToken(t *testing.T) {
+	w := newDMSWorld(t, true)
+	day := 24 * time.Hour
+	if err := os.Remove(w.a.d.Layout.Join(selfLockFile)); err != nil {
+		t.Fatal(err)
+	}
+	w.advance(12 * day)
+	st := w.a.loadDMS()
+	if st.Triggered || len(w.elapsed) != 0 || len(w.notified) != 0 {
+		t.Fatalf("without a token: state %+v, self-locks %v, warnings %v", st, w.elapsed, w.notified)
+	}
+	if r := w.refusedReasons(t); len(r) != 1 || r[0] != "no_self_lock_token" {
+		t.Fatalf("reported %v, want no_self_lock_token once", r)
+	}
+
+	if !w.a.acceptTicket(testgw.SignedTicket(t, time.Now().UTC().Truncate(time.Second))) {
+		t.Fatal("fresh ticket not accepted")
+	}
+	w.advance(12 * day)
+	if r := w.refusedReasons(t); len(r) != 2 || w.a.loadDMS().Triggered {
+		t.Fatalf("second silence: reported %v, state %+v", r, w.a.loadDMS())
+	}
+}
+
+// TestDMSPeriodEndsWithToken (PDK-1146): with the token stored the period's end still hands it over once, marks the
+// switch triggered and reports no missing token.
+func TestDMSPeriodEndsWithToken(t *testing.T) {
+	w := newDMSWorld(t, true)
+	w.advance(12 * 24 * time.Hour)
+	if st := w.a.loadDMS(); !st.Triggered || st.NoTokenReported || len(w.elapsed) != 1 || len(w.refusedReasons(t)) != 0 {
+		t.Fatalf("with a token: state %+v, self-locks %v, refused %v", st, w.elapsed, w.refusedReasons(t))
 	}
 }
 
