@@ -152,8 +152,10 @@ func TestFourEyes(t *testing.T) {
 	if done := readChangeRequest(t, res); done.State != "executed" || done.ExecutedEventID == nil {
 		t.Fatalf("approved request %+v", done)
 	}
-	expectOneEvent(t, alice.portal, res.RequestID, "change_request.approved", "success")
-	executed := expectOneEvent(t, alice.portal, res.RequestID, "permission_profile.updated", "success")
+	// The approval executes the stored operation in the same request, so both events share its correlation ID
+	// (ADR 0061 A3, AUD-15-1); each code must still appear exactly once.
+	expectOneEventOfCode(t, alice.portal, res.RequestID, "change_request.approved", "success")
+	executed := expectOneEventOfCode(t, alice.portal, res.RequestID, "permission_profile.updated", "success")
 	if executed.Params["change_request_id"] != r.ID || executed.Params["requested_by"] == nil || executed.Params["requested_by"] == "" {
 		t.Fatalf("executed permission_profile.updated params %v", executed.Params)
 	}
