@@ -214,6 +214,11 @@ func TestRebootNotificationsUnit(t *testing.T) {
 	if n := notificationCount(doubledLog, rebootNoticeSummaries); n != 2 {
 		t.Errorf("doubled notices %d, want 2", n)
 	}
+	// The agent sends each notification through a fresh notify-send connection, so a real double comes from two senders.
+	twoSenders := strings.Replace(doubledLog, "time=1765274461.2 sender=:1.81", "time=1765274461.2 sender=:1.82", 1)
+	if n := notificationCount(twoSenders, rebootNoticeSummaries); n != 2 {
+		t.Errorf("doubled notices from two connections %d, want 2", n)
+	}
 }
 
 // doubledLog is the same restart notice sent twice by one agent connection (:1.81), each handed on by the
