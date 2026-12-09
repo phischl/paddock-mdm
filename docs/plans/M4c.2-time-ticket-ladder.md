@@ -24,7 +24,8 @@ rounds formula, idempotent ladder-key rotation, Transit runbook order (§7 steps
 (decision 15).
 
 **[Revised 2026-12-09, pass 4]** Items changed or added in pass 4 carry this marker. Summary: organization horizon
-`H_org = min(H, 7·S)`, so at most 8 distinct rungs per ladder and a deferral of at most 8 periods (decisions 3, 6, 23,
+`H_org = min(H, 7·S)`, so at most 8 distinct rungs per ladder and a deferral of at most 8 periods in steady state (up to 16 for one round
+during a settings change or key rotation with several compiler replicas) (decisions 3, 6, 23,
 24); `PaddockTimeTicketLadderShort` on the ratio gauge `paddock_time_ticket_ladder_min_remaining_ratio` (§6.4, §6.5);
 VM gate R6b timing (§8); TT1/TT2 wait for a complete ladder (§8); a failed re-read after a write deletes the ladder
 (decision 6.6); replica race noted (decision 6); token-counting rotation guard (§7 step 15); all fixed numbers
@@ -225,7 +226,8 @@ are sealed at rest, and the platform operator is alerted within 35 minutes of a 
 13. Changelog, runbook, PR and comments describe the issue as "a stall in time-ticket issuance could be counted as
     silence". **[Revised 2026-12-09]** The residual of the stored ladder uses only the wording of §7 step 17 (RR-15)
     and of ADR 0065. **[Revised 2026-12-09, pass 4]** The bound is stated only
-    as "at most 8 periods" with the worked numbers of decision 24 (§7 steps 9, 15, 17, 18).
+    as "at most 8 periods, up to 16 for one round during a settings change or key rotation with several compiler
+    replicas" with the worked numbers of decision 24 (§7 steps 9, 15, 17, 18).
 14. **[New 2026-12-09] Sealing format.** A sealed rung is the byte string
     `0x01 ‖ kid[8] ‖ nonce[12] ‖ AES-256-GCM-Seal(key, nonce, envelope, aad)` (ciphertext with the 16-byte tag), with
     `nonce` 12 bytes from `crypto/rand` per rung and
@@ -307,7 +309,8 @@ are sealed at rest, and the platform operator is alerted within 35 minutes of a 
 24. **[Revised 2026-12-09, pass 4] Deferral bound (documented, tested).** One read of a laddered organization's
     ladder yields at most `N = ⌈H_org / S⌉ + 1 ≤ 8` distinct rungs; with the agent's rule (reset on every strictly
     newer ticket) the self-lock of a device that does not reach Paddock can be deferred through the ladder by at most
-    `D_max = N · PeriodDays · u ≤ 8 · PeriodDays · u` of uptime; `D_max = 0` for an organization without a ladder.
+    `D_max = N · PeriodDays · u ≤ 8 · PeriodDays · u` of uptime in steady state (up to `16 · PeriodDays · u` for a
+    read during the one round in which several compiler replicas mix two spacings, decision 6); `D_max = 0` for an organization without a ladder.
     The same read also yields the regular ticket `tt:<org>` (in clear), which can add one more reset, so `N + 1`
     resets in total; that extra period is pre-existing and not part of `D_max`. Worked numbers (production): period
     7, warnings `[3]` → `S` = 2 d, `H_org` = 14 d, `N` = 8, `D_max` = 56 d; period 30, warnings `[3, 1]` (default) →
@@ -800,7 +803,8 @@ every slot boundary in normal operation (decision 7, ADR 0065 decision 5).
      warnings (7 days at the default settings, never less than 12 hours), and they reach seven spacings but at most
      14 days ahead, so devices in contact do not lock during a stall shorter than the period plus at least 3 days
      (7 days at the default settings). A device that does not reach Paddock still locks after the period; the stored
-     tickets could extend that by at most 8 periods (3 at the default settings, see RR-15). No agent update is
+     tickets could extend that by at most 8 periods (3 at the default settings; up to 16 for a short time while a
+     setting or key changes with several compilers, see RR-15). No agent update is
      needed. `./paddock secrets` (and so `./paddock upgrade`) creates the new secret file
      `.secrets/time_ticket_ladder_key` by itself; Valkey needs up to about 28 KB more per organization with the
      switch on.
@@ -932,7 +936,8 @@ every slot boundary in normal operation (decision 7, ADR 0065 decision 5).
     spacing (about half the time from a ticket to the first warning, between 12 hours and 7 days), reaching seven
     spacings but at most 14 days ahead. Someone who could read them and also interpose on a device's connection could
     delay that device's switch by at most 8 periods: 3 periods at the default settings (period 30 days, warnings 3
-    and 1 days before), 8 periods for a 7-day period with a 3-day or a 6-day warning. The regular time ticket read at
+    and 1 days before), 8 periods for a 7-day period with a 3-day or a 6-day warning. During the one round in which
+    several compiler replicas apply a settings change or key rotation, a read could yield up to 16 periods. The regular time ticket read at
     the same time can add one more period, as it could before the pre-signed tickets existed." Column *Mitigation in
     Paddock*, append: "A stall in time-ticket issuance is bridged for at least 3 days plus the period (7 days plus the
     period at the default settings) by pre-signed time tickets, sealed at rest with a key only the compiler and the gateway hold, spaced so that few are stored, never
@@ -952,7 +957,7 @@ every slot boundary in normal operation (decision 7, ADR 0065 decision 5).
       compiler. The runbook sections "Time-ticket issuance stalled" and "Rotating the time-ticket keys" in
       `docs/operations/revocation.md` say what to do, including how long a rebuild of the pre-signed tickets takes;
       RR-15 states that the stored tickets could extend a device's switch by at most 8 periods (3 at the default
-      settings).
+      settings; up to 16 for one round during a settings change or key rotation with several compilers).
     ```
     **Check:** `make changelog-check`; `make typecheck`; `nice -n 19 make test`.
 

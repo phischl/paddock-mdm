@@ -44,8 +44,9 @@ Requirements this decision must meet:
   read of the ladder yields (decision 12; 3 periods at the default settings). Encryption at rest (decision 7) limits
   who can read the ladder; the per-organization rung spacing and horizon (decision 12) limit `N`.
   **[Revised 2026-12-09, pass 4]** With the organization horizon `H_org = min(H, 7·S)`, `N ≤ 8` for every
-  configuration, so the residual is at most `8 · P`; the regular ticket returned by the same read can add one more
-  period, which is pre-existing (decision 12). The residual is recorded in RR-15.
+  configuration, so the residual is at most `8 · P` in steady state and up to `16 · P` for one round during a
+  settings change or key rotation with several compiler replicas; the regular ticket returned by the same read can
+  add one more period, which is pre-existing (decision 12). The residual is recorded in RR-15.
 - **R3** Only existing signing keys and trust anchors; no change to the revocation path (two-person rule) unless
   unavoidable.
 - **R4** Operators learn about a stall well before the shortest enabled period (7 days in production).
@@ -318,7 +319,8 @@ Option C, complemented by D.
       a switch, which is lasting access to the control plane). The bound concerns what one read yields; reading the
       ladder again and again needs lasting access to Valkey and the ladder key, which is a compromise of the control
       plane. During one round after a settings change or key rotation with several compiler replicas, a ladder can
-      briefly hold the rungs of two spacings (decision 2), at most 16 for that round.
+      briefly hold the rungs of two spacings (decision 2), at most 16 for that round. **Bound:** `D_max ≤ 8 · P · u` in
+      steady state; up to `16 · P · u` for a read in that one round.
     - **Bridging:** let `t0` be the time of the last successful top-up; it lies up to one round (10 min; development
       30 s) before the moment issuance stops. A stall then leaves a device in contact receiving rungs until at least
       `t0 + H_org − S`; its first warning comes no earlier than `t0 + H_org − S + (P − W)·u`, which is at least
@@ -340,8 +342,9 @@ Option C, complemented by D.
       | development, period 8, warnings `[3, 1]` (VM gate) | 2 min | 14 min | 8 | 8 × 8 = 64 min | 17 min / 20 min |
       | development, period 4, warnings `[1]` (acceptance gate) | 1 min | 7 min | 8 | 8 × 4 = 32 min | 9 min / 10 min |
 
-    - **Bound in days:** `N ≤ 8`, so the deferral is at most 8 periods for every configuration (for example 8 × 365
-      days for period 365); the earlier documented limit of 29 periods for `P − W` = 1 day no longer applies.
+    - **Bound in days:** `N ≤ 8`, so the deferral is at most 8 periods for every configuration in steady state (for
+      example 8 × 365 days for period 365), and up to 16 periods for a read in the one round of a settings change or
+      key rotation with several compiler replicas; the earlier documented limit of 29 periods for `P − W` = 1 day no longer applies.
     - **Settings change:** until the ladder is rebuilt with the new spacing (decision 2, before key rebuilds), the
       stored ladder keeps its old spacing and horizon; the bound of the old spacing with the new period applies for
       that time.
@@ -462,7 +465,8 @@ After design review 2 and the maintainer's decisions:
 After design review 3 and the maintainer's decisions:
 
 1. Per-organization horizon `H_org = min(H, 7·S)`, derived from `rs` with no new stored field, so `N ≤ 8` and the
-   ladder's deferral is at most `8 · P` for every configuration (decision 12, option H2; option H1 rejected). The
+   ladder's deferral is at most `8 · P` for every configuration in steady state, up to `16 · P` for one round during
+   a settings change or key rotation with several compiler replicas (decision 12, option H2; option H1 rejected). The
    `H/2` cap on `S` is confirmed. Bound, worked numbers, the documented limit of 29 periods (removed), R2, option C
    and the consequences are restated; the bridging cost for narrow warning leads is named (decision 12) and the
    validation of warning days is not restricted.
