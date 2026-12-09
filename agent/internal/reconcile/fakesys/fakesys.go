@@ -612,13 +612,17 @@ func (s *System) Dpkg(_ context.Context, args ...string) (string, int, error) {
 	return "", 0, nil
 }
 
-// Loginctl implements reconcile.System for list-sessions --no-legend and show-session of Sessions, lock-session and
+// Loginctl implements reconcile.System for list-sessions --no-legend (FailCmd "loginctl list-sessions" fails it) and
+// show-session of Sessions, lock-session and
 // terminate-user.
 func (s *System) Loginctl(_ context.Context, args ...string) (string, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch args[0] {
 	case "list-sessions":
+		if s.FailCmd == "loginctl list-sessions" {
+			return "Failed to connect to bus\n", 1, nil
+		}
 		var b strings.Builder
 		for _, ss := range s.Sessions {
 			fmt.Fprintf(&b, "%6s %5d %s -\n", ss.ID, ss.UID, ss.User)

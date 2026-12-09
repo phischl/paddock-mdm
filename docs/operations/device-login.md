@@ -223,7 +223,11 @@ The deny list holds the user's full name and the short name before `@`, except w
 
 *Suspend logins* on a device (`POST /api/v1/devices/{id}/suspend-logins`) empties the device's allow list: at its next
 check-in the device refuses every directory login and ends the sessions of all directory users
-(`device.logins_suspension_applied`). Local accounts keep working. *Resume logins* restores the allow list.
+(`device.logins_suspension_applied`). Local accounts keep working. *Resume logins* restores the allow list. The
+device ends the sessions at once. It reports `device.logins_suspension_applied` only after its login service restarted
+with the empty allow list. While that restart fails or waits for a package transaction, the device ends directory
+sessions again at every pass, reports `device.login_apply_failed` with stage `restart` for a failure, and tries the
+restart again. The reported number of sessions is the total.
 
 ## Break-glass accounts and sudo
 
