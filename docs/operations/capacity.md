@@ -485,7 +485,10 @@ has about 260 GB free). A full set is roughly:
 
 Measure the size of one full backup with `./paddock compose run --rm --no-deps pgbackrest info` and multiply it by
 `retention_full`. `PaddockBackupRepoFull` fires below 10 % free space; a full volume stops pgBackRest and the backup
-role. Every backup target holds another copy of the same set, so size those disks the same way. The figures of
+role. Every backup target holds another copy of the set; a versioned S3 target additionally keeps what the mirror deleted for
+its noncurrent-version window, so size it for `retention_full + window_days × 24 / full_interval_hours` full backups of
+both databases plus the WAL of `window_days` more days and the snapshots and dumps expired in that window (with the
+defaults and the recommended 30-day window: 14 + 30 = 44 full backups instead of 14). The figures of
 `docs/operations/backup.md` ("What is backed up") are the defaults the sizing assumes.
 
 ## Memory limits

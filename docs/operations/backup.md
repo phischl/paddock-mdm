@@ -144,7 +144,9 @@ No host step. The credential needs list, read, write and delete below `<prefix>/
 retention removes and the connection test writes and deletes `<prefix>/.paddock-test`). **Object Lock stays off**:
 pgBackRest and the mirror must be able to expire. Versioning is welcome (an overwritten or deleted object stays as a
 noncurrent version, so one compromised credential cannot destroy every copy); expire noncurrent versions after 30 days
-and remove expired delete markers. Without that rule, the bucket never frees the space of what the mirror deletes,
+and remove expired delete markers. Size the bucket for that window (`docs/operations/capacity.md`, "Backup
+repository") and state the longer deletion lag in your privacy notice (`docs/compliance/retention.md`, "Deletion
+lag"). Without that rule, the bucket never frees the space of what the mirror deletes,
 and the listing slows down with every deleted object, because some S3 servers walk them all before they return a
 page. Paddock cannot check the rule for you, because the target's credential does not need the bucket-level
 permissions to read it.
