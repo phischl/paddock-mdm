@@ -3,7 +3,7 @@ import { defineComponent, h } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { VApp } from 'vuetify/components'
+import { VApp, VSelect } from 'vuetify/components'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import BaselineView from '../views/Baseline.vue'
 import BaselineCheckDevicesView from '../views/BaselineCheckDevices.vue'
@@ -274,6 +274,27 @@ describe('Baseline device list of a check', () => {
     expect(list.text()).toContain('Failing')
     expect(list.find('time').attributes('datetime')).toBe('2026-12-01T08:00:00Z')
     expect(deviceList.mock.calls[0][0].result).toEqual(['failing'])
+  })
+})
+
+describe('Result filter of a check (single choice)', () => {
+  const empty = () => Promise.resolve(pageOf<BaselineDevice>([]))
+
+  it('asks the server for the one result chosen, never two at once', async () => {
+    deviceList.mockImplementation(empty)
+    await mountPage('/compliance/baseline/bl_apparmor_enforcing?result=passing&result=failing')
+    expect(deviceList.mock.calls[0][0].result).toEqual(['passing'])
+  })
+
+  it('shows passing devices after choosing Passing in the filter', async () => {
+    deviceList.mockImplementation(empty)
+    const w = await mountPage('/compliance/baseline/bl_apparmor_enforcing?result=failing')
+    const select = w.findAllComponents(VSelect).find((c) => c.attributes('data-testid') === 'list-filter-result')!
+    expect(select.props('multiple')).toBe(false)
+    select.vm.$emit('update:modelValue', 'passing')
+    await flushPromises()
+    await vi.waitFor(() => expect(router.currentRoute.value.query.result).toEqual(['passing']))
+    await vi.waitFor(() => expect(deviceList.mock.calls.at(-1)?.[0].result).toEqual(['passing']))
   })
 })
 

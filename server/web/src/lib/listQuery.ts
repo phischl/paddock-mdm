@@ -143,10 +143,11 @@ export interface ListFilterOption {
 
 /**
  * Declarative filter of a list: a repeatable enum (multi-select) or a date range (two query keys). Labels and the
- * optional hint below an enum filter are message keys.
+ * optional hint below an enum filter are message keys. A single enum filter takes one value, for an API parameter that
+ * is not repeatable.
  */
 export type ListFilter =
-  | { kind: 'enum'; key: string; label: string; options: ListFilterOption[]; hint?: string }
+  | { kind: 'enum'; key: string; label: string; options: ListFilterOption[]; hint?: string; single?: boolean }
   | { kind: 'dateRange'; from: string; to: string; fromLabel: string; toLabel: string }
 
 /** The query keys of the filters. */
@@ -162,7 +163,8 @@ export function sanitizeFilters(p: ListParams, filters: ListFilter[]): ListParam
   for (const f of filters) {
     if (f.kind === 'enum') {
       const allowed = new Set(f.options.map((o) => o.value))
-      out[f.key] = ((p[f.key] as string[] | undefined) ?? []).filter((v) => allowed.has(v))
+      const values = ((p[f.key] as string[] | undefined) ?? []).filter((v) => allowed.has(v))
+      out[f.key] = f.single ? values.slice(0, 1) : values
     } else {
       for (const key of [f.from, f.to]) {
         const first = ((p[key] as string[] | undefined) ?? [])[0]

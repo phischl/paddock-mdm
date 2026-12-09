@@ -30,7 +30,7 @@ export const baselineSeverityFilter: ListFilter = {
 
 /** The result filter of a check's device list; the server defaults to failing. */
 export const baselineResultFilter: ListFilter = {
-  kind: 'enum', key: 'result', label: 'baseline.result',
+  kind: 'enum', key: 'result', label: 'baseline.result', single: true,
   options: (['failing', 'passing', 'unanswered'] as const).map((value) => ({ value, title: 'baseline.results.' + value })),
 }
 
@@ -94,14 +94,14 @@ export function pageOfChecks(checks: BaselineCheck[], title: (key: string) => st
 /** One page of the devices of a check by result for DataList. */
 export function listBaselineCheckDevices(key: string): (p: ListParams) => Promise<Page<BaselineDevice>> {
   return async (p) => {
-    const results = (p.result as BaselineResult[] | undefined) ?? []
+    const [result] = (p.result as BaselineResult[] | undefined) ?? []
     return listPage(
       await api.GET('/api/v1/baseline/{key}/devices', {
         params: {
           path: { key },
           query: {
             page: p.page, page_size: p.page_size, q: p.q, sort: p.sort as 'hostname' | '-hostname' | 'failing_since' | '-failing_since',
-            result: results.length === 1 ? results[0] : undefined,
+            result,
           },
         },
       }),
