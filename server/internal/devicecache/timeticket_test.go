@@ -279,6 +279,29 @@ func TestTimeTicketSelection(t *testing.T) {
 	}
 }
 
+// TestTimeTicketRungOfAnotherOrganization: a rung stored under one organization's binding but naming another
+// organization is never served; the device gets its regular ticket. The seal binds the slot to the organization
+// key, so only the ticket's own organization field guards this case.
+func TestTimeTicketRungOfAnotherOrganization(t *testing.T) {
+	e := newLadderEnv(t)
+	v := e.valkeyNow(t)
+	x := e.l.Slot(v)
+	org := uuid.New()
+	regular := e.putRegular(t, org, x.Add(-time.Hour))
+	foreign := e.ticket(t, uuid.New(), x)
+	if err := e.compiler.WriteTicketLadder(e.ctx, org, e.l, devicecache.LadderWrite{KeyVersion: 1, RungSpacing: 6 * time.Hour,
+		Slots: map[time.Time][]byte{x: foreign}, End: x, MetaExpiry: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.gateway.TimeTicket(e.ctx, org, v, e.l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Source != devicecache.TicketIssued || got.Problem != devicecache.LadderInvalid || string(got.Envelope) != string(regular) {
+		t.Fatalf("source %q, problem %q, served %q; want the regular ticket with problem %q", got.Source, got.Problem, got.Envelope, devicecache.LadderInvalid)
+	}
+}
+
 // TestTimeTicketLadderFallbacks (plan M4c.2 decision 7.4): every ladder problem serves the regular ticket and names
 // the problem; only a failing GET of the regular ticket is an error.
 func TestTimeTicketLadderFallbacks(t *testing.T) {
