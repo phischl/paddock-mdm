@@ -119,15 +119,24 @@ SELECT count(*) FROM (
          OR requested_by_name ILIKE $1::text ESCAPE '\')
     AND ($2::text[] IS NULL OR state = ANY($2::text[]))
     AND ($3::text[] IS NULL OR operation = ANY($3::text[]))
-  LIMIT $4
+    AND ($4::uuid IS NULL OR requested_by = $4::uuid)
+    AND ($5::boolean IS NULL
+         OR ($6::boolean AND state = 'requested' AND decided_by IS NULL
+             AND expires_at > $7::timestamptz AND requested_by <> $8::uuid) = $5::boolean)
+  LIMIT $9
 ) c
 `
 
 type CountChangeRequestsParams struct {
-	QPattern   *string
-	States     []string
-	Operations []string
-	CountLimit int32
+	QPattern         *string
+	States           []string
+	Operations       []string
+	RequestedBy      uuid.NullUUID
+	WaitingForMe     *bool
+	CallerCanApprove bool
+	Now              time.Time
+	Caller           uuid.UUID
+	CountLimit       int32
 }
 
 func (q *Queries) CountChangeRequests(ctx context.Context, arg CountChangeRequestsParams) (int64, error) {
@@ -135,6 +144,11 @@ func (q *Queries) CountChangeRequests(ctx context.Context, arg CountChangeReques
 		arg.QPattern,
 		arg.States,
 		arg.Operations,
+		arg.RequestedBy,
+		arg.WaitingForMe,
+		arg.CallerCanApprove,
+		arg.Now,
+		arg.Caller,
 		arg.CountLimit,
 	)
 	var count int64
@@ -427,20 +441,29 @@ WHERE ($1::text IS NULL
        OR requested_by_name ILIKE $1::text ESCAPE '\')
   AND ($2::text[] IS NULL OR state = ANY($2::text[]))
   AND ($3::text[] IS NULL OR operation = ANY($3::text[]))
+  AND ($4::uuid IS NULL OR requested_by = $4::uuid)
+  AND ($5::boolean IS NULL
+       OR ($6::boolean AND state = 'requested' AND decided_by IS NULL
+           AND expires_at > $7::timestamptz AND requested_by <> $8::uuid) = $5::boolean)
 ORDER BY
-  CASE WHEN $4::text = 'requested_at' THEN requested_at END ASC,
-  CASE WHEN $4::text = '-requested_at' THEN requested_at END DESC,
+  CASE WHEN $9::text = 'requested_at' THEN requested_at END ASC,
+  CASE WHEN $9::text = '-requested_at' THEN requested_at END DESC,
   id
-LIMIT $6 OFFSET $5
+LIMIT $11 OFFSET $10
 `
 
 type ListChangeRequestsParams struct {
-	QPattern   *string
-	States     []string
-	Operations []string
-	Sort       string
-	SkipRows   int32
-	MaxRows    int32
+	QPattern         *string
+	States           []string
+	Operations       []string
+	RequestedBy      uuid.NullUUID
+	WaitingForMe     *bool
+	CallerCanApprove bool
+	Now              time.Time
+	Caller           uuid.UUID
+	Sort             string
+	SkipRows         int32
+	MaxRows          int32
 }
 
 func (q *Queries) ListChangeRequests(ctx context.Context, arg ListChangeRequestsParams) ([]ChangeRequest, error) {
@@ -448,6 +471,11 @@ func (q *Queries) ListChangeRequests(ctx context.Context, arg ListChangeRequests
 		arg.QPattern,
 		arg.States,
 		arg.Operations,
+		arg.RequestedBy,
+		arg.WaitingForMe,
+		arg.CallerCanApprove,
+		arg.Now,
+		arg.Caller,
 		arg.Sort,
 		arg.SkipRows,
 		arg.MaxRows,

@@ -177,7 +177,7 @@ export const attentionKinds: AttentionKind[] = [
   'disk_not_compliant', 'login_apply_failed', 'sudo_apply_failed', 'agent_rollback_pending', 'agent_not_running',
   'config_behind', 'agent_outdated', 'uninstall_pending', 'disk_conversion_failed', 'clock_drift', 'event_gap',
   'report_only', 'software_requests_open', 'patch_sla_breached', 'baseline_failed',
-  'fleetd_silent', 'agent_binary_changed',
+  'fleetd_silent', 'agent_binary_changed', 'reboot_overdue',
 ]
 
 export const attentionFilter: ListFilter = {

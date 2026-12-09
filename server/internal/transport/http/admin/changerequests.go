@@ -515,7 +515,11 @@ func (h *handlers) ListChangeRequests(ctx context.Context, req adminapi.ListChan
 	if req.Params.Operation != nil {
 		ops = *req.Params.Operation
 	}
-	res, err := h.changeRequests.List(ctx, app.ChangeRequestQuery{Page: params.ListPage(), States: states, Operations: ops})
+	query := app.ChangeRequestQuery{Page: params.ListPage(), States: states, Operations: ops, WaitingForMe: req.Params.WaitingForMe}
+	if req.Params.RequestedById != nil {
+		query.RequestedBy = uuid.NullUUID{UUID: *req.Params.RequestedById, Valid: true}
+	}
+	res, err := h.changeRequests.List(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -561,7 +565,7 @@ func (h *handlers) CancelChangeRequest(ctx context.Context, req adminapi.CancelC
 func toChangeRequest(r pgstore.ChangeRequest) adminapi.ChangeRequest {
 	out := adminapi.ChangeRequest{
 		Id: r.ID, Operation: r.Operation, PathParams: map[string]string{}, Body: r.Body, Reason: r.Reason,
-		ChangeRef: r.ChangeRef, State: adminapi.ChangeRequestState(r.State), RequestedByName: r.RequestedByName,
+		ChangeRef: r.ChangeRef, State: adminapi.ChangeRequestState(r.State), RequestedById: r.RequestedBy, RequestedByName: r.RequestedByName,
 		RequestedAt: r.RequestedAt.UTC(), ExpiresAt: r.ExpiresAt.UTC(), DecidedByName: r.DecidedByName,
 		DecidedAt: utcPtr(r.DecidedAt), DecisionReason: r.DecisionReason, ResultCode: r.ResultCode,
 	}

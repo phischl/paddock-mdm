@@ -480,6 +480,7 @@ var EventTypes = []string{
 	EventDiskConversionAborted, EventDiskConversionNeutralizeFailed, EventDiskConversionUnlockRestoreFailed,
 	EventSoftwareInstalled, EventSoftwareReinstalled, EventSoftwareRemoved, EventSoftwareApplyFailed,
 	EventSoftwareSelfService, EventSoftwareRequest, EventSoftwareRequestWithdrawn,
+	EventRebootDeferred, EventRebootPerformed, EventRebootFailed,
 }
 
 // SudoGroupMemberKeptLastAdmin is the reason of a TamperSudoGroupMember whose member was kept because no break-glass

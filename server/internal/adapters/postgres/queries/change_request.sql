@@ -40,6 +40,10 @@ WHERE (sqlc.narg(q_pattern)::text IS NULL
        OR requested_by_name ILIKE sqlc.narg(q_pattern)::text ESCAPE '\')
   AND (sqlc.narg(states)::text[] IS NULL OR state = ANY(sqlc.narg(states)::text[]))
   AND (sqlc.narg(operations)::text[] IS NULL OR operation = ANY(sqlc.narg(operations)::text[]))
+  AND (sqlc.narg(requested_by)::uuid IS NULL OR requested_by = sqlc.narg(requested_by)::uuid)
+  AND (sqlc.narg(waiting_for_me)::boolean IS NULL
+       OR (@caller_can_approve::boolean AND state = 'requested' AND decided_by IS NULL
+           AND expires_at > @now::timestamptz AND requested_by <> @caller::uuid) = sqlc.narg(waiting_for_me)::boolean)
 ORDER BY
   CASE WHEN @sort::text = 'requested_at' THEN requested_at END ASC,
   CASE WHEN @sort::text = '-requested_at' THEN requested_at END DESC,
@@ -54,6 +58,10 @@ SELECT count(*) FROM (
          OR requested_by_name ILIKE sqlc.narg(q_pattern)::text ESCAPE '\')
     AND (sqlc.narg(states)::text[] IS NULL OR state = ANY(sqlc.narg(states)::text[]))
     AND (sqlc.narg(operations)::text[] IS NULL OR operation = ANY(sqlc.narg(operations)::text[]))
+    AND (sqlc.narg(requested_by)::uuid IS NULL OR requested_by = sqlc.narg(requested_by)::uuid)
+    AND (sqlc.narg(waiting_for_me)::boolean IS NULL
+         OR (@caller_can_approve::boolean AND state = 'requested' AND decided_by IS NULL
+             AND expires_at > @now::timestamptz AND requested_by <> @caller::uuid) = sqlc.narg(waiting_for_me)::boolean)
   LIMIT @count_limit
 ) c;
 

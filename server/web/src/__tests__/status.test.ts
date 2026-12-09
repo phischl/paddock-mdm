@@ -21,7 +21,7 @@ const kinds = [
   'sudo_apply_failed', 'revocation_pending', 'revocation_expired', 'agent_rollback_pending',
   'agent_not_running', 'uninstall_pending', 'config_behind', 'disk_conversion_failed', 'clock_drift', 'event_gap', 'report_only',
   'software_requests_open', 'patch_sla_breached', 'baseline_failed',
-  'fleetd_silent', 'agent_binary_changed',
+  'fleetd_silent', 'agent_binary_changed', 'reboot_overdue',
 ] as const satisfies readonly AttentionKind[]
 const commands = ['pending', 'delivered', 'succeeded', 'failed', 'expired', 'cancelled'] as const satisfies readonly DeviceCommandStatus[]
 const revocations = ['requested', 'approved', 'issued', 'delivered', 'confirmed', 'failed', 'rejected', 'cancelled', 'expired'] as const satisfies readonly RevocationStatus[]
@@ -74,7 +74,7 @@ describe('status mappings (plan M7c decision 19)', () => {
       agent_rollback_pending: 'warn', agent_not_running: 'warn', uninstall_pending: 'warn', config_behind: 'warn',
       disk_conversion_failed: 'warn', clock_drift: 'warn', event_gap: 'warn', revocation_pending: 'info',
       report_only: 'info', software_requests_open: 'info', patch_sla_breached: 'warn', baseline_failed: 'warn', fleetd_silent: 'warn',
-      agent_binary_changed: 'warn',
+      agent_binary_changed: 'warn', reboot_overdue: 'warn',
     }
     for (const kind of kinds) {
       expect(attentionStatus(kind), kind).toEqual({ status: kindStatus[kind], label: 'attention.kinds.' + kind })

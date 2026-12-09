@@ -11,7 +11,7 @@ const everyKind: Record<AttentionKind, true> = {
   login_apply_failed: true, sudo_apply_failed: true, revocation_pending: true, revocation_expired: true, agent_rollback_pending: true,
   agent_not_running: true, uninstall_pending: true, config_behind: true, disk_conversion_failed: true, clock_drift: true, event_gap: true,
   report_only: true, software_requests_open: true, patch_sla_breached: true, baseline_failed: true, fleetd_silent: true,
-  agent_binary_changed: true,
+  agent_binary_changed: true, reboot_overdue: true,
 }
 
 const settings = {
