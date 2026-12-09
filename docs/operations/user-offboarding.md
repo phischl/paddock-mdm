@@ -46,7 +46,7 @@ roles, live API tokens) with one checkbox per step. All available steps are chec
 reason (2 to 500 characters) and type the user's name. The plan is a read and is not audited.
 
 The request runs the steps and answers with the finished record. It is refused with 409 `invalid_state` while an
-offboarding of the same user is running, and with 422 `invalid_request` for a wrong confirmation or reason.
+offboarding of the same user is running, and with 422 `invalid_request` for a wrong confirmation or reason, or when no step is chosen.
 
 ## The record
 
