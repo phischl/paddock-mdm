@@ -584,6 +584,7 @@ var registry = map[Code]Definition{
 		Description: "An enrollment token was created. The token secret is never recorded.",
 		Params:      []string{"name", "expires_at", "max_uses", "auto_approve", "device_group_id"},
 		Outcomes:    adminOutcomes,
+		Note:        "Failure with approval_unavailable (409) while four-eyes approval is on and the token's device group would give an enrolled device root grants: such a token cannot be requested for approval (plan M21 amendment 2026-12-09 b).",
 	},
 	CodeEnrollmentTokenRevoked: {
 		Code: CodeEnrollmentTokenRevoked, Emitted: true,
