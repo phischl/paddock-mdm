@@ -543,7 +543,11 @@ Valkey grows with the devices it serves: every live device keeps its identity ke
 every device of a deleted organization that has not reported its removal keeps its key and its signed uninstall for
 365 days after the deletion (about 2.3 KB each). Size the limit by
 
-`PADDOCK_VALKEY_MEM_LIMIT ≥ 2 × (64 MiB + live devices × 2.0 KB + offboarded devices × 2.3 KB)`
+`PADDOCK_VALKEY_MEM_LIMIT ≥ 2 × (64 MiB + live devices × 2.0 KB + offboarded devices × 2.3 KB + organizations with the dead man's switch on × 28 KB + organizations × 0.2 KB)`
+
+The two organization terms are the pre-signed time tickets of the dead man's switch and their metadata (ADR 0065).
+28 KB is an upper bound per organization: its tickets reach 15 to 57 slots of 6 hours ahead, depending on its period
+and warnings, and 57 is the most; the terms do not depend on how far apart the tickets are.
 
 Count the devices of an organization from the moment its deletion runs as offboarded devices. The deletion frees each
 device's live entries before it writes its offboarded ones, page by page, so a deleting organization never holds both.

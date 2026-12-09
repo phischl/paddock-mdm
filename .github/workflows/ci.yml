@@ -251,7 +251,7 @@ jobs:
     needs: [acceptance-scope, lint, test, web, secrets, trivy]
     if: (github.event_name != 'pull_request' || github.base_ref == 'main') && needs.acceptance-scope.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40 # make up 8 min + disruptive 6 min + e2e 10 min + logs
+    timeout-minutes: 50 # make up 8 min + disruptive 6 min + ladder gate 10 min + e2e 10 min + logs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -276,7 +276,7 @@ jobs:
       # End every portal session, empty the platform administrators' group and restart OpenBao, so they run alone (plan
       # M8s gate S13, PDK-534, plan M8u gate U4).
       - name: Disruptive acceptance gates
-        run: PADDOCK_ACCEPTANCE_DISRUPTIVE=1 make acceptance T='TestSessionsEndAll|TestSessionsPlatformEmptied|TestAutoUnsealRestart'
+        run: PADDOCK_ACCEPTANCE_DISRUPTIVE=1 make acceptance T='TestSessionsEndAll|TestSessionsPlatformEmptied|TestAutoUnsealRestart|TestTimeTicketLadderStall'
       - run: make e2e
       # Screenshots and page snapshots of failed e2e tests (PDK-351). The traces stay out: they hold the login helper's
       # request bodies with this run's development passwords, and this public repository's artifacts are readable by
