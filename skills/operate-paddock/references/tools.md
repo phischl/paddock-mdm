@@ -351,7 +351,7 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `deleteBackupTarget` | platform | Deletes the target; the backup sets already on it stay. |
 | `deleteIpAllowlistEntry` | platform | Removes the entry. |
 | `deleteNotificationDestination` | notifications | Deletes the destination with its delivery state and history. |
-| `deleteOrganization` | platform | Starts the deletion of the organization (ADR 0052): it stays active and usable until deletion.delete_after = now + grace_days, then the worker deletes its data and leaves a tombstone in status deleted. |
+| `deleteOrganization` | platform | Starts the deletion of the organization (ADR 0052): it stays active and usable until deletion.delete_after, then the worker deletes its data and leaves a tombstone in status deleted. |
 | `deletePlatformNotificationDestination` | platform | Deletes the destination with its delivery state and history. |
 | `deleteSoftwarePackage` | software | Removes a stored package from the repository, which is rebuilt without it. |
 | `deleteSoftwareSource` | software | Removes the source; the devices remove its source file and keyring with their next bundle. |

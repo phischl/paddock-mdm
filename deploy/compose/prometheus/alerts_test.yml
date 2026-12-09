@@ -870,6 +870,33 @@ tests:
         alertname: PaddockOrganizationDeletionRoundOverrun
         exp_alerts: []
 
+  - name: an organization deletion still issuing its uninstalls after 30 minutes warns after 10 more minutes
+    interval: 1m
+    input_series:
+      - series: 'paddock_offboarding_uninstalls_issuing_oldest_seconds{job="paddock", role="paddock-worker", instance="paddock-worker:9090"}'
+        values: "1801x20"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PaddockOrganizationDeletionIssueStuck
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: PaddockOrganizationDeletionIssueStuck
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "An organization deletion has not finished issuing its uninstalls"
+              description: "The oldest pending organization deletion still issues the uninstalls of its devices after 30m 1s; its grace period has not started. See organization.deletion_step_failed with step uninstalls, paddock_offboarding_issue_failures_total and the worker's log."
+
+  - name: an organization deletion issuing its uninstalls for less than 30 minutes does not warn
+    interval: 1m
+    input_series:
+      - series: 'paddock_offboarding_uninstalls_issuing_oldest_seconds{job="paddock", role="paddock-worker", instance="paddock-worker:9090"}'
+        values: "1799x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: PaddockOrganizationDeletionIssueStuck
+        exp_alerts: []
+
   - name: a worker that does not consume worker.offboarding for 15 minutes warns
     interval: 1m
     input_series:

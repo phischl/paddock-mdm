@@ -341,6 +341,7 @@ func (w *offboardWorld) requestDueWithDevices(t *testing.T, job *app.Offboarding
 	if _, err := w.devOrgs.RequestDeletion(w.root(true), w.org, w.input(0)); err != nil {
 		t.Fatal(err)
 	}
+	w.issueAll(t)
 	w.publishOutbox(t)
 	started, err := job.StartDue(context.Background())
 	if err != nil || !slices.Contains(started, w.org) {

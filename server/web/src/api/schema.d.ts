@@ -4583,10 +4583,12 @@ export interface paths {
         put?: never;
         /**
          * @description Roles: platform_admin. Starts the deletion of the organization (ADR 0052): it stays active and usable until
-         *     deletion.delete_after = now + grace_days, then the worker deletes its data and leaves a tombstone in status
-         *     deleted. Every active device receives the command uninstall (mode leave, reason organization_offboarding),
-         *     valid until delete_after plus 365 days; a device with an open uninstall or an open Lock or Destroy is skipped
-         *     and counted. confirm_slug must be the organization's slug and reason 2 to 500 characters; grace_days is 7 to
+         *     deletion.delete_after, then the worker deletes its data and leaves a tombstone in status deleted. Answered 202
+         *     before the uninstalls are issued: the worker issues the command uninstall (mode leave, reason
+         *     organization_offboarding) to every active device, normally within a minute, valid until delete_after plus 365
+         *     days; a device with an open uninstall or an open Lock or Destroy is skipped and counted. Until
+         *     deletion.uninstalls_issued_at is set, delete_after (now + grace_days) is provisional; then it becomes
+         *     uninstalls_issued_at plus grace_days. confirm_slug must be the organization's slug and reason 2 to 500 characters; grace_days is 7 to
          *     90 (0 to 90 on a development stack) (400 invalid_request otherwise). 409 invalid_state when a deletion is
          *     already requested or the organization is not active or provisioning_failed. Needs a step-up within the last
          *     5 minutes (403 step_up_required).
@@ -6408,10 +6410,22 @@ export interface components {
             last_error_code: string | null;
             /** Format: date-time */
             deleted_at: string | null;
-            /** @description Active devices that received the offboarding uninstall. */
+            /**
+             * @description Active devices that received the offboarding uninstall; a running total while the worker issues them
+             *     (0 at the request).
+             */
             uninstalls_issued: number;
-            /** @description Active devices skipped because of an open uninstall or an open Lock or Destroy. */
+            /**
+             * @description Active devices skipped because of an open uninstall or an open Lock or Destroy; a running total while the
+             *     worker issues the uninstalls (0 at the request).
+             */
             uninstalls_skipped: number;
+            /**
+             * Format: date-time
+             * @description When the worker had issued the uninstall to every active device and the grace period started; null while
+             *     it is still issuing them, when delete_after is provisional (plan M17 amendment x).
+             */
+            uninstalls_issued_at: string | null;
             /**
              * Format: date-time
              * @description When the audit writer verified the organization's audit chain for the last time (step audit_final).
