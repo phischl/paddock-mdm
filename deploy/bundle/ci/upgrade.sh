@@ -207,6 +207,20 @@ seq_high_water_carried() {
   echo "high-water: candidate $c, previous $p"
 }
 
+# ladder_key_generated: ./paddock upgrade created the time-ticket ladder key (ADR 0065) without an operator step: the
+# candidate's file is one 43-character base64url token with mode 644, and the previous release had none. Only the
+# verdict is printed, never the content.
+ladder_key_generated() {
+  local f="$W/cand/cp/.secrets/time_ticket_ladder_key"
+  [[ -f "$f" && ! -L "$f" ]] || fail "the upgrade did not create .secrets/time_ticket_ladder_key"
+  [[ "$(stat -c %a "$f")" == 644 ]] || fail ".secrets/time_ticket_ladder_key has mode $(stat -c %a "$f"), want 644"
+  grep -qxE '[A-Za-z0-9_-]{43}' "$f" && (($(wc -l <"$f") <= 1)) && [[ "$(tr -d '\n' <"$f" | wc -c)" -eq 43 ]] ||
+    fail ".secrets/time_ticket_ladder_key is not a single 43-character base64url token"
+  [[ ! -e "$W/prev/cp/.secrets/time_ticket_ladder_key" ]] ||
+    fail "the previous release's directory already has .secrets/time_ticket_ladder_key"
+  echo "time-ticket ladder key generated"
+}
+
 # hosts_healthy: the probes of smoke.sh step 8 on the running release.
 hosts_healthy() {
   smoke_probes
@@ -355,6 +369,7 @@ upgrade_hosts() {
 upgraded_probes() {
   step "$1.1 $2: hosts"
   hosts_healthy
+  ladder_key_generated
   smoke_hardening
   # The candidate's trust zones after the upgrade recreated every container (ADR 0051 decision 1).
   "$here/assert-segmentation.sh" paddock-cp
