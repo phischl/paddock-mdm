@@ -31,6 +31,7 @@ const device = {
   login_assignment: { users: [], groups: [] }, schema_versions: [], login_management: true, login_status: { login: null, sudo: null },
   sudo_flavor: null, presumed_self_locked_at: null, presumed_lost_at: null, config_status: { applied: 0, failed: 0, pending: 0, drift_corrected: 0, plan_errors: 0 }, owners: [], hardware: null, components: [], components_outdated: [],
   enrollment_method: 'unknown', config_mode: 'enforce', config_mode_changed_at: null,
+  reboot_pending_since: null, reboot_due_at: null, reboot_deferrals_used: null,
 } as DeviceDetail
 
 let wrapper: VueWrapper | null = null

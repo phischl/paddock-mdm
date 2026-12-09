@@ -517,3 +517,149 @@ func TestPurgeChangeRequests(t *testing.T) {
 		t.Fatalf("retention.purged store %q, %v", store, err)
 	}
 }
+
+// TestChangeRequestListFilters: requested_by_id and waiting_for_me answer by identity, not by display name, and
+// waiting_for_me holds exactly what the caller can approve now (plan M21 amendment 2026-12-09 d).
+func TestChangeRequestListFilters(t *testing.T) {
+	w := newFourEyesWorld(t)
+	w.setFourEyes(t, true)
+	if w.alice.Display != w.bob.Display {
+		t.Fatalf("the fixture needs administrators with the same display name: %q, %q", w.alice.Display, w.bob.Display)
+	}
+	create := func(p principal.Principal) uuid.UUID {
+		t.Helper()
+		r, err := w.requests.Create(w.ctx(p), w.fullRequest(), w.resolve)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.ID
+	}
+	aliceOpen, aliceCancelled, aliceClaimed, aliceExpired := create(w.alice), create(w.alice), create(w.alice), create(w.alice)
+	bobOpen := create(w.bob)
+	if _, err := w.requests.Cancel(w.ctx(w.alice), aliceCancelled); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.super.Exec(context.Background(), "UPDATE change_request SET decided_by = $1 WHERE id = $2", w.bob.ID, aliceClaimed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.super.Exec(context.Background(), "UPDATE change_request SET expires_at = now() - interval '1 minute' WHERE id = $1", aliceExpired); err != nil {
+		t.Fatal(err)
+	}
+
+	yes, no := true, false
+	page := app.ListPage{Sort: "-requested_at", Limit: 50}
+	ids := func(p principal.Principal, q app.ChangeRequestQuery) []uuid.UUID {
+		t.Helper()
+		q.Page = page
+		l, err := w.requests.List(w.ctx(p), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l.Count != len(l.Items) {
+			t.Fatalf("count %d, items %d", l.Count, len(l.Items))
+		}
+		out := make([]uuid.UUID, len(l.Items))
+		for i, r := range l.Items {
+			out[i] = r.ID
+		}
+		return out
+	}
+	same := func(got []uuid.UUID, want ...uuid.UUID) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		seen := map[uuid.UUID]bool{}
+		for _, id := range got {
+			seen[id] = true
+		}
+		for _, id := range want {
+			if !seen[id] {
+				t.Fatalf("got %v, want %v", got, want)
+			}
+		}
+	}
+
+	same(ids(w.bob, app.ChangeRequestQuery{WaitingForMe: &yes}), aliceOpen)
+	same(ids(w.alice, app.ChangeRequestQuery{WaitingForMe: &yes}), bobOpen)
+	same(ids(w.auditor, app.ChangeRequestQuery{WaitingForMe: &yes}))
+	notBob := ids(w.bob, app.ChangeRequestQuery{WaitingForMe: &no})
+	same(notBob, bobOpen, aliceCancelled, aliceClaimed, aliceExpired)
+	if all := ids(w.bob, app.ChangeRequestQuery{}); len(all) != len(notBob)+1 {
+		t.Fatalf("waiting and not waiting do not add up to all %d: %d + 1", len(all), len(notBob))
+	}
+	same(ids(w.auditor, app.ChangeRequestQuery{WaitingForMe: &no}), aliceOpen, bobOpen, aliceCancelled, aliceClaimed, aliceExpired)
+
+	fromAlice := uuid.NullUUID{UUID: w.alice.ID, Valid: true}
+	same(ids(w.bob, app.ChangeRequestQuery{RequestedBy: fromAlice}), aliceOpen, aliceCancelled, aliceClaimed, aliceExpired)
+	same(ids(w.auditor, app.ChangeRequestQuery{RequestedBy: fromAlice, States: []string{changerequest.StateRequested}}), aliceOpen, aliceClaimed, aliceExpired)
+	same(ids(w.bob, app.ChangeRequestQuery{RequestedBy: fromAlice, WaitingForMe: &yes}), aliceOpen)
+	same(ids(w.bob, app.ChangeRequestQuery{RequestedBy: uuid.NullUUID{UUID: uuid.New(), Valid: true}}))
+
+	other := newHarness(t)
+	stranger := principal.Principal{Kind: principal.KindAdmin, ID: uuid.Must(uuid.NewV7()), Display: w.alice.Display,
+		Role: principal.RoleOrgAdmin, OrganizationID: other.org, IP: "192.0.2.9", StepUpAt: time.Now()}
+	same(ids(stranger, app.ChangeRequestQuery{WaitingForMe: &yes}))
+	same(ids(stranger, app.ChangeRequestQuery{RequestedBy: fromAlice}))
+}
+
+// cancellingOperation cancels the request context once the wrapped operation returned, like a client that
+// disconnects during the execution.
+type cancellingOperation struct {
+	app.ChangeOperation
+	cancel context.CancelFunc
+	err    error
+}
+
+func (o cancellingOperation) Execute(ctx context.Context) error {
+	err := o.err
+	if err == nil {
+		err = o.ChangeOperation.Execute(ctx)
+	}
+	o.cancel()
+	return err
+}
+
+// TestChangeRequestApproveClientDisconnect: a client that disconnects after the executor returned does not leave
+// the request claimed; it ends in its truthful state with exactly one change_request.approved event (PDK-1290).
+func TestChangeRequestApproveClientDisconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		execErr  error
+		state    string
+		wantCode string
+	}{
+		{name: "executed", state: changerequest.StateExecuted},
+		{name: "failed", execErr: problem.NameTaken, state: changerequest.StateFailed, wantCode: problem.NameTaken.Code},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newFourEyesWorld(t)
+			w.setFourEyes(t, true)
+			r, err := w.requests.Create(w.ctx(w.alice), w.fullRequest(), w.resolve)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := len(w.events(t, audit.CodeChangeRequestApproved))
+			ctx, cancel := context.WithCancel(w.ctx(w.bob))
+			defer cancel()
+			resolve := func(name string, pp map[string]string, body json.RawMessage) (app.ChangeOperation, error) {
+				op, err := w.resolve(name, pp, body)
+				return cancellingOperation{ChangeOperation: op, cancel: cancel, err: tc.execErr}, err
+			}
+			done, err := w.requests.Approve(ctx, r.ID, resolve)
+			if err != nil || done.State != tc.state {
+				t.Fatalf("approval = %+v, %v; want state %s", done, err, tc.state)
+			}
+			if tc.wantCode != "" && (done.ResultCode == nil || *done.ResultCode != tc.wantCode) {
+				t.Fatalf("result code = %v, want %s", done.ResultCode, tc.wantCode)
+			}
+			got, err := w.requests.Get(w.ctx(w.bob), r.ID)
+			if err != nil || got.State != tc.state {
+				t.Fatalf("stored request = %+v, %v; want state %s", got, err, tc.state)
+			}
+			if n := len(w.events(t, audit.CodeChangeRequestApproved)) - before; n != 1 {
+				t.Fatalf("%d change_request.approved events, want 1", n)
+			}
+		})
+	}
+}
