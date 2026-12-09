@@ -10,6 +10,7 @@ export const router = createRouter({
     { path: '/security-review', name: 'security-review', component: () => import('./views/SecurityReview.vue') },
     { path: '/access-review', name: 'access-review', component: () => import('./views/AccessReview.vue') },
     { path: '/patch-compliance', name: 'patch-compliance', component: () => import('./views/PatchCompliance.vue') },
+    { path: '/compliance', name: 'compliance', component: () => import('./views/Compliance.vue') },
     { path: '/compliance/baseline', name: 'baseline', component: () => import('./views/Baseline.vue') },
     { path: '/compliance/baseline/:key', name: 'baseline-check', component: () => import('./views/BaselineCheckDevices.vue') },
     { path: '/login-denied', name: 'login-denied', component: () => import('./views/LoginDenied.vue'), meta: { public: true } },

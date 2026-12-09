@@ -25,6 +25,7 @@ var lists = map[string]struct {
 	"listDeviceGroups":          {deviceGroupList, "postgres/queries/device_group.sql", "ListDeviceGroups", "id"},
 	"listAuditEvents":           {auditEventList, "auditpg/queries/audit.sql", "ListAuditEvents", "event_id"},
 	"listAuditVerificationRuns": {auditVerificationRunList, "auditpg/queries/audit.sql", "ListAuditVerificationRuns", "id"},
+	"listComplianceSnapshots":   {complianceSnapshotList, "postgres/queries/compliance.sql", "ListComplianceSnapshots", "day"},
 	"listAuditManifests":        {auditManifestList, "auditpg/queries/audit.sql", "ListAuditManifestsWithVerification", "day"},
 	"listAuditExports":          {auditExportList, "auditpg/queries/export.sql", "ListAuditExports", "id"},
 	"listOrganizations":         {organizationList, "postgres/queries/organization.sql", "ListOrganizations", "id"},

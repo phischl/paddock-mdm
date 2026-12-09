@@ -186,7 +186,8 @@
     "accessReview": "Access review",
     "platformAccessReview": "Platform access review",
     "softwareRequests": "Software requests",
-    "baseline": "Baseline"
+    "baseline": "Baseline",
+    "compliance": "Compliance"
   },
   "roles": {
     "org_admin": "Organization administrator",
@@ -368,7 +369,8 @@
       "purged": "{deleted, plural, one {# expired entry} other {# expired entries}} of {store} were deleted"
     },
     "compliance": {
-      "snapshot_recorded": "Compliance snapshot of {day} recorded: {devices_active, plural, one {# active device} other {# active devices}}, {encryption_compliant, number} encrypted, {findings_tamper_open, number} open tamper findings"
+      "snapshot_recorded": "Compliance snapshot of {day} recorded: {devices_active, plural, one {# active device} other {# active devices}}, {encryption_compliant, number} encrypted, {findings_tamper_open, number} open tamper findings",
+      "exported": "{actor} exported the compliance snapshots of {from} to {to} as {format}"
     },
     "title": "Audit log",
     "from": "From",
@@ -4182,5 +4184,70 @@
     "passphraseNote": "Use a generated passphrase of at least 20 characters, for example from a password manager. A public key is safer.",
     "until": "Recovery export available until {time}.",
     "closed": "The recovery export closed 20 minutes before the deletion."
+  },
+  "compliance": {
+    "title": "Compliance",
+    "statement": "These numbers describe what the devices and Paddock reported on that day. A check on a device can be falsified by someone with administrator rights on that device. Each day's numbers are sealed in the audit log; the hash shown here must equal the hash in the linked audit event.",
+    "day": "Day",
+    "dayHint": "Empty shows today, live",
+    "backToLive": "Today (live)",
+    "forbidden": {
+      "title": "No access to the compliance numbers",
+      "description": "Only administrators, operators and auditors of the organization can see them."
+    },
+    "noSnapshot": {
+      "title": "No snapshot for this day",
+      "description": "Paddock stored no numbers for {day}. Snapshots are taken once per UTC day and kept for 1095 days."
+    },
+    "liveNote": "Live numbers, computed now. They are not stored and not sealed; the daily snapshot of today is taken after midnight UTC.",
+    "storedNote": "Stored numbers of {day}, taken",
+    "hash": "SHA-256 of the numbers",
+    "sealLink": "Open the sealing audit events",
+    "sealEvent": "Sealing event",
+    "cves": "Vulnerabilities, counted as CVEs and not as devices: {critical, number} critical and {high, number} high. A count of more than 10000 shows as 10000.",
+    "kpi": {
+      "devicesActive": "Active devices",
+      "devicesActiveNote": "Devices in state active",
+      "encryption": "Disks compliant",
+      "encryptionNote": "Active devices with a compliant disk",
+      "agent": "Agent current",
+      "agentNote": "Active devices on the current agent release",
+      "staleCritical": "Contact lost (critical)",
+      "staleCriticalNote": "Active devices silent beyond the critical limit",
+      "securityOverdue": "Security updates overdue",
+      "securityOverdueNote": "Active devices",
+      "pastSla": "Past the patch SLA",
+      "pastSlaNote": "Devices with a finding open longer than the SLA",
+      "baseline": "Baseline all passing",
+      "baselineNote": "Active devices passing every applicable check",
+      "tamper": "Open tamper findings",
+      "tamperNote": "Findings on devices of any state"
+    },
+    "trends": {
+      "title": "Trends",
+      "range": "Trend range",
+      "days": "{days, plural, one {# day} other {# days}}",
+      "stored": "{count, plural, =0 {No stored day in this range} one {# stored day in this range} other {# stored days in this range}}",
+      "notEnough": "At least two stored days are needed for a trend.",
+      "series": "{label}: from {first, number} to {last, number}, lowest {min, number}, highest {max, number}",
+      "summary": "{first, number} to {last, number} (lowest {min, number}, highest {max, number})"
+    },
+    "checks": {
+      "title": "Baseline checks",
+      "off": "The baseline was off on this day: no check result was counted.",
+      "check": "Check",
+      "failing": "Failing",
+      "passing": "Passing",
+      "unanswered": "Unanswered",
+      "empty": {
+        "title": "No checks",
+        "description": "No baseline check matches your search."
+      },
+      "excepted": "Excepted"
+    },
+    "export": {
+      "title": "Export",
+      "description": "The stored days from {from} to {to} as a file for a management review or an audit: one line per day with the headline numbers and the hash."
+    }
   }
 }

@@ -186,7 +186,8 @@
     "accessReview": "Zugriffsprüfung",
     "platformAccessReview": "Plattform-Zugriffsprüfung",
     "softwareRequests": "Softwareanfragen",
-    "baseline": "Baseline"
+    "baseline": "Baseline",
+    "compliance": "Compliance"
   },
   "roles": {
     "org_admin": "Organisationsadministrator",
@@ -368,7 +369,8 @@
       "purged": "{deleted, plural, one {# abgelaufener Eintrag} other {# abgelaufene Einträge}} von {store} gelöscht"
     },
     "compliance": {
-      "snapshot_recorded": "Compliance-Snapshot vom {day} erfasst: {devices_active, plural, one {# aktives Gerät} other {# aktive Geräte}}, {encryption_compliant, number} verschlüsselt, {findings_tamper_open, number} offene Manipulationsbefunde"
+      "snapshot_recorded": "Compliance-Snapshot vom {day} erfasst: {devices_active, plural, one {# aktives Gerät} other {# aktive Geräte}}, {encryption_compliant, number} verschlüsselt, {findings_tamper_open, number} offene Manipulationsbefunde",
+      "exported": "{actor} hat die Compliance-Snapshots vom {from} bis {to} als {format} exportiert"
     },
     "title": "Audit-Protokoll",
     "from": "Von",
@@ -4182,5 +4184,70 @@
     "passphraseNote": "Verwenden Sie eine generierte Passphrase mit mindestens 20 Zeichen, zum Beispiel aus einem Passwortmanager. Ein öffentlicher Schlüssel ist sicherer.",
     "until": "Wiederherstellungsexport verfügbar bis {time}.",
     "closed": "Der Wiederherstellungsexport wurde 20 Minuten vor der Löschung geschlossen."
+  },
+  "compliance": {
+    "title": "Compliance",
+    "statement": "Diese Zahlen beschreiben, was die Geräte und Paddock an diesem Tag gemeldet haben. Eine Prüfung auf einem Gerät kann von jemandem mit Administratorrechten auf diesem Gerät verfälscht werden. Die Zahlen jedes Tages sind im Audit-Log versiegelt; der hier gezeigte Hash muss mit dem Hash im verknüpften Audit-Ereignis übereinstimmen.",
+    "day": "Tag",
+    "dayHint": "Leer zeigt heute, live",
+    "backToLive": "Heute (live)",
+    "forbidden": {
+      "title": "Kein Zugriff auf die Compliance-Zahlen",
+      "description": "Nur Administratoren, Operatoren und Auditoren der Organisation können sie sehen."
+    },
+    "noSnapshot": {
+      "title": "Kein Snapshot für diesen Tag",
+      "description": "Paddock hat für den {day} keine Zahlen gespeichert. Snapshots entstehen einmal pro UTC-Tag und werden 1095 Tage aufbewahrt."
+    },
+    "liveNote": "Live-Zahlen, jetzt berechnet. Sie werden weder gespeichert noch versiegelt; der Tages-Snapshot von heute entsteht nach Mitternacht UTC.",
+    "storedNote": "Gespeicherte Zahlen vom {day}, erfasst",
+    "hash": "SHA-256 der Zahlen",
+    "sealLink": "Versiegelnde Audit-Ereignisse öffnen",
+    "sealEvent": "Versiegelndes Ereignis",
+    "cves": "Schwachstellen, gezählt als CVEs und nicht als Geräte: {critical, number} kritische und {high, number} hohe. Eine Zahl über 10000 wird als 10000 gezeigt.",
+    "kpi": {
+      "devicesActive": "Aktive Geräte",
+      "devicesActiveNote": "Geräte im Zustand aktiv",
+      "encryption": "Festplatten konform",
+      "encryptionNote": "Aktive Geräte mit konformer Festplatte",
+      "agent": "Agent aktuell",
+      "agentNote": "Aktive Geräte auf dem aktuellen Agent-Release",
+      "staleCritical": "Kontakt verloren (kritisch)",
+      "staleCriticalNote": "Aktive Geräte, die länger als die kritische Grenze schweigen",
+      "securityOverdue": "Sicherheitsupdates überfällig",
+      "securityOverdueNote": "Aktive Geräte",
+      "pastSla": "Patch-SLA überschritten",
+      "pastSlaNote": "Geräte mit einem länger als die SLA offenen Befund",
+      "baseline": "Baseline vollständig bestanden",
+      "baselineNote": "Aktive Geräte, die jede anwendbare Prüfung bestehen",
+      "tamper": "Offene Manipulationsbefunde",
+      "tamperNote": "Befunde auf Geräten jedes Zustands"
+    },
+    "trends": {
+      "title": "Verläufe",
+      "range": "Zeitraum der Verläufe",
+      "days": "{days, plural, one {# Tag} other {# Tage}}",
+      "stored": "{count, plural, =0 {Kein gespeicherter Tag in diesem Zeitraum} one {# gespeicherter Tag in diesem Zeitraum} other {# gespeicherte Tage in diesem Zeitraum}}",
+      "notEnough": "Für einen Verlauf sind mindestens zwei gespeicherte Tage nötig.",
+      "series": "{label}: von {first, number} auf {last, number}, niedrigster Wert {min, number}, höchster {max, number}",
+      "summary": "{first, number} auf {last, number} (niedrigster Wert {min, number}, höchster {max, number})"
+    },
+    "checks": {
+      "title": "Baseline-Prüfungen",
+      "off": "Die Baseline war an diesem Tag aus: kein Prüfergebnis wurde gezählt.",
+      "check": "Prüfung",
+      "failing": "Nicht bestanden",
+      "passing": "Bestanden",
+      "unanswered": "Unbeantwortet",
+      "empty": {
+        "title": "Keine Prüfungen",
+        "description": "Keine Baseline-Prüfung passt zu deiner Suche."
+      },
+      "excepted": "Ausgenommen"
+    },
+    "export": {
+      "title": "Export",
+      "description": "Die gespeicherten Tage vom {from} bis {to} als Datei für ein Management-Review oder ein Audit: eine Zeile pro Tag mit den Kennzahlen und dem Hash."
+    }
   }
 }

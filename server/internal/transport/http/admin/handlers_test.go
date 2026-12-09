@@ -511,6 +511,7 @@ func newEnvWith(t *testing.T, deps func(*admin.Deps), opts ...app.RunnerOption) 
 		PatchSLA:        app.NewPatchSLA(runner, orgPool),
 		Baseline:        app.NewBaseline(runner, orgPool),
 		PatchCompliance: app.NewPatchCompliance(runner, orgPool),
+		Compliance:      app.NewComplianceDashboard(runner, orgPool),
 		Diagnostics:     app.NewDiagnostics(runner, orgPool, nil, 24*time.Hour).WithDownload(escrowAccess, e.disk),
 		MCPSettings:     app.NewMCPSettings(runner, orgPool, platformPool),
 		MCPAccess:       app.NewMCPAccessService(orgPool, platformPool, admin.PrivilegedRoles),

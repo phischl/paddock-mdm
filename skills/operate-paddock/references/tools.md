@@ -163,9 +163,12 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 
 | Tool | Class | Destructive | Summary |
 | --- | --- | --- | --- |
+| `getComplianceCurrent` | read | no | The compliance numbers of the organization computed now, in the shape of a stored snapshot (schema paddock.compliance.v1, plan M21 §3.5 and amendment 2026-12-08 a): the same computation as the daily snapshot, not stored and not recorded. |
+| `getComplianceSnapshot` | read | no | The snapshot of one UTC day. |
 | `getOverview` | read | no | The numbers of the overview page, computed in one transaction; never cached. |
 | `getPatchCompliance` | read | no | The patch compliance report of the organization (plan M13c decision 18 and amendment 2026-11-14) against its patch SLA: the state at generated_at, with no period. |
 | `getSecurityReview` | read | no | The review of existing data (ADR 0034 decision 7): effectively Full permission profiles and managed files on sensitive paths that no organization administrator has confirmed with a step-up yet, and managed files on denied paths, which are not shipped to devices. |
+| `listComplianceSnapshots` | read | no | The stored daily compliance snapshots of the organization (plan M21 §3.5), newest day first by default; from and to bound the day (inclusive). |
 
 ## platform
 
@@ -398,6 +401,7 @@ Revoking API tokens, the MCP settings and opt-in, uploads and downloads that are
 | `downloadDeletedOrganizationAuditExport` | platform | Streams the package of a ready export of a deleted organization, with the headers and answers of GET /api/v1/audit/exports/{id}/download (409 export_not_ready). |
 | `enforceDevice` | devices | Ends the report-only mode of an adopted device (plan M11 decision 42): its next bundle quarantines foreign sudoers files, removes unexpected members of privileged groups (never the last administrator), installs the login component and applies every managed resource. |
 | `exportAccessReview` | overview | The access review as a download: format json (the same object as the view) or csv (one file for every section, told apart by the section column; cells that a spreadsheet could run as a formula carry a leading apostrophe). |
+| `exportComplianceSnapshots` | overview | The snapshots of the days from to to (inclusive, at most 400 days; a longer range is 422 invalid_request, a range that ends before it starts 400 invalid_request) as a download: format json (an object with from, to and the snapshots as the single-day view returns them) or csv (a header and one line per stored day with the day, taken_at, metrics_sha256, sealed_event_id and the headline numbers). |
 | `exportPatchCompliance` | overview | The patch compliance report as a download, with every device (no cap): format json (the report object) or csv (one file for every section, told apart by the section column: summary, severity, group, one breach row per breached finding, catalog; cells that a spreadsheet could run as a formula carry a leading apostrophe). |
 | `exportPlatformAccessReview` | platform | The access review as a download: format json (the same object as the view) or csv (one file for every section, told apart by the section column; cells that a spreadsheet could run as a formula carry a leading apostrophe). |
 | `feedAuditEvents` | audit | Commit-ordered cursor feed of the organization's audit events for a SIEM pull (ADR 0031): repeat with after = next_after to read every event exactly once. |
