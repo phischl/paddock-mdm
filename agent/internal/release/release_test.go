@@ -15,6 +15,9 @@ import (
 type clock struct {
 	mu  sync.Mutex
 	now time.Time
+	// hold, when set, keeps Sleep from advancing time until it is closed, so a test can act before Pickup runs out
+	// however slowly the host schedules it.
+	hold chan struct{}
 }
 
 func (c *clock) Now() time.Time {
@@ -24,6 +27,9 @@ func (c *clock) Now() time.Time {
 }
 
 func (c *clock) Sleep(_ context.Context, d time.Duration) error {
+	if c.hold != nil {
+		<-c.hold
+	}
 	c.mu.Lock()
 	c.now = c.now.Add(d)
 	c.mu.Unlock()
@@ -49,7 +55,7 @@ func hand(l paths.Layout, c *clock) <-chan handResult {
 // returns the outcome and removes the response.
 func TestHandAnswered(t *testing.T) {
 	l := paths.Layout{Root: t.TempDir()}
-	c := &clock{now: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)}
+	c := &clock{now: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC), hold: make(chan struct{})}
 	out := hand(l, c)
 	var req *release.Request
 	for range 5000 {
@@ -63,6 +69,7 @@ func TestHandAnswered(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	close(c.hold)
 	if req == nil || string(req.Envelope) != "envelope" {
 		t.Fatalf("request %+v", req)
 	}
