@@ -695,3 +695,110 @@ for a single number.
    `status=active` total stays and runs the function in the worker role; tokens revoked, expired and of another
    organization are not counted; a worker-role `SELECT` on `api_token` and on `api_token_listed` fails with
    `insufficient_privilege`; the function without `paddock.org_id` set fails.
+
+## Amendment 2026-12-09 b (architect, PDK-1180) — enrollment tokens and one-time secrets under four-eyes
+
+Status: Accepted (architect, 2026-12-09). Binding; where it contradicts decisions 34, 35 or 37, it wins. ADR 0061 is
+amended on the same day (its decision 5). Trigger: `createEnrollmentToken` returns the token secret and the enrollment
+configuration only in its own 201 response (`app.CreatedToken`; the server stores only `secret_sha256`). Decision 28
+executes an approved operation inside the approver's `approve` request and answers with the change request, so the
+secret of a token created that way would reach nobody and the token could never be used.
+
+Options weighed:
+
+- **(a) Keep `createEnrollmentToken` out of the registry.** + No secret takes a new path; no stored secret; the
+  second administrator approves a named device entering a root-granting device group instead of a token that can
+  enroll up to 1000 unknown devices into it. − With four-eyes on, a device cannot be enrolled straight into a
+  root-granting device group; each device needs one change request. **Chosen**, with a problem code of its own
+  (point 2), so the administrator sees the way forward.
+- **(b) Return the secret in the approve response.** − The approver, not the requester, holds the secret and has to
+  pass it on outside Paddock; `ChangeRequest` (a resource that the list, the detail and auditors read) would get a
+  field that is filled in exactly one response; every later operation with a one-time secret would follow the
+  pattern. Rejected.
+- **(c) Gate only tokens that approve automatically.** − Splits `requireRootGrant` (step-up and gate are one function
+  by decision 24 and plan M8s decision 7g-ter); the auto-approve token stays unusable; for the other tokens it
+  saves nothing against (a), because approving the pending device is gated as well (one change request per device
+  either way). Rejected.
+- **(d1) Keep the secret until the requester fetches it once.** − The server would store a usable enrollment secret
+  (today: a hash only), in a new column with its own encryption, expiry and retention. Rejected.
+- **(d2) A requestable token whose secret is issued after approval by a separate operation** (new `POST
+  /enrollment-tokens/{id}/…` that replaces `secret_sha256` and returns the secret once, as `POST
+  /users/{id}/enrolment-link` does for a user). + Keeps enrollment straight into a root-granting group. − A new
+  public operation, a new audit code, a token state without a secret, invalidation of the old hash in the gateway
+  cache and portal work: a feature of its own, not a registry entry. Not part of this plan; open point below.
+
+Decisions:
+
+1. `createEnrollmentToken` MUST NOT be an entry of `operations`. Decision 34's starting set no longer contains
+   "create of an enrollment token".
+2. New problem code in `server/internal/problem/problem.go`:
+   `ApprovalUnavailable = &Error{Code: "approval_unavailable", Status: http.StatusConflict}` — the change needs a
+   second administrator's approval and cannot be requested.
+3. `EnrollmentTokens.Create` (`server/internal/app/enrollmenttokens.go`) maps the result of `requireTokenGroups`:
+   when `errors.Is(err, problem.ApprovalRequired)`, it returns
+   `problem.ApprovalUnavailable.WithDetail("four-eyes approval is on: an enrollment token cannot put devices into a device group that grants administrator rights; create the token without that group and add the enrolled device to the group afterwards")`.
+   Every other error passes unchanged. `requireTokenGroups`, `requireRootGrant` and `approvalGate` MUST NOT change;
+   the order role → step-up → gate stays, so a caller without a fresh step-up still gets 403 `step_up_required`
+   first. No token row is written; `ActionRunner` records the attempt once with `error_code: approval_unavailable`.
+   With four-eyes off, and for a token without a device group or with a device group that gives no root grant,
+   `Create` behaves exactly as before.
+4. The way forward, which every text below names: create the token without the root-granting device group (not
+   gated), enroll the device, then `PUT /devices/{id}/groups` — that operation is in the registry and is requested
+   and approved per device.
+5. `server/internal/transport/http/admin/changerequests.go` gets, beside `operations`,
+   `var unrequestable = map[string]string{"createEnrollmentToken": "its answer carries the token secret, which is shown once to the caller and never stored; create the token without the root-granting device group and request the change of the device's groups"}`.
+   `resolveOperation` answers a name in `unrequestable` with `problem.InvalidRequestUnprocessed` (422) and the
+   detail `"operation <name> cannot be requested: <value>"`; a name in neither map keeps the existing detail.
+6. Decision 35's test stays as written (every operation that answers 409 `approval_required` is a key of
+   `operations`; `createEnrollmentToken` no longer answers that code) and gains three assertions in
+   `changerequests_registry_test.go`: no key is in both maps; every operation of the role-matrix run that answers
+   409 `approval_unavailable` is a key of `unrequestable`; every key of `unrequestable` answers 409
+   `approval_unavailable` in that run (for `createEnrollmentToken`: with a device group that has a Full profile
+   assignment). A negative test on a copy of `unrequestable` without the key fails the second assertion.
+7. Rule for every later registry entry (joins decision 35a): an operation whose success response carries a value
+   that is shown once and not stored MUST NOT enter `operations` unless another admin operation issues that value
+   again. `createUser` meets the rule and stays in the registry: its recovery link is discarded at execution, and
+   `POST /api/v1/users/{id}/enrolment-link` (`org_admin`, step-up, not gated) issues a new link, which ends the
+   discarded one. The `Execute` of `createUser` MUST NOT log, store or return the recovery link.
+8. `api/openapi/admin.yaml`, operation `createEnrollmentToken`: add the response
+   `"409": { $ref: "#/components/responses/Problem" }` and append to the description: `While four-eyes approval is
+   on, such a token is refused (409 approval_unavailable; it cannot be requested, because the secret is shown only
+   in this response): create the token without that device group and change the device's groups afterwards.` Then
+   `make gen`. `ChangeRequest` and the approve response MUST NOT change.
+9. Portal texts, added by PDK-1180 in the same change (`server/web/src/locales/en.json` binding, `de.json` complete,
+   wording free), key `problems.approval_unavailable`: `Four-eyes approval is on: an enrollment token cannot put
+   devices into a group that grants administrator rights. Create the token without that group and add the device
+   to the group afterwards – that change can be requested for approval.` The enrollment token page shows it through
+   its existing problem display; PDK-1180 changes no Vue component.
+10. PDK-1181 (decision 37): the *Request approval* dialog opens only on `approval_required`; `approval_unavailable`
+    is shown as an ordinary problem. In the detail of a change request with operation `createUser` and state
+    `executed` the page shows the hint (key `approvals.userSetupLinkHint`): `The user was created without a setup
+    link being shown. Issue one on the user's page.`
+11. PDK-1182: `docs/operations/approvals.md` describes point 4 and the `createUser` hint; `changelog.d/PDK-1180.added.md`
+    names the refusal and the way forward in one sentence.
+
+Tests (in addition to §8):
+
+- **Integration, `server/internal/app`:** four-eyes on, fresh step-up, token with a device group that has a Full
+  assignment → `approval_unavailable`, no row in `enrollment_token`, exactly one audit event `enrollment_token.created`
+  with that error code; same call without step-up → `step_up_required`; four-eyes on, token without a device group
+  and token with a device group without root grant → created, secret returned; four-eyes off, root-granting group,
+  step-up → created (unchanged).
+- **Unit, `server/internal/transport/http/admin`:** point 6; `resolveOperation("createEnrollmentToken", …)` → 422 with
+  the detail of point 5.
+- **Acceptance, `four_eyes_test.go`:** with four-eyes on, `POST /api/v1/enrollment-tokens` with a root-granting
+  device group → 409 `approval_unavailable`; the same body without `device_group_id` → 201 with a secret; `POST
+  /api/v1/change-requests` with `operation: createEnrollmentToken` → 422; a user created through an approved change
+  request gets a link from `POST /api/v1/users/{id}/enrolment-link` (201).
+
+Acceptance criterion **AUD-15-4**: Given four-eyes on, when an organization administrator creates an enrollment
+token for a device group that grants administrator rights, then no token exists, the administrator sees in the
+portal why and what to do instead, and an auditor finds the refused attempt in the audit log; a token without such
+a group is created as before and its secret is shown to the administrator who created it.
+
+Stop condition (joins §11): another operation that reaches `Gate` returns a value in its success response that is
+shown once and that no other operation can issue again.
+
+Open point for the maintainer (default: not built): option (d2), for organizations that want four-eyes and
+enrollment of many devices straight into a root-granting device group. Until then such organizations request one
+change of device groups per device.
