@@ -900,6 +900,29 @@ tests:
         alertname: PaddockWorkerOffboardingConsumerDisconnected
         exp_alerts: []
 
+  - name: a failed disarm of an offboarded device warns for the following hour
+    interval: 1m
+    input_series:
+      - series: 'paddock_gateway_offboarded_command_failures_total{job="paddock", role="paddock-gateway", instance="paddock-gateway:9090", type="delete_self_lock", reason="remove_failed"}'
+        values: "0x10 1x120"
+      # Refused removals are counted as well, but do not warn.
+      - series: 'paddock_gateway_offboarded_command_failures_total{job="paddock", role="paddock-gateway", instance="paddock-gateway:9090", type="uninstall", reason="revocation_pending"}'
+        values: "0 1 2 3x180"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PaddockOffboardedDisarmFailing
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: PaddockOffboardedDisarmFailing
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "A device of a deleted organization could not delete its dead man's switch token"
+              description: "The device retries at every check-in. While it fails, the device still holds an armed self-lock token and no server renews its time tickets. See docs/operations/organization-offboarding.md, \"Devices that refuse the removal\"."
+      - eval_time: 2h
+        alertname: PaddockOffboardedDisarmFailing
+        exp_alerts: []
+
   - name: one audit.event_after_retirement warns for the following hour
     interval: 1m
     input_series:

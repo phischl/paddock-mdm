@@ -5,7 +5,7 @@ package mcpcatalog
 import "encoding/json"
 
 // Version identifies this catalog: the SHA-256 of the JSON encoding of the tool table.
-const Version = "bdfd6fd8d40864847bb724df1366402ed5aa4bb7f8501478336f4ea654738963"
+const Version = "571a26df8faed0c28bbf3c10cbf1573da89ec047bc3378077d66ad1d4c902055"
 
 var tools = []Tool{
 	{
@@ -563,7 +563,7 @@ var tools = []Tool{
 		Idempotent:  false,
 		AuditCode:   "enrollment_token.created",
 		Summary:     "",
-		Description: "Roles: org_admin. The response carries the token secret and the enrollment configuration exactly once; only a hash of the secret is stored. A token whose device group would give an enrolled device root grants needs a step-up within the last 300 s (403 step_up_required; API tokens cannot satisfy it).\n\nChanges data; needs your MCP write access.",
+		Description: "Roles: org_admin. The response carries the token secret and the enrollment configuration exactly once; only a hash of the secret is stored. A token whose device group would give an enrolled device root grants needs a step-up within the last 300 s (403 step_up_required; API tokens cannot satisfy it). While four-eyes approval is on, such a token is refused (409 approval_unavailable; it cannot be requested, because the secret is shown only in this response): create the token without that device group and change the device's groups afterwards.\n\nChanges data; needs your MCP write access.",
 		InputSchema: json.RawMessage("{\"properties\":{\"body\":{\"additionalProperties\":false,\"properties\":{\"auto_approve\":{\"description\":\"Enrolled devices become active without approval.\",\"type\":\"boolean\"},\"device_group_id\":{\"description\":\"Enrolled devices join this group.\",\"format\":\"uuid\",\"type\":\"string\"},\"expires_at\":{\"description\":\"At most 30 days ahead.\",\"format\":\"date-time\",\"type\":\"string\"},\"max_uses\":{\"maximum\":1000,\"minimum\":1,\"type\":\"integer\"},\"name\":{\"maxLength\":100,\"minLength\":1,\"type\":\"string\"}},\"required\":[\"name\",\"expires_at\",\"max_uses\",\"auto_approve\"],\"type\":\"object\"}},\"required\":[\"body\"],\"type\":\"object\"}"),
 	},
 	{
@@ -1339,6 +1339,24 @@ var tools = []Tool{
 		Summary:     "",
 		Description: "Roles: org_admin, with a step-up within the last 300 s (403 step_up_required). Returns a stored LUKS header backup of a LUKS volume of the device (the root volume unless volume is given), decrypted (the newest generation unless generation is given), as the file <hostname>-luks-header-<volume>-<generation>.img (<hostname>-luks-header-<generation>.img for a root header without a volume) for cryptsetup luksHeaderRestore; confirm_hostname must equal the device's hostname. 409 invalid_state when no such generation is stored, 404 not_found once a Destroy of the device was issued.\n\nChanges data; needs your MCP write access.",
 		InputSchema: json.RawMessage("{\"properties\":{\"body\":{\"additionalProperties\":false,\"properties\":{\"confirm_hostname\":{\"maxLength\":253,\"type\":\"string\"},\"generation\":{\"description\":\"Header generation; the newest stored one if absent.\",\"minimum\":1,\"type\":\"integer\"},\"volume\":{\"description\":\"LUKS UUID of the volume (PDK-009); the root volume if absent.\",\"format\":\"uuid\",\"type\":\"string\"}},\"required\":[\"confirm_hostname\"],\"type\":\"object\"},\"id\":{\"format\":\"uuid\",\"type\":\"string\"}},\"required\":[\"body\",\"id\"],\"type\":\"object\"}"),
+	},
+	{
+		Name:        "downloadDeviceReleaseFile",
+		Method:      "GET",
+		Path:        "/api/v1/devices/{id}/uninstall/release-file",
+		Pattern:     "GET /api/v1/devices/{id}/uninstall/release-file",
+		Tag:         "devices",
+		Scope:       ScopeOrganization,
+		Class:       ClassRead,
+		StepUp:      true,
+		Expose:      false,
+		Bootstrap:   false,
+		Destructive: false,
+		Idempotent:  true,
+		AuditCode:   "device.release_file_downloaded",
+		Summary:     "",
+		Description: "Roles: org_admin, with a step-up within the last 300 s (403 step_up_required; API tokens and MCP sessions never complete one). Returns the release file of the device's open uninstall requested with delivery release_file (plan M20 decision 37, ADR 0059 decision 3): the signed uninstall command as the worker published it, which root runs with `paddockd unenroll --release <file>` on a device that cannot reach the server. The file is named paddock-release-<hostname>.json; device_id, hostname and expires_at are unsigned hints, the device trusts only the verified command. Every download is recorded; a downloaded file cannot be recalled before it expires. 409 invalid_state: no open uninstall with delivery release_file, its command is no longer open, or the worker has not stored the signed command yet (try again within a minute). HEAD is refused with 405 (Allow: GET).\n\nRead-only.",
+		InputSchema: json.RawMessage("{\"properties\":{\"id\":{\"format\":\"uuid\",\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}"),
 	},
 	{
 		Name:        "downloadDiagnostics",
@@ -5045,8 +5063,8 @@ var tools = []Tool{
 		Idempotent:  false,
 		AuditCode:   "device.uninstall_requested",
 		Summary:     "",
-		Description: "Roles: org_admin, with a step-up within the last 300 s (403 step_up_required). Issues the signed command uninstall (lifetime 7 days, plan M8d decision 37): the device removes Paddock at its next check-in and is retired by its report. Mode leave keeps everything else working; mode reset also removes Himmelblau, the unchanged managed files and the managed local administrator (unless it is the last local administrator or keep_local_admin is set) and, with clear_tpm, clears the TPM. User data and the disk encryption are never changed. confirm_hostname must equal the device's hostname. 422 invalid_request: unknown mode, a reason outside 2–500 characters, a wrong confirm_hostname, or clear_tpm or keep_local_admin with mode leave. 409 invalid_state: the device is not active, an uninstall is already requested, an in-place encryption is active (disk_conversion.active, plan M8e §14.5 decision 36), or a Lock or Destroy is pending; 409 tpm_in_use_by_disk: clear_tpm while the last health report lists a TPM keyslot on any volume.\n\nChanges data; needs your MCP write access.",
-		InputSchema: json.RawMessage("{\"properties\":{\"body\":{\"additionalProperties\":false,\"properties\":{\"clear_tpm\":{\"default\":false,\"description\":\"Mode reset only.\",\"type\":\"boolean\"},\"confirm_hostname\":{\"description\":\"Must equal the device's hostname.\",\"type\":\"string\"},\"keep_local_admin\":{\"default\":false,\"description\":\"Mode reset only.\",\"type\":\"boolean\"},\"mode\":{\"enum\":[\"leave\",\"reset\"],\"type\":\"string\"},\"reason\":{\"maxLength\":500,\"minLength\":2,\"type\":\"string\"}},\"required\":[\"mode\",\"confirm_hostname\",\"reason\"],\"type\":\"object\"},\"id\":{\"format\":\"uuid\",\"type\":\"string\"}},\"required\":[\"body\",\"id\"],\"type\":\"object\"}"),
+		Description: "Roles: org_admin, with a step-up within the last 300 s (403 step_up_required). Issues the signed command uninstall (lifetime 7 days, plan M8d decision 37): the device removes Paddock at its next check-in and is retired by its report. Mode leave keeps everything else working; mode reset also removes Himmelblau, the unchanged managed files and the managed local administrator (unless it is the last local administrator or keep_local_admin is set) and, with clear_tpm, clears the TPM. User data and the disk encryption are never changed. confirm_hostname must equal the device's hostname. 422 invalid_request: unknown mode, a reason outside 2–500 characters, a wrong confirm_hostname, or clear_tpm or keep_local_admin with mode leave. 409 invalid_state: the device is not active, an uninstall is already requested, an in-place encryption is active (disk_conversion.active, plan M8e §14.5 decision 36), or a Lock or Destroy is pending; 409 tpm_in_use_by_disk: clear_tpm while the last health report lists a TPM keyslot on any volume. With delivery release_file (plan M20 decision 35) the command is also offered as a release file (GET /api/v1/devices/{id}/uninstall/release-file) for a device that cannot reach the server; the device still receives it at its next check-in, and the command ID makes both paths one execution. Agents before 0.1.0-alpha.12 refuse a release-file uninstall with invalid_params.\n\nChanges data; needs your MCP write access.",
+		InputSchema: json.RawMessage("{\"properties\":{\"body\":{\"additionalProperties\":false,\"properties\":{\"clear_tpm\":{\"default\":false,\"description\":\"Mode reset only.\",\"type\":\"boolean\"},\"confirm_hostname\":{\"description\":\"Must equal the device's hostname.\",\"type\":\"string\"},\"delivery\":{\"default\":\"online\",\"description\":\"release_file also offers the signed command as a release file for a device that cannot reach the server (plan M20 decision 35).\",\"enum\":[\"online\",\"release_file\"],\"type\":\"string\"},\"keep_local_admin\":{\"default\":false,\"description\":\"Mode reset only.\",\"type\":\"boolean\"},\"mode\":{\"enum\":[\"leave\",\"reset\"],\"type\":\"string\"},\"reason\":{\"maxLength\":500,\"minLength\":2,\"type\":\"string\"}},\"required\":[\"mode\",\"confirm_hostname\",\"reason\"],\"type\":\"object\"},\"id\":{\"format\":\"uuid\",\"type\":\"string\"}},\"required\":[\"body\",\"id\"],\"type\":\"object\"}"),
 	},
 	{
 		Name:        "unlockUser",

@@ -848,7 +848,7 @@ func (r *ActionRunner) RunExternal(ctx context.Context, scope Scope, spec Action
 	err := func() error {
 		defer r.recordPanic(ctx, p, scope, rec)
 		return r.inScope(ctx, p, scope, func(ctx context.Context, q *pgstore.Queries) error {
-			if err := prepare(ctx, q, rec); err != nil {
+			if err := prepare(context.WithValue(ctx, externalPrepareKey{}, true), q, rec); err != nil {
 				return err
 			}
 			return r.insertStarted(ctx, q, rec)
@@ -874,6 +874,12 @@ func (r *ActionRunner) RunExternal(ctx context.Context, scope Scope, spec Action
 	err = r.inScope(finCtx, p, scope, func(ctx context.Context, q *pgstore.Queries) error {
 		if finalizeErr = finalize(ctx, q, rec, externalErr); finalizeErr != nil {
 			return finalizeErr
+		}
+		if externalErr == nil {
+			// An approved change request whose gate passed in prepare ends with the recorded success (ADR 0061 decision 4).
+			if err := finishDeferredChangeRequest(ctx, q); err != nil {
+				return err
+			}
 		}
 		return r.finishStarted(ctx, q, rec, externalErr)
 	})

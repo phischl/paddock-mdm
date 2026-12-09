@@ -75,6 +75,9 @@ func reportOverdue(cmd pgstore.DeviceCommand, now time.Time) bool {
 var (
 	SpecUninstallRequest = ActionSpec{Code: audit.CodeDeviceUninstallRequested, AllowedRoles: RolesAdmin, RequiresStepUp: true}
 	SpecUninstallCancel  = ActionSpec{Code: audit.CodeDeviceUninstallCancelled, AllowedRoles: RolesAdmin}
+	// SpecReleaseFileDownload is the download of an offline release file (plan M20 decision 37); API tokens and MCP
+	// sessions never complete the step-up.
+	SpecReleaseFileDownload = ActionSpec{Code: audit.CodeDeviceReleaseFileDownloaded, AllowedRoles: RolesAdmin, RequiresStepUp: true}
 )
 
 // UninstallInput is an uninstall request.
@@ -82,8 +85,9 @@ type UninstallInput struct {
 	Mode            string // command.UninstallLeave or command.UninstallReset
 	ConfirmHostname string
 	Reason          string
-	ClearTPM        bool // reset only
-	KeepLocalAdmin  bool // reset only
+	ClearTPM        bool   // reset only
+	KeepLocalAdmin  bool   // reset only
+	Delivery        string // command.DeliveryOnline (also "") or command.DeliveryReleaseFile
 }
 
 // Uninstall reasons are bounded like those of Lock and Destroy.
@@ -96,7 +100,11 @@ const (
 func (u *Uninstalls) Request(ctx context.Context, deviceID uuid.UUID, in UninstallInput) (pgstore.Device, error) {
 	spec := SpecUninstallRequest
 	spec.Target = &audit.Target{Type: "device", ID: deviceID.String()}
-	spec.Params = map[string]any{"mode": in.Mode, "clear_tpm": in.ClearTPM, "keep_local_admin": in.KeepLocalAdmin, "reason": in.Reason}
+	if in.Delivery == "" {
+		in.Delivery = command.DeliveryOnline
+	}
+	spec.Params = map[string]any{"mode": in.Mode, "clear_tpm": in.ClearTPM, "keep_local_admin": in.KeepLocalAdmin, "reason": in.Reason,
+		"delivery": in.Delivery}
 	var out pgstore.Device
 	var withdrawn uuid.UUID
 	claims := newResultClaims(u.cache, deviceID)
@@ -112,6 +120,9 @@ func (u *Uninstalls) Request(ctx context.Context, deviceID uuid.UUID, in Uninsta
 		rec.SetParam("hostname", dev.Hostname)
 		if in.Mode != command.UninstallLeave && in.Mode != command.UninstallReset {
 			return problem.InvalidRequestUnprocessed.WithDetail("mode must be leave or reset")
+		}
+		if in.Delivery != command.DeliveryOnline && in.Delivery != command.DeliveryReleaseFile {
+			return problem.InvalidRequestUnprocessed.WithDetail("delivery must be online or release_file")
 		}
 		if n := utf8.RuneCountInString(in.Reason); n < minUninstallReason || n > maxUninstallReason {
 			return problem.InvalidRequestUnprocessed.WithDetail("reason must have 2 to 500 characters")
@@ -163,6 +174,11 @@ func (u *Uninstalls) Request(ctx context.Context, deviceID uuid.UUID, in Uninsta
 		}
 		if in.KeepLocalAdmin {
 			params["keep_local_admin"] = true
+		}
+		// Only a release-file request carries delivery: an agent before this release refuses unknown params
+		// (invalid_params), so an online uninstall keeps working for every agent.
+		if in.Delivery == command.DeliveryReleaseFile {
+			params["delivery"] = command.DeliveryReleaseFile
 		}
 		now := u.now()
 		if overdue.ID != uuid.Nil {

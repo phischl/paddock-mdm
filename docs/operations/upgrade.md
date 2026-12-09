@@ -238,9 +238,9 @@ superseded; the portal's bundle history stays.
   backlog: every existing version beyond its device's newest two becomes due 10 minutes after the migration. It updates those rows once and
   builds a small index concurrently, so the database keeps serving writes; do not interrupt it (an interrupted run is
   repeated by the next `./paddock up` and changes nothing it already did).
-- The compiler then removes the backlog at up to 5 000 objects per organization per minute (about 40 minutes for
-  195 000); `paddock_compiler_bundle_objects_pruned_total{result="deleted"}` rises and the compiler logs one line
-  `bundle versions pruned` per organization and round, with the backlog left. It has finished when
+- The compiler then removes the backlog at up to 2 000 objects per organization and round, one round a minute (about
+  two hours for 195 000); `paddock_compiler_bundle_objects_pruned_total{result="deleted"}` rises and the compiler
+  logs one line `bundle versions pruned` per organization and round, with the backlog left. It has finished when
   `./paddock bundles prune` (dry run) reports `would delete 0`.
 - Between the steps `up` and `buckets` the new compiler does not hold its delete right yet: the object store refuses
   every key, and each round stops without deleting or postponing anything. The removal starts in the first round after

@@ -66,5 +66,12 @@ func (c *Compiler) SetPruneBatch(n int) { c.pruneBatch = n }
 // SetPrunePages makes c's prune rounds handle at most n pages per organization.
 func (c *Compiler) SetPrunePages(n int) { c.prunePages = n }
 
-// SetPruneBudget makes c's prune rounds end after the page that crossed d of wall time.
+// SetPruneBudget makes c's prune rounds start a page after the round's first only while the elapsed time plus the
+// round's longest page stays below d.
 func (c *Compiler) SetPruneBudget(d time.Duration) { c.pruneBudget = d }
+
+// SetPruneLimit makes d the deadline of every call of c's prune rounds.
+func (c *Compiler) SetPruneLimit(d time.Duration) { c.pruneLimit = d }
+
+// SetPruneClock makes now the stopwatch of c's prune rounds (elapsed and page times).
+func (c *Compiler) SetPruneClock(now func() time.Time) { c.pruneClock = now }

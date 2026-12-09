@@ -205,6 +205,7 @@ var privileged = map[string]struct {
 	"POST /api/v1/devices/{id}/update-agent":                               {app.ScopeOrg, app.SpecAgentUpdateRequest},
 	"POST /api/v1/devices/{id}/uninstall":                                  {app.ScopeOrg, app.SpecUninstallRequest},
 	"POST /api/v1/devices/{id}/uninstall/cancel":                           {app.ScopeOrg, app.SpecUninstallCancel},
+	"GET /api/v1/devices/{id}/uninstall/release-file":                      {app.ScopeOrg, app.SpecReleaseFileDownload},
 	"POST /api/v1/devices/{id}/encrypt":                                    {app.ScopeOrg, app.SpecDiskConversionRequest},
 	"POST /api/v1/devices/{id}/encrypt/cancel":                             {app.ScopeOrg, app.SpecDiskConversionCancel},
 	"PUT /api/v1/devices/{id}/name":                                        {app.ScopeOrg, app.SpecDeviceSetName},
@@ -413,7 +414,7 @@ func NewHandler(d Deps) http.Handler {
 	if d.ExposeStepUp {
 		h.stepUpTiming = &stepUpTiming{window: d.Runner.StepUpWindow(), maxAuthAge: d.StepUpMaxAuthAge}
 	}
-	strict := adminapi.NewStrictHandlerWithOptions(h, []adminapi.StrictMiddlewareFunc{uploadDeadlines, namedOperation},
+	strict := adminapi.NewStrictHandlerWithOptions(h, strictMiddlewares(),
 		adminapi.StrictHTTPServerOptions{
 			RequestErrorHandlerFunc:  s.rejected,
 			ResponseErrorHandlerFunc: httpx.WriteProblem,
@@ -623,6 +624,11 @@ func limitBody(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// strictMiddlewares wrap every operation of the admin API.
+func strictMiddlewares() []adminapi.StrictMiddlewareFunc {
+	return []adminapi.StrictMiddlewareFunc{uploadDeadlines, namedOperation, gateOperations}
 }
 
 // namedOperation names the request's context by its operation ID, the label op of the metrics of its database work

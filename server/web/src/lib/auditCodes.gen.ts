@@ -102,6 +102,7 @@ export const auditCodes = [
   'device.presumed_self_locked',
   'device.quarantine_released',
   'device.rejected',
+  'device.release_file_downloaded',
   'device.retired',
   'device.revocation_confirmed',
   'device.revocation_refused',

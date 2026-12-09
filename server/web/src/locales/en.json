@@ -316,6 +316,7 @@
     "invalid_command": "A command is not allowed: use an absolute path with optional arguments, without ALL, !, # and the characters , : = \\ ^ $ * ? [ ].",
     "setting_locked": "This setting cannot change any more: devices already use it.",
     "step_up_required": "Confirm your identity to continue.",
+    "approval_unavailable": "Four-eyes approval is on: an enrollment token cannot put devices into a group that grants administrator rights. Create the token without that group and add the device to the group afterwards – that change can be requested for approval.",
     "step_up_failed": "The identity confirmation failed. Try again with your own account. If you confirmed your identity less than 20 seconds ago, wait 20 seconds first.",
     "revocation_disabled": "Revocation is not enabled on this installation (pending acceptance).",
     "revocation_frozen": "You cannot request or approve revocations for 24 hours because you exceeded a revocation limit.",
@@ -535,6 +536,7 @@
       "uninstall_cancelled": "{actor} cancelled the removal of Paddock from {hostname}",
       "uninstalled": "The device {target} removed Paddock ({mode}, {outcome})",
       "uninstall_failed": "The device {target} refused the removal of Paddock ({reason}); the request ended",
+      "release_file_downloaded": "{actor} downloaded the release file of {hostname}",
       "encrypt_requested": "{actor} asked to encrypt the disk of {hostname} in place",
       "encrypt_cancelled": "{actor} cancelled the in-place encryption of {hostname} ({mode})",
       "disk_conversion_prepared": "The device {target} prepared the in-place encryption of its disk and waits for a restart",
@@ -1502,6 +1504,17 @@
       "keepLocalAdmin": {
         "label": "Keep the managed local administrator account"
       },
+      "delivery": {
+        "label": "Delivery",
+        "online": {
+          "label": "At the device's next check-in",
+          "explanation": "The device receives the command when it contacts the server and removes Paddock."
+        },
+        "release_file": {
+          "label": "Also as a release file for a device without a connection",
+          "explanation": "After the request you can download a signed release file once you have confirmed your identity again. On the device, root runs: sudo paddockd unenroll --release followed by the path of the file. The file works only on this device, only once and until the command expires after 7 days. A downloaded file cannot be recalled: keep it like a key. If the device reaches the server first, it removes Paddock online as usual."
+        }
+      },
       "confirmLabel": "Remove Paddock",
       "typed": "Type the hostname to confirm. The device is retired once it reports the removal.",
       "pending": "Removal requested ({mode}) — {status}.",
@@ -1534,7 +1547,14 @@
         "not_requested": "not requested",
         "failed": "clearing failed"
       },
-      "offboarding": "Removal for the organization's deletion: the device removes Paddock because its organization is being deleted. Only cancelling the deletion of the organization withdraws it."
+      "offboarding": "Removal for the organization's deletion: the device removes Paddock because its organization is being deleted. Only cancelling the deletion of the organization withdraws it.",
+      "releaseFile": {
+        "pending": "A release file is offered for this removal: copy it to the device and, as root, run sudo paddockd unenroll --release with the path of the file.",
+        "download": "Download release file",
+        "downloaded": "Release file downloaded. It removes Paddock only from {hostname} and expires on {at}.",
+        "title": "Download the release file of {hostname}",
+        "confirm": "The release file removes Paddock from {hostname} when root runs it on that device. Once downloaded it cannot be recalled: it stays valid until the removal command expires. Store and pass it on like a key."
+      }
     },
     "components": {
       "title": "Components",

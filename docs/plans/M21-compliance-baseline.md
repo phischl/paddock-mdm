@@ -695,3 +695,311 @@ for a single number.
    `status=active` total stays and runs the function in the worker role; tokens revoked, expired and of another
    organization are not counted; a worker-role `SELECT` on `api_token` and on `api_token_listed` fails with
    `insufficient_privilege`; the function without `paddock.org_id` set fails.
+
+## Amendment 2026-12-09 b (architect, PDK-1180) — enrollment tokens and one-time secrets under four-eyes
+
+Status: Accepted (architect, 2026-12-09). Binding; where it contradicts decisions 34, 35 or 37, it wins. ADR 0061 is
+amended on the same day (its decision 5). Trigger: `createEnrollmentToken` returns the token secret and the enrollment
+configuration only in its own 201 response (`app.CreatedToken`; the server stores only `secret_sha256`). Decision 28
+executes an approved operation inside the approver's `approve` request and answers with the change request, so the
+secret of a token created that way would reach nobody and the token could never be used.
+
+Options weighed:
+
+- **(a) Keep `createEnrollmentToken` out of the registry.** + No secret takes a new path; no stored secret; the
+  second administrator approves a named device entering a root-granting device group instead of a token that can
+  enroll up to 1000 unknown devices into it. − With four-eyes on, a device cannot be enrolled straight into a
+  root-granting device group; each device needs one change request. **Chosen**, with a problem code of its own
+  (point 2), so the administrator sees the way forward.
+- **(b) Return the secret in the approve response.** − The approver, not the requester, holds the secret and has to
+  pass it on outside Paddock; `ChangeRequest` (a resource that the list, the detail and auditors read) would get a
+  field that is filled in exactly one response; every later operation with a one-time secret would follow the
+  pattern. Rejected.
+- **(c) Gate only tokens that approve automatically.** − Splits `requireRootGrant` (step-up and gate are one function
+  by decision 24 and plan M8s decision 7g-ter); the auto-approve token stays unusable; for the other tokens it
+  saves nothing against (a), because approving the pending device is gated as well (one change request per device
+  either way). Rejected.
+- **(d1) Keep the secret until the requester fetches it once.** − The server would store a usable enrollment secret
+  (today: a hash only), in a new column with its own encryption, expiry and retention. Rejected.
+- **(d2) A requestable token whose secret is issued after approval by a separate operation** (new `POST
+  /enrollment-tokens/{id}/…` that replaces `secret_sha256` and returns the secret once, as `POST
+  /users/{id}/enrolment-link` does for a user). + Keeps enrollment straight into a root-granting group. − A new
+  public operation, a new audit code, a token state without a secret, invalidation of the old hash in the gateway
+  cache and portal work: a feature of its own, not a registry entry. Not part of this plan; open point below.
+
+Decisions:
+
+1. `createEnrollmentToken` MUST NOT be an entry of `operations`. Decision 34's starting set no longer contains
+   "create of an enrollment token".
+2. New problem code in `server/internal/problem/problem.go`:
+   `ApprovalUnavailable = &Error{Code: "approval_unavailable", Status: http.StatusConflict}` — the change needs a
+   second administrator's approval and cannot be requested.
+3. `EnrollmentTokens.Create` (`server/internal/app/enrollmenttokens.go`) maps the result of `requireTokenGroups`:
+   when `errors.Is(err, problem.ApprovalRequired)`, it returns
+   `problem.ApprovalUnavailable.WithDetail("four-eyes approval is on: an enrollment token cannot put devices into a device group that grants administrator rights; create the token without that group and add the enrolled device to the group afterwards")`.
+   Every other error passes unchanged. `requireTokenGroups`, `requireRootGrant` and `approvalGate` MUST NOT change;
+   the order role → step-up → gate stays, so a caller without a fresh step-up still gets 403 `step_up_required`
+   first. No token row is written; `ActionRunner` records the attempt once with `error_code: approval_unavailable`.
+   With four-eyes off, and for a token without a device group or with a device group that gives no root grant,
+   `Create` behaves exactly as before.
+4. The way forward, which every text below names: create the token without the root-granting device group (not
+   gated), enroll the device, then `PUT /devices/{id}/groups` — that operation is in the registry and is requested
+   and approved per device.
+5. `server/internal/transport/http/admin/changerequests.go` gets, beside `operations`,
+   `var unrequestable = map[string]string{"createEnrollmentToken": "its answer carries the token secret, which is shown once to the caller and never stored; create the token without the root-granting device group and request the change of the device's groups"}`.
+   `resolveOperation` answers a name in `unrequestable` with `problem.InvalidRequestUnprocessed` (422) and the
+   detail `"operation <name> cannot be requested: <value>"`; a name in neither map keeps the existing detail.
+6. Decision 35's test stays as written (every operation that answers 409 `approval_required` is a key of
+   `operations`; `createEnrollmentToken` no longer answers that code) and gains three assertions in
+   `changerequests_registry_test.go`: no key is in both maps; every operation of the role-matrix run that answers
+   409 `approval_unavailable` is a key of `unrequestable`; every key of `unrequestable` answers 409
+   `approval_unavailable` in that run (for `createEnrollmentToken`: with a device group that has a Full profile
+   assignment). A negative test on a copy of `unrequestable` without the key fails the second assertion.
+7. Rule for every later registry entry (joins decision 35a): an operation whose success response carries a value
+   that is shown once and not stored MUST NOT enter `operations` unless another admin operation issues that value
+   again. `createUser` meets the rule and stays in the registry: its recovery link is discarded at execution, and
+   `POST /api/v1/users/{id}/enrolment-link` (`org_admin`, step-up, not gated) issues a new link, which ends the
+   discarded one. The `Execute` of `createUser` MUST NOT log, store or return the recovery link.
+8. `api/openapi/admin.yaml`, operation `createEnrollmentToken`: add the response
+   `"409": { $ref: "#/components/responses/Problem" }` and append to the description: `While four-eyes approval is
+   on, such a token is refused (409 approval_unavailable; it cannot be requested, because the secret is shown only
+   in this response): create the token without that device group and change the device's groups afterwards.` Then
+   `make gen`. `ChangeRequest` and the approve response MUST NOT change.
+9. Portal texts, added by PDK-1180 in the same change (`server/web/src/locales/en.json` binding, `de.json` complete,
+   wording free), key `problems.approval_unavailable`: `Four-eyes approval is on: an enrollment token cannot put
+   devices into a group that grants administrator rights. Create the token without that group and add the device
+   to the group afterwards – that change can be requested for approval.` The enrollment token page shows it through
+   its existing problem display; PDK-1180 changes no Vue component.
+10. PDK-1181 (decision 37): the *Request approval* dialog opens only on `approval_required`; `approval_unavailable`
+    is shown as an ordinary problem. In the detail of a change request with operation `createUser` and state
+    `executed` the page shows the hint (key `approvals.userSetupLinkHint`): `The user was created without a setup
+    link being shown. Issue one on the user's page.`
+11. PDK-1182: `docs/operations/approvals.md` describes point 4 and the `createUser` hint; `changelog.d/PDK-1180.added.md`
+    names the refusal and the way forward in one sentence.
+
+Tests (in addition to §8):
+
+- **Integration, `server/internal/app`:** four-eyes on, fresh step-up, token with a device group that has a Full
+  assignment → `approval_unavailable`, no row in `enrollment_token`, exactly one audit event `enrollment_token.created`
+  with that error code; same call without step-up → `step_up_required`; four-eyes on, token without a device group
+  and token with a device group without root grant → created, secret returned; four-eyes off, root-granting group,
+  step-up → created (unchanged).
+- **Unit, `server/internal/transport/http/admin`:** point 6; `resolveOperation("createEnrollmentToken", …)` → 422 with
+  the detail of point 5.
+- **Acceptance, `four_eyes_test.go`:** with four-eyes on, `POST /api/v1/enrollment-tokens` with a root-granting
+  device group → 409 `approval_unavailable`; the same body without `device_group_id` → 201 with a secret; `POST
+  /api/v1/change-requests` with `operation: createEnrollmentToken` → 422; a user created through an approved change
+  request gets a link from `POST /api/v1/users/{id}/enrolment-link` (201).
+
+Acceptance criterion **AUD-15-4**: Given four-eyes on, when an organization administrator creates an enrollment
+token for a device group that grants administrator rights, then no token exists, the administrator sees in the
+portal why and what to do instead, and an auditor finds the refused attempt in the audit log; a token without such
+a group is created as before and its secret is shown to the administrator who created it.
+
+Stop condition (joins §11): another operation that reaches `Gate` returns a value in its success response that is
+shown once and that no other operation can issue again.
+
+Open point for the maintainer (default: not built): option (d2), for organizations that want four-eyes and
+enrollment of many devices straight into a root-granting device group. Until then such organizations request one
+change of device groups per device.
+
+## Amendment 2026-12-09 c (architect, PDK-1285) — what a fingerprint covers; decision 35's test
+
+Status: Accepted (architect, 2026-12-09). Binding; where it contradicts decisions 33 or 35 or point 6 of amendment
+2026-12-09 b, it wins. ADR 0061 does not change: its decisions 3 and 5 speak of the *target's* fingerprint and of "a
+test" for the registry, and both still hold. Trigger: review 1 of PDK-1180 (out-of-scope find PDK-1285 and finding L4).
+
+### Question
+
+A change request's fingerprint covers the operation's target only. For `setDeviceGroups`, `addUserGroupMember`,
+`createUser`, `approveDevice`, `releaseDeviceQuarantine`, `createProfileAssignment` and `updateProfileAssignment`,
+what the executed change grants also depends on profiles, assignments and groups that the body only refers to. Can an
+administrator request such a change while it grants nothing, then alone make the referenced group root-granting, so
+that the approver approves a root grant unseen?
+
+### Findings (code at `c8274615`, branch `PDK-1180-four-eyes-operation-registry`; checked with a throw-away test against `subjectsGain`)
+
+1. **The sequence of the stub is refused.** Assigning a profile that is effectively Full (class `full`, or
+   `restricted` with a command that is root-equivalent on its own or a writer/runner pair inside the profile) calls
+   `requireRootGrant` unconditionally, whoever is or is not in the group: `Privileges.CreateAssignment` and
+   `Privileges.UpdateAssignmentScope` (`full := privilege.RequiresStepUp(profileOf(profile))`), and so do
+   `Privileges.CreateProfile` and `Privileges.UpdateProfile` for a profile that is or becomes effectively Full, also
+   while it has no assignment (`profileChangeNeedsStepUp`). In addition `subjectsGain` judges a stand-in device in
+   every device group an assignment names and a stand-in member of every user group an assignment names (plan M8s
+   decision 7g-sexies). With four-eyes on, each of these steps answers 409 `approval_required`. Removing an
+   assignment, a profile or a group never adds a grant (class = maximum, commands = union).
+2. **What one administrator can still change alone** is the placement of restricted profiles that are harmless on
+   their own: a writer command for one group and the runner of the written path for another, when that pair is
+   already held by someone in the organization (otherwise the union check of plan M8s decision 7g-quater refuses the
+   second assignment). Neither assignment gives any real or stand-in subject a root witness, so neither is gated. The
+   change that brings the two together for a user on a device — the device entering both device groups, or the user
+   entering the second user group — is gated at execution by `subjectGuard`. This is the design of plan M8s decision
+   7g-quinquies ("a later membership change in Paddock is caught by (b)") and it is independent of four-eyes and of
+   the order of the steps.
+3. **Therefore no root grant takes effect without a second administrator approving a gated operation.** This is not a
+   bypass of ADR 0061 decision 2. What remains is a weakness of the approver's information: Paddock does not show
+   what a change grants, and what it grants is decided at approval, not at the request. The weakness is the same
+   whether the administrator rearranges the profiles before or after making the request, so binding the request to
+   the state at request time does not remove it.
+
+### Options weighed
+
+- **(a) Add the referenced grants to the fingerprint** (class or witnesses of the referenced profile or group, or
+  the assignments that name the group). − Not exact: the grant belongs to a combination of user groups, device
+  groups, assignments and profile commands, not to one referenced object; a digest of the group's assignments
+  misses the case of finding 2 with two user groups and two device groups, a digest of everything that matters
+  includes every membership. − A fingerprint that covers memberships ends every other open request whenever one
+  device or user moves, and amendment 2026-12-09 b asks for one request per enrolled device. Rejected.
+- **(b) Evaluate "grants root in effect" at the request, again at execution, and refuse when it rose.** − Needs a
+  dry run of every registry operation at the request (the guards run inside the use case's transaction after the
+  write; `ActionRunner` has no mode without an audit event and a commit, and `createUser` calls the identity
+  provider). − Gains nothing against finding 2: the administrator rearranges first and requests afterwards, and the
+  request is root-granting from the start. Rejected for this plan.
+- **(c) An organization-wide revision of the privilege configuration in the fingerprint.** − Same objections as (a):
+  either it leaves memberships out and is incomplete, or it includes them and no request survives a working day.
+  Rejected.
+- **(d) Keep the fingerprint on the target; pin the two properties of findings 1 and 2 with tests; tell the approver
+  that the change is carried out against the configuration of this moment; record the rest as a residual risk.**
+  + Exact about what is guaranteed; no new mechanism in the gate. − The approver still judges the effect without a
+  preview. **Chosen.**
+
+### Decisions
+
+1. **Decision 33, replaced sentence.** `Fingerprint(ctx, input) (string, error)` returns the state of the operation's
+   **target only**: its `updated_at`; for a target without that column the state the operation replaces (the
+   device's sorted device-group IDs for `setDeviceGroups`, the assignment's scope for `updateProfileAssignment`,
+   state and `state_changed_at` for `approveDevice` and `releaseDeviceQuarantine`); `""` for a create and for
+   `addUserGroupMember`. Profiles, user groups and device groups that the path parameters or the body refer to MUST
+   NOT be part of a fingerprint. The registry entries of PDK-1180 already follow this; PDK-1180 changes nothing for
+   this amendment.
+2. **What an approval covers.** An approval approves the operation as it takes effect at the moment of approval. The
+   root-grant guards and `Approvals.Gate` run in the executing transaction (decision 28) and are the only judgement
+   of what the change grants; nothing is evaluated or stored about the effect at the request.
+3. **PDK-1285 adds no production logic.** It MUST NOT change `server/internal/app/rootgrant.go`,
+   `server/internal/app/approvals.go`, `server/internal/app/privileges.go`, any registry entry, any migration or
+   `api/openapi/admin.yaml`. Its only change to a non-test Go file is the doc comment of the field `Fingerprint` of
+   `type operation` in `server/internal/transport/http/admin/changerequests.go`, which MUST read:
+   `// Fingerprint is the state of the operation's target only ("" for a create): its updated_at or, without one, the
+   state the operation replaces. Profiles and groups the request refers to are not part of it; the root-grant guards
+   judge them when the request is executed (plan M21 amendment 2026-12-09 c).`
+4. **Tests that pin finding 1** — new file `server/internal/app/approvals_pending_integration_test.go`, package
+   `app_test`, test `TestFourEyesReferencedGroupCannotBeRaisedAlone`, fixtures `newCombinationWorld` and
+   `tokenHarness.switchFourEyes` (`rootgrant_integration_test.go`, `approvals_gates_integration_test.go`). Setup with
+   four-eyes off: a class `full` profile F with one assignment to a user; a device group G and a user group UG with
+   no member and no assignment; a second device group G0 with an assignment of F to everyone. Then four-eyes on, and
+   as an organization administrator with a fresh step-up each of these calls MUST return an error for which
+   `errors.Is(err, problem.ApprovalRequired)` holds, and the table it would write MUST be unchanged (row count, and
+   for the updates the row's values):
+   a. `Privileges.CreateAssignment` of F to everyone, scoped to G;
+   b. `Privileges.CreateAssignment` of F to the user group UG, unscoped;
+   c. `Privileges.UpdateAssignmentScope` of the G0 assignment to G;
+   d. `Privileges.CreateAssignment`, to everyone scoped to G, of a `restricted` profile whose only command is
+      `/usr/bin/vim` (created with four-eyes off);
+   e. `Privileges.UpdateProfile` of a profile without any assignment from class `none` to class `full`;
+   f. `Privileges.UpdateProfile` that gives a `restricted` profile without any assignment the command `/usr/bin/vim`.
+5. **Tests that pin finding 2 and the stub's sequence over the API** — new file
+   `server/internal/transport/http/admin/changerequests_pending_test.go`, package `admin_test`, fixture `newEnv`
+   (`handlers_test.go`) and the request helpers of `changerequests_operations_test.go`; two administrators A and B,
+   four-eyes on:
+   a. `TestChangeRequestPendingGroupRaisedOnlyWithApproval`: A creates a change request `setDeviceGroups` for device
+      D with the empty device group G (201). A's `POST /api/v1/profile-assignments` of a class `full` profile, to
+      everyone scoped to G, answers 409 `approval_required` and no assignment row is added. B approves the first
+      request: state `executed`, D is in G. For a user of the fixture organization without any assignment,
+      `GET /api/v1/users/{id}/effective-profile?device_id=<D>` reports the class `none`.
+   b. `TestChangeRequestCompletingAPairNeedsTheSecondAdministrator`: setup with four-eyes off: a writer profile
+      (`/usr/bin/tee /opt/x/run.sh`) and a runner profile (`/opt/x/run.sh`), both `restricted`,
+      and a third `restricted` profile with both commands assigned to A's user, so the pair is in the union; device
+      groups G and H without assignments; device D in neither. Four-eyes on. A creates a change request
+      `setDeviceGroups` for D with G and H (201). A assigns the writer profile to everyone scoped to G and the runner
+      profile to everyone scoped to H: both 201 (not gated; this is finding 2). A's direct `PUT
+      /api/v1/devices/{id}/groups` with G and H answers 409 `approval_required` and D's groups are unchanged. A's
+      `POST …/approve` of the request answers 403 `self_approval`. B's approve answers 200 with state `executed`;
+      the audit event of the executed group change has the params `change_request_id` (the request's ID) and
+      `requested_by` (A's display name) and the actor B.
+   A failing assertion of point 4 or 5 MUST NOT be met by changing the assertion (stop condition below).
+6. **Residual risk** — PDK-1285 adds one row to `docs/compliance/residual-risks.md`, directly below the row `RR-39`,
+   with the ID `RR-153` (if `RR-153` exists on the target branch when the ticket is implemented: the lowest unused
+   number above the highest existing one, and the same number in `docs/operations/approvals.md`):
+   - Risk: `**An approval covers what the change grants when it is approved.** With four-eyes approval on, a change
+     request stores the operation, not its effect. A change of a device's groups, a user's group membership or a
+     profile assignment grants what the named profiles and groups grant at the moment a second administrator
+     approves it. One administrator alone can still assign restricted profiles that are harmless on their own to
+     different groups; a request that brings two of them together for a user on a device then grants administrator
+     rights although neither assignment needed an approval. Paddock does not show the approver what a request will
+     grant.`
+   - Mitigation in Paddock: `Assigning a profile that grants administrator rights on its own, and changing a profile
+     so that it does, always needs an approval, also for a group without members. The change that completes a
+     combination is always the one that needs the approval, and it is executed by the approver. The approval dialog
+     says that the change is carried out against the current configuration; the executed change's audit event names
+     the request and the requester, and every assignment and membership change is in the audit log.`
+   - Record in the ISMS: `Instruct approvers to open the named profiles and groups before approving a change of
+     groups, memberships or assignments, and to reject a request whose reason does not explain the administrator
+     rights it grants.`
+7. **PDK-1181** (joins decision 38): the `ConfirmDialog` of *Approve* MUST show, above its buttons, the text of key
+   `approvals.approveNotice` (`en.json` binding, `de.json` complete, wording free): `Approving carries out this
+   change now, with the profiles, assignments and groups as they are at this moment – not as they were when it was
+   requested. Open the profiles and groups it names before you approve.` A component test asserts the text is
+   visible in the dialog.
+8. **PDK-1182**: `docs/operations/approvals.md` gets a section `What an approval covers` with three statements: the
+   change is executed at approval against the current configuration; which changes one administrator can still
+   make alone (the text of the risk in point 6, in the runbook's own words) and that the completing change always
+   needs the approval; the approver's check from the ISMS column of point 6. It names the residual risk by its ID.
+9. **Decision 35, replaced** (review 1 of PDK-1180, finding L4; the lead approved the deviation during PDK-1180, this
+   point records it). The role-matrix run of decision 35 and of point 6 of amendment 2026-12-09 b is not built. A
+   role-matrix run sees only the operations and the inputs its fixture happens to drive into the gate; an operation
+   that reaches the gate only for a particular body would pass it unseen. In its place, all in PDK-1180:
+   a. **Fail closed at run time.** The admin API names every request's operation for the gate
+      (`app.WithGateOperation`, set by `gateOperations` in `changerequests.go`). `approvalGate` answers 409
+      `approval_required` only for an operation that is a key of `operations`, `unrequestable` or
+      `answersWithoutRequest` (`applyConfig`, `revertChangeSet`: decision 30); any other operation that reaches the
+      gate with four-eyes on is refused with 409 `approval_unavailable` and an error log line, and changes nothing.
+      Test: `TestGateRefusesUnregisteredOperation` (`server/internal/app/approvals_gates_integration_test.go`).
+   b. **Static completeness.** `TestRegistryComplete` (`changerequests_registry_test.go`) parses the `app` package,
+      walks the call graph from every admin handler's use-case call to `approvalGate`, and fails when an operation
+      that reaches it is in none of the three maps and not in the test's `outsideRegistry` list with its reason, when
+      a key is in two maps, or when a key no longer reaches the gate. `TestRegistryCompleteFailsOnGaps` proves the
+      check fails on a copy without an entry. The call graph is name-based and can miss a path through a function
+      value; (a) is the guarantee, (b) the early warning.
+   c. **Names.** `TestGateOperationNames` asserts that the names the generated strict handler passes are the
+      contract's operation IDs, so (a) cannot be defeated by a spelling difference.
+   d. **Behaviour of every entry.** `TestChangeRequestOperations` (`changerequests_operations_test.go`) runs every
+      key of `operations`: direct call with four-eyes on → 409 `approval_required` and no change; request and
+      approval → the same state as the direct call with four-eyes off.
+   The three assertions of point 6 of amendment 2026-12-09 b hold in this form: no key in two maps (b);
+   `createEnrollmentToken` answers `approval_unavailable` (`TestChangeRequestEnrollmentToken`); an operation that is
+   in no map can never answer `approval_required` (a). §10's freedom "how the role-matrix fixture enumerates step-up
+   operations for decision 35" is void. A new entry in `outsideRegistry` or `answersWithoutRequest` is an architect
+   decision (stop condition).
+
+### Acceptance criterion
+
+**AUD-15-5** Given four-eyes on and an open request that puts a device into a device group (or a user into a user
+group) that grants nothing, when the requesting administrator tries to give that group a profile with administrator
+rights, then the attempt is refused with the offer to request approval and nothing changes; and when a request
+grants administrator rights only because of profiles that were assigned after it was made, then it still takes
+effect only through a second administrator, who is told in the approval dialog that the change is carried out
+against the current configuration, and an auditor finds the executed change with the request and both names in the
+audit log.
+
+### Order and release
+
+- PDK-1180 is **not blocked** and does not change for points 1 to 8. PDK-1285 starts after PDK-1180 is merged
+  (it uses its registry and test helpers) and is independent of PDK-1181 and PDK-1182; it belongs to
+  0.1.0-alpha.12 and moves with the four-eyes tickets if they move (§12, release fit). It does not block the
+  release: without it the behaviour is the same, only the pinning tests and the risk entry are missing.
+- This amendment is written on `cluster/alpha12-features`, which does not yet contain amendment 2026-12-09 a
+  (PDK-1178) and amendment 2026-12-09 b (PDK-1180); at the merge the three amendments are kept in the order a, b, c.
+
+### Stop conditions (join §11)
+
+- An assertion of point 4 or of point 5 fails: a step that raises a group's grant to administrator rights is not
+  gated, or a completing change executes without the gate. Stop and report it as a security finding; do not change
+  the assertion and do not change the guards.
+- A fixture named in points 4 and 5 does not exist under that name after PDK-1180 is merged.
+- An operation has to be added to `outsideRegistry` or `answersWithoutRequest`.
+
+### Open point for the maintainer (default: not built)
+
+A preview of what a change request grants (which users gain administrator rights on which devices, and why), shown
+to the approver and bound to the approval, so that an approval fails when the effect differs from the one shown. It
+removes the residual risk of point 6 and needs a dry-run mode for every registry operation — a plan of its own.

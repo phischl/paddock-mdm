@@ -360,6 +360,7 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `disableBackupTarget` | platform | Disables an enabled target: the backup role no longer writes to it. |
 | `discardBackupKey` | platform | Discards a key that is not confirmed, e.g. |
 | `downloadDeviceHeader` | devices | Returns a stored LUKS header backup of a LUKS volume of the device (the root volume unless volume is given), decrypted (the newest generation unless generation is given), as the file <hostname>-luks-header-<volume>-<generation>.img (<hostname>-luks-header-<generation>.img for a root header without a volume) for cryptsetup luksHeaderRestore; confirm_hostname must equal the device's hostname. |
+| `downloadDeviceReleaseFile` | devices | Returns the release file of the device's open uninstall requested with delivery release_file (plan M20 decision 37, ADR 0059 decision 3): the signed uninstall command as the worker published it, which root runs with `paddockd unenroll --release <file>` on a device that cannot reach the server. |
 | `downloadDiagnostics` | devices | The escrow-reader unwraps the bundle's key for purpose diagnostics; the response is the decrypted archive (paddock-diagnostics-<hostname>-<id>.tar.gz). |
 | `enableAutoUnseal` | platform | Records the typed acknowledgement of the current disclaimer and enables the setting; the unsealer on the host acts only while it is enabled. |
 | `enableBackupTarget` | platform | Enables a disabled target; 409 invalid_state when it is enabled. |
