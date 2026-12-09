@@ -129,7 +129,7 @@ func TestFourEyes(t *testing.T) {
 	expectStatus(t, call(t, operator, http.MethodPost, "/api/v1/change-requests/"+r.ID+"/approve", nil), http.StatusForbidden, "forbidden")
 	expectStatus(t, call(t, bob.portal, http.MethodPost, "/api/v1/change-requests/"+r.ID+"/approve", nil), http.StatusForbidden, "step_up_required")
 	alice.stepUp(t)
-	res = postAPIToken(t, alice.portal, apiTokenName("fe token"), "org_admin", time.Hour)
+	res = postAPIToken(t, alice.portal, apiTokenName("fe token"), "org_admin", 2*time.Hour)
 	expectStatus(t, res, http.StatusCreated, "")
 	removeCreated(t, alice.portal, "/api/v1/api-tokens", res)
 	var tok apiTokenCreated
