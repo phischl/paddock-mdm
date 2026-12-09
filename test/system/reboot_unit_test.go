@@ -210,4 +210,32 @@ func TestRebootNotificationsUnit(t *testing.T) {
 	if n := notificationCount("", rebootWarningSummaries); n != 0 {
 		t.Errorf("empty log: %d", n)
 	}
+	// A notice the agent really sends twice must count twice, also when each one is handed on, so the gate fails.
+	if n := notificationCount(doubledLog, rebootNoticeSummaries); n != 2 {
+		t.Errorf("doubled notices %d, want 2", n)
+	}
 }
+
+// doubledLog is the same restart notice sent twice by one agent connection (:1.81), each handed on by the
+// notification server (:1.20) to the shell (:1.10).
+const doubledLog = `method call time=1765274460.2 sender=:1.81 -> destination=:1.20 serial=7 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "notify-send"
+   uint32 0
+   string ""
+   string "Paddock: restart needed"
+method call time=1765274460.3 sender=:1.20 -> destination=:1.10 serial=30 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "notify-send"
+   uint32 0
+   string ""
+   string "Paddock: restart needed"
+method call time=1765274461.2 sender=:1.81 -> destination=:1.20 serial=8 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "notify-send"
+   uint32 0
+   string ""
+   string "Paddock: restart needed"
+method call time=1765274461.3 sender=:1.20 -> destination=:1.10 serial=31 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "notify-send"
+   uint32 0
+   string ""
+   string "Paddock: restart needed"
+`
