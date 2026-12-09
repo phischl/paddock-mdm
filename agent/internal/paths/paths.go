@@ -76,6 +76,9 @@ func (l Layout) SupervisorUpgradeResult() string {
 // refuses to start a binary from there (ADR 0037 amendment 2026-10-19).
 func (l Layout) UninstallPlan() string { return l.Join("/root/paddock-uninstall/plan.json") }
 
+// UninstallSummary is the uninstall helper's summary of a removal that ran (uninstall.ResultDir).
+func (l Layout) UninstallSummary() string { return l.Join("/root/paddock-uninstall/result.json") }
+
 // UninstallBinary is the copy of paddockd the uninstall helper runs as.
 func (l Layout) UninstallBinary() string { return l.Join("/root/paddock-uninstall/paddockd") }
 

@@ -84,13 +84,15 @@ type Response struct {
 	Started  bool   `json:"started"`
 	Deferred bool   `json:"deferred,omitempty"`
 	Hold     string `json:"hold,omitempty"`
-	// AwaitsServer marks a removal accepted online (not released by a file) that starts once the server confirms it.
-	AwaitsServer bool     `json:"awaits_server,omitempty"`
-	CommandID    string   `json:"command_id,omitempty"`
-	Mode         string   `json:"mode,omitempty"`
-	Checks       []string `json:"checks,omitempty"`
-	Failed       string   `json:"failed,omitempty"`
-	Reason       string   `json:"reason,omitempty"`
+	// AwaitsServer marks a removal accepted earlier, neither released by a file nor confirmed by the server yet.
+	AwaitsServer bool `json:"awaits_server,omitempty"`
+	// Online marks a deferred removal that came online and was confirmed by the server, not released by a file.
+	Online    bool     `json:"online,omitempty"`
+	CommandID string   `json:"command_id,omitempty"`
+	Mode      string   `json:"mode,omitempty"`
+	Checks    []string `json:"checks,omitempty"`
+	Failed    string   `json:"failed,omitempty"`
+	Reason    string   `json:"reason,omitempty"`
 }
 
 // ErrNoAgent is returned when no agent claimed the request within Pickup; the request is withdrawn.

@@ -99,11 +99,13 @@ of the file and are only a hint.
 | Exit code | Meaning |
 |---|---|
 | `0` | The removal started. |
-| `1` | Refused (the failed check and its reason are printed), or no agent answered; nothing was removed unless the output says the outcome is unknown. |
+| `1` | Refused (the failed check and its reason are printed), no agent answered, or the outcome is unknown; this file was not used, and the device shows no removal (no uninstall unit running or failed, no plan or summary in `/root/paddock-uninstall/`, no removal in the agent's state). |
 | `2` | Usage error. |
-| `3` | Deferred: the removal is accepted and starts by itself as soon as the printed cause has passed (`agent_update_running`: a new agent version waits for or is in its trial, or until a failed rollback is resolved — this hold has no time limit by design, waiting is the safe direction; `supervisor_upgrade_running`; `start_deferred`: the start is pending or was interrupted, the agent retries every 10 seconds), also without a connection to the server, unless the request is cancelled in the portal before it starts and the device reaches the server. Also `pending`: a removal requested online is accepted and starts once the server confirms it. |
+| `3` | Deferred: the removal is accepted and starts by itself as soon as the printed cause has passed (`agent_update_running`: a new agent version waits for or is in its trial, or until a failed rollback is resolved — this hold has no time limit by design, waiting is the safe direction; `supervisor_upgrade_running`; `start_deferred`: the start is pending or was interrupted, the agent retries every 10 seconds), also without a connection to the server, unless the request is cancelled in the portal before it starts and the device reaches the server. A removal released by file starts from the agent's 10-second tick; one requested online and confirmed by the server starts after the agent's next check-in. Also `pending`: a removal accepted earlier starts once the server confirms it or the same, unexpired release file is run again. |
+| `4` | This file was not used (refused, no agent answered, or the outcome is unknown), and the device shows a removal pending, running or ran: the uninstall unit is running or failed, the helper's plan or summary exists, or the agent's state holds a removal. The evidence is printed; check `/root/paddock-uninstall/result.json` and `journalctl -u paddock-uninstall`. While the helper runs, the agent is stopped and cannot answer. |
 
-Whenever a removal is pending on the device, the command reports it (exit 0 started, 3 deferred or pending), also when
+Whenever a removal is pending on the device, the command reports it (exit 0 started, 3 deferred or pending, 4 when only
+the device's own evidence shows it), also when
 this file has expired, is badly signed or belongs to another request; such a file is printed as refused and not used. Only one
 `unenroll --release` runs at a time; a second one is refused and hands nothing over. Accepted residual risk:
 the agent accepts any validly signed, unexpired uninstall command for its device from a file, also one requested for

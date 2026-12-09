@@ -83,6 +83,11 @@ func (a *Agent) release(ctx context.Context, envelope []byte) release.Response {
 	if a.current != nil {
 		keys = a.current.Keys
 	}
+	if p := a.st.PendingUninstall; p != nil && p.LaunchedAt != nil {
+		// A launched helper that stopped before removing anything is reaped here, not only on the next tick, so the
+		// answer never says "started" for a helper that no longer runs (review 4 finding 2).
+		a.launchUninstall(ctx)
+	}
 	if p := a.st.PendingUninstall; p != nil {
 		c, err := a.d.Commands.VerifyRelease(envelope, keys, a.st.DeviceID, a.d.Config.OrganizationID)
 		resp := release.Response{Checks: releaseChecks}
@@ -135,8 +140,10 @@ func (a *Agent) release(ctx context.Context, envelope []byte) release.Response {
 }
 
 // pendingState is the one decision on the removal pending on the device, completing resp: started once launched;
-// released by file but not launched, deferred with what it waits for; otherwise accepted online and waiting for the
-// server to confirm it (AwaitsServer). Without a removal pending (it failed to start) resp is returned unchanged.
+// accepted but neither released by a file nor confirmed by the server, waiting for that (AwaitsServer); otherwise
+// deferred with what it waits for, Online telling whether it came online (it then starts after the next check-in)
+// or from a file (it starts from the session tick). Without a removal pending (it failed to start) resp is returned
+// unchanged.
 func (a *Agent) pendingState(ctx context.Context, resp release.Response) release.Response {
 	p := a.st.PendingUninstall
 	if p == nil {
@@ -147,11 +154,11 @@ func (a *Agent) pendingState(ctx context.Context, resp release.Response) release
 	case p.LaunchedAt != nil:
 		resp.Started = true
 		return resp
-	case !p.Released:
+	case !p.Released && !p.Reported:
 		resp.AwaitsServer = true
 		return resp
 	}
-	resp.Deferred = true
+	resp.Deferred, resp.Online = true, !p.Released
 	resp.Hold = a.uninstallHold(ctx, p.CommandID)
 	if resp.Hold == "" {
 		resp.Hold = release.ReasonStartDeferred

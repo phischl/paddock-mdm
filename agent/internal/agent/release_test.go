@@ -409,7 +409,7 @@ func TestReleaseFileReportsEveryPendingState(t *testing.T) {
 		"bad signature": {badSignature, checkSignature, release.ReasonSignature},
 		"other":         {releaseEnvelope(t, otherID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour)), checkExecuted, release.ReasonUninstallPending},
 	}
-	type want struct{ started, deferred, awaits bool }
+	type want struct{ started, deferred, awaits, online bool }
 	states := map[string]struct {
 		setup func(t *testing.T, a *Agent)
 		want  want
@@ -442,6 +442,21 @@ func TestReleaseFileReportsEveryPendingState(t *testing.T) {
 			},
 			want: want{started: true}, adopted: want{started: true},
 		},
+		"confirmed online and held": {
+			setup: func(t *testing.T, a *Agent) {
+				cmd := &command.Command{CommandID: releaseCmdID, DeviceID: testgw.DeviceID, OrganizationID: testgw.OrgID, Type: command.TypeUninstall,
+					Params: json.RawMessage(`{"mode":"leave"}`), IssuedAt: time.Now().UTC().Add(-time.Hour)}
+				if status, _ := a.uninstallCommand(context.Background(), cmd); status != protocol.CommandSucceeded {
+					t.Fatal(status)
+				}
+				a.st.PendingUninstall.Reported = true
+				a.st.CommandResults = nil
+				if err := fsutil.WriteFile(a.d.Layout.Probation(), []byte(`{"version":"1.2.0"}`), 0o600, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: want{deferred: true, online: true}, adopted: want{deferred: true},
+		},
 		"released and held": {
 			setup: func(t *testing.T, a *Agent) {
 				if err := fsutil.WriteFile(a.d.Layout.Probation(), []byte(`{"version":"1.2.0"}`), 0o600, 0o700); err != nil {
@@ -473,13 +488,50 @@ func TestReleaseFileReportsEveryPendingState(t *testing.T) {
 			if fileName == "same" {
 				w = st.adopted
 			}
-			got := want{resp.Started, resp.Deferred, resp.AwaitsServer}
-			if got != w || resp.Failed != f.failed || resp.Reason != f.reason || resp.CommandID != releaseCmdID {
+			got := want{resp.Started, resp.Deferred, resp.AwaitsServer, resp.Online}
+			if got != w || resp.Failed != f.failed || resp.Reason != f.reason || resp.CommandID != releaseCmdID ||
+				(resp.Deferred && resp.Hold != release.ReasonAgentUpdate) {
 				t.Errorf("%s × %s: %+v", stateName, fileName, resp)
 			}
 			if fileName != "same" && len(*launched) != before {
 				t.Errorf("%s × %s: a file that was not used started the removal", stateName, fileName)
 			}
+		}
+	}
+}
+
+// TestReleaseFileReapsStoppedHelper (review 4 finding 2): a launched helper that stopped before removing anything
+// (plan gone, unit inactive) is not answered "started"; the run reaps it first (helper_failed, nothing removed) and
+// judges the file afresh: an expired file is refused with nothing pending, the same valid file starts a new helper.
+func TestReleaseFileReapsStoppedHelper(t *testing.T) {
+	for _, expired := range []bool{true, false} {
+		a, launched, g := releaseAgent(t)
+		g.ResultFail = http.StatusServiceUnavailable
+		same := releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour))
+		if resp := handRelease(t, a, same); !resp.Started {
+			t.Fatalf("setup %+v", resp)
+		}
+		run := a.d.RunUnit
+		a.d.RunUnit = func(ctx context.Context, name string, args ...string) error {
+			if name == "systemctl" && slices.Contains(args, "is-active") {
+				return errors.New("exit status 3")
+			}
+			return run(ctx, name, args...)
+		}
+		if err := os.Remove(a.d.Layout.UninstallPlan()); err != nil {
+			t.Fatal(err)
+		}
+		before := len(*launched)
+		if expired {
+			resp := handRelease(t, a, releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(-10*time.Minute)))
+			if resp.Started || resp.Deferred || resp.AwaitsServer || resp.Reason != release.ReasonExpired || a.st.PendingUninstall != nil {
+				t.Fatalf("expired: %+v, pending %+v", resp, a.st.PendingUninstall)
+			}
+			continue
+		}
+		resp := handRelease(t, a, same)
+		if !resp.Started || len(*launched) != before+1 || a.st.PendingUninstall == nil || !a.st.PendingUninstall.Released {
+			t.Fatalf("same: %+v, launched %v", resp, *launched)
 		}
 	}
 }

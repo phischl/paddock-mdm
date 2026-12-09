@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -65,7 +66,8 @@ commands:
                  verifies the signed command and starts the removal; exit 0 started, 1 refused or error (nothing
                  removed unless the outcome is reported unknown), 2 usage, 3 accepted and deferred (the removal starts
                  on its own once the cause has passed, also without a connection, or a removal requested online
-                 waits for the server); a removal already pending is always reported
+                 waits for the server), 4 the file was not used but the device shows a removal pending, running
+                 or ran; a removal already pending is always reported
   encrypt-abort  abandon a prepared in-place encryption before the restart (root only): the running agent removes
                  the module and the conversion key and rebuilds the initrd; exit 0 aborted, 2 refused, 1 error
   encrypt-resume [--partition DEV]
@@ -112,7 +114,7 @@ func run(args []string, stdout io.Writer) int {
 	case "uninstall":
 		return runUninstall(ctx, layout, rest)
 	case "unenroll":
-		return runUnenroll(ctx, layout, rest, stdout)
+		return runUnenroll(ctx, layout, rest, stdout, unenrollDeps{now: time.Now, sleep: sleep, unitState: uninstallUnitState})
 	case "encrypt-abort":
 		return runEncryptAbort(ctx, layout, rest)
 	case "encrypt-resume":
@@ -355,12 +357,12 @@ func runUninstall(ctx context.Context, layout paths.Layout, args []string) int {
 }
 
 // runUnenroll hands an offline release file to the running agent (plan M20 decision 38, ADR 0059 decision 3) and
-// prints one line per check the agent passed. Exit 0: the removal started; 1: refused or no answer (the reason is
-// printed; nothing was removed unless the message says the outcome is unknown); 2: usage error; 3: accepted and
-// deferred — the agent starts the removal by itself once the cause has passed (review 1 finding 2), or a removal
-// requested online is pending and starts once the server confirms it. A removal pending on the device is always
-// reported, also when this file is refused (reviews 2 and 3).
-func runUnenroll(ctx context.Context, layout paths.Layout, args []string, stdout io.Writer) int {
+// prints one line per check the agent passed. Exit 0: the removal started; 1: refused, no answer or outcome unknown,
+// and the device shows no removal; 2: usage error; 3: accepted and deferred — the agent starts the removal by itself
+// once the cause has passed (review 1 finding 2) — or accepted earlier and waiting for the server; 4: this file was
+// not used, but the device itself shows a removal pending, running or ran (unusedFile). A removal pending on the
+// device is always reported, also when this file is refused (reviews 2 to 4).
+func runUnenroll(ctx context.Context, layout paths.Layout, args []string, stdout io.Writer, d unenrollDeps) int {
 	fs := flag.NewFlagSet("unenroll", flag.ContinueOnError)
 	file := fs.String("release", "", "the release file downloaded from the portal")
 	if err := fs.Parse(args); err != nil || *file == "" || fs.NArg() != 0 {
@@ -382,20 +384,19 @@ func runUnenroll(ctx context.Context, layout paths.Layout, args []string, stdout
 		}
 	}
 	if err != nil {
-		_, _ = fmt.Fprintln(stdout, "refused release file:", err, "- nothing was removed")
-		return 1
+		return unusedFile(ctx, layout, d, stdout, fmt.Sprintf("refused release file: %v", err), "nothing was removed", 1)
 	}
-	resp, err := release.Hand(ctx, layout, data, time.Now, sleep)
+	resp, err := release.Hand(ctx, layout, data, d.now, d.sleep)
 	switch {
 	case errors.Is(err, release.ErrBusy):
 		_, _ = fmt.Fprintln(stdout, "refused another paddockd unenroll --release is running; nothing was handed over")
 		return 1
 	case errors.Is(err, release.ErrNoAgent):
-		_, _ = fmt.Fprintln(stdout, "refused no running Paddock agent answered; nothing was removed (systemctl status paddock-supervisor)")
-		return 1
+		return unusedFile(ctx, layout, d, stdout, "refused no running Paddock agent answered",
+			"this file was not used and no removal was started (systemctl status paddock-supervisor)", 1)
 	case err != nil:
-		_, _ = fmt.Fprintln(stdout, "unknown", err, "- check the agent's log (journalctl -u paddock-supervisor)")
-		return 1
+		return unusedFile(ctx, layout, d, stdout, fmt.Sprintf("unknown %v", err),
+			"check the agent's log (journalctl -u paddock-supervisor)", 1)
 	}
 	for _, c := range resp.Checks {
 		_, _ = fmt.Fprintln(stdout, "ok     ", c)
@@ -405,26 +406,82 @@ func runUnenroll(ctx context.Context, layout paths.Layout, args []string, stdout
 	case resp.Failed != "" && pending:
 		_, _ = fmt.Fprintf(stdout, "refused %s: %s - this file was not used; a removal accepted earlier is pending\n", resp.Failed, resp.Reason)
 	case resp.Failed != "":
-		_, _ = fmt.Fprintf(stdout, "refused %s: %s - nothing was removed\n", resp.Failed, resp.Reason)
-		return 1
+		return unusedFile(ctx, layout, d, stdout, fmt.Sprintf("refused %s: %s", resp.Failed, resp.Reason), "nothing was removed", 1)
 	}
 	if resp.AwaitsServer {
-		_, _ = fmt.Fprintf(stdout, "pending the removal of Paddock (command %s, mode %s) was requested online and starts once "+
-			"the server confirms it, unless the request is cancelled in the portal before it starts\n", resp.CommandID, resp.Mode)
+		_, _ = fmt.Fprintf(stdout, "pending the removal of Paddock (command %s, mode %s) was accepted earlier and starts once the "+
+			"server confirms it or the same, unexpired release file is run again, unless the request is cancelled in the portal "+
+			"before it starts\n", resp.CommandID, resp.Mode)
+		return 3
+	}
+	if resp.Deferred && resp.Online {
+		_, _ = fmt.Fprintf(stdout, "deferred %s: the removal of Paddock (command %s, mode %s) was requested online and confirmed "+
+			"by the server; it starts after the agent's next check-in once this has passed, unless the request is cancelled "+
+			"in the portal before it starts\n", resp.Hold, resp.CommandID, resp.Mode)
 		return 3
 	}
 	if resp.Deferred {
-		_, _ = fmt.Fprintf(stdout, "deferred %s: the removal of Paddock (command %s, mode %s) is accepted and starts on its own "+
+		_, _ = fmt.Fprintf(stdout, "deferred %s: the removal of Paddock (command %s, mode %s) is released by file and starts on its own "+
 			"once this has passed, also without a connection to the server, unless the request is cancelled in the portal "+
 			"before it starts\n", resp.Hold, resp.CommandID, resp.Mode)
 		return 3
 	}
 	if !resp.Started {
-		_, _ = fmt.Fprintf(stdout, "refused %s: %s - nothing was removed\n", resp.Failed, resp.Reason)
-		return 1
+		return unusedFile(ctx, layout, d, stdout, fmt.Sprintf("refused %s: %s", resp.Failed, resp.Reason), "nothing was removed", 1)
 	}
 	_, _ = fmt.Fprintf(stdout, "Paddock is being removed (command %s, mode %s)\n", resp.CommandID, resp.Mode)
 	return 0
+}
+
+// unenrollDeps are the clock, the wait and the uninstall unit's state of runUnenroll, replaced in tests.
+type unenrollDeps struct {
+	now       func() time.Time
+	sleep     func(ctx context.Context, d time.Duration) error
+	unitState func(ctx context.Context) string
+}
+
+// unusedFile ends a run whose file was not used. Before it claims anything about the device it checks the local
+// evidence of a removal, because the agent may not answer exactly while a removal runs (the helper stops the
+// supervisor first) or after one ran partly (review 4 finding 1): with evidence, it reports that and exits 4;
+// without, it prints line with suffix and exits code.
+func unusedFile(ctx context.Context, layout paths.Layout, d unenrollDeps, stdout io.Writer, line, suffix string, code int) int {
+	evidence := removalEvidence(ctx, layout, d.unitState)
+	if len(evidence) == 0 {
+		_, _ = fmt.Fprintf(stdout, "%s - %s\n", line, suffix)
+		return code
+	}
+	_, _ = fmt.Fprintf(stdout, "%s - this file was not used\n", line)
+	_, _ = fmt.Fprintf(stdout, "removal a removal of Paddock is pending, running or ran on this device (%s); see %s and "+
+		"journalctl -u %s\n", strings.Join(evidence, "; "), layout.UninstallSummary(), agent.UninstallUnit)
+	return 4
+}
+
+// removalEvidence lists what on this device shows a removal of Paddock pending, running or ran, read without the
+// agent: the uninstall unit's state, the helper's plan and summary, and a removal pending in the agent's state.
+func removalEvidence(ctx context.Context, layout paths.Layout, unitState func(ctx context.Context) string) []string {
+	var evidence []string
+	switch s := unitState(ctx); s {
+	case "active", "activating", "deactivating", "reloading", "failed":
+		evidence = append(evidence, agent.UninstallUnit+".service is "+s)
+	}
+	for _, f := range []struct{ path, what string }{{layout.UninstallPlan(), "removal plan"}, {layout.UninstallSummary(), "removal summary"}} {
+		if _, err := os.Lstat(f.path); err == nil {
+			evidence = append(evidence, f.what+" "+f.path)
+		}
+	}
+	if st, err := state.Load(layout.State()); err == nil && st.PendingUninstall != nil {
+		evidence = append(evidence, "agent state holds removal command "+st.PendingUninstall.CommandID)
+	}
+	return evidence
+}
+
+// uninstallUnitState is the ActiveState of the uninstall unit, "" when systemd cannot tell.
+func uninstallUnitState(ctx context.Context) string {
+	out, err := exec.CommandContext(ctx, "systemctl", "show", "--property=ActiveState", "--value", agent.UninstallUnit+".service").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // readLimited reads at most limit bytes of a file and fails when it is larger.
