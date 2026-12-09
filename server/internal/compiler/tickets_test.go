@@ -894,7 +894,7 @@ func (d *agentDMS) offer(w *ladderWorld, org uuid.UUID, env []byte, at time.Time
 	return true
 }
 
-// TestLadderKeepsDeviceInContactThroughStall (plan M4c.2 §8 R1): with period 7 and warning 3 a device that keeps
+// TestLadderKeepsDeviceInContactThroughStall (plan M4c.2, R1): with period 7 and warning 3 a device that keeps
 // checking in during a 10-day stall never goes more than one spacing plus one check-in without a newer ticket.
 func TestLadderKeepsDeviceInContactThroughStall(t *testing.T) {
 	w := newLadderWorld(t, false, false)
@@ -928,7 +928,7 @@ func TestLadderKeepsDeviceInContactThroughStall(t *testing.T) {
 	}
 }
 
-// TestLadderOfflineDeviceStillLocks (plan M4c.2 §8 R2): a device that stops checking in holds no ticket newer than its
+// TestLadderOfflineDeviceStillLocks (plan M4c.2, R2): a device that stops checking in holds no ticket newer than its
 // last check-in, so it locks after the period; the stored rungs end at the organization horizon.
 func TestLadderOfflineDeviceStillLocks(t *testing.T) {
 	w := newLadderWorld(t, false, false)

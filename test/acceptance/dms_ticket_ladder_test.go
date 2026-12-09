@@ -202,7 +202,7 @@ func lastRegular(t *testing.T, org string) time.Time {
 	return time.Unix(s, 0)
 }
 
-// TestTimeTicketLadderStall is gates TT1 and TT2 (plan M4c.2 §8): while the compiler is stopped, and while OpenBao is
+// TestTimeTicketLadderStall is gates TT1 and TT2 (plan M4c.2): while the compiler is stopped, and while OpenBao is
 // sealed, a device that keeps checking in for longer than the period keeps receiving newer time tickets, never one
 // ahead of the server, and never comes near its first warning. It stops the compiler and restarts OpenBao, so it runs
 // only with PADDOCK_ACCEPTANCE_DISRUPTIVE=1.
@@ -251,7 +251,7 @@ func TestTimeTicketLadderStall(t *testing.T) {
 	})
 }
 
-// TestTimeTicketLadderSwitchOff is gate TT3 (plan M4c.2 §8): turning the switch off deletes acme's ladder within 30 s,
+// TestTimeTicketLadderSwitchOff is gate TT3 (plan M4c.2): turning the switch off deletes acme's ladder within 30 s,
 // and the ticket rounds do not re-create it.
 func TestTimeTicketLadderSwitchOff(t *testing.T) {
 	alice := setLadderDMS(t, 30, []int{3, 1})
@@ -279,7 +279,7 @@ func TestTimeTicketLadderSwitchOff(t *testing.T) {
 	}
 }
 
-// TestTimeTicketLadderNone is gate TT4 (plan M4c.2 §8, documented limit): settings that leave no room for a rung
+// TestTimeTicketLadderNone is gate TT4 (plan M4c.2, documented limit): settings that leave no room for a rung
 // before the first warning get no ladder, while regular tickets keep flowing.
 func TestTimeTicketLadderNone(t *testing.T) {
 	alice := setLadderDMS(t, ladderPeriod, []int{noLadderWarn})

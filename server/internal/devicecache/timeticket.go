@@ -23,7 +23,7 @@ func ticketMetaKey(org uuid.UUID) string { return "tts:" + org.String() }
 
 const ticketKeysKey = "tts:current"
 
-// Fields of the ladder hash and of the metadata hashes besides the numeric slot fields (plan M4c.2 §6.1).
+// Fields of the ladder hash and of the metadata hashes besides the numeric slot fields (plan M4c.2).
 const (
 	fieldKeyVersion = "kv"
 	fieldKeyID      = "kid"
