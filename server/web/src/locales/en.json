@@ -228,7 +228,10 @@
     "accessReview": "Access review",
     "platformAccessReview": "Platform access review",
     "softwareRequests": "Software requests",
-    "baseline": "Baseline"
+    "baseline": "Baseline",
+    "compliance": "Compliance",
+    "approvals": "Approvals",
+    "approvalSettings": "Approval setting"
   },
   "roles": {
     "org_admin": "Organization administrator",
@@ -358,6 +361,7 @@
     "invalid_command": "A command is not allowed: use an absolute path with optional arguments, without ALL, !, # and the characters , : = \\ ^ $ * ? [ ].",
     "setting_locked": "This setting cannot change any more: devices already use it.",
     "step_up_required": "Confirm your identity to continue.",
+    "approval_unavailable": "Four-eyes approval is on: an enrollment token cannot put devices into a group that grants administrator rights. Create the token without that group and add the device to the group afterwards – that change can be requested for approval.",
     "step_up_failed": "The identity confirmation failed. Try again with your own account. If you confirmed your identity less than 20 seconds ago, wait 20 seconds first.",
     "revocation_disabled": "Revocation is not enabled on this installation (pending acceptance).",
     "revocation_frozen": "You cannot request or approve revocations for 24 hours because you exceeded a revocation limit.",
@@ -398,7 +402,12 @@
     "backup_key_mismatch": "The characters do not match the key.",
     "backup_target_state_unchanged": "The target is already in this state.",
     "backup_key_discarded_after_mismatches": "The key was discarded after three wrong confirmations. Generate a new key.",
-    "export_limit": "The recovery export was taken five times during this grace period already."
+    "export_limit": "The recovery export was taken five times during this grace period already.",
+    "approval_required": "This change needs a second administrator's approval. Nothing was saved.",
+    "approval_requested": "Nothing was saved. The change was sent for approval and takes effect once a second administrator approves it.",
+    "second_admin_required": "Four-eyes approval needs at least two active organization administrators.",
+    "self_approval": "You cannot approve your own request.",
+    "stale_request": "The target changed after the request was made. Request the change again."
   },
   "audit": {
     "vulnerability": {
@@ -410,7 +419,8 @@
       "purged": "{deleted, plural, one {# expired entry} other {# expired entries}} of {store} were deleted"
     },
     "compliance": {
-      "snapshot_recorded": "Compliance snapshot of {day} recorded: {devices_active, plural, one {# active device} other {# active devices}}, {encryption_compliant, number} encrypted, {findings_tamper_open, number} open tamper findings"
+      "snapshot_recorded": "Compliance snapshot of {day} recorded: {devices_active, plural, one {# active device} other {# active devices}}, {encryption_compliant, number} encrypted, {findings_tamper_open, number} open tamper findings",
+      "exported": "{actor} exported the compliance snapshots of {from} to {to} as {format}"
     },
     "title": "Audit log",
     "from": "From",
@@ -4264,5 +4274,179 @@
     "passphraseNote": "Use a generated passphrase of at least 20 characters, for example from a password manager. A public key is safer.",
     "until": "Recovery export available until {time}.",
     "closed": "The recovery export closed 20 minutes before the deletion."
+  },
+  "compliance": {
+    "title": "Compliance",
+    "statement": "These numbers describe what the devices and Paddock reported on that day. A check on a device can be falsified by someone with administrator rights on that device. Each day's numbers are sealed in the audit log; the hash shown here must equal the hash in the linked audit event.",
+    "day": "Day",
+    "dayHint": "Empty shows today, live",
+    "backToLive": "Today (live)",
+    "forbidden": {
+      "title": "No access to the compliance numbers",
+      "description": "Only administrators, operators and auditors of the organization can see them."
+    },
+    "noSnapshot": {
+      "title": "No snapshot for this day",
+      "description": "Paddock stored no numbers for {day}. Snapshots are taken once per UTC day and kept for 1095 days."
+    },
+    "liveNote": "Live numbers, computed now. They are not stored and not sealed; the daily snapshot of today is taken after midnight UTC.",
+    "storedNote": "Stored numbers of {day}, taken",
+    "hash": "SHA-256 of the numbers",
+    "sealLink": "Open the sealing audit events",
+    "sealEvent": "Sealing event",
+    "cves": "Vulnerabilities, counted as CVEs and not as devices: {critical, number} critical and {high, number} high. A count of more than 10000 shows as 10000.",
+    "kpi": {
+      "devicesActive": "Active devices",
+      "devicesActiveNote": "Devices in state active",
+      "encryption": "Disks compliant",
+      "encryptionNote": "Active devices with a compliant disk",
+      "agent": "Agent current",
+      "agentNote": "Active devices on the current agent release",
+      "staleCritical": "Contact lost (critical)",
+      "staleCriticalNote": "Active devices silent beyond the critical limit",
+      "securityOverdue": "Security updates overdue",
+      "securityOverdueNote": "Active devices",
+      "pastSla": "Past the patch SLA",
+      "pastSlaNote": "Devices with a finding open longer than the SLA",
+      "baseline": "Baseline all passing",
+      "baselineNote": "Active devices passing every applicable check",
+      "tamper": "Open tamper findings",
+      "tamperNote": "Findings on devices of any state"
+    },
+    "trends": {
+      "title": "Trends",
+      "range": "Trend range",
+      "days": "{days, plural, one {# day} other {# days}}",
+      "stored": "{count, plural, =0 {No stored day in this range} one {# stored day in this range} other {# stored days in this range}}",
+      "notEnough": "At least two stored days are needed for a trend.",
+      "series": "{label}: from {first, number} to {last, number}, lowest {min, number}, highest {max, number}",
+      "summary": "{first, number} to {last, number} (lowest {min, number}, highest {max, number})"
+    },
+    "checks": {
+      "title": "Baseline checks",
+      "off": "The baseline was off on this day: no check result was counted.",
+      "check": "Check",
+      "failing": "Failing",
+      "passing": "Passing",
+      "unanswered": "Unanswered",
+      "empty": {
+        "title": "No checks",
+        "description": "No baseline check matches your search."
+      },
+      "excepted": "Excepted"
+    },
+    "export": {
+      "title": "Export",
+      "description": "The stored days from {from} to {to} as a file for a management review or an audit: one line per day with the headline numbers and the hash."
+    }
+  },
+  "approvals": {
+    "title": "Approvals",
+    "back": "Back to approvals",
+    "hint": "Changes that grant administrator rights on devices or write a sensitive file wait here for a second organization administrator.",
+    "tabs": {
+      "waiting": "Waiting for me",
+      "mine": "My requests",
+      "all": "All"
+    },
+    "state": "State",
+    "operation": "Change",
+    "requestedBy": "Requested by",
+    "requestedAt": "Requested",
+    "expiresAt": "Expires",
+    "reason": "Reason",
+    "reference": "Reference",
+    "decidedBy": "Decided by",
+    "decisionReason": "Reason of the decision",
+    "summary": "What the change contains",
+    "states": {
+      "requested": "Waiting",
+      "executed": "Executed",
+      "failed": "Failed",
+      "rejected": "Rejected",
+      "cancelled": "Cancelled",
+      "expired": "Expired"
+    },
+    "operations": {
+      "createPermissionProfile": "Create a permission profile",
+      "updatePermissionProfile": "Change a permission profile",
+      "createProfileAssignment": "Assign a permission profile",
+      "updateProfileAssignment": "Change a profile assignment",
+      "createUser": "Create a user",
+      "createUserGroup": "Create a user group",
+      "addUserGroupMember": "Add a user to a group",
+      "setDeviceGroups": "Change a device's groups",
+      "approveDevice": "Approve a device",
+      "releaseDeviceQuarantine": "Release a device from quarantine",
+      "createManagedFile": "Create a managed file",
+      "updateManagedFile": "Change a managed file",
+      "updateDMSSettings": "Change the dead man's switch",
+      "createSoftwareSource": "Create a software source",
+      "updateSoftwareSource": "Change a software source",
+      "updateManagedFileSettings": "Change the operator root settings",
+      "updateApprovalSettings": "Change the approval setting"
+    },
+    "empty": {
+      "waiting": {
+        "title": "Nothing waits for you",
+        "description": "Requests of other administrators that you can approve appear here."
+      },
+      "mine": {
+        "title": "You have made no requests",
+        "description": "A change that needs a second administrator is requested when you save it."
+      },
+      "all": {
+        "title": "No requests yet",
+        "description": "Requests appear once four-eyes approval is on and a change is held back."
+      }
+    },
+    "request": {
+      "title": "Request approval",
+      "message": "Four-eyes approval is on. \"{operation}\" takes effect only after a second administrator approved it. Nothing has been saved yet.",
+      "label": "Request approval",
+      "reason": "Reason",
+      "reasonHint": "Explain the change, including any administrator rights it grants. At least 2 characters.",
+      "reference": "Reference (optional)",
+      "referenceHint": "For example the ticket number of your organization's change record.",
+      "created": "Approval requested.",
+      "open": "Open the request"
+    },
+    "approveNotice": "Approving carries out this change now, with the profiles, assignments and groups as they are at this moment – not as they were when it was requested. Open the profiles and groups it names before you approve.",
+    "selfApproval": "You made this request. A second organization administrator must approve or reject it; you can cancel it.",
+    "userSetupLinkHint": "The user was created without a setup link being shown. Issue one on the user's page.",
+    "review": {
+      "approve": {
+        "title": "Approve this change?",
+        "message": "\"{operation}\" is carried out now.",
+        "label": "Approve"
+      },
+      "reject": {
+        "title": "Reject this change?",
+        "message": "\"{operation}\" is not carried out.",
+        "label": "Reject",
+        "reason": "Reason"
+      },
+      "cancel": {
+        "title": "Cancel this request?",
+        "message": "\"{operation}\" is not carried out. You can request it again.",
+        "label": "Cancel request"
+      }
+    },
+    "done": {
+      "approve": "The request was approved.",
+      "reject": "The request was rejected.",
+      "cancel": "The request was cancelled."
+    },
+    "result": {
+      "executed": "The change was carried out.",
+      "failed": "The change was approved but not carried out ({code})."
+    }
+  },
+  "approvalSettings": {
+    "title": "Approvals",
+    "enabled": "Require approval by a second administrator (four-eyes)",
+    "notice": "With four-eyes approval, a change that grants administrator rights on devices or writes a sensitive file takes effect only after a second organization administrator approved it. Requests expire after 7 days. If your organization loses its second administrator, the platform operator can switch this off.",
+    "readOnly": "Only organization administrators can change this setting.",
+    "saved": "Saved."
   }
 }

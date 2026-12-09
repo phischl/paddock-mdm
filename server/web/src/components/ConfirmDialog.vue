@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, useId, useSlots, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ComponentPublicInstance } from 'vue'
-import type { ConfirmReason } from '../composables/useConfirm'
+import type { ConfirmReason, ConfirmReference } from '../composables/useConfirm'
 import { useFocusReturn } from '../composables/useFocusReturn'
 import { reducedMotion } from '../lib/pageContext'
 
@@ -20,11 +20,12 @@ const props = defineProps<{
   destructive?: boolean
   requireTypedText?: string
   reason?: ConfirmReason
+  reference?: ConfirmReference
   warning?: string
 }>()
 
 const emit = defineEmits<{
-  confirm: [answer: { reason: string }]
+  confirm: [answer: { reason: string; reference?: string }]
   cancel: []
 }>()
 
@@ -33,6 +34,7 @@ const slots = useSlots()
 const id = useId()
 const typed = ref('')
 const reasonText = ref('')
+const referenceText = ref('')
 const cancelButton = ref<ComponentPublicInstance | null>(null)
 const card = ref<ComponentPublicInstance | null>(null)
 const canConfirm = computed(
@@ -90,10 +92,11 @@ function focusCancelAfterEnter(): void {
 // fields, also when it replaces an open one without closing the dialog: a typed name must never confirm a different
 // request.
 watch(
-  () => [props.modelValue, props.title, props.message, props.requireTypedText, props.reason] as const,
+  () => [props.modelValue, props.title, props.message, props.requireTypedText, props.reason, props.reference] as const,
   ([open]) => {
     typed.value = ''
     reasonText.value = ''
+    referenceText.value = ''
     if (open) void nextTick(focusCancel)
   },
   { immediate: true },
@@ -102,7 +105,9 @@ watch(
 function onConfirm(): void {
   if (!canConfirm.value) return
   answered = true
-  emit('confirm', { reason: reasonText.value.trim() })
+  emit('confirm', props.reference
+    ? { reason: reasonText.value.trim(), reference: referenceText.value.trim() }
+    : { reason: reasonText.value.trim() })
 }
 </script>
 
@@ -155,6 +160,18 @@ function onConfirm(): void {
           autocomplete="off"
           data-testid="confirm-reason"
           @keydown.enter.stop
+        />
+        <v-text-field
+          v-if="reference"
+          v-model="referenceText"
+          :label="reference.label"
+          :hint="reference.hint"
+          :persistent-hint="!!reference.hint"
+          :counter="reference.maxLength"
+          :maxlength="reference.maxLength"
+          autocomplete="off"
+          data-testid="confirm-reference"
+          @keydown.enter.prevent
         />
         <v-text-field
           v-if="requireTypedText"

@@ -36,7 +36,18 @@ func (h *handlers) ListSoftwareSources(ctx context.Context, req adminapi.ListSof
 }
 
 func (h *handlers) CreateSoftwareSource(ctx context.Context, req adminapi.CreateSoftwareSourceRequestObject) (adminapi.CreateSoftwareSourceResponseObject, error) {
-	b := req.Body
+	s, err := h.softwareSources.Create(ctx, sourceInputOf(*req.Body))
+	if err != nil {
+		return nil, err
+	}
+	loc := "/api/v1/software-sources/" + s.ID.String()
+	return adminapi.CreateSoftwareSource201JSONResponse{
+		Body: toSoftwareSource(s), Headers: adminapi.CreateSoftwareSource201ResponseHeaders{Location: &loc},
+	}, nil
+}
+
+// sourceInputOf maps the body of createSoftwareSource to the use case's input, for the handler and the registry.
+func sourceInputOf(b adminapi.SoftwareSourceCreate) software.SourceInput {
 	in := software.SourceInput{
 		Kind: string(deref(b.Kind, "")), Slug: b.Slug, Name: b.Name, URIs: b.Uris, SigningKey: b.SigningKey,
 		Fingerprint: b.Fingerprint,
@@ -50,14 +61,20 @@ func (h *handlers) CreateSoftwareSource(ctx context.Context, req adminapi.Create
 	if b.Architectures != nil {
 		in.Architectures = fromSoftwareArchitectures(*b.Architectures)
 	}
-	s, err := h.softwareSources.Create(ctx, in)
-	if err != nil {
-		return nil, err
+	return in
+}
+
+// sourceUpdateOf maps the body of updateSoftwareSource to the use case's input, for the handler and the registry.
+func sourceUpdateOf(b adminapi.SoftwareSourceUpdate) app.SourceUpdate {
+	in := app.SourceUpdate{
+		Kind: (*string)(b.Kind), Slug: b.Slug, Name: b.Name, URIs: b.Uris, Suites: b.Suites, Components: b.Components, SigningKey: b.SigningKey,
+		Fingerprint: b.Fingerprint,
 	}
-	loc := "/api/v1/software-sources/" + s.ID.String()
-	return adminapi.CreateSoftwareSource201JSONResponse{
-		Body: toSoftwareSource(s), Headers: adminapi.CreateSoftwareSource201ResponseHeaders{Location: &loc},
-	}, nil
+	if b.Architectures != nil {
+		archs := fromSoftwareArchitectures(*b.Architectures)
+		in.Architectures = &archs
+	}
+	return in
 }
 
 func (h *handlers) GetSoftwareSource(ctx context.Context, req adminapi.GetSoftwareSourceRequestObject) (adminapi.GetSoftwareSourceResponseObject, error) {
@@ -69,16 +86,7 @@ func (h *handlers) GetSoftwareSource(ctx context.Context, req adminapi.GetSoftwa
 }
 
 func (h *handlers) UpdateSoftwareSource(ctx context.Context, req adminapi.UpdateSoftwareSourceRequestObject) (adminapi.UpdateSoftwareSourceResponseObject, error) {
-	b := req.Body
-	in := app.SourceUpdate{
-		Kind: (*string)(b.Kind), Slug: b.Slug, Name: b.Name, URIs: b.Uris, Suites: b.Suites, Components: b.Components, SigningKey: b.SigningKey,
-		Fingerprint: b.Fingerprint,
-	}
-	if b.Architectures != nil {
-		archs := fromSoftwareArchitectures(*b.Architectures)
-		in.Architectures = &archs
-	}
-	s, err := h.softwareSources.Update(ctx, req.Id, in)
+	s, err := h.softwareSources.Update(ctx, req.Id, sourceUpdateOf(*req.Body))
 	if err != nil {
 		return nil, err
 	}

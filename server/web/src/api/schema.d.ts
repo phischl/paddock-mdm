@@ -625,7 +625,9 @@ export interface paths {
         /**
          * @description Roles: org_admin. The response carries the token secret and the enrollment configuration exactly once; only
          *     a hash of the secret is stored. A token whose device group would give an enrolled device root grants needs a
-         *     step-up within the last 300 s (403 step_up_required; API tokens cannot satisfy it).
+         *     step-up within the last 300 s (403 step_up_required; API tokens cannot satisfy it). While four-eyes approval is
+         *     on, such a token is refused (409 approval_unavailable; it cannot be requested, because the secret is shown only
+         *     in this response): create the token without that device group and change the device's groups afterwards.
          */
         post: operations["createEnrollmentToken"];
         delete?: never;
@@ -3238,6 +3240,86 @@ export interface paths {
          *     Every export is recorded as patch_compliance.exported, whatever the privacy settings.
          */
         get: operations["exportPatchCompliance"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compliance/current": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description Roles: org_admin, org_operator, org_auditor. The compliance numbers of the organization computed now, in the
+         *     shape of a stored snapshot (schema paddock.compliance.v1, plan M21 §3.5 and amendment 2026-12-08 a): the same
+         *     computation as the daily snapshot, not stored and not recorded. Counts that come from a list's count stop at
+         *     10001 (more than 10000). access.api_tokens_active is the total of the API token list with status active.
+         */
+        get: operations["getComplianceCurrent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compliance/snapshots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. The stored daily compliance snapshots of the organization (plan M21 §3.5), newest day first by default; from and to bound the day (inclusive). q matches the start or any part of the metrics_sha256. A day without a snapshot has no row. Snapshots are kept 1095 days. */
+        get: operations["listComplianceSnapshots"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compliance/snapshots/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description Roles: org_admin, org_operator, org_auditor. The snapshots of the days from to to (inclusive, at most 400 days;
+         *     a longer range is 422 invalid_request, a range that ends before it starts 400 invalid_request) as a download:
+         *     format json (an object with from, to and the snapshots as the single-day view returns them) or csv (a header and
+         *     one line per stored day with the day, taken_at, metrics_sha256, sealed_event_id and the headline numbers).
+         *     Content-Disposition names the file paddock-compliance-<organization slug>-<from>-<to>.<json|csv>.
+         *     Every export is recorded as compliance.exported with the range and the format.
+         */
+        get: operations["exportComplianceSnapshots"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compliance/snapshots/{day}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. The snapshot of one UTC day. A day without a snapshot, and a day of another organization, is 404 not_found. */
+        get: operations["getComplianceSnapshot"];
         put?: never;
         post?: never;
         delete?: never;
@@ -7081,6 +7163,103 @@ export interface components {
             /** @description Applied sort. */
             sort: string;
         };
+        /** @description The numbers of one day (schema paddock.compliance.v1, plan M21 amendment 2026-12-08 a): aggregate counts only, no device or person. Counts that come from a list's count stop at 10001 (more than 10000). */
+        ComplianceMetrics: {
+            devices: {
+                active: number;
+                pending: number;
+                quarantined: number;
+                /** @description Active devices in report-only mode. */
+                report_only: number;
+            };
+            encryption: {
+                compliant: number;
+                not_encrypted: number;
+                partial: number;
+                not_reported: number;
+            };
+            agent: {
+                current: number;
+                outdated: number;
+            };
+            contact: {
+                stale_warning: number;
+                stale_critical: number;
+            };
+            updates: {
+                security_overdue: number;
+                reboot_pending: number;
+            };
+            vulnerabilities: {
+                /** @description Critical CVEs, not devices. */
+                cves_critical: number;
+                /** @description High CVEs, not devices. */
+                cves_high: number;
+                devices_past_sla: number;
+            };
+            baseline: {
+                /** @description 1 when the baseline is on, else 0. */
+                enabled: number;
+                devices_evaluated: number;
+                devices_all_passing: number;
+                checks: components["schemas"]["ComplianceBaselineCheck"][];
+            };
+            findings: {
+                tamper_open: number;
+                tamper_open_older_7d: number;
+            };
+            configuration: {
+                devices_failed: number;
+            };
+            access: {
+                org_admins: number;
+                org_operators: number;
+                org_auditors: number;
+                api_tokens_active: number;
+            };
+        };
+        ComplianceBaselineCheck: {
+            key: string;
+            /** @description 1 when the organization excepted the check, else 0. */
+            excepted: number;
+            passing: number;
+            failing: number;
+            unanswered: number;
+        };
+        ComplianceSnapshot: {
+            /** Format: date */
+            day: string;
+            /** Format: date-time */
+            taken_at: string;
+            /** @description The metrics schema, paddock.compliance.v1. */
+            schema: string;
+            /** @description SHA-256 of the RFC 8785 canonical JSON of metrics; equals metrics_sha256 of the sealing audit event. */
+            metrics_sha256: string;
+            /**
+             * Format: uuid
+             * @description The audit event compliance.snapshot_recorded that sealed the snapshot.
+             */
+            sealed_event_id: string;
+            metrics: components["schemas"]["ComplianceMetrics"];
+        };
+        ComplianceSnapshotPage: {
+            items: components["schemas"]["ComplianceSnapshot"][];
+            page: number;
+            page_size: number;
+            /** @description Matching items, counted up to 10000. */
+            total: number;
+            /** @description More than 10000 items match; total is 10000. */
+            total_capped: boolean;
+            /** @description Applied sort. */
+            sort: string;
+        };
+        ComplianceExport: {
+            /** Format: date */
+            from: string;
+            /** Format: date */
+            to: string;
+            snapshots: components["schemas"]["ComplianceSnapshot"][];
+        };
         /**
          * @description Derived like the attention conditions stale_warning, stale_critical and presumed_lost; never = no check-in yet; unseen = no check-in for more than 15 minutes, below the staleness warning threshold; ok otherwise (a check-in within the last 15 minutes). Devices that are not active report ok or never.
          * @enum {string}
@@ -10088,6 +10267,11 @@ export interface components {
             reason: string;
             change_ref: string | null;
             state: components["schemas"]["ChangeRequestState"];
+            /**
+             * Format: uuid
+             * @description The requesting administrator; the id of GET /api/v1/me.
+             */
+            requested_by_id: string;
             requested_by_name: string;
             /** Format: date-time */
             requested_at: string;
@@ -10893,6 +11077,8 @@ export interface components {
         AuditVerificationRunSort: "started_at" | "-started_at" | "from_day" | "-from_day" | "ok" | "-ok";
         /** @description Sort field; "-" prefix sorts descending. The day is the primary key. */
         AuditManifestSort: "day" | "-day";
+        /** @description Sort field; "-" prefix sorts descending. The day is the primary key. */
+        ComplianceSnapshotSort: "day" | "-day";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
         AuditExportSort: "requested_at" | "-requested_at" | "status" | "-status" | "from_day" | "-from_day" | "to_day" | "-to_day";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
@@ -12195,6 +12381,7 @@ export interface operations {
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
             502: components["responses"]["Problem"];
         };
     };
@@ -13210,6 +13397,7 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
         };
     };
     listDeviceLogins: {
@@ -14746,6 +14934,7 @@ export interface operations {
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
         };
     };
     getManagedFileSettings: {
@@ -14797,6 +14986,7 @@ export interface operations {
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
         };
     };
@@ -15290,6 +15480,10 @@ export interface operations {
                 state?: components["schemas"]["ChangeRequestState"][];
                 /** @description Repeatable; an operation ID of the admin API. */
                 operation?: string[];
+                /** @description Only requests of the administrator with this ID (the id of GET /api/v1/me). */
+                requested_by_id?: string;
+                /** @description true lists the requests the caller can approve: open, not being executed, not expired and requested by another administrator; none for a caller who is not org_admin. false lists the others. */
+                waiting_for_me?: boolean;
             };
             header?: never;
             path?: never;
@@ -16767,6 +16961,121 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PatchComplianceReport"];
                     "text/csv": string;
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    getComplianceCurrent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The metrics at the time of the request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComplianceMetrics"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    listComplianceSnapshots: {
+        parameters: {
+            query?: {
+                /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+                /** @description Sort field; "-" prefix sorts descending. The day is the primary key. */
+                sort?: components["parameters"]["ComplianceSnapshotSort"];
+                /** @description Case-insensitive substring search over the fields listed in x-paddock-list.search. */
+                q?: components["parameters"]["Search"];
+                /** @description First day (inclusive). */
+                from?: string;
+                /** @description Last day (inclusive). */
+                to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of snapshots. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComplianceSnapshotPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    exportComplianceSnapshots: {
+        parameters: {
+            query: {
+                /** @description First day (inclusive). */
+                from: string;
+                /** @description Last day (inclusive). */
+                to: string;
+                format: components["parameters"]["AccessReviewFormat"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The exported snapshots. */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComplianceExport"];
+                    "text/csv": string;
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    getComplianceSnapshot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                day: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The snapshot. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComplianceSnapshot"];
                 };
             };
             400: components["responses"]["Problem"];

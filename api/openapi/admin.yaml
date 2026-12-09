@@ -1035,7 +1035,9 @@ paths:
       description: |
         Roles: org_admin. The response carries the token secret and the enrollment configuration exactly once; only
         a hash of the secret is stored. A token whose device group would give an enrolled device root grants needs a
-        step-up within the last 300 s (403 step_up_required; API tokens cannot satisfy it).
+        step-up within the last 300 s (403 step_up_required; API tokens cannot satisfy it). While four-eyes approval is
+        on, such a token is refused (409 approval_unavailable; it cannot be requested, because the secret is shown only
+        in this response): create the token without that device group and change the device's groups afterwards.
       x-paddock-audit: enrollment_token.created
       parameters:
         - $ref: "#/components/parameters/Csrf"
@@ -1055,6 +1057,7 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
         "502": { $ref: "#/components/responses/Problem" }
   /api/v1/enrollment-tokens/{id}:
     parameters:
@@ -2069,6 +2072,7 @@ paths:
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
   /api/v1/devices/{id}/logins:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -3290,6 +3294,7 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
 
   /api/v1/settings/managed-files:
     get:
@@ -3334,6 +3339,7 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
         "422": { $ref: "#/components/responses/Problem" }
 
   /api/v1/settings/watched-units:
@@ -3722,7 +3728,7 @@ paths:
         sort: [requested_at]
         default_sort: -requested_at
         search: [reason, requested_by_name]
-        filters: [state, operation]
+        filters: [state, operation, requested_by_id, waiting_for_me]
       parameters:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PageSize"
@@ -3744,6 +3750,16 @@ paths:
           schema:
             type: array
             items: { type: string, maxLength: 100 }
+        - name: requested_by_id
+          in: query
+          description: Only requests of the administrator with this ID (the id of GET /api/v1/me).
+          schema: { type: string, format: uuid }
+        - name: waiting_for_me
+          in: query
+          description: >-
+            true lists the requests the caller can approve: open, not being executed, not expired and requested by
+            another administrator; none for a caller who is not org_admin. false lists the others.
+          schema: { type: boolean }
       responses:
         "200":
           description: One page of change requests.
@@ -4981,6 +4997,119 @@ paths:
               schema: { $ref: "#/components/schemas/PatchComplianceReport" }
             text/csv:
               schema: { type: string }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+  /api/v1/compliance/current:
+    get:
+      operationId: getComplianceCurrent
+      tags: [overview]
+      description: |
+        Roles: org_admin, org_operator, org_auditor. The compliance numbers of the organization computed now, in the
+        shape of a stored snapshot (schema paddock.compliance.v1, plan M21 §3.5 and amendment 2026-12-08 a): the same
+        computation as the daily snapshot, not stored and not recorded. Counts that come from a list's count stop at
+        10001 (more than 10000). access.api_tokens_active is the total of the API token list with status active.
+      responses:
+        "200":
+          description: The metrics at the time of the request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ComplianceMetrics" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+  /api/v1/compliance/snapshots:
+    get:
+      operationId: listComplianceSnapshots
+      tags: [overview]
+      description: >-
+        Roles: org_admin, org_operator, org_auditor. The stored daily compliance snapshots of the organization (plan M21
+        §3.5), newest day first by default; from and to bound the day (inclusive). q matches the start or any part of the
+        metrics_sha256. A day without a snapshot has no row. Snapshots are kept 1095 days.
+      x-paddock-list:
+        sort: [day]
+        default_sort: -day
+        search: [metrics_sha256]
+        filters: [from, to]
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/ComplianceSnapshotSort"
+        - $ref: "#/components/parameters/Search"
+        - name: from
+          in: query
+          description: First day (inclusive).
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          description: Last day (inclusive).
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: One page of snapshots.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ComplianceSnapshotPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+  /api/v1/compliance/snapshots/export:
+    get:
+      operationId: exportComplianceSnapshots
+      x-paddock-mcp: { expose: false }
+      tags: [overview]
+      description: |
+        Roles: org_admin, org_operator, org_auditor. The snapshots of the days from to to (inclusive, at most 400 days;
+        a longer range is 422 invalid_request, a range that ends before it starts 400 invalid_request) as a download:
+        format json (an object with from, to and the snapshots as the single-day view returns them) or csv (a header and
+        one line per stored day with the day, taken_at, metrics_sha256, sealed_event_id and the headline numbers).
+        Content-Disposition names the file paddock-compliance-<organization slug>-<from>-<to>.<json|csv>.
+        Every export is recorded as compliance.exported with the range and the format.
+      x-paddock-audit: compliance.exported
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: First day (inclusive).
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          description: Last day (inclusive).
+          schema: { type: string, format: date }
+        - $ref: "#/components/parameters/AccessReviewFormat"
+      responses:
+        "200":
+          description: The exported snapshots.
+          headers:
+            Content-Disposition: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ComplianceExport" }
+            text/csv:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /api/v1/compliance/snapshots/{day}:
+    get:
+      operationId: getComplianceSnapshot
+      tags: [overview]
+      description: >-
+        Roles: org_admin, org_operator, org_auditor. The snapshot of one UTC day. A day without a snapshot, and a day of
+        another organization, is 404 not_found.
+      parameters:
+        - name: day
+          in: path
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: The snapshot.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ComplianceSnapshot" }
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
@@ -8904,6 +9033,14 @@ components:
         type: string
         enum: [day, -day]
         default: -day
+    ComplianceSnapshotSort:
+      name: sort
+      in: query
+      description: Sort field; "-" prefix sorts descending. The day is the primary key.
+      schema:
+        type: string
+        enum: [day, -day]
+        default: -day
     AuditExportSort:
       name: sort
       in: query
@@ -10819,6 +10956,128 @@ components:
         total: { type: integer, description: "Matching items, counted up to 10000." }
         total_capped: { type: boolean, description: "More than 10000 items match; total is 10000." }
         sort: { type: string, description: Applied sort. }
+    ComplianceMetrics:
+      type: object
+      description: >-
+        The numbers of one day (schema paddock.compliance.v1, plan M21 amendment 2026-12-08 a): aggregate counts only, no
+        device or person. Counts that come from a list's count stop at 10001 (more than 10000).
+      required: [devices, encryption, agent, contact, updates, vulnerabilities, baseline, findings, configuration, access]
+      properties:
+        devices:
+          type: object
+          required: [active, pending, quarantined, report_only]
+          properties:
+            active: { type: integer }
+            pending: { type: integer }
+            quarantined: { type: integer }
+            report_only: { type: integer, description: Active devices in report-only mode. }
+        encryption:
+          type: object
+          required: [compliant, not_encrypted, partial, not_reported]
+          properties:
+            compliant: { type: integer }
+            not_encrypted: { type: integer }
+            partial: { type: integer }
+            not_reported: { type: integer }
+        agent:
+          type: object
+          required: [current, outdated]
+          properties:
+            current: { type: integer }
+            outdated: { type: integer }
+        contact:
+          type: object
+          required: [stale_warning, stale_critical]
+          properties:
+            stale_warning: { type: integer }
+            stale_critical: { type: integer }
+        updates:
+          type: object
+          required: [security_overdue, reboot_pending]
+          properties:
+            security_overdue: { type: integer }
+            reboot_pending: { type: integer }
+        vulnerabilities:
+          type: object
+          required: [cves_critical, cves_high, devices_past_sla]
+          properties:
+            cves_critical: { type: integer, description: "Critical CVEs, not devices." }
+            cves_high: { type: integer, description: "High CVEs, not devices." }
+            devices_past_sla: { type: integer }
+        baseline:
+          type: object
+          required: [enabled, devices_evaluated, devices_all_passing, checks]
+          properties:
+            enabled: { type: integer, description: "1 when the baseline is on, else 0." }
+            devices_evaluated: { type: integer }
+            devices_all_passing: { type: integer }
+            checks:
+              type: array
+              items: { $ref: "#/components/schemas/ComplianceBaselineCheck" }
+        findings:
+          type: object
+          required: [tamper_open, tamper_open_older_7d]
+          properties:
+            tamper_open: { type: integer }
+            tamper_open_older_7d: { type: integer }
+        configuration:
+          type: object
+          required: [devices_failed]
+          properties:
+            devices_failed: { type: integer }
+        access:
+          type: object
+          required: [org_admins, org_operators, org_auditors, api_tokens_active]
+          properties:
+            org_admins: { type: integer }
+            org_operators: { type: integer }
+            org_auditors: { type: integer }
+            api_tokens_active: { type: integer }
+    ComplianceBaselineCheck:
+      type: object
+      required: [key, excepted, passing, failing, unanswered]
+      properties:
+        key: { type: string }
+        excepted: { type: integer, description: "1 when the organization excepted the check, else 0." }
+        passing: { type: integer }
+        failing: { type: integer }
+        unanswered: { type: integer }
+    ComplianceSnapshot:
+      type: object
+      required: [day, taken_at, schema, metrics_sha256, sealed_event_id, metrics]
+      properties:
+        day: { type: string, format: date }
+        taken_at: { type: string, format: date-time }
+        schema: { type: string, description: "The metrics schema, paddock.compliance.v1." }
+        metrics_sha256:
+          type: string
+          description: SHA-256 of the RFC 8785 canonical JSON of metrics; equals metrics_sha256 of the sealing audit event.
+        sealed_event_id:
+          type: string
+          format: uuid
+          description: The audit event compliance.snapshot_recorded that sealed the snapshot.
+        metrics: { $ref: "#/components/schemas/ComplianceMetrics" }
+    ComplianceSnapshotPage:
+      type: object
+      required: [items, page, page_size, total, total_capped, sort]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ComplianceSnapshot" }
+        page: { type: integer }
+        page_size: { type: integer }
+        total: { type: integer, description: "Matching items, counted up to 10000." }
+        total_capped: { type: boolean, description: "More than 10000 items match; total is 10000." }
+        sort: { type: string, description: Applied sort. }
+    ComplianceExport:
+      type: object
+      required: [from, to, snapshots]
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        snapshots:
+          type: array
+          items: { $ref: "#/components/schemas/ComplianceSnapshot" }
     DeviceContact:
       type: string
       enum: [never, ok, unseen, stale_warning, stale_critical, presumed_lost]
@@ -13899,7 +14158,7 @@ components:
         reason: { type: string, minLength: 2, maxLength: 500 }
     ChangeRequest:
       type: object
-      required: [id, operation, path_params, body, reason, change_ref, state, requested_by_name, requested_at, expires_at,
+      required: [id, operation, path_params, body, reason, change_ref, state, requested_by_id, requested_by_name, requested_at, expires_at,
         decided_by_name, decided_at, decision_reason, result_code, executed_event_id]
       properties:
         id: { type: string, format: uuid }
@@ -13915,6 +14174,7 @@ components:
         reason: { type: string }
         change_ref: { type: string, nullable: true }
         state: { $ref: "#/components/schemas/ChangeRequestState" }
+        requested_by_id: { type: string, format: uuid, description: The requesting administrator; the id of GET /api/v1/me. }
         requested_by_name: { type: string }
         requested_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time }

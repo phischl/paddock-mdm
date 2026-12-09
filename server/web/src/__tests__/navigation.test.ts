@@ -13,6 +13,11 @@ import { settleConfirm, useConfirm } from '../composables/useConfirm'
 import { nameContainsVisibleText } from './labelInName'
 
 const attentionTotal = vi.hoisted(() => ({ value: 3 }))
+const waiting = vi.hoisted(() => ({ value: 2 }))
+vi.mock('../lib/approvals', async (original) => ({
+  ...(await original<typeof import('../lib/approvals')>()),
+  waitingApprovals: () => Promise.resolve(waiting.value),
+}))
 vi.mock('../lib/updates', async (original) => ({
   ...(await original<typeof import('../lib/updates')>()),
   attentionCount: () => Promise.resolve(attentionTotal.value),
@@ -102,9 +107,9 @@ describe('navigation drawer', () => {
       'Overview', 'Attention', 'Findings',
       'Devices', 'Device groups', 'Diagnostics', 'Enrollment tokens',
       'Permission profiles', 'Managed files', 'Managed units', 'Operator roots', 'Package sources', 'Software catalog', 'Software requests', 'Package holds', 'Change sets', 'Configuration rollouts', 'Configuration status',
-      'Security review', 'Access review', 'Revocations', "Dead man's switch", 'Watched units', 'Login & privileges',
-      'Software', 'Vulnerabilities', 'Baseline', 'Patch compliance',
-      'Users', 'Groups', 'User offboardings', 'API tokens', 'Notifications', 'MCP', 'Updates', 'Restarts', 'Rollouts', 'Privacy', 'Patch SLA', 'Audit log', 'Evidence integrity',
+      'Security review', 'Access review', 'Revocations', 'Approvals', "Dead man's switch", 'Watched units', 'Login & privileges',
+      'Software', 'Vulnerabilities', 'Compliance', 'Baseline', 'Patch compliance',
+      'Users', 'Groups', 'User offboardings', 'API tokens', 'Notifications', 'Approval setting', 'MCP', 'Updates', 'Restarts', 'Rollouts', 'Privacy', 'Patch SLA', 'Audit log', 'Evidence integrity',
       'Evidence exports',
     ])
     const security = w.find('[data-testid="nav-group-security"]')
@@ -163,6 +168,8 @@ describe('navigation drawer', () => {
     expect(linkLabels(operator.w)).toContain('Enrollment tokens')
     expect(linkLabels(operator.w)).toContain('Diagnostics')
     expect(linkLabels(operator.w)).not.toContain('Revocations')
+    expect(linkLabels(operator.w)).not.toContain('Approvals')
+    expect(linkLabels(operator.w)).toContain('Approval setting')
     expect(linkLabels(operator.w)).not.toContain('Access review')
     expect(linkLabels(operator.w)).not.toContain('Audit log')
     expect(linkLabels(operator.w)).not.toContain('Evidence integrity')
@@ -175,6 +182,7 @@ describe('navigation drawer', () => {
     expect(linkLabels(auditor.w)).not.toContain('Revocations')
     expect(linkLabels(auditor.w)).not.toContain('Diagnostics')
     expect(linkLabels(auditor.w)).toContain('Access review')
+    expect(linkLabels(auditor.w)).toContain('Approvals')
     expect(linkLabels(auditor.w)).toContain('Audit log')
     expect(linkLabels(auditor.w)).toContain('Evidence integrity')
     expect(linkLabels(auditor.w)).toContain('Evidence exports')
@@ -185,6 +193,20 @@ describe('navigation drawer', () => {
     expect(linkLabels(platform.w)).toEqual(['Overview', 'Organizations', 'Agent releases', 'IP allow list', 'Sessions', 'OpenBao', 'Backup', 'Platform notifications', 'Platform access review', 'MCP policy'])
     expect(platform.w.find('[data-testid="app-bar-attention"]').exists()).toBe(false)
     expect(platform.w.find('[data-testid="org-name"]').exists()).toBe(false)
+  })
+
+  it('shows the number of requests the administrator can approve next to Approvals, and nothing to an auditor', async () => {
+    waiting.value = 2
+    const adminApp = await mountApp()
+    expect(adminApp.w.find('[data-testid="nav-approvals"]').text()).toContain('2')
+    adminApp.w.unmount()
+    waiting.value = 0
+    const none = await mountApp()
+    expect(none.w.find('[data-testid="nav-approvals-count"]').exists()).toBe(false)
+    none.w.unmount()
+    waiting.value = 2
+    const auditor = await mountApp({ ...admin, role: 'org_auditor' }, '/audit')
+    expect(auditor.w.find('[data-testid="nav-approvals-count"]').exists()).toBe(false)
   })
 
   it('marks the current page with aria-current', async () => {
@@ -205,10 +227,10 @@ describe('navigation drawer', () => {
   it('is one Tab stop with a roving tabindex: Up/Down move, Home/End jump', async () => {
     const { w } = await mountApp(admin, '/managed-files')
     const links = drawer(w).findAll('a.pd-nav-item')
-    expect(links.length).toBe(42)
+    expect(links.length).toBe(45)
     const stops = links.filter((a) => a.attributes('tabindex') === '0')
     expect(stops.map((a) => a.attributes('href'))).toEqual(['/managed-files'])
-    expect(links.filter((a) => a.attributes('tabindex') === '-1').length).toBe(41)
+    expect(links.filter((a) => a.attributes('tabindex') === '-1').length).toBe(44)
 
     ;(stops[0].element as HTMLElement).focus()
     await stops[0].trigger('keydown', { key: 'ArrowDown' })

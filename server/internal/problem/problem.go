@@ -181,6 +181,9 @@ var (
 	// request (recorded as denied).
 	ApprovalRequired    = &Error{Code: "approval_required", Status: http.StatusConflict}
 	SecondAdminRequired = &Error{Code: "second_admin_required", Status: http.StatusConflict}
+	// ApprovalUnavailable: the change needs a second administrator's approval and cannot be requested (plan M21
+	// amendment 2026-12-09 b).
+	ApprovalUnavailable = &Error{Code: "approval_unavailable", Status: http.StatusConflict}
 	SelfApproval        = &Error{Code: "self_approval", Status: http.StatusForbidden}
 )
 
