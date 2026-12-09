@@ -4,5 +4,4 @@
 -- cis: 4.2.3
 -- bsi: -
 -- sets: managed file + unit
-SELECT 1 WHERE EXISTS (SELECT 1 FROM systemd_units WHERE id = 'ufw.service' AND active_state = 'active')
-  AND EXISTS (SELECT 1 FROM augeas WHERE path = '/etc/ufw/ufw.conf' AND label = 'ENABLED' AND lower(value) = 'yes');
+SELECT 1 WHERE EXISTS (SELECT 1 FROM nftables WHERE key = 'name' AND value = 'ufw-user-input' AND parent LIKE '%/chain');

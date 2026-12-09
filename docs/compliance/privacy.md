@@ -80,7 +80,7 @@ device and are never stored:
 | `paddock_agent_binary_known` | no process that is named `paddockd`, runs a file named `paddockd` or below `/opt/paddock/agent/`, or was started by `paddock-supervisor` runs an executable whose SHA-256 is outside the published agent releases (ADR 0056). The query hashes those executables on the device to answer one yes/no question; no hash, path or process data is collected. |
 
 The CIS- and BSI-oriented baseline checks (`bl_*`, [baseline.md](baseline.md)) are policies of the same kind: a single
-yes/no query per check over the osquery tables listed there, never below `/home` and never the process table.
+yes/no query per check over the osquery and fleetd tables listed there, never below `/home` and never the process table.
 
 There is no time synchronization policy: osquery has no table for it on Linux; Paddock measures drift from the check-in instead (*Paddock agent* table).
 
