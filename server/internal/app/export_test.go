@@ -76,3 +76,6 @@ func (n *MFAEnrolmentNotices) SetClock(now func() time.Time) { n.now = now }
 
 // SetClock replaces the clock of the platform administrators' sign-in setup links.
 func (p *PlatformEnrolmentLinks) SetClock(now func() time.Time) { p.now = now }
+
+// ComplianceMetricsIn is complianceMetricsIn, for tests that compare every number with its live source.
+var ComplianceMetricsIn = complianceMetricsIn

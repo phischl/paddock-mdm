@@ -131,6 +131,9 @@ type Inventory struct {
 	// defined holds, per Paddock policy key, the query text this process last applied and when it first applied that
 	// text (owned by RunSync; plan M5a addendum 2026-11-16, review round 2, A13).
 	defined map[string]definedPolicy
+	// baselinePrint holds, per organization, the fingerprint of the baseline selection whose stored results this
+	// process last purged (owned by RunSync).
+	baselinePrint map[uuid.UUID]string
 }
 
 // definedPolicy is a policy's applied query text and when this process first applied it.
@@ -238,6 +241,16 @@ func (i *Inventory) Round(ctx context.Context) error {
 	}
 	known := inventory.KnownAgentHashes(raw)
 	policies = append(policies, inventory.AgentBinaryPolicy(known))
+	baseline, err := inventory.Baseline()
+	if err != nil {
+		return err
+	}
+	for _, check := range baseline {
+		// disk_encrypted is already one of Policies; the baseline only adds its metadata.
+		if strings.HasPrefix(check.Key, inventory.BaselinePrefix) {
+			policies = append(policies, baselinePolicy(check))
+		}
+	}
 	if err := i.source.ApplyPolicies(ctx, policies); err != nil {
 		return err
 	}
@@ -334,6 +347,9 @@ func (i *Inventory) Round(ctx context.Context) error {
 		default:
 			return fmt.Errorf("the inventory of device %s: %w", dev.DeviceID, err)
 		}
+	}
+	if err := i.purgeBaseline(ctx); err != nil {
+		return err
 	}
 	if since.IsZero() {
 		metricUnmappedHosts.Set(float64(unmapped))
@@ -771,6 +787,37 @@ func (i *Inventory) noteDefinitions(policies []ports.PolicyDefinition) {
 			i.defined[p.Key] = definedPolicy{query: p.Query, at: i.now()}
 		}
 	}
+}
+
+// purgeBaseline deletes the stored baseline results that no longer qualify, once per change of an organization's
+// selection: StoreHost keeps them out of the hosts it reads, but a host the round does not read again keeps its rows
+// otherwise (plan M21 decision 8). One organization's failure does not keep the others'; the next round tries again.
+func (i *Inventory) purgeBaseline(ctx context.Context) error {
+	orgs, err := i.org.OrganizationIDs(ctx)
+	if err != nil {
+		return err
+	}
+	if i.baselinePrint == nil {
+		i.baselinePrint = map[uuid.UUID]string{}
+	}
+	for _, org := range orgs {
+		fp, err := i.sync.PurgeBaselineResults(systemContext(ctx, org, "inventory-sync"), i.baselinePrint[org])
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.WarnContext(ctx, "purging the baseline results failed", "organization_id", org, "error", err)
+			}
+			continue
+		}
+		i.baselinePrint[org] = fp
+	}
+	return nil
+}
+
+// baselinePolicy turns a baseline check into the policy Fleet evaluates; the description names the check's title and
+// the oriented wording of plan M21 §3.1 decision 5.
+func baselinePolicy(c inventory.BaselineCheck) ports.PolicyDefinition {
+	return ports.PolicyDefinition{Key: c.Key, Query: c.Query,
+		Description: "CIS- and BSI-oriented baseline check: " + c.Title + ". The policy returns pass or fail only."}
 }
 
 // countUnanswered counts, per Paddock policy, a host that lists it without an answer although it evaluated its

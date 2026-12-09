@@ -87,10 +87,12 @@ detects() {
   detects '-e "NAME=$x"' "$env_pattern" 'docker run -e "BAO_TOKEN=$token" image'
   detects '--env NAME=$x' "$env_pattern" 'docker run --env BAO_TOKEN=$token image'
   detects '--env=NAME=$x' "$env_pattern" 'docker run --env=BAO_TOKEN="$token" image'
+  # shellcheck disable=SC1003 # the fixture text ends in a backslash, a line continuation inside the sample command
   detects '-e NAME=$x on a continuation line' "$env_pattern" 'docker run --rm \' '  -e BAO_TOKEN="$t" image'
   detects 'operator unseal $x' "$unseal_pattern" 'bao operator unseal "$share"'
   detects 'operator unseal -- $x' "$unseal_pattern" 'bao operator unseal -- "$share"'
   detects 'kv put key=$x' "$kv_pattern" 'bao kv put secret/paddock/x api_key="$k"'
+  # shellcheck disable=SC1003 # the fixture text ends in a backslash, a line continuation inside the sample command
   detects 'a multi-line kv put' "$kv_pattern" \
     'compose exec -T -e BAO_TOKEN openbao bao kv put secret/paddock/session \' \
     '  current="$(openssl rand -hex 32)" \' \

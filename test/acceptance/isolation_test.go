@@ -38,6 +38,7 @@ func TestOrganizationIsolation(t *testing.T) {
 	seedGlobexDevices(t, w)
 	seedGlobexIdentity(t, w)
 	seedGlobexOwnersAndLogins(t, w)
+	seedGlobexHandover(t, w)
 	seedGlobexUpstream(t, w)
 	seedGlobexChangeSet(t, w)
 	seedGlobexRollout(t, w)
@@ -186,6 +187,8 @@ func TestOrganizationIsolation(t *testing.T) {
 			resolved, parent := path, listParents[path]
 			if parent != nil {
 				resolved = pathParam.ReplaceAllString(path, parent(w))
+			} else if key, ok := listCatalogParams[path]; ok {
+				resolved = pathParam.ReplaceAllString(path, key)
 			}
 			for _, q := range queries {
 				target := resolved + "?" + q.Encode()

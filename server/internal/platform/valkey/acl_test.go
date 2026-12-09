@@ -187,6 +187,10 @@ func TestACLRoleMatrix(t *testing.T) {
 				_, _, ok, err := gwCache.Result(ctx, cmdID)
 				return errors.Join(err, want(ok, "result missing"))
 			}},
+			{"Claimed", func(ctx context.Context) error {
+				m, err := gwCache.Claimed(ctx, []uuid.UUID{cmdID, uuid.New()})
+				return errors.Join(err, want(len(m) == 2 && m[cmdID], "claimed result missing"))
+			}},
 			{"ClaimDiagnostics", func(ctx context.Context) error {
 				ok, err := gwCache.ClaimDiagnostics(ctx, dev, diagID)
 				return errors.Join(err, want(ok, "diagnostics not claimed"))

@@ -19,6 +19,11 @@ const (
 	CodeDeviceGroupMaintenanceWindowChanged Code = "device_group.maintenance_window_changed"
 	CodeDeviceGroupMaintenanceWindowRemoved Code = "device_group.maintenance_window_removed"
 
+	// Reboot policy (PDK-1165, ADR 0058).
+	CodeSettingsRebootChanged          Code = "settings.reboot_changed"
+	CodeDeviceGroupRebootPolicyChanged Code = "device_group.reboot_policy_changed"
+	CodeDeviceGroupRebootPolicyRemoved Code = "device_group.reboot_policy_removed"
+
 	CodeEnrollmentTokenCreated   Code = "enrollment_token.created"
 	CodeEnrollmentTokenRevoked   Code = "enrollment_token.revoked"
 	CodeDeviceEnrolled           Code = "device.enrolled"
@@ -29,6 +34,9 @@ const (
 	CodeDeviceGroupsChanged      Code = "device.groups_changed"
 	CodeDeviceOwnersChanged      Code = "device.owners_changed"
 	CodeDeviceNameChanged        Code = "device.name_changed"
+	// Hand-over (PDK-1171, ADR 0059).
+	CodeDeviceHandedOver               Code = "device.handed_over"
+	CodeDeviceHandoverChecklistChanged Code = "device.handover_checklist_changed"
 	// Adoption (plan M11 decision 42).
 	CodeDeviceEnforcementEnabled Code = "device.enforcement_enabled"
 	// Uninstall (plan M8d decisions 37, 38 and 41).
@@ -347,6 +355,12 @@ const (
 	CodePatchComplianceExported  Code = "patch_compliance.exported"
 	CodeVulnerabilitySLABreached Code = "vulnerability.sla_breached"
 
+	// Baseline per organization (plan M21 decisions 6 and 7).
+	CodeSettingsBaselineChanged Code = "settings.baseline_changed"
+
+	// The daily compliance snapshot of an organization, sealed in the audit chain (plan M21 decision 14).
+	CodeComplianceSnapshotRecorded Code = "compliance.snapshot_recorded"
+
 	// The backup key (plan M15 §6.4).
 	CodePlatformBackupKeyGenerated Code = "platform.backup_key_generated"
 	CodePlatformBackupKeyConfirmed Code = "platform.backup_key_confirmed"
@@ -396,6 +410,12 @@ const (
 	// a passkey. The link itself is never part of an event.
 	CodeUserEnrolmentLinkCreated     Code = "user.enrolment_link_created"
 	CodePlatformEnrolmentLinkCreated Code = "platform.enrolment_link_created"
+
+	// User offboarding (plan M20 decisions 24 and 27, ADR 0059 decision 1): the workflow's own events; each step is
+	// recorded by its own use case under the correlation ID of the offboarding or of its retry.
+	CodeUserOffboardingStarted   Code = "user.offboarding_started"
+	CodeUserOffboardingCompleted Code = "user.offboarding_completed"
+	CodeUserOffboardingRetried   Code = "user.offboarding_retried"
 )
 
 // Definition documents one code (rendered into docs/compliance/audit-codes.md by `make gen`).
@@ -429,6 +449,17 @@ var backupRunParams = []string{"run_id", "kind", "label", "bytes", "duration_s",
 
 // adminOutcomes are the outcomes of database-only administrator actions.
 var adminOutcomes = []Outcome{OutcomeSuccess, OutcomeFailure, OutcomeDenied}
+
+// rebootParams are the settings of a reboot policy, with the old_ values when withOld.
+func rebootParams(withOld bool) []string {
+	params := []string{"mode", "notify_after_days", "deadline_days", "max_deferrals", "deferral_hours"}
+	if withOld {
+		for _, p := range slices.Clone(params) {
+			params = append(params, "old_"+p)
+		}
+	}
+	return params
+}
 
 // withChangeSetParams appends the params of the audit events of configuration writes that record a change set (plan
 // M11 decisions 19, 26 and 31): rollout is immediate, staged or urgent, rollout_id names the rollout a staged change
@@ -512,6 +543,27 @@ var registry = map[Code]Definition{
 		Params:      withChangeSetParams([]string{"name", "days", "start_minute", "duration_minutes", "timezone"}),
 		Outcomes:    adminOutcomes,
 		Note:        "The params are the removed window. Failure with not_found when the group has no window.",
+	},
+	CodeSettingsRebootChanged: {
+		Code: CodeSettingsRebootChanged, Emitted: true,
+		Description: "An organization administrator or operator changed the reboot policy of the organization: what devices do once a restart is pending (nothing, tell the user, or restart after a deadline).",
+		Params:      rebootParams(true),
+		Outcomes:    adminOutcomes,
+		Note:        "Mode is off, notify or enforce; the old_ params are the settings before the change (the defaults without a stored row). Failure with invalid_request for a value out of range or a deadline that is not greater than notify_after_days.",
+	},
+	CodeDeviceGroupRebootPolicyChanged: {
+		Code: CodeDeviceGroupRebootPolicyChanged, Emitted: true,
+		Description: "The reboot policy of a device group was set or changed: it replaces the organization's policy for the group's devices; a device in several groups with a policy takes the least intrusive mode and the largest value of each number.",
+		Params:      append([]string{"name"}, rebootParams(true)...),
+		Outcomes:    adminOutcomes,
+		Note:        "The old_ params are null when the group had no policy of its own. Failure with invalid_request for a value out of range or a deadline that is not greater than notify_after_days.",
+	},
+	CodeDeviceGroupRebootPolicyRemoved: {
+		Code: CodeDeviceGroupRebootPolicyRemoved, Emitted: true,
+		Description: "The reboot policy of a device group was removed: its devices follow the organization's policy again.",
+		Params:      append([]string{"name"}, rebootParams(false)...),
+		Outcomes:    adminOutcomes,
+		Note:        "The params are the removed policy. Failure with not_found when the group has no policy.",
 	},
 	CodeEnrollmentTokenCreated: {
 		Code: CodeEnrollmentTokenCreated, Emitted: true,
@@ -681,6 +733,19 @@ var registry = map[Code]Definition{
 		Code: CodeDeviceOwnersChanged, Emitted: true,
 		Description: "An administrator changed the owners of a device.",
 		Params:      []string{"hostname", "added", "removed", "owners"},
+		Outcomes:    adminOutcomes,
+	},
+	CodeDeviceHandedOver: {
+		Code: CodeDeviceHandedOver, Emitted: true,
+		Description: "An administrator or operator handed a device over to other people: the owners were replaced, optionally the direct login assignments of the previous owners moved to the new owners, and optionally a rotation of the local administrator password requested. Nothing on the device is deleted: the previous user's files stay on its disk.",
+		Params:      []string{"hostname", "handover_id", "previous_owners", "new_owners", "move_login_assignments", "rotate_local_admin", "reason", "command_id"},
+		Outcomes:    adminOutcomes,
+		Note:        "previous_owners and new_owners are user names. Failure with invalid_state unless the device is active and has no open uninstall or lock or destroy request; invalid_request when confirm_hostname does not match or a new owner is unknown.",
+	},
+	CodeDeviceHandoverChecklistChanged: {
+		Code: CodeDeviceHandoverChecklistChanged, Emitted: true,
+		Description: "An administrator or operator changed the checklist of a device hand-over: whether the boot PIN was changed and whether the previous user's data was handled, both done by hand.",
+		Params:      []string{"hostname", "handover_id", "boot_pin_changed", "previous_user_data_handled"},
 		Outcomes:    adminOutcomes,
 	},
 	CodeDeviceCloneSuspected: {
@@ -2100,6 +2165,22 @@ var registry = map[Code]Definition{
 		Outcomes:    adminOutcomes,
 		Note:        "Failure with invalid_request for a value outside 0 to 365. Target is the organization.",
 	},
+	CodeSettingsBaselineChanged: {
+		Code: CodeSettingsBaselineChanged, Emitted: true,
+		Description: "An organization administrator changed the compliance baseline: switched it on or off, or changed the checks that do not apply to the organization. exceptions_added lists check_key and reason of every added exception (a changed reason counts as added), exceptions_removed those of every removed one.",
+		Params:      []string{"enabled", "exceptions_added", "exceptions_removed"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_request (422) for an unknown check_key, a reason outside 2 to 500 characters or a repeated check_key. Target is the organization. Results of a check that is off or excepted are deleted by the worker's next inventory round.",
+	},
+	CodeComplianceSnapshotRecorded: {
+		Code: CodeComplianceSnapshotRecorded, Emitted: true,
+		Description: "The worker recorded the organization's compliance snapshot of a UTC day (actor: system): aggregate numbers only, no device or person. The event seals the snapshot: metrics_sha256 is the SHA-256 of the RFC 8785 canonical JSON of the stored metrics, so a later change of the row is detected by comparing both. day is the UTC date, schema the metrics schema (paddock.compliance.v1); the other params are the headline numbers of the snapshot.",
+		Params: []string{"day", "schema", "metrics_sha256", "devices_active", "encryption_compliant", "agent_current",
+			"contact_stale_critical", "updates_security_overdue", "vulnerabilities_devices_past_sla",
+			"baseline_devices_all_passing", "findings_tamper_open"},
+		Outcomes: []Outcome{OutcomeSuccess},
+		Note:     "Recorded at most once per organization and UTC day, in the transaction that stores the snapshot; the snapshot row names this event as sealed_event_id. Target is the organization. Counts that come from a list's count stop at 10001 (more than 10000). Snapshots are kept 1095 days.",
+	},
 	CodePatchComplianceViewed: {
 		Code: CodePatchComplianceViewed, Emitted: true,
 		Description: "An administrator, operator, auditor or API token opened the patch compliance report of the organization (the state at the moment of the view); recorded once per actor and UTC day and only while inventory_view_recorded is on. device_group_id is the filter of the first view of the day, absent without one.",
@@ -2345,6 +2426,27 @@ var registry = map[Code]Definition{
 		Params:      []string{"username", "organization_id", "passkey_only", "previous_links_revoked"},
 		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure, OutcomeUnknown},
 		Note:        "The link is printed once on the host and never recorded. organization_id is the organization of the account's role group, absent for a platform administrator without an organization role and when the attempt failed before the account was found; the target type is user for an organization account, platform_admin otherwise. passkey_only is false when the command marked the account (attribute paddock_password_by_link) so that the link may set a password, true for an account connected to an upstream identity source (a source connection or a SCIM source user), whose link sets up only the passkey; absent when the attempt failed before that. previous_links_revoked counts the account's older links ended before it was issued; when they cannot be ended no link is issued (failure upstream_unavailable, param absent). Failure with invalid_state when the account holds no portal role (not a direct member of paddock.platform.admins or of an organization's admins, operators or auditors group, or the group's organization does not exist or was deleted), when the group's organization is being deleted (organization_id present), when its role assignment is ambiguous (role groups of several organizations, or several role groups of one organization, as the portal sign-in denies it too; the fix is to remove the extra group memberships in the identity provider), or when it is deactivated, upstream_unavailable when the identity provider failed. Actor is the system actor paddock-server admin. Platform pseudo-organization.",
+	},
+	CodeUserOffboardingStarted: {
+		Code: CodeUserOffboardingStarted, Emitted: true,
+		Description: "An organization administrator started the offboarding of a user (plan M20 decision 24): the chosen steps run in a fixed order, each through its own audited action under the correlation ID of this event.",
+		Params:      []string{"offboarding_id", "username", "steps", "reason"},
+		Outcomes:    adminOutcomes,
+		Note:        "steps lists the chosen steps in the order they run (lock_user, remove_group_memberships, remove_login_assignments, remove_profile_assignments, remove_device_ownership, rotate_local_admin, revoke_api_tokens, delete_user). Offboarding never locks, retires or uninstalls a device and never changes portal role groups. Failure with invalid_request (confirm_username is not the user's name, the reason is not 2 to 500 characters long, or a step is unknown), invalid_state (an offboarding of the user is running) or not_found; denied with forbidden for another role. offboarding_id is absent when the attempt failed before the record existed.",
+	},
+	CodeUserOffboardingCompleted: {
+		Code: CodeUserOffboardingCompleted, Emitted: true,
+		Description: "The steps of a user offboarding, or of its retry, have run (plan M20 decision 24); the record is completed, or completed_with_errors when a step failed.",
+		Params:      []string{"offboarding_id", "username", "state", "results", "interrupted"},
+		Outcomes:    adminOutcomes,
+		Note:        "results maps each step of the record to done, failed or skipped; the record itself names the reason of every failed or skipped step. Recorded under the correlation ID of the user.offboarding_started or user.offboarding_retried it concludes. A run still running 60 minutes after it started (a server restart) is closed by the worker's retention round: actor system, interrupted true, its unfinished steps failed with interrupted; the request that started the run then records nothing more.",
+	},
+	CodeUserOffboardingRetried: {
+		Code: CodeUserOffboardingRetried, Emitted: true,
+		Description: "An organization administrator ran the failed steps of a user offboarding again (plan M20 decision 27); the steps' own events and the user.offboarding_completed that follows share this event's correlation ID.",
+		Params:      []string{"offboarding_id", "username", "steps"},
+		Outcomes:    adminOutcomes,
+		Note:        "steps lists the failed steps that run again. Failure with invalid_state (the offboarding is running or has no failed step) or not_found; denied with forbidden for another role.",
 	},
 	CodeActionFinalizedUnknown: {
 		Code: CodeActionFinalizedUnknown, Emitted: false,

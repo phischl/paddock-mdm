@@ -464,3 +464,244 @@ one burst catch up within about a minute.
       a long time are covered by the regular runs. Runbook line in `docs/operations/capacity.md`: after a large
       enrolment or identity import, run `ANALYZE device;` (or `ANALYZE app_user, user_group;`) if check-ins or
       writes of that organization slow down before autoanalyze has run.
+
+## Amendment 2026-12-08 (5) — Foreign-key list, key-table policies and the rule test (PDK-1095)
+
+Status of this amendment: Accepted (architect, 2026-12-08). It corrects decisions 15 and 16 and makes the policy part
+of decision 14 precise; decisions 14 to 17 stay otherwise. It grants no role a capability that amendment 4 did not
+(see decision 19), so it does not reopen main §93.
+
+### Finding
+
+Derived on the fully migrated schema (migrations up to 00164, PostgreSQL 18.7, `pg_constraint`, `pg_policies`,
+`pg_index`) while starting PDK-1095:
+
+- **58 foreign keys, not 53.** The per-parent breakdown of amendment 4 sums to 56, and migration 00163 added two more
+  children of `device` (`device_fleet_binding`, `device_inventory_left_host`). No parent outside the ten appears.
+  Besides them, 38 single-column foreign keys `(organization_id) → organization (id)` exist.
+- **Three parent policies use other columns.** `notification_delivery.platform_test` (`paddock_platform`, INSERT) and
+  `notification_delivery.tenant_test` (`paddock_api`, INSERT) check `kind = 'test'`, `delivered_at`, `attempts`,
+  `forward_from`, `forward_to`, `event_count` and `last_error`; `software_source.worker_paddock_source`
+  (`paddock_worker`, ALL) checks `kind = 'paddock'`. A key table holds only `(organization_id, id)`, so these policies
+  cannot be copied onto it.
+- **The rule test of decision 16 fails by construction.** "Every foreign key whose columns include `organization_id`
+  references a table whose indexes are all unique and all contain the referenced `id` column" also covers the 38
+  single-column foreign keys, and `organization` has `organization_created_idx` (non-unique) and
+  `organization_domains_idx` (GIN). Those indexes cannot serve the check `WHERE id = $1`, so the test fails without a
+  defect. The literal rule is also too weak in the other direction: a unique index `(organization_id, x, id)` contains
+  `id` and still lets the check scan the organization's range over `x`.
+
+### Options for the three policies
+
+- **a — Leave `notification_delivery` and `software_source` without key tables.** + No policy question. − Their two
+  foreign keys (`notification_delivery_event → notification_delivery`, `software_catalog_entry → software_source`)
+  keep the estimate failure; `notification_delivery_org_idx (organization_id)` is exactly the index the check can
+  wrongly take. − The rule test needs an exception list, which is how such rules decay. Rejected.
+- **b — Key-table policies on `organization_id` only (projection of the parent policy).** + All ten parents covered,
+  one rule without exceptions. + No capability beyond the parent's policy (decision 19). − The key table's policy text
+  differs from the parent's for three policies; the reason has to be recorded. **Chosen.**
+- **c — `SECURITY DEFINER` trigger functions and no grants on the key tables for the application roles.** + Only the
+  triggers can write keys, so no key without a parent can exist. − Changes the grant model accepted in amendment 4;
+  the definer (`paddock_owner`, `BYPASSRLS`) would have to check the organization itself in every function, which is
+  the pattern Paddock limits to the offboarding functions. Rejected.
+- A reverse foreign key `<p>_org_key → <p>` (closing the orphan-key gap) was considered and rejected: its check is the
+  parent lookup this amendment removes, once per parent insert, which makes an enrolment of 10 000 devices quadratic
+  again under the statistics of amendment 3.
+
+### Decision
+
+18. **Foreign-key list (replaces the count in decisions 15 and in the finding of amendment 4).** The migration moves
+    exactly these 58 foreign keys, written out by name in the migration; the implementer derives the list from
+    `pg_constraint` on the migrated schema and stops if it differs (in names or count) from this one:
+    - `device` (31): `agent_update_report`, `bundle`, `compile_warning`, `device_alert`, `device_bundle_report`,
+      `device_command`, `device_diagnostics`, `device_disk_conversion`, `device_event_dropped`, `device_event_gap`,
+      `device_fleet_binding`, `device_group_member`, `device_identity_key`, `device_inventory_left_host`,
+      `device_inventory_ref`, `device_login_assignment`, `device_login_event`, `device_owner`,
+      `device_resource_status`, `device_software_status`, `device_status`, `device_user_seen`, `escrow_refusal`,
+      `escrow_secret`, `finding`, `installed_software`, `inventory_policy_result`, `revocation_request`,
+      `software_request`, `software_request_withdrawal`, `vulnerability_finding` (each
+      `<child>_organization_id_device_id_fkey`);
+    - `device_group` (10): `config_rollout` (canary), `device_group_maintenance_window`, `device_group_member`,
+      `enrollment_token`, `managed_file`, `managed_unit`, `organization_rollout_settings` (canary), `package_hold`,
+      `profile_assignment`, `software_assignment`;
+    - `app_user` (4): `device_owner`, `software_assignment` (`software_assignment_user_fk`), `software_request`,
+      `user_group_member`;
+    - `software_catalog_entry` (4): `device_software_status`, `software_assignment`, `software_request`,
+      `software_request_withdrawal`;
+    - `notification_destination` (3): `notification_delivery`, `notification_delivery_event`,
+      `notification_destination_state`;
+    - `user_group` (2): `software_assignment` (`software_assignment_user_group_fk`), `user_group_member`;
+    - `permission_profile` (1): `profile_assignment`; `config_rollout` (1): `bundle`; `software_source` (1):
+      `software_catalog_entry`; `notification_delivery` (1): `notification_delivery_event`.
+
+    Each new foreign key keeps the old one's column order (the four `notification_*` keys are
+    `(…_id, organization_id) → (id, organization_id)`), `ON DELETE` action including the column list of
+    `ON DELETE SET NULL (col)` (`software_request.user_id`, `bundle.config_rollout_id`,
+    `config_rollout.canary_device_group_id`, `organization_rollout_settings.canary_device_group_id`), `ON UPDATE`
+    action and deferrability. The migration number is the next free one at implementation, not `00160` (taken by
+    PDK-1096).
+19. **Key-table policies (makes decision 14 precise).** For each policy of `<p>`, `<p>_org_key` gets a policy with the
+    same name, permissiveness, roles and command, whose `USING` and `WITH CHECK` are the parent's expressions reduced
+    to their `organization_id` conjunct. For seven parents the reduction is the identity. The three reduced policies
+    are exactly:
+
+    ```sql
+    CREATE POLICY platform_test ON notification_delivery_org_key FOR INSERT TO paddock_platform
+      WITH CHECK (organization_id = '00000000-0000-0000-0000-000000000000'::uuid);
+    CREATE POLICY tenant_test ON notification_delivery_org_key FOR INSERT TO paddock_api
+      WITH CHECK (organization_id = current_setting('paddock.org_id')::uuid);
+    CREATE POLICY worker_paddock_source ON software_source_org_key FOR ALL TO paddock_worker
+      USING (organization_id = current_setting('paddock.org_id')::uuid)
+      WITH CHECK (organization_id = current_setting('paddock.org_id')::uuid);
+    ```
+
+    Grants stay as decision 14 says: the parent's grants per role, restricted to `SELECT`, `INSERT`, `DELETE`.
+
+    Why this is safe:
+    - The parent's policy is unchanged and still guards every parent row; the key-table policy guards only key rows.
+      Foreign-key checks and cascades ignore row-level security (PostgreSQL runs them as the table owner with row
+      security off), so the key-table policy never decides whether a child row is accepted. Isolation of children
+      comes from the composite key and `UNIQUE (id)`, as in decision 14.
+    - **No new capability.** The removed conjuncts constrain only columns other than `organization_id` and `id`, and
+      each is satisfiable for every `(organization_id, id)` (`kind = 'test'`, the state columns `NULL` or `0`;
+      `kind = 'paddock'`). So every key row a role may insert directly is a key row it could already create by
+      inserting a parent row through the parent's policy, which fires the insert trigger. (Corrected 2026-12-08:
+      `paddock_api` and `paddock_platform` hold a column-level `INSERT (id, destination_id, organization_id, kind,
+      requested_by)` on `notification_delivery` (migration 00085), so the two `*_test` insert policies are live. The
+      key table gets the matching column-level `INSERT (organization_id, id)` for both roles. The argument above
+      covers live policies, so the conclusion stands.)
+    - A key row deleted directly while its parent exists fails the deferred foreign key `<p> → <p>_org_key` at
+      commit, so a role that may not delete the parent cannot remove its key; cascades fired before commit roll back
+      with it. `paddock_worker` has no `DELETE` on `software_source`, so it gets none on `software_source_org_key`.
+    - Residual (same as in amendment 4, now explicit): a role with `INSERT` on a key table can write a key of its own
+      organization without a parent and then a child that references it. That is a consistency gap inside one
+      organization by trusted server code, not an isolation gap; no query of Paddock writes key tables, and the
+      trigger tests assert that keys and parents match.
+20. **Rule test (replaces the rule of decision 16).** For every foreign key in schema `public` whose columns include
+    `organization_id`, with referenced columns R on referenced table T: every index of T that has any column of R
+    among its columns (key or `INCLUDE`) MUST be unique, non-partial, without expressions, and have only columns of R
+    as key columns. T MUST NOT have an expression index at all. This holds for the 58 key-table foreign keys (indexes
+    `(organization_id, id)` and `(id)`) and the 38 single-column ones (`organization_pkey`; the other indexes of
+    `organization` contain no column of R) and fails for every one of the ten parents (each has a non-unique or a
+    wider index containing `organization_id`). The test also asserts that it checked at least 96 foreign keys, so an
+    empty result cannot pass.
+
+### Consequences
+
+- + PDK-1095 can proceed without stop: every input is fixed here.
+- + The rule test covers single-column foreign keys too, so a later index on `organization (id, …)` or a new parent
+  referenced directly is caught.
+- − The policy text of three key tables differs from the parent's; decision 19 is the reason and the isolation tests
+  of PDK-1095 cover it.
+- Follow-up: none.
+
+## Amendment 2026-12-08 (6) — The key tables do not slow the deletion's step `devices`; the parent lookup at key deletion stays (PDK-1193)
+
+Status of this amendment: Accepted (architect, 2026-12-08; approved by main, decisions-alpha12 §19). It changes no
+decision of amendments 4 and 5: decisions 14
+to 20, including decision 19, the policies, the grants and the fail-closed `current_setting('paddock.org_id')` without
+`missing_ok`, stay as they are. It adds decision 21 and closes the question PDK-1095 left open (the parent lookup
+when a key is deleted).
+
+### Finding
+
+The OF3L gate on the integration head of PDK-1095 (devstack, 20 000-device organization next to a 3-device one,
+grace 0) measured the step `devices` at 99 s against 34 s in the last alpha.11 run, step `database` at 47 s against
+42 s. The two runs differ in more than migration 00165: migrations 00161 to 00164, the inventory work in the worker,
+the images (PostgreSQL 18.6 → 18.7, Valkey 9.1.3 → 9.2.0, OpenBao 2.7.2 → 2.7.3, RustFS 1.0.4 → 1.0.6, Fleet 4.94.1 →
+4.96.0) and the host load. Measured on throwaway PostgreSQL 18.7 containers (never the devstack), schema built by
+`paddock-server migrate` of each revision, 20 000 active devices of one organization with status, identity key and
+bundle, the same seed for every revision, runs alternated so that each pair shares the host's load:
+
+**What the step `devices` does in the database.** It deletes no parent row. `paddock_offboard_reissue_uninstalls`
+inserts 40 000 `device_command` rows and updates 20 000 `device` rows; 41 pages then read `device`, `device_command`,
+`device_identity_key` and `device_status`. No trigger of a key table fires (no `device` row is inserted or deleted).
+The only difference migration 00165 makes is the target of the composite foreign-key check of each new
+`device_command` row: `device_org_key` instead of `device`.
+
+| auto_explain (nested statements, triggers, buffers), reissue, 20 000 devices | goose 164 | goose 165 |
+| --- | --- | --- |
+| composite check per command row | `device`, 5 buffers, 40 000 calls | `device_org_key`, 4 buffers, 40 000 calls |
+| single-column check `device_command (device_id) → device (id)` | 5 buffers, 40 000 calls | unchanged |
+| shared buffers of the whole function | 1 380 197 | 1 340 171 |
+
+Low-load runs (host one-minute load 4.5–9.3, recorded per run; every run under `nice -n 19`):
+
+| Reissue alone (SQL as `paddock_worker`, statistics current; three alternated pairs) | goose 164 | goose 165 |
+| --- | --- | --- |
+| load 9.3 / 8.7 / 9.1 | 1.62 s, 1.67 s, 1.64 s | 1.56 s, 1.63 s, 1.65 s |
+
+| Whole step `devices` through `app.Offboarding` (fakes for Valkey, OpenBao, Fleet, Authentik) | alpha.11 gate head (goose 160) | goose 164 | goose 165 |
+| --- | --- | --- | --- |
+| statistics current: time (load at start) | 3.20 s (6.9) | 2.14 s (8.4) | 2.40 s (7.1) |
+| statistics current: `device` rows read in the step | 140 004 | 140 004 | 120 004 |
+| statistics stale (20 000 one-device organizations analyzed, then the large one unanalyzed): time (load) | 20.4 s (4.5) | 17.3 s (7.3) | 1.83 s (4.9) |
+| statistics stale: `device` rows read in the step | 201 730 125 | 201 730 125 | 1 720 041 |
+| deletion request (uninstalls issued in the request), statistics stale | 16.0 s | 16.1 s | 1.14 s |
+
+| Hand-over Valkey writes for 20 000 devices against a Valkey test container (load at start) | Valkey 9.1.3 | Valkey 9.2.0 |
+| --- | --- | --- |
+| today's loop, four sequential round trips per device | 3.61 s (5.7) | 3.87 s (5.8) |
+| the same commands pipelined per page | 0.25 s | 0.29 s |
+
+Earlier runs under shared load (one-minute load 13–57, other agents' suites) gave the same picture with larger
+spread: step `devices` 4.0 s (164) / 4.3 s (165) at load 15–19 and 7.7 s / 5.2 s at load 50–56; step `database`
+15.1 s / 15.8 s and 25.8 s / 22.5 s; with stale statistics step `database` of goose 164 was stopped after 529 s with
+4 000 of 20 000 devices deleted, goose 165 finished in 49.6 s; the Valkey loop took 8.4–20.3 s (0.42–1.01 ms per
+device, no version effect), pipelined 0.68–0.90 s. The load of each single Valkey run was not recorded; the series
+spans one-minute load 13–57, and the slowest loop (1.01 ms per device) ran at load 43.
+
+So the database part of the step costs about 2–3 s at 20 000 devices with or without the key tables, and the key
+tables remove the quadratic behaviour of the stale-statistics case (amendment 4's purpose: 201 730 125 against
+1 720 041 rows read). The rest of the gate's 99 s is outside PostgreSQL; the gate itself started at a one-minute load
+of 21.5. Candidates are: OpenBao signs 40 000 commands (160 batch
+calls), the hand-over writes Valkey with four sequential round trips per device (two `HSET cmd:`, `SET seq: NX`, one
+`MULTI`/`DEL`/`HSET dk:`/`EXEC` pipeline), the cache sync reacts to 20 000 `device_cache` notifications, and the round
+(45 s budget, 60 s interval) interleaves the small organization (3 yields of the step in alpha.11, 8 in this run).
+Of these, only the Valkey loop was measured: 3.6–3.9 s at load 6 and 8.4–20.3 s under shared load (0.18 ms per device
+at load 6, up to 1.01 ms at load 43), on a test container without AOF and ACL. That is the largest measured
+contributor, but it explains at most about 20 s of the 65 s by which the step exceeds alpha.11's 34 s; the remaining
+roughly 45 s and the step's other parts are unattributed. OpenBao, the cache sync and the round's interleaving were
+not measured; the interleaving is a real candidate (in the same run the small organization's steps `sessions` 29 s,
+`authentik` 17 s and `objects` 32 s shared the worker's rounds, and the step yielded 8 times against 3 in alpha.11).
+Plan M17 amendment z removes the loop and makes the gate attribute every part of the step, including the remainder;
+its OF3L budget is the absolute proof.
+
+**The parent lookup at key deletion (PDK-1095's open question).** When step `database` deletes parent rows, their
+keys are deleted by the statement trigger, and at commit PostgreSQL checks the deferred foreign key `<p> →
+<p>_org_key` once per deleted key with `SELECT 1 FROM ONLY <p> x WHERE organization_id = $1 AND id = $2 FOR KEY SHARE
+OF x`. Under stale statistics this lookup may take an index led by `organization_id` (184 buffers per check at 10 000
+devices in PDK-1095's measurement; 10 000 devices in ten batches 14.5 s stale against 8.0 s analyzed). With the same
+stale statistics the step `database` of goose 164 is far slower (the child lookups amendment 4 lists under "Not
+covered"), and goose 165 finishes it in 49.6 s (both under shared load, see above).
+
+### Options for the parent lookup at key deletion
+
+- **a — Keep it (accept).** + No change to decisions 14 and 19; the check is the guarantee that a key cannot be
+  removed while its parent exists (decision 19, third reason). + Cost is linear in the organization's rows per check
+  only while statistics are stale, which decision 17 bounds to about a minute after a bulk load. − Up to about 2×
+  slower step `database` in that window. **Chosen.**
+- **b — Replace the foreign key `<p> → <p>_org_key` by triggers** (an `AFTER DELETE` trigger on the key table that
+  refuses while the parent exists, an `UPDATE` guard on `organization_id`). − The trigger's parent lookup is the same
+  query under the same statistics, so nothing is gained. − Changes decision 19's argument. Rejected.
+- **c — `ANALYZE` (or `MAINTAIN` grant) before step `database`.** − Statistics measures were rejected by amendment 3
+  option 3 and amendment 4; the worker would gain a maintenance privilege on organization tables. Rejected.
+
+### Decision
+
+21. **The key tables stay as decided; the parent lookup at key deletion is accepted.** Decisions 14 to 20 are
+    unchanged. The step `devices` needs no database change (the measurement above). The step `database` keeps the
+    deferred check; its cost is bound by the OF3L budget of plan M17 amendment z (step `database` at most 51 s for
+    the 20 000-device organization, alpha.11: 42.1 s plus 20 %). A miss of that budget is a stop for the release
+    and returns to the architect; it does not by itself reopen decision 19.
+
+### Consequences
+
+- + No change to the isolation model, the policies or the grants; nothing for main to countersign.
+- + The OF3L regression is partly attributed: migration 00165 is excluded as the cause, and the sequential Valkey round
+  trips are the largest measured contributor (3.6–20 s on a test container). The rest of the regression stays
+  unattributed until plan M17 amendment z's per-page log, its per-step remainder and its binding budget (step
+  `devices` at most 41 s, step `database` at most 51 s) settle it; the gate started at one-minute load 21.5.
+- − Step `database` remains slower while a just bulk-loaded organization's statistics are stale (bounded by
+  decision 17).
+- Follow-up: plan M17 amendment z (PDK-1193).

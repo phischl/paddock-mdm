@@ -497,10 +497,8 @@ func TestOrganizationDeletionTenThousandDevices(t *testing.T) {
 	d := newDeletionWorld(t)
 	d.exec(t, `INSERT INTO device (id, organization_id, hostname, state)
 		SELECT uuidv7(), $1, 'bulk-' || g, 'active' FROM generate_series(1, 9999) g`, d.org)
-	// The measurement is of a fleet whose statistics know it. Whether an earlier test's autoanalyze recorded the nearly
-	// empty table (one device per organization) depends on timing; with those statistics the foreign-key check of
-	// every device_command row scans all of the organization's devices, 50 million rows here (PDK-1091).
-	d.exec(t, "ANALYZE device")
+	// No ANALYZE: the foreign-key checks of the device_command rows look the device up in device_org_key, which reads
+	// one row whatever the statistics know of the organization (ADR 0055 amendment 2026-11-16 (4); PDK-1091, PDK-1095).
 
 	reads := d.deviceReads(t)
 	start := time.Now()

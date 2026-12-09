@@ -389,6 +389,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/device-groups/{id}/reboot-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. The group's reboot policy override (ADR 0058). 404 not_found when the group has none, is unknown or is another organization's. */
+        get: operations["getDeviceGroupRebootPolicy"];
+        /**
+         * @description Roles: org_admin, org_operator. Sets or replaces the group's reboot policy (ADR 0058 decision 1). It replaces the
+         *     organization's settings for the group's devices; a device in several groups with a policy takes the least
+         *     intrusive mode (off, then notify, then enforce) and the largest value of each number. Ranges as in
+         *     PUT /api/v1/settings/reboot; a value out of range, or a deadline_days that is not greater than notify_after_days,
+         *     is 422 invalid_request. An unknown group or another organization's is 404 not_found. The group's devices are
+         *     recompiled.
+         */
+        put: operations["setDeviceGroupRebootPolicy"];
+        post?: never;
+        /** @description Roles: org_admin, org_operator. Removes the group's reboot policy: its devices follow the organization's settings again. 404 not_found when the group has none. */
+        delete: operations["deleteDeviceGroupRebootPolicy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/audit-events": {
         parameters: {
             query?: never;
@@ -1445,6 +1473,82 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/devices/{id}/hand-over": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description Roles: org_admin, org_operator. Hands an active device over to other people in one audited action: the owners
+         *     are replaced by new_owner_ids (0 to 10 users), with move_login_assignments (default true) the previous
+         *     owners' direct login assignments are removed and the new owners' added (group assignments stay; the directory
+         *     group follows as for the login assignment), and with rotate_local_admin (default true) a
+         *     rotate_admin_password command is issued. The hand-over records a checklist of what Paddock cannot do (boot_pin_changed,
+         *     previous_user_data_handled). Paddock deletes, moves and changes nothing on the device: the previous user's
+         *     files stay on its disk and the previous user still knows the boot PIN; to keep the new user from the
+         *     previous user's data, reinstall the device. The hand-over changes owners and login assignments only, which
+         *     the root-grant guards do not evaluate (like PUT /devices/{id}/owners and PUT /devices/{id}/login-assignment):
+         *     it needs no step-up, is open to org_operator and is unaffected by the four-eyes setting. confirm_hostname must
+         *     equal the device's hostname. 422 invalid_request: a wrong confirm_hostname or a reason outside 2-500
+         *     characters; 400 invalid_request: an unknown user or more than 10 new owners; 409 invalid_state: the device is not
+         *     active, an uninstall is requested, or a Lock or Destroy is pending.
+         */
+        post: operations["handOverDevice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{id}/handovers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. The hand-overs of the device, newest first (plan M20 decision 31). */
+        get: operations["listDeviceHandovers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{id}/handovers/{handover_id}/checklist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+                handover_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * @description Roles: org_admin, org_operator. Records what was done by hand after a hand-over: whether the boot PIN was
+         *     changed and whether the previous user's data was handled. A hand-over of another device or organization: 404
+         *     not_found.
+         */
+        put: operations["setDeviceHandoverChecklist"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices/{id}/name": {
         parameters: {
             query?: never;
@@ -1735,6 +1839,124 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/users/{id}/offboarding-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /**
+         * @description Roles: org_admin. What is attached to the user and the offboarding steps in their fixed order (plan M20 decision
+         *     23): owned devices (at most 500 listed, owned_devices_count counts all), the devices the user signed in on in
+         *     the last 365 days, direct login and profile assignments, group memberships (owned_upstream for groups mirrored
+         *     from an upstream directory, which the offboarding cannot change), the portal roles (information only: remove
+         *     them in the identity provider) and the live API tokens of administrator accounts named like the user. A step
+         *     that has nothing to do is available false with its reason. A read; not audited.
+         */
+        get: operations["getUserOffboardingPlan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{id}/offboard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description Roles: org_admin. Offboards the user (plan M20 decisions 24–26, ADR 0059 decision 1): runs the chosen steps in
+         *     the fixed order lock_user, remove_group_memberships, remove_login_assignments, remove_profile_assignments,
+         *     remove_device_ownership, rotate_local_admin, revoke_api_tokens, delete_user, each through its own audited
+         *     action under the correlation ID of user.offboarding_started, and returns the finished record. A failed step
+         *     does not stop the following ones; delete_user runs only when every other chosen step succeeded and is refused
+         *     (failed, still_attached) while the user owns a device or holds a direct login assignment; a synced user is
+         *     skipped (owned_upstream). Offboarding never locks, retires or uninstalls a device, issues no device command
+         *     other than rotate_admin_password, deletes no data on devices and never changes portal role groups. 422
+         *     invalid_request unless confirm_username is the user's name and the reason has 2 to 500 characters; 409
+         *     invalid_state while an offboarding of the user is running. A run interrupted by a server restart is closed by
+         *     the worker's retention round once it has been running for 60 minutes (completed_with_errors, unfinished steps
+         *     failed with interrupted); a retry or a new run is possible afterwards.
+         */
+        post: operations["offboardUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user-offboardings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_auditor. The user offboardings of the organization (plan M20 decision 27); kept 400 days after they finished. */
+        get: operations["listUserOffboardings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user-offboardings/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_auditor. */
+        get: operations["getUserOffboarding"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/user-offboardings/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description Roles: org_admin. Runs the failed steps of the offboarding again with the same rules (plan M20 decision 27) and
+         *     returns the finished record. The retry's own events and those of its steps share the retry request's correlation
+         *     ID; the record keeps the offboarding's. 409 invalid_state while it is running or when no step
+         *     failed.
+         */
+        post: operations["retryUserOffboarding"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/users/{id}/effective-profile": {
         parameters: {
             query?: never;
@@ -2012,6 +2234,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/reboot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. The organization's reboot policy (ADR 0058); mode off with the default numbers until changed. */
+        get: operations["getRebootSettings"];
+        /**
+         * @description Roles: org_admin, org_operator. Replaces the reboot policy (ADR 0058): what devices do once a restart is pending.
+         *     mode is off (nothing happens, the default), notify (the user is told) or enforce (the device restarts after the
+         *     deadline, inside a maintenance window, never past an inhibitor). notify_after_days 0–30, deadline_days 1–60 and
+         *     greater than notify_after_days, max_deferrals 0–10, deferral_hours 1–72; anything else is 422 invalid_request.
+         *     Devices with agents before 0.1.0-alpha.12 and devices whose resolved mode is off get no reboot section. Every
+         *     device is recompiled.
+         */
+        put: operations["updateRebootSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/rollout": {
         parameters: {
             query?: never;
@@ -2076,6 +2323,96 @@ export interface paths {
          *     invalid_request for a value out of range.
          */
         put: operations["updatePatchSlaSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/baseline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. Whether the organization uses the compliance baseline and the checks that do not apply to it, with their reasons (plan M21 decisions 6 and 7). Off without exceptions until chosen. */
+        get: operations["getBaselineSettings"];
+        /**
+         * @description Roles: org_admin. Replaces the selection: enabled and the exceptions, each a check_key of the baseline catalog
+         *     with a reason of 2 to 500 characters (listed once). 422 invalid_request for an unknown check_key, a reason
+         *     outside the bounds or a repeated check_key. The worker keeps the result of a check only while the baseline is on
+         *     and the check has no exception, and deletes the stored results that no longer qualify in its next inventory
+         *     round.
+         */
+        put: operations["updateBaselineSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/baseline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description Roles: org_admin, org_operator, org_auditor. The baseline checks with the organization's exceptions and, over its
+         *     active devices, how many pass, fail or have not answered each check (plan M21 decision 9). The counts are zero
+         *     while the baseline is off and for an excepted check.
+         */
+        get: operations["getBaseline"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/baseline/{key}/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * @description Roles: org_admin, org_operator, org_auditor. The organization's active devices by result of one check; result
+         *     defaults to failing. An unknown key is 404; the list is empty while the baseline is off and for an excepted
+         *     check.
+         */
+        get: operations["listBaselineCheckDevices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{id}/baseline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /**
+         * @description Roles: org_admin, org_operator, org_auditor. The baseline checks that apply to the organization with the
+         *     device's result of each: passing, failing or unanswered. Empty while the baseline is off.
+         */
+        get: operations["listDeviceBaseline"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -5295,6 +5632,108 @@ export interface components {
             /** @description DNS domains of the organization's users; the first is the primary domain of the device login. */
             domains: string[];
         };
+        /**
+         * @description A step of the user offboarding (plan M20 decision 25), listed here in the order the steps run.
+         * @enum {string}
+         */
+        OffboardingStep: "lock_user" | "remove_group_memberships" | "remove_login_assignments" | "remove_profile_assignments" | "remove_device_ownership" | "rotate_local_admin" | "revoke_api_tokens" | "delete_user";
+        OffboardingPlan: {
+            user: components["schemas"]["OffboardingPlanUser"];
+            /** @description The devices the user owns, at most 500, by hostname. */
+            owned_devices: components["schemas"]["OffboardingPlanDevice"][];
+            owned_devices_count: number;
+            /** @description Devices the user signed in on in the last 365 days. */
+            seen_devices_count: number;
+            /** @description Devices with a direct login assignment of the user. */
+            login_assignments_count: number;
+            /** @description Direct profile assignments of the user. */
+            profile_assignments_count: number;
+            group_memberships: components["schemas"]["OffboardingPlanGroup"][];
+            /** @description Information only; portal roles are removed in the identity provider. */
+            portal_roles: string[];
+            /** @description Live API tokens of administrator accounts named like the user. */
+            api_tokens_count: number;
+            steps: components["schemas"]["OffboardingPlanStep"][];
+        };
+        OffboardingPlanUser: {
+            /** Format: uuid */
+            id: string;
+            username: string;
+            source: components["schemas"]["IdentitySource"];
+            locked: boolean;
+        };
+        OffboardingPlanDevice: {
+            /** Format: uuid */
+            id: string;
+            hostname: string;
+            status: components["schemas"]["DeviceState"];
+        };
+        OffboardingPlanGroup: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** @description The group is mirrored from an upstream directory. */
+            owned_upstream: boolean;
+        };
+        OffboardingPlanStep: {
+            step: components["schemas"]["OffboardingStep"];
+            available: boolean;
+            /** @description Why an unavailable step has nothing to do (nothing_attached, already_locked, owned_upstream). */
+            reason?: string;
+        };
+        UserOffboardRequest: {
+            steps: components["schemas"]["OffboardingStep"][];
+            /** @description 2 to 500 characters. */
+            reason: string;
+            /** @description The user's name, typed to confirm. */
+            confirm_username: string;
+        };
+        /** @enum {string} */
+        UserOffboardingState: "running" | "completed" | "completed_with_errors";
+        UserOffboardingStepResult: {
+            step: components["schemas"]["OffboardingStep"];
+            /** @enum {string} */
+            status: "pending" | "done" | "failed" | "skipped";
+            /**
+             * @description Why a step was skipped or failed: nothing_attached, already_locked, owned_upstream, still_attached,
+             *     previous_step_failed, no_admin_account, unconfirmed_admin_account (an administrator account named like the
+             *     user whose identity the identity provider cannot confirm; its API tokens are left alone), limit_reached,
+             *     already_deleted, interrupted, or the problem code of the failed action (e.g. upstream_unavailable).
+             */
+            detail?: string;
+            /** @description What the step changed: memberships, assignments, devices or tokens. */
+            count: number;
+            /** @description Devices rotate_local_admin left out beyond its limit of 500. */
+            skipped?: number;
+        };
+        UserOffboarding: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            user_id: string;
+            username: string;
+            reason: string;
+            state: components["schemas"]["UserOffboardingState"];
+            steps: components["schemas"]["UserOffboardingStepResult"][];
+            requested_by_name: string;
+            /** @description Shared by the events of the offboarding and its steps; a retry has its own. */
+            correlation_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            finished_at?: string;
+        };
+        UserOffboardingPage: {
+            items: components["schemas"]["UserOffboarding"][];
+            page: number;
+            page_size: number;
+            /** @description Matching items, counted up to 10000. */
+            total: number;
+            /** @description More than 10000 items match; total is 10000. */
+            total_capped: boolean;
+            /** @description Applied sort. */
+            sort: string;
+        };
         UserEnrolmentLink: {
             /**
              * Format: uri
@@ -7227,6 +7666,44 @@ export interface components {
             /** @description Agent update policy (ADR 0037 decision 1); absent keeps the stored policy. Device groups can override it. */
             agent_update_policy?: components["schemas"]["AgentUpdatePolicy"];
         };
+        /** @description The server checks the ranges and answers a violation with 422 invalid_request. */
+        RebootSettingsInput: {
+            /** @enum {string} */
+            mode: "off" | "notify" | "enforce";
+            /** @description Days after the restart was first pending until the user is told. */
+            notify_after_days: number;
+            /** @description Greater than notify_after_days. Days after which an enforcing device restarts. */
+            deadline_days: number;
+            /** @description How often users may postpone one pending restart. */
+            max_deferrals: number;
+            /** @description Hours each deferral adds. */
+            deferral_hours: number;
+        };
+        RebootSettings: {
+            /** @description off, notify or enforce. */
+            mode: string;
+            notify_after_days: number;
+            deadline_days: number;
+            max_deferrals: number;
+            deferral_hours: number;
+            /**
+             * Format: date-time
+             * @description Absent until the settings were changed.
+             */
+            updated_at?: string;
+        };
+        GroupRebootPolicy: {
+            /** Format: uuid */
+            device_group_id: string;
+            /** @description off, notify or enforce. */
+            mode: string;
+            notify_after_days: number;
+            deadline_days: number;
+            max_deferrals: number;
+            deferral_hours: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
         RolloutSettings: {
             /** @description Staged configuration rollouts are off by default. */
             enabled: boolean;
@@ -8033,7 +8510,7 @@ export interface components {
             conflicts: components["schemas"]["DeviceUpdateConflict"][];
         };
         /** @enum {string} */
-        AttentionKind: "stale_warning" | "stale_critical" | "presumed_lost" | "quarantined" | "disk_not_compliant" | "agent_outdated" | "login_apply_failed" | "sudo_apply_failed" | "revocation_pending" | "revocation_expired" | "agent_rollback_pending" | "agent_not_running" | "uninstall_pending" | "config_behind" | "disk_conversion_failed" | "clock_drift" | "event_gap" | "report_only" | "software_requests_open" | "patch_sla_breached";
+        AttentionKind: "stale_warning" | "stale_critical" | "presumed_lost" | "quarantined" | "disk_not_compliant" | "agent_outdated" | "login_apply_failed" | "sudo_apply_failed" | "revocation_pending" | "revocation_expired" | "agent_rollback_pending" | "agent_not_running" | "uninstall_pending" | "config_behind" | "disk_conversion_failed" | "clock_drift" | "event_gap" | "report_only" | "software_requests_open" | "patch_sla_breached" | "baseline_failed";
         Attention: {
             /** @description The live finding of the condition (plan M9 decision 34); null until the findings round created it. */
             finding: components["schemas"]["AttentionFinding"] | null;
@@ -8045,10 +8522,10 @@ export interface components {
             hostname: string;
             /**
              * Format: date-time
-             * @description When the condition began (for disk and agent the last contact; for a pending rollback the first rollback_failed report; for agent_not_running when the stopped agent was reported; for config_behind when the newest bundle was compiled; for clock_drift when the drift was first measured; for event_gap when the gap was reported; for report_only when the device enrolled; for software_requests_open when the oldest open request was made; for patch_sla_breached when the first of the device's findings exceeded its severity's SLA).
+             * @description When the condition began (for disk and agent the last contact; for a pending rollback the first rollback_failed report; for agent_not_running when the stopped agent was reported; for config_behind when the newest bundle was compiled; for clock_drift when the drift was first measured; for event_gap when the gap was reported; for report_only when the device enrolled; for software_requests_open when the oldest open request was made; for patch_sla_breached when the first of the device's findings exceeded its severity's SLA; for baseline_failed when the first of the device's baseline results had failed for 24 hours).
              */
             since: string;
-            /** @description disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as "<applied> < <newest>"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as "<seconds> s" (server time minus device time); event_gap: the missing event sequence numbers as "<from>-<to>"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; otherwise empty. */
+            /** @description disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as "<applied> < <newest>"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as "<seconds> s" (server time minus device time); event_gap: the missing event sequence numbers as "<from>-<to>"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; baseline_failed: the number of the device's baseline checks failing for more than 24 hours; otherwise empty. */
             detail: string;
         };
         /** @enum {string} */
@@ -9338,6 +9815,98 @@ export interface components {
             /** @description Applied sort. */
             sort: string;
         };
+        BaselineException: {
+            check_key: string;
+            /** @description Why the check does not apply; 2 to 500 characters. */
+            reason: string;
+            /** Format: date-time */
+            created_at?: string;
+        };
+        BaselineSettings: {
+            enabled: boolean;
+            exceptions: components["schemas"]["BaselineException"][];
+            /**
+             * Format: date-time
+             * @description Null until the baseline was chosen once.
+             */
+            updated_at: string | null;
+        };
+        BaselineSettingsUpdate: {
+            enabled: boolean;
+            exceptions: {
+                check_key: string;
+                reason: string;
+            }[];
+        };
+        BaselineCheck: {
+            key: string;
+            title: string;
+            /** @enum {string} */
+            severity: "high" | "medium" | "low";
+            /** @description The ISO/IEC 27001 Annex A control. */
+            iso: string;
+            /** @description The CIS reference, or - where none is confirmed. */
+            cis: string;
+            /** @description The BSI reference, or - where none is confirmed. */
+            bsi: string;
+            /** @description The Paddock feature that sets the state, or -. */
+            sets: string;
+            excepted: boolean;
+            /** @description The reason of the exception; empty without one. */
+            exception_reason: string;
+            passing: number;
+            failing: number;
+            /** @description Active devices without a stored result of the check. */
+            unanswered: number;
+        };
+        Baseline: {
+            enabled: boolean;
+            checks: components["schemas"]["BaselineCheck"][];
+        };
+        BaselineDevice: {
+            /** Format: uuid */
+            device_id: string;
+            hostname: string;
+            /** @enum {string} */
+            result: "failing" | "passing" | "unanswered";
+            /**
+             * Format: date-time
+             * @description When the current failure was first seen; null while passing or unanswered.
+             */
+            failing_since: string | null;
+        };
+        BaselineDevicePage: {
+            items: components["schemas"]["BaselineDevice"][];
+            page: number;
+            page_size: number;
+            /** @description Matching items, counted up to 10000. */
+            total: number;
+            /** @description More than 10000 items match; total is 10000. */
+            total_capped: boolean;
+            /** @description Applied sort. */
+            sort: string;
+        };
+        DeviceBaselineResult: {
+            key: string;
+            title: string;
+            /** @enum {string} */
+            severity: "high" | "medium" | "low";
+            /** @enum {string} */
+            result: "failing" | "passing" | "unanswered";
+            /** Format: date-time */
+            failing_since: string | null;
+        };
+        DeviceBaselinePage: {
+            items: components["schemas"]["DeviceBaselineResult"][];
+            page: number;
+            page_size: number;
+            /** @description Matching items, counted up to 10000. */
+            total: number;
+            /** @description More than 10000 items match; total is 10000. */
+            total_capped: boolean;
+            /** @description Applied sort. */
+            sort: string;
+        };
         VulnerableDevice: {
             /** Format: uuid */
             device_id: string;
@@ -9391,6 +9960,51 @@ export interface components {
             page_size: number;
             total: number;
             total_capped: boolean;
+            sort: string;
+        };
+        DeviceHandOverRequest: {
+            new_owner_ids: string[];
+            reason: string;
+            confirm_hostname: string;
+            /** @default true */
+            move_login_assignments: boolean;
+            /** @default true */
+            rotate_local_admin: boolean;
+        };
+        DeviceHandoverChecklist: {
+            boot_pin_changed: boolean;
+            previous_user_data_handled: boolean;
+        };
+        DeviceHandoverOwner: {
+            /** Format: uuid */
+            id: string;
+            username: string;
+        };
+        DeviceHandover: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            device_id: string;
+            previous_owners: components["schemas"]["DeviceHandoverOwner"][];
+            new_owners: components["schemas"]["DeviceHandoverOwner"][];
+            reason: string;
+            moved_login_assignments: boolean;
+            rotated_local_admin: boolean;
+            boot_pin_changed: boolean;
+            previous_user_data_handled: boolean;
+            created_by_name: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        DeviceHandoverPage: {
+            items: components["schemas"]["DeviceHandover"][];
+            page: number;
+            page_size: number;
+            /** @description Matching items, counted up to 10000. */
+            total: number;
+            /** @description More than 10000 items match; total is 10000. */
+            total_capped: boolean;
+            /** @description Applied sort. */
             sort: string;
         };
         DeviceOwnersUpdate: {
@@ -10024,6 +10638,10 @@ export interface components {
         SoftwareSort: "name" | "-name" | "version" | "-version" | "device_count" | "-device_count";
         /** @description Sort field; "-" prefix sorts descending. CVEs without score or severity sort last in both directions. The CVE is the tie-breaker. */
         VulnerabilitySort: "cvss_score" | "-cvss_score" | "severity" | "-severity" | "cve" | "-cve" | "device_count" | "-device_count";
+        /** @description Sort field; "-" prefix sorts descending. Hostname and device ID are the tie-breakers; devices without failing_since sort last in both directions. */
+        BaselineDeviceSort: "hostname" | "-hostname" | "failing_since" | "-failing_since";
+        /** @description Sort field; "-" prefix sorts descending. The check key is the tie-breaker; severity sorts high before medium before low, checks without failing_since sort last in both directions. */
+        DeviceBaselineSort: "key" | "-key" | "severity" | "-severity" | "failing_since" | "-failing_since";
         /** @description Sort field; "-" prefix sorts descending. Device ID, package name and version are the tie-breakers. */
         VulnerableDeviceSort: "hostname" | "-hostname";
         /** @description Repeatable. unknown selects findings without severity (no Ubuntu priority and no score). */
@@ -10050,6 +10668,8 @@ export interface components {
         ConfigRolloutDeviceSort: "hostname" | "-hostname" | "in_wave" | "-in_wave" | "report_outcome" | "-report_outcome";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
         ChangeSetSort: "applied_at" | "-applied_at";
+        /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+        UserOffboardingSort: "created_at" | "-created_at";
         /** @description Sort field; "-" prefix sorts descending. Tokens never used sort last. The id is the tie-breaker. */
         ApiTokenSort: "name" | "-name" | "created_at" | "-created_at" | "expires_at" | "-expires_at" | "last_used_at" | "-last_used_at";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
@@ -10058,6 +10678,8 @@ export interface components {
         ManagedUnitSort: "unit" | "-unit" | "created_at" | "-created_at" | "updated_at" | "-updated_at";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
         DeviceCommandSort: "issued_at" | "-issued_at" | "expires_at" | "-expires_at" | "type" | "-type" | "status" | "-status";
+        /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+        DeviceHandoverSort: "created_at" | "-created_at";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
         DeviceDiagnosticsSort: "requested_at" | "-requested_at" | "state" | "-state";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
@@ -10781,6 +11403,93 @@ export interface operations {
         };
     };
     deleteDeviceGroupMaintenanceWindow: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+        };
+    };
+    getDeviceGroupRebootPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The device group's reboot policy. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupRebootPolicy"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    setDeviceGroupRebootPolicy: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RebootSettingsInput"];
+            };
+        };
+        responses: {
+            /** @description The policy as stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupRebootPolicy"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    deleteDeviceGroupRebootPolicy: {
         parameters: {
             query?: never;
             header: {
@@ -12338,6 +13047,105 @@ export interface operations {
             404: components["responses"]["Problem"];
         };
     };
+    handOverDevice: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceHandOverRequest"];
+            };
+        };
+        responses: {
+            /** @description The recorded hand-over. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceHandover"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    listDeviceHandovers: {
+        parameters: {
+            query?: {
+                /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+                /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+                sort?: components["parameters"]["DeviceHandoverSort"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of hand-overs. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceHandoverPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    setDeviceHandoverChecklist: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+                handover_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceHandoverChecklist"];
+            };
+        };
+        responses: {
+            /** @description The hand-over with its checklist. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceHandover"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
     setDeviceName: {
         parameters: {
             query?: never;
@@ -13071,6 +13879,152 @@ export interface operations {
             502: components["responses"]["Problem"];
         };
     };
+    getUserOffboardingPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plan. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OffboardingPlan"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    offboardUser: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserOffboardRequest"];
+            };
+        };
+        responses: {
+            /** @description The finished offboarding. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOffboarding"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    listUserOffboardings: {
+        parameters: {
+            query?: {
+                /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+                /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+                sort?: components["parameters"]["UserOffboardingSort"];
+                /** @description Case-insensitive substring search over the fields listed in x-paddock-list.search. */
+                q?: components["parameters"]["Search"];
+                /** @description Repeatable. */
+                state?: components["schemas"]["UserOffboardingState"][];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of user offboardings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOffboardingPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    getUserOffboarding: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The offboarding. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOffboarding"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    retryUserOffboarding: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The finished offboarding. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOffboarding"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+        };
+    };
     getUserEffectiveProfile: {
         parameters: {
             query?: {
@@ -13700,6 +14654,59 @@ export interface operations {
             422: components["responses"]["Problem"];
         };
     };
+    getRebootSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The reboot settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RebootSettings"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    updateRebootSettings: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RebootSettingsInput"];
+            };
+        };
+        responses: {
+            /** @description Updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RebootSettings"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
     getRolloutSettings: {
         parameters: {
             query?: never;
@@ -13852,6 +14859,149 @@ export interface operations {
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+        };
+    };
+    getBaselineSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The baseline selection. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BaselineSettings"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    updateBaselineSettings: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BaselineSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BaselineSettings"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    getBaseline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The baseline. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Baseline"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    listBaselineCheckDevices: {
+        parameters: {
+            query?: {
+                /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+                /** @description Sort field; "-" prefix sorts descending. Hostname and device ID are the tie-breakers; devices without failing_since sort last in both directions. */
+                sort?: components["parameters"]["BaselineDeviceSort"];
+                /** @description Case-insensitive substring search over the fields listed in x-paddock-list.search. */
+                q?: components["parameters"]["Search"];
+                /** @description Which devices to list; failing unless given. */
+                result?: "failing" | "passing" | "unanswered";
+            };
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of devices. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BaselineDevicePage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    listDeviceBaseline: {
+        parameters: {
+            query?: {
+                /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+                /** @description Sort field; "-" prefix sorts descending. The check key is the tie-breaker; severity sorts high before medium before low, checks without failing_since sort last in both directions. */
+                sort?: components["parameters"]["DeviceBaselineSort"];
+                /** @description Case-insensitive substring search over the fields listed in x-paddock-list.search. */
+                q?: components["parameters"]["Search"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of check results. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBaselinePage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
         };
     };
     listPackageHolds: {

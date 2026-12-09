@@ -93,6 +93,9 @@ type Bundle struct {
 	// only, ADR 0042 decision 2). Agents that do not know the section ignore it; a device without an applicable
 	// assignment has no section.
 	Software *SoftwareSpec `json:"software,omitempty"`
+	// Reboot is the device's reboot policy (schema v2 only, ADR 0058). Agents that do not know the section ignore it;
+	// a device whose resolved mode is off has no section.
+	Reboot *Reboot `json:"reboot,omitempty"`
 }
 
 // WatchSpec is the watch section: the systemd services of third-party agents (an EDR or SIEM agent) the device only

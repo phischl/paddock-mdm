@@ -268,6 +268,9 @@ func (c *Compiler) readInputs(ctx context.Context, org uuid.UUID, events []state
 		if in.keys.Updates, err = loadUpdates(ctx, q); err != nil {
 			return err
 		}
+		if in.keys.Reboot, err = loadReboot(ctx, q); err != nil {
+			return err
+		}
 		if in.keys.Disk, err = loadDisk(ctx, q); err != nil {
 			return err
 		}
@@ -610,6 +613,7 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 	var v2 v2Trust
 	var updatesSection *bundle.UpdatesSpec
 	var diskSection *bundle.DiskSpec
+	var rebootSection *bundle.Reboot
 	var softwareSection *bundle.SoftwareSpec
 	var warnings []compileWarning
 	agent := bundle.AgentCfg{CheckinIntervalS: CheckinIntervalS}
@@ -648,6 +652,11 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		if keys.Disk != nil {
 			diskSection = keys.Disk.section(groups)
 		}
+		var windows []bundle.SoftwareWindow
+		if keys.Software != nil {
+			windows = keys.Software.deviceWindows(ctx, t.id, groups)
+		}
+		rebootSection = keys.Reboot.section(groups, t.agent, windows)
 		bundle.SortResources(resources)
 	}
 	b := bundle.Bundle{
@@ -663,6 +672,7 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		b.Hostname = hostnameSection(ctx, t)
 		b.Watch = v2.Watch
 		b.Software = softwareSection
+		b.Reboot = rebootSection
 	}
 	content, err := bundle.ContentSHA256(b)
 	if err != nil {
@@ -694,6 +704,8 @@ type v2Trust struct {
 	Supervisor *supervisorRelease `json:"supervisor"`
 	// Updates are the organization's update settings and holds (plan M5b decision 4), not part of the digest.
 	Updates *orgUpdates `json:"-"`
+	// Reboot is the organization's reboot policy and its groups' overrides (ADR 0058), not part of the digest.
+	Reboot *orgReboot `json:"-"`
 	// Disk is the organization's disk unlock mode and its groups' overrides (plan M8d decision 46), not part of the
 	// digest.
 	Disk *orgDisk `json:"-"`

@@ -318,6 +318,21 @@ settings are table storage parameters and survive a pgBackRest restore. Runbook:
 import, if check-ins or writes of that organization slow down, run `ANALYZE device;` (or `ANALYZE app_user,
 user_group;`) in the `paddock` database.
 
+Since alpha.12 (ADR 0055 amendments 2026-11-16 (4) and 2026-12-08 (5), PDK-1095, migration 00165) the 58 foreign keys
+on `(organization_id, id)` reference narrow key tables instead of their ten parents: `device_org_key`,
+`device_group_org_key`, `app_user_org_key`, `software_catalog_entry_org_key`, `notification_destination_org_key`,
+`user_group_org_key`, `permission_profile_org_key`, `config_rollout_org_key`, `software_source_org_key` and
+`notification_delivery_org_key`. Each holds only `(organization_id, id)` with the indexes `(organization_id, id)` and
+`(id)`, so every plan PostgreSQL can choose for the check reads one row, whatever the statistics know of the
+organization; on the parents, indexes led by `organization_id` let the check read the whole organization per written
+row. Triggers on the parent insert and delete the keys, and a deferred foreign key from each parent to its key table
+keeps them complete. `TestOrganizationKeyCheckUnderStaleStatistics` reproduces the state of PDK-1091 (one-device
+organizations analyzed, then 10 000 devices of one organization unanalyzed): the check reads 4 shared buffers on
+`device_org_key` against 184 on `device`, and 2 000 `device_command` inserts read no index of `device` led by
+`organization_id`. `TestOrganizationForeignKeysReferenceKeyTables` keeps every foreign key on `organization_id`
+pointed at a table whose indexes on the referenced columns are unique and keyed on those columns only. The autoanalyze
+settings of migration 00160 and the runbook line above stay for the queries of the portal and the rounds.
+
 ## Authentik web workers
 
 Every portal login, step-up, device login and every call of the worker's identity rounds is a request to
@@ -723,9 +738,9 @@ Control-plane database (`postgres`):
 
 Together the long-running roles of one control plane hold at most **81** connections, 85 while an operator command
 runs (operator commands run one at a time), which leaves 12 for pgBackRest and `paddock-migrate`: at the default 100
-the budget of `./paddock check` (below) is used up exactly. The worker runs 20
+the budget of `./paddock check` (below) is used up exactly. The worker runs 21
 rounds that each hold a leader lock connection for their whole duration (the organization deletion round of M17 is
-the 20th; it adds no pool and no connection); with 12 lock connections a round that finds
+the 20th, the daily compliance snapshot round of M21 the 21st; neither adds a pool or a connection); with 12 lock connections a round that finds
 them all taken waits for one, while its queries and the readiness check keep pools of their own. At many
 organizations up to 9 rounds run for minutes (identity, inventory, osv, staleness, findings, retention), so a short
 round such as commands or escrow waits only when they all run at once. A further api replica adds 12 and uses up the
