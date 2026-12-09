@@ -91,6 +91,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
     items: [
       { to: '/software', label: 'nav.software', icon: 'package-search', shortcut: 'g s', visible: orgReader },
       { to: '/vulnerabilities', label: 'nav.vulnerabilities', icon: 'bug', shortcut: 'g v', visible: orgReader },
+      { to: '/compliance', label: 'nav.compliance', icon: 'layout-dashboard', visible: orgReader, testid: 'nav-compliance' },
       { to: '/compliance/baseline', label: 'nav.baseline', icon: 'shield-check', visible: orgReader, testid: 'nav-baseline' },
       { to: '/patch-compliance', label: 'nav.patchCompliance', icon: 'file-check', visible: orgReader, testid: 'nav-patch-compliance' },
     ],

@@ -35,6 +35,7 @@ export const auditCodes = [
   'change_request.expired',
   'change_request.rejected',
   'change_request.requested',
+  'compliance.exported',
   'compliance.snapshot_recorded',
   'config.applied',
   'config.reverted',
