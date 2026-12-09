@@ -659,7 +659,11 @@ func TestIconsStopOn429(t *testing.T) {
 	mu.Lock()
 	limited = false
 	mu.Unlock()
+	// waitIconsSynced leaves its own extra icon round running, and that round reads the clock; the icon code reads it
+	// only under icons.mu, so the clock moves under that lock.
+	f.svc.icons.mu.Lock()
 	f.now = f.now.Add(31 * time.Second)
+	f.svc.icons.mu.Unlock()
 	f.svc.SetBundle(b, fetch)
 	eventually(t, func() bool { return f.svc.icons.has(entryA) && f.svc.icons.has(entryB) && f.svc.icons.has(entryC) })
 }
