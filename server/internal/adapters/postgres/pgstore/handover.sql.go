@@ -14,17 +14,26 @@ import (
 
 const countDeviceHandovers = `-- name: CountDeviceHandovers :one
 SELECT count(*) FROM (
-  SELECT 1 FROM device_handover WHERE device_id = $1 LIMIT $2
+  SELECT 1 FROM device_handover
+  WHERE device_id = $1
+    AND ($2::text IS NULL
+      OR reason ILIKE $2::text ESCAPE '\'
+      OR created_by_name ILIKE $2::text ESCAPE '\'
+      OR EXISTS (
+        SELECT 1 FROM jsonb_array_elements(previous_owners || new_owners) o
+        WHERE o->>'username' ILIKE $2::text ESCAPE '\'))
+  LIMIT $3
 ) matching
 `
 
 type CountDeviceHandoversParams struct {
 	DeviceID   uuid.UUID
+	QPattern   *string
 	CountLimit int32
 }
 
 func (q *Queries) CountDeviceHandovers(ctx context.Context, arg CountDeviceHandoversParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countDeviceHandovers, arg.DeviceID, arg.CountLimit)
+	row := q.db.QueryRow(ctx, countDeviceHandovers, arg.DeviceID, arg.QPattern, arg.CountLimit)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -134,15 +143,22 @@ func (q *Queries) InsertDeviceHandover(ctx context.Context, arg InsertDeviceHand
 const listDeviceHandovers = `-- name: ListDeviceHandovers :many
 SELECT id, organization_id, device_id, previous_owners, new_owners, reason, moved_login_assignments, rotated_local_admin, boot_pin_changed, previous_user_data_handled, created_by, created_by_name, created_at FROM device_handover
 WHERE device_id = $1
+  AND ($2::text IS NULL
+    OR reason ILIKE $2::text ESCAPE '\'
+    OR created_by_name ILIKE $2::text ESCAPE '\'
+    OR EXISTS (
+      SELECT 1 FROM jsonb_array_elements(previous_owners || new_owners) o
+      WHERE o->>'username' ILIKE $2::text ESCAPE '\'))
 ORDER BY
-  CASE WHEN $2::text = 'created_at' THEN created_at END ASC,
-  CASE WHEN $2::text = '-created_at' THEN created_at END DESC,
+  CASE WHEN $3::text = 'created_at' THEN created_at END ASC,
+  CASE WHEN $3::text = '-created_at' THEN created_at END DESC,
   id
-LIMIT $4 OFFSET $3
+LIMIT $5 OFFSET $4
 `
 
 type ListDeviceHandoversParams struct {
 	DeviceID uuid.UUID
+	QPattern *string
 	Sort     string
 	SkipRows int32
 	MaxRows  int32
@@ -151,6 +167,7 @@ type ListDeviceHandoversParams struct {
 func (q *Queries) ListDeviceHandovers(ctx context.Context, arg ListDeviceHandoversParams) ([]DeviceHandover, error) {
 	rows, err := q.db.Query(ctx, listDeviceHandovers,
 		arg.DeviceID,
+		arg.QPattern,
 		arg.Sort,
 		arg.SkipRows,
 		arg.MaxRows,
