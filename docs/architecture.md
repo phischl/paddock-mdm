@@ -1945,6 +1945,31 @@ the shared catalog follow (plan M13c §3.4 to §3.6).
 - The worker marks devices silent past the period as `presumed_self_locked`.
 - A blocked connection triggers the switch like an outage; the portal says so at the setting.
 
+> **Amendment 2026-12-09 (ADR 0065, plan M4c.2) [Revised 2026-12-09, pass 3; revised 2026-12-09, pass 4]:** a stall in time-ticket issuance
+> (OpenBao sealed, compiler stopped, Transit failing) must not count as silence for a device that keeps checking in.
+> For every organization with the switch on, the compiler keeps a **ladder** of ordinary time tickets pre-signed for
+> future instants in Valkey `tt:<org>:ladder`, **[pass 4]** reaching seven rung spacings but at most 14 days ahead
+> (`H_org = min(14 d, 7·S)`; development at most 60 min). The rungs are spaced per
+> organization at about half the time between a ticket and the first warning (`S = min(7 d, max(6 h, (P − W)/2
+> rounded down to 6 h))`, 7 days at the default settings; development in minutes); they are stored under fixed
+> 6-hour slots, each slot holding the rung due at it, so the gateway needs no per-organization knowledge. An organization whose settings
+> give `S ≥ P − W` gets no ladder (not reachable in production today). Each value is sealed at rest (AES-256-GCM,
+> bound to organization and slot) with the ladder key `.secrets/time_ticket_ladder_key`, which only the compiler and
+> the gateway read; it is generated automatically and is not needed for a restore (a lost key means a budget-limited
+> rebuild). Key rotations rebuild a ladder out of place and swap it atomically; turning the switch off deletes the
+> ladder at once; ladders expire after their horizon. The gateway returns the newer of `tt:<org>` and the rung that is
+> due by the earlier of its own and Valkey's clock, and never a rung before its `issued_at`. The agent and
+> `paddock-revoke` are unchanged: a rung is a ticket like any other, and only a check-in obtains it through the
+> product, so a device that does not reach Paddock still locks after the period, up to a bounded residual for someone
+> who could read the stored ladder and also interpose on the device's connection: at most `⌈H_org / S⌉ + 1` periods,
+> **[pass 4]** at most 8 for every configuration (3 at the default settings; the regular ticket of the same read adds
+> one pre-existing period; RR-15). The worker probes ticket age and ladder end from metadata (`tts:<org>`, ladder
+> field names); Prometheus alerts `PaddockTimeTicketIssuanceStalled` (30 min), `PaddockTimeTicketIssuanceStalledLong`
+> (24 h), `PaddockTimeTicketLadderShort` (**[pass 4]** less than half of `H_org` left), `PaddockTimeTicketMissing`,
+> `PaddockTimeTicketLadderUnreadable` and `PaddockTimeTicketLadderDisabled` tell operators
+> (`docs/operations/revocation.md`, *Time-ticket issuance stalled*). A stall longer than **[pass 4]** `H_org − S + P`
+> (at least 3 days plus the period) still locks devices in contact (RR-15).
+
 ### 12.7 Adoption of existing devices
 
 > **Amendment 2026-11-02 (M11, ADR 0033):** a laptop that is already installed is adopted with `paddockd enroll` instead of
