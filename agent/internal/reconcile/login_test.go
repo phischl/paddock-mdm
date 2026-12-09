@@ -465,6 +465,67 @@ func TestLoginLockSurvivesConfigFailures(t *testing.T) {
 	}
 }
 
+// TestLoginLockSurvivesAConfigFailureBeforeTheInstallation (PDK-1126e): while himmelblau.conf cannot be written before
+// a first installation or an upgrade (read-only or full /etc/himmelblau), the deny list is written and the lock's
+// session action runs; the packages are left alone and the failure is reported as stage config. Once the write
+// succeeds the next pass installs the packages and does not lock again.
+func TestLoginLockSurvivesAConfigFailureBeforeTheInstallation(t *testing.T) {
+	ctx := context.Background()
+	for _, upgrade := range []bool{false, true} {
+		t.Run(map[bool]string{false: "install", true: "upgrade"}[upgrade], func(t *testing.T) {
+			sys, l, events := loginFixture(t)
+			sys.Sessions = deviceSessions
+			s := loginSpec()
+			if upgrade {
+				l.Apply(ctx, loginResource(t, s))
+				sys.TakeCalls()
+				takeEvents(events)
+				s.Himmelblau.PackageVersion, s.Himmelblau.HelloPinMinLength = "4.0.5", 8
+				sys.AptVersion = "4.0.5-ubuntu24.04"
+			}
+			sys.FailWrite = reconcile.HimmelblauConf
+			s.LockedUsers = []string{"dave@acme.test"}
+			r := loginResource(t, s)
+			res := l.Apply(ctx, r)
+			if res.Status != reconcile.Error || !strings.HasPrefix(res.Message, protocol.LoginStageConfig+": ") {
+				t.Fatalf("apply %+v, want an error of stage config", res)
+			}
+			if f := sys.Files[reconcile.DenyList]; f == nil || string(f.Data) != "dave@acme.test\n" {
+				t.Fatalf("deny list %+v", f)
+			}
+			calls := sys.TakeCalls()
+			if !slices.Contains(calls, "loginctl lock-session 7") || !slices.Contains(calls, "loginctl lock-session 9") {
+				t.Fatalf("the lock's sessions were not locked: %q", calls)
+			}
+			if slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "apt-get install") }) {
+				t.Fatalf("installed without the configuration: %q", calls)
+			}
+			var failed bool
+			for _, e := range takeEvents(events) {
+				failed = failed || (e.typ == protocol.EventLoginApplyFailed && strings.Contains(e.data, `"stage":"config"`))
+			}
+			if !failed {
+				t.Fatal("no login.apply_failed of stage config")
+			}
+
+			sys.FailWrite = ""
+			if res := l.Apply(ctx, r); res.Status != reconcile.Changed {
+				t.Fatalf("retry %+v", res)
+			}
+			calls = sys.TakeCalls()
+			if slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "loginctl") }) {
+				t.Fatalf("locked again: %q", calls)
+			}
+			if v := sys.PackageVersion("himmelblau"); v != sys.AptVersion {
+				t.Fatalf("himmelblau %q after the retry", v)
+			}
+			if changes, err := l.Plan(ctx, r); err != nil || len(changes) != 0 {
+				t.Fatalf("plan after the retry %v %v", changes, err)
+			}
+		})
+	}
+}
+
 // TestLoginInstallsDespiteADropInFailure (PDK-1126): a drop-in that cannot be written before the installation does not
 // stop the apply before the deny list; the packages are installed and the failure is reported as stage config.
 func TestLoginInstallsDespiteADropInFailure(t *testing.T) {

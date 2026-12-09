@@ -165,7 +165,7 @@ func (p *Privileges) CreateProfile(ctx context.Context, in privilege.Profile) (p
 			return err
 		}
 		if privilege.RequiresStepUp(in) {
-			if err := requireRootGrant(ctx, rec); err != nil {
+			if err := requireRootGrant(ctx, q, rec); err != nil {
 				return err
 			}
 		}
@@ -238,7 +238,7 @@ func (p *Privileges) UpdateProfile(ctx context.Context, id uuid.UUID, patch Prof
 		}
 		steppedUp := profileChangeNeedsStepUp(cur, in)
 		if steppedUp {
-			if err := requireRootGrant(ctx, rec); err != nil {
+			if err := requireRootGrant(ctx, q, rec); err != nil {
 				return err
 			}
 		}
@@ -405,7 +405,7 @@ func (p *Privileges) CreateAssignment(ctx context.Context, in NewAssignment) (pg
 		assignmentProfileParams(rec, profile)
 		full := privilege.RequiresStepUp(profileOf(profile))
 		if full {
-			if err := requireRootGrant(ctx, rec); err != nil {
+			if err := requireRootGrant(ctx, q, rec); err != nil {
 				return err
 			}
 		}
@@ -484,7 +484,7 @@ func (p *Privileges) UpdateAssignmentScope(ctx context.Context, id uuid.UUID, de
 		rec.SetParam("device_group_id", idParam(deviceGroupID))
 		full := privilege.RequiresStepUp(profileOf(profile))
 		if full {
-			if err := requireRootGrant(ctx, rec); err != nil {
+			if err := requireRootGrant(ctx, q, rec); err != nil {
 				return err
 			}
 		}
