@@ -338,8 +338,8 @@ func TestChangeRequestExecutedEndsInTheSameTransaction(t *testing.T) {
 }
 
 // TestChangeRequestInterrupted: a claimed request whose execution never finished (the server stopped between the
-// approval and the execution) ends failed with result_code interrupted and keeps the approver's decided_at; an
-// unclaimed one expires.
+// approval and the execution) ends an hour later, before its expiry, failed with result_code interrupted and keeps the
+// approver's decided_at.
 func TestChangeRequestInterrupted(t *testing.T) {
 	w := newFourEyesWorld(t)
 	w.setFourEyes(t, true)
@@ -348,8 +348,9 @@ func TestChangeRequestInterrupted(t *testing.T) {
 		t.Fatal(err)
 	}
 	decided := time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Microsecond)
-	if _, err := w.super.Exec(context.Background(), `UPDATE change_request SET decided_by = $2, decided_by_name = 'bob', decided_at = $3,
-		expires_at = now() - interval '1 minute' WHERE id = $1`, r.ID, w.bob.ID, decided); err != nil {
+	// expires_at stays 7 days ahead: an interrupted approval ends an hour after it, not at the request's expiry.
+	if _, err := w.super.Exec(context.Background(), `UPDATE change_request SET decided_by = $2, decided_by_name = 'bob', decided_at = $3
+		WHERE id = $1`, r.ID, w.bob.ID, decided); err != nil {
 		t.Fatal(err)
 	}
 	sys := principal.With(context.Background(), principal.Principal{Kind: principal.KindSystem, Display: "worker", OrganizationID: w.org})
@@ -362,7 +363,7 @@ func TestChangeRequestInterrupted(t *testing.T) {
 		t.Fatalf("interrupted request = %+v, %v", got, err)
 	}
 	evs := w.events(t, audit.CodeChangeRequestExpired)
-	if len(evs) != 1 || evs[0].Params["result_code"] != changerequest.ResultInterrupted {
+	if len(evs) != 1 || evs[0].Params["interrupted"] != true {
 		t.Fatalf("change_request.expired %+v", evs)
 	}
 	if c := w.profileClass(t); c != string(privilege.ClassRestricted) {

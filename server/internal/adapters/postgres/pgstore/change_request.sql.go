@@ -163,8 +163,8 @@ UPDATE change_request SET
   state = CASE WHEN decided_by IS NULL THEN 'expired' ELSE 'failed' END,
   result_code = CASE WHEN decided_by IS NULL THEN result_code ELSE $1::text END,
   decided_at = CASE WHEN decided_by IS NULL THEN $2::timestamptz ELSE decided_at END
-WHERE id = $3 AND state = 'requested' AND expires_at <= $2::timestamptz
-  AND (decided_by IS NULL OR decided_at < $4::timestamptz)
+WHERE id = $3 AND state = 'requested'
+  AND ((decided_by IS NULL AND expires_at <= $2::timestamptz) OR (decided_by IS NOT NULL AND decided_at < $4::timestamptz))
 RETURNING id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id
 `
 
@@ -490,8 +490,8 @@ func (q *Queries) ListChangeRequests(ctx context.Context, arg ListChangeRequests
 
 const listChangeRequestsToExpire = `-- name: ListChangeRequestsToExpire :many
 SELECT id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id FROM change_request
-WHERE state = 'requested' AND expires_at <= $1::timestamptz
-  AND (decided_by IS NULL OR decided_at < $2::timestamptz)
+WHERE state = 'requested'
+  AND ((decided_by IS NULL AND expires_at <= $1::timestamptz) OR (decided_by IS NOT NULL AND decided_at < $2::timestamptz))
 ORDER BY expires_at, id
 LIMIT $3
 `
@@ -502,8 +502,8 @@ type ListChangeRequestsToExpireParams struct {
 	MaxRows       int32
 }
 
-// Open requests past expires_at, oldest first. A claimed request is being executed; it is ended only when its execution
-// did not finish before claimed_before (the server stopped in between).
+// Unclaimed requests past expires_at, and claimed ones whose execution did not finish before claimed_before (the server
+// stopped in between), oldest first.
 func (q *Queries) ListChangeRequestsToExpire(ctx context.Context, arg ListChangeRequestsToExpireParams) ([]ChangeRequest, error) {
 	rows, err := q.db.Query(ctx, listChangeRequestsToExpire, arg.Now, arg.ClaimedBefore, arg.MaxRows)
 	if err != nil {

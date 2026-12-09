@@ -71,11 +71,11 @@ WHERE id = @id AND state = 'requested' AND decided_by IS NULL
 RETURNING *;
 
 -- name: ListChangeRequestsToExpire :many
--- Open requests past expires_at, oldest first. A claimed request is being executed; it is ended only when its execution
--- did not finish before claimed_before (the server stopped in between).
+-- Unclaimed requests past expires_at, and claimed ones whose execution did not finish before claimed_before (the server
+-- stopped in between), oldest first.
 SELECT * FROM change_request
-WHERE state = 'requested' AND expires_at <= @now::timestamptz
-  AND (decided_by IS NULL OR decided_at < @claimed_before::timestamptz)
+WHERE state = 'requested'
+  AND ((decided_by IS NULL AND expires_at <= @now::timestamptz) OR (decided_by IS NOT NULL AND decided_at < @claimed_before::timestamptz))
 ORDER BY expires_at, id
 LIMIT @max_rows;
 
@@ -86,8 +86,8 @@ UPDATE change_request SET
   state = CASE WHEN decided_by IS NULL THEN 'expired' ELSE 'failed' END,
   result_code = CASE WHEN decided_by IS NULL THEN result_code ELSE @interrupted::text END,
   decided_at = CASE WHEN decided_by IS NULL THEN @now::timestamptz ELSE decided_at END
-WHERE id = @id AND state = 'requested' AND expires_at <= @now::timestamptz
-  AND (decided_by IS NULL OR decided_at < @claimed_before::timestamptz)
+WHERE id = @id AND state = 'requested'
+  AND ((decided_by IS NULL AND expires_at <= @now::timestamptz) OR (decided_by IS NOT NULL AND decided_at < @claimed_before::timestamptz))
 RETURNING *;
 
 -- name: HasExpiredChangeRequests :one

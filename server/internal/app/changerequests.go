@@ -29,7 +29,9 @@ var (
 // (transport/http/admin/changerequests.go, plan M21 decision 33).
 type ChangeOperation interface {
 	// Fingerprint is the state of the operation's target ("" for a create); a different value at approval means the
-	// target changed since the request.
+	// target changed since the request. It must read committed state through its own transaction (the use case's read
+	// method), never the executing transaction: the gate calls it again during the execution, after the use case
+	// locked the target and possibly already wrote it, and it must see the state before that write.
 	Fingerprint(ctx context.Context) (string, error)
 	// Execute calls the same use-case method as the operation's HTTP handler.
 	Execute(ctx context.Context) error
@@ -363,8 +365,9 @@ func (c *ChangeRequests) Expire(ctx context.Context, now time.Time) (int, error)
 	if p, ok := principal.From(ctx); !ok || p.Kind != principal.KindSystem {
 		return 0, problem.Unauthenticated
 	}
-	// A claimed request whose execution did not finish within an hour was interrupted (the server stopped); it ends
-	// failed with result_code interrupted instead of expired (ExpireChangeRequest).
+	// A claimed request whose execution did not finish within an hour was interrupted (the server stopped); the next
+	// round after that hour ends it failed with result_code interrupted, regardless of its expires_at
+	// (ExpireChangeRequest).
 	claimedBefore := now.Add(-time.Hour)
 	var due []pgstore.ChangeRequest
 	if err := c.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
@@ -389,9 +392,7 @@ func (c *ChangeRequests) Expire(ctx context.Context, now time.Time) (int, error)
 			if err != nil {
 				return false, err
 			}
-			if ended.ResultCode != nil {
-				rec.SetParam("result_code", *ended.ResultCode)
-			}
+			rec.SetParam("interrupted", ended.State == changerequest.StateFailed)
 			return true, nil
 		})
 		if err != nil {

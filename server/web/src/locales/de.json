@@ -773,7 +773,7 @@
       "approved": "{actor} hat den Änderungsantrag von {requested_by} für {operation} freigegeben",
       "rejected": "{actor} hat den Änderungsantrag von {requested_by} für {operation} abgelehnt: {decision_reason}",
       "cancelled": "{actor} hat den Änderungsantrag für {operation} zurückgezogen",
-      "expired": "Der Änderungsantrag von {requested_by} für {operation} ist ohne Entscheidung abgelaufen"
+      "expired": "{interrupted, select, true {Der freigegebene Änderungsantrag von {requested_by} für {operation} wurde unterbrochen, bevor die Änderung ausgeführt war} other {Der Änderungsantrag von {requested_by} für {operation} ist ohne Entscheidung abgelaufen}}"
     }
   },
   "organizations": {

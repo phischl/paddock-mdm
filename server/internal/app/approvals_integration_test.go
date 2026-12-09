@@ -456,7 +456,8 @@ func TestChangeRequestRejectCancelExpire(t *testing.T) {
 		t.Fatalf("open request = %+v, %v", r, err)
 	}
 	evs := w.events(t, audit.CodeChangeRequestExpired)
-	if len(evs) != 1 || evs[0].Params["change_request_id"] != expiring.String() || evs[0].Actor.Type != audit.ActorSystem {
+	if len(evs) != 1 || evs[0].Params["change_request_id"] != expiring.String() || evs[0].Actor.Type != audit.ActorSystem ||
+		evs[0].Params["interrupted"] != false {
 		t.Fatalf("change_request.expired %+v", evs)
 	}
 	if _, ok := evs[0].Params["body"]; ok {

@@ -773,7 +773,7 @@
       "approved": "{actor} approved the change request of {requested_by} for {operation}",
       "rejected": "{actor} rejected the change request of {requested_by} for {operation}: {decision_reason}",
       "cancelled": "{actor} cancelled the change request for {operation}",
-      "expired": "The change request of {requested_by} for {operation} expired without a decision"
+      "expired": "{interrupted, select, true {The approved change request of {requested_by} for {operation} was interrupted before its change was executed} other {The change request of {requested_by} for {operation} expired without a decision}}"
     }
   },
   "organizations": {

@@ -2226,8 +2226,8 @@ var registry = map[Code]Definition{
 	},
 	CodeChangeRequestExpired: {
 		Code: CodeChangeRequestExpired, Emitted: true,
-		Description: "A change request expired 7 days after it was requested without a decision (actor: system; the worker's change request round). An approved request whose execution was interrupted (the server stopped before it finished; its change did not commit) is ended by the same round as failed with result_code interrupted.",
-		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by", "result_code"},
+		Description: "A change request expired 7 days after it was requested without a decision (actor: system; the worker's change request round). An approved request whose execution was interrupted (the server stopped before it finished; its change did not commit) is ended by the first round an hour after its approval as failed with result_code interrupted; interrupted is true then and false for an expiry.",
+		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by", "interrupted"},
 		Outcomes:    []Outcome{OutcomeSuccess},
 	},
 	CodeComplianceSnapshotRecorded: {

@@ -54,7 +54,7 @@ func NewApprovals(runner *ActionRunner, org *db.OrgPool, platform *db.PlatformPo
 type changeRequestMarker struct {
 	id          uuid.UUID
 	requestedBy string
-	// fingerprint, when set, is compared with want inside the executing transaction, after the use case locked its
+	// fingerprint, when set, is compared with want during the executing transaction, after the use case locked its
 	// target: a change in between fails the execution as stale (plan M21 decision 28).
 	fingerprint func(context.Context) (string, error)
 	want        string
@@ -109,6 +109,9 @@ func passApproved(ctx context.Context, q *pgstore.Queries, rec Recorder, m *chan
 		return nil
 	}
 	if m.fingerprint != nil {
+		// The fingerprint is read on a second pool connection, not through q: it must see the committed state, because a
+		// guard can reach the gate after the use case wrote the target in q. The executing transaction holds the
+		// target's lock, so no other change can commit in between; the second connection is held only for that read.
 		current, err := m.fingerprint(ctx)
 		if err != nil {
 			return err
