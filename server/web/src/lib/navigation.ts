@@ -97,6 +97,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
     items: [
       { to: '/users', label: 'nav.users', icon: 'user', visible: orgReader },
       { to: '/user-groups', label: 'nav.userGroups', icon: 'users', visible: orgReader },
+      { to: '/user-offboardings', label: 'nav.userOffboardings', icon: 'user', visible: (a) => a.canDelete || a.canReadAudit, testid: 'nav-user-offboardings' },
       { to: '/api-tokens', label: 'nav.apiTokens', icon: 'key', visible: orgReader },
       { to: '/settings/notifications', label: 'nav.notifications', icon: 'bell', visible: (a) => a.canReadAudit, testid: 'nav-notifications' },
       { to: '/settings/mcp', label: 'nav.mcpSettings', icon: 'cog', visible: orgReader },

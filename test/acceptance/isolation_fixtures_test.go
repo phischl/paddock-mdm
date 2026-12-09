@@ -81,6 +81,37 @@ type isolationWorld struct {
 	globexExport string
 	// globexDiagnostics is a diagnostics bundle of globexDevice (seedGlobexDiagnostics).
 	globexDiagnostics string
+	// globexHandoverDevice is a globex device of its own with one hand-over (seedGlobexHandover): globexDevice has a
+	// pending destroy, which refuses a hand-over.
+	globexHandoverDevice string
+	// globexHandover is the hand-over of globexHandoverDevice.
+	globexHandover string
+}
+
+// seedGlobexHandover enrolls a further globex device and hands it over to globexUser as carol, so a device's hand-over
+// list has globex data to find. Both switches are off, so the hand-over queues no command and moves no assignment.
+func seedGlobexHandover(t *testing.T, w *isolationWorld) {
+	t.Helper()
+	hostname := "globex-iso-handover-" + uniqueSuffix()
+	dev, s := enroll(t, w.globexEnrollment, hostname)
+	if s.Status != "active" {
+		t.Fatalf("globex hand-over device enrollment %+v", s)
+	}
+	w.globexHandoverDevice = dev.DeviceID
+	w.globexIDs = append(w.globexIDs, w.globexHandoverDevice)
+	res := call(t, w.carol, http.MethodPost, "/api/v1/devices/"+dev.DeviceID+"/hand-over", map[string]any{
+		"new_owner_ids": []string{w.globexUser}, "reason": "globex isolation hand-over", "confirm_hostname": hostname,
+		"move_login_assignments": false, "rotate_local_admin": false,
+	})
+	expectStatus(t, res, http.StatusOK, "")
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := res.JSON(&out); err != nil || out.ID == "" {
+		t.Fatalf("globex hand-over %s: %v", res.Body, err)
+	}
+	w.globexHandover = out.ID
+	w.globexIDs = append(w.globexIDs, w.globexHandover)
 }
 
 // seedGlobexDiagnostics requests a diagnostics bundle of globexDevice as carol once and adds its ID to the globex IDs.
@@ -818,6 +849,12 @@ var isolationFixtures = map[string]isolationFixture{
 	"GET /api/v1/devices/{id}/logins": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/logins" }, nil),
 	"PUT /api/v1/devices/{id}/owners": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/owners" },
 		map[string]any{"user_ids": []string{}}),
+	"POST /api/v1/devices/{id}/hand-over": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/hand-over" },
+		map[string]any{"new_owner_ids": []string{}, "reason": "isolation", "confirm_hostname": "x"}),
+	"GET /api/v1/devices/{id}/handovers": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/handovers" }, nil),
+	"PUT /api/v1/devices/{id}/handovers/{handover_id}/checklist": itemFixture(func(w *isolationWorld) string {
+		return "/api/v1/devices/" + w.globexDevice + "/handovers/" + uuid.NewString() + "/checklist"
+	}, map[string]any{"boot_pin_changed": true, "previous_user_data_handled": true}),
 	"PUT /api/v1/devices/{id}/name": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/name" },
 		map[string]any{"name": "isolation-name"}),
 	"GET /api/v1/devices/{id}/effective-config": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/effective-config" }, nil),
@@ -1125,6 +1162,7 @@ var listParents = map[string]func(w *isolationWorld) string{
 	"/api/v1/device-groups/{id}/devices":    func(w *isolationWorld) string { return w.globexDeviceGroup },
 	"/api/v1/user-groups/{id}/members":      func(w *isolationWorld) string { return w.globexUserGroup },
 	"/api/v1/devices/{id}/commands":         func(w *isolationWorld) string { return w.globexDevice },
+	"/api/v1/devices/{id}/handovers":        func(w *isolationWorld) string { return w.globexHandoverDevice },
 	"/api/v1/devices/{id}/software":         func(w *isolationWorld) string { return w.globexDevice },
 	"/api/v1/devices/{id}/managed-software": func(w *isolationWorld) string { return w.globexDevice },
 	"/api/v1/software-catalog/{id}/devices": func(w *isolationWorld) string { return w.globexEntry },
@@ -1222,6 +1260,7 @@ var listIsolationQueries = map[string][]url.Values{
 	"/api/v1/device-groups/{id}/devices": {{"q": {"globex-iso"}}, {"state": {"active"}}},
 	"/api/v1/users":                      {{"q": {"globex-iso"}}, {"source": {"local"}, "sort": {"-created_at"}, "page_size": {"100"}}},
 	"/api/v1/user-groups":                {{"q": {"globex-iso"}}},
+	"/api/v1/user-offboardings":          {{"q": {"globex-iso"}}, {"state": {"completed"}, "sort": {"-created_at"}, "page_size": {"100"}}},
 	"/api/v1/user-groups/{id}/members":   {{"q": {"globex-iso"}}, {"source": {"local"}}},
 	"/api/v1/permission-profiles":        {{"q": {"globex-iso"}}, {"class": {"restricted"}, "page_size": {"100"}}},
 	"/api/v1/profile-assignments":        {{"q": {"globex-iso"}}, {"subject_type": {"group"}, "page_size": {"100"}}},
@@ -1229,6 +1268,7 @@ var listIsolationQueries = map[string][]url.Values{
 	// seedGlobexUpstream is carol's, never alice's.
 	"/api/v1/upstream-groups":               {{"q": {"globex-iso"}}, {"page_size": {"100"}}},
 	"/api/v1/devices/{id}/commands":         {{"q": {"rotate"}}, {"type": {"rotate_admin_password"}, "status": {"pending", "delivered"}}},
+	"/api/v1/devices/{id}/handovers":        {{"sort": {"created_at"}}, {"sort": {"-created_at"}, "page_size": {"100"}}},
 	"/api/v1/software":                      {{"q": {"globex-iso"}}, {"has_vulnerabilities": {"true"}, "page_size": {"100"}}},
 	"/api/v1/vulnerabilities":               {{"q": {"CVE-2099"}, "page_size": {"100"}}, {"severity": {"high"}, "page_size": {"100"}}},
 	"/api/v1/devices/{id}/software":         {{"q": {"globex-iso"}}},

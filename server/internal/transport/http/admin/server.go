@@ -55,6 +55,7 @@ type Deps struct {
 	Conversions      *app.DiskConversions
 	Privileges       *app.Privileges
 	Commands         *app.DeviceCommands
+	Handovers        *app.DeviceHandovers
 	LocalAdmin       *app.LocalAdmin
 	Autoinstall      *app.Autoinstall
 	Disk             *app.Disk
@@ -196,6 +197,8 @@ var privileged = map[string]struct {
 	"POST /api/v1/enrollment-tokens":                                       {app.ScopeOrg, app.SpecEnrollmentTokenCreate},
 	"PUT /api/v1/devices/{id}/groups":                                      {app.ScopeOrg, app.SpecDeviceSetGroups},
 	"PUT /api/v1/devices/{id}/owners":                                      {app.ScopeOrg, app.SpecDeviceSetOwners},
+	"POST /api/v1/devices/{id}/hand-over":                                  {app.ScopeOrg, app.SpecDeviceHandOver},
+	"PUT /api/v1/devices/{id}/handovers/{handover_id}/checklist":           {app.ScopeOrg, app.SpecDeviceHandoverChecklist},
 	"POST /api/v1/devices/{id}/update-agent":                               {app.ScopeOrg, app.SpecAgentUpdateRequest},
 	"POST /api/v1/devices/{id}/uninstall":                                  {app.ScopeOrg, app.SpecUninstallRequest},
 	"POST /api/v1/devices/{id}/uninstall/cancel":                           {app.ScopeOrg, app.SpecUninstallCancel},
@@ -383,7 +386,7 @@ func NewHandler(d Deps) http.Handler {
 	h := &handlers{
 		groups: d.DeviceGroups, orgs: d.Organizations, accounts: d.Accounts, audit: d.AuditLog, integrity: d.AuditIntegrity, exports: d.AuditExports, deletedAudit: d.DeletedOrgAudit, tokens: d.Tokens,
 		devices: d.Devices, managed: d.Managed, releases: d.Releases, users: d.Users, userOffboardings: d.UserOffboardings, userGroups: d.UserGroups,
-		logins: d.Logins, loginSettings: d.LoginSettings, watchedUnits: d.WatchedUnits, loginHistory: d.LoginHistory, agentUpdates: d.AgentUpdates, uninstalls: d.Uninstalls, conversions: d.Conversions, privileges: d.Privileges, commands: d.Commands,
+		logins: d.Logins, loginSettings: d.LoginSettings, watchedUnits: d.WatchedUnits, loginHistory: d.LoginHistory, agentUpdates: d.AgentUpdates, uninstalls: d.Uninstalls, conversions: d.Conversions, privileges: d.Privileges, commands: d.Commands, handovers: d.Handovers,
 		localAdmin: d.LocalAdmin, autoinstall: d.Autoinstall, disk: d.Disk, recoveryExports: d.RecoveryExports, revocations: d.Revocations, dms: d.DMS,
 		inventory: d.Inventory, configStatus: d.ConfigStatus, updates: d.Updates, reboot: d.RebootPolicies, rolloutSettings: d.RolloutSettings, configRollouts: d.ConfigRollouts, privacy: d.Privacy, readAudit: d.ReadAudit, attention: d.Attention, findings: d.Findings, notifications: d.Notifications, accountList: d.AccountList, overview: d.Overview, apiTokens: d.APITokens, softwareSources: d.SoftwareSources, softwarePackages: d.SoftwarePackages, softwareCatalog: d.SoftwareCatalog, softwareRequests: d.SoftwareRequests, softwareStatus: d.SoftwareStatus, compileWarnings: d.CompileWarnings, backupTargets: d.BackupTargets, backupSchedule: d.BackupSchedule, backupRuns: d.BackupRuns, backupRestorePlans: d.BackupRestorePlans,
 		securityReview: d.SecurityReview,

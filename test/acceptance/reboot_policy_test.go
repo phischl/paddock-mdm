@@ -158,6 +158,11 @@ func TestRebootPolicy(t *testing.T) {
 	latestBundle(t, d, 2*time.Minute, func(b *bundle.Bundle) bool { return b.Reboot == nil })
 	expectStatus(t, call(t, alice, http.MethodDelete, rebootGroupPath(one), nil), http.StatusNoContent, "")
 	expectStatus(t, call(t, alice, http.MethodDelete, rebootGroupPath(two), nil), http.StatusNoContent, "")
+	// Without overrides the organization's enforce applies again; seeing it first keeps the wait for off below from
+	// passing on the bundle the override of off already produced (an identical bundle is never offered again).
+	latestBundle(t, d, 2*time.Minute, func(b *bundle.Bundle) bool {
+		return b.Reboot != nil && b.Reboot.Mode == "enforce" && b.Reboot.DeadlineDays == 7
+	})
 	expectStatus(t, call(t, alice, http.MethodPut, rebootSettingsPath, rebootBody("off", 7)), http.StatusOK, "")
 	latestBundle(t, d, 2*time.Minute, func(b *bundle.Bundle) bool { return b.Reboot == nil })
 }

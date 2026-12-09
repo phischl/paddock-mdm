@@ -180,7 +180,9 @@ var identityAuditCases = map[string][]auditCase{
 			id, username := localUserIn(t, w.alice, "a3-off", "acme.test")
 			res := call(t, w.alice, http.MethodPost, "/api/v1/users/"+id+"/offboard", offboardBody(username, "revoke_api_tokens"))
 			expectStatus(t, res, http.StatusOK, "")
-			expectOneEvent(t, w.alice, res.RequestID, "user.offboarding_started", "success")
+			// The run records its completion under the same correlation ID (plan M20 decision 24): one of each.
+			expectOneEventOfCode(t, w.alice, res.RequestID, "user.offboarding_started", "success")
+			expectOneEventOfCode(t, w.alice, res.RequestID, "user.offboarding_completed", "success")
 		}},
 		{"validation failure", func(t *testing.T, w *auditWorld) {
 			id, username := localUserIn(t, w.alice, "a3-off", "acme.test")

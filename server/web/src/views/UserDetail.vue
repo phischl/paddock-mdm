@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import DataList from '../components/DataList.vue'
 import EffectiveProfileView from '../components/EffectiveProfileView.vue'
+import UserOffboardDialog from '../components/UserOffboardDialog.vue'
 import StatusChip from '../components/StatusChip.vue'
 import TimeCell from '../components/TimeCell.vue'
 import type { Device, UserDetail, UserEffectiveProfile, UserEnrolmentLink, UserGroup, UserSoftware } from '../api/client'
@@ -36,6 +37,7 @@ const groups = ref<UserGroup[]>([])
 const deviceID = ref<string | null>(null)
 const effective = ref<UserEffectiveProfile | null>(null)
 const editOpen = ref(false)
+const offboardOpen = ref(false)
 const editName = ref('')
 const editEmail = ref('')
 const editProblem = ref('')
@@ -237,6 +239,16 @@ async function saveEdit(): Promise<void> {
             {{ t(user.locked ? 'users.unlock' : 'users.lock') }}
           </v-btn>
           <v-btn
+            v-if="session.canDelete"
+            color="error"
+            variant="tonal"
+            data-testid="offboard-user"
+            :disabled="pending"
+            @click="offboardOpen = true"
+          >
+            {{ t('userOffboarding.action') }}
+          </v-btn>
+          <v-btn
             v-if="session.canDelete && user.source === 'local'"
             color="error"
             variant="outlined"
@@ -432,6 +444,13 @@ async function saveEdit(): Promise<void> {
       />
     </template>
 
+    <UserOffboardDialog
+      v-if="offboardOpen && user"
+      :user-id="user.id"
+      :username="user.username"
+      @close="offboardOpen = false"
+      @changed="load"
+    />
     <v-dialog
       v-model="editOpen"
       max-width="32rem"

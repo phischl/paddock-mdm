@@ -5,7 +5,7 @@ package mcpcatalog
 import "encoding/json"
 
 // Version identifies this catalog: the SHA-256 of the JSON encoding of the tool table.
-const Version = "8d35c949b6071cd9b6a8434e8ea8a39912537022d9ebbedb59d6f60acc90cffb"
+const Version = "7f5b6947d6deddc157f4adc5b49355fc429dce889b8e6651514b75440711e617"
 
 var tools = []Tool{
 	{
@@ -2889,6 +2889,24 @@ var tools = []Tool{
 		InputSchema: json.RawMessage("{\"properties\":{\"body\":{\"properties\":{\"reason\":{\"description\":\"Why the rollout is halted.\",\"maxLength\":500,\"minLength\":2,\"type\":\"string\"}},\"required\":[\"reason\"],\"type\":\"object\"},\"id\":{\"format\":\"uuid\",\"type\":\"string\"}},\"required\":[\"body\",\"id\"],\"type\":\"object\"}"),
 	},
 	{
+		Name:        "handOverDevice",
+		Method:      "POST",
+		Path:        "/api/v1/devices/{id}/hand-over",
+		Pattern:     "POST /api/v1/devices/{id}/hand-over",
+		Tag:         "devices",
+		Scope:       ScopeOrganization,
+		Class:       ClassWrite,
+		StepUp:      false,
+		Expose:      true,
+		Bootstrap:   false,
+		Destructive: false,
+		Idempotent:  false,
+		AuditCode:   "device.handed_over",
+		Summary:     "",
+		Description: "Roles: org_admin, org_operator. Hands an active device over to other people in one audited action: the owners are replaced by new_owner_ids (0 to 10 users), with move_login_assignments (default true) the previous owners' direct login assignments are removed and the new owners' added (group assignments stay; the directory group follows as for the login assignment), and with rotate_local_admin (default true) a rotate_admin_password command is issued. The hand-over records a checklist of what Paddock cannot do (boot_pin_changed, previous_user_data_handled). Paddock deletes, moves and changes nothing on the device: the previous user's files stay on its disk and the previous user still knows the boot PIN; to keep the new user from the previous user's data, reinstall the device. The hand-over changes owners and login assignments only, which the root-grant guards do not evaluate (like PUT /devices/{id}/owners and PUT /devices/{id}/login-assignment): it needs no step-up, is open to org_operator and is unaffected by the four-eyes setting. confirm_hostname must equal the device's hostname. 422 invalid_request: a wrong confirm_hostname or a reason outside 2-500 characters; 400 invalid_request: an unknown user or more than 10 new owners; 409 invalid_state: the device is not active, an uninstall is requested, or a Lock or Destroy is pending.\n\nChanges data; needs your MCP write access.",
+		InputSchema: json.RawMessage("{\"properties\":{\"body\":{\"additionalProperties\":false,\"properties\":{\"confirm_hostname\":{\"type\":\"string\"},\"move_login_assignments\":{\"default\":true,\"type\":\"boolean\"},\"new_owner_ids\":{\"items\":{\"format\":\"uuid\",\"type\":\"string\"},\"maxItems\":10,\"type\":\"array\"},\"reason\":{\"maxLength\":500,\"minLength\":2,\"type\":\"string\"},\"rotate_local_admin\":{\"default\":true,\"type\":\"boolean\"}},\"required\":[\"new_owner_ids\",\"reason\",\"confirm_hostname\"],\"type\":\"object\"},\"id\":{\"format\":\"uuid\",\"type\":\"string\"}},\"required\":[\"body\",\"id\"],\"type\":\"object\"}"),
+	},
+	{
 		Name:        "importAgentRelease",
 		Method:      "POST",
 		Path:        "/api/platform/v1/agent-releases/import",
@@ -3463,6 +3481,24 @@ var tools = []Tool{
 		Summary:     "",
 		Description: "Roles: org_admin, org_operator, org_auditor.\n\nRead-only. Paged: page, page_size (10/25/50/100), sort (allow list: name, created_at, updated_at), q (search over: name, description).",
 		InputSchema: json.RawMessage("{\"properties\":{\"page\":{\"default\":1,\"description\":\"Page number. page × page_size may not exceed 10000 (400 page_out_of_range).\",\"minimum\":1,\"type\":\"integer\"},\"page_size\":{\"default\":25,\"enum\":[10,25,50,100],\"type\":\"integer\"},\"q\":{\"description\":\"Case-insensitive substring search over the fields listed in x-paddock-list.search.\",\"maxLength\":100,\"minLength\":2,\"type\":\"string\"},\"sort\":{\"default\":\"name\",\"description\":\"Sort field; \\\"-\\\" prefix sorts descending. The id is the tie-breaker.\",\"enum\":[\"name\",\"-name\",\"created_at\",\"-created_at\",\"updated_at\",\"-updated_at\"],\"type\":\"string\"}},\"type\":\"object\"}"),
+	},
+	{
+		Name:        "listDeviceHandovers",
+		Method:      "GET",
+		Path:        "/api/v1/devices/{id}/handovers",
+		Pattern:     "GET /api/v1/devices/{id}/handovers",
+		Tag:         "devices",
+		Scope:       ScopeOrganization,
+		Class:       ClassRead,
+		StepUp:      false,
+		Expose:      true,
+		Bootstrap:   false,
+		Destructive: false,
+		Idempotent:  true,
+		AuditCode:   "",
+		Summary:     "",
+		Description: "Roles: org_admin, org_operator, org_auditor. The hand-overs of the device, newest first (plan M20 decision 31).\n\nRead-only. Paged: page, page_size (10/25/50/100), sort (allow list: created_at).",
+		InputSchema: json.RawMessage("{\"properties\":{\"id\":{\"format\":\"uuid\",\"type\":\"string\"},\"page\":{\"default\":1,\"description\":\"Page number. page × page_size may not exceed 10000 (400 page_out_of_range).\",\"minimum\":1,\"type\":\"integer\"},\"page_size\":{\"default\":25,\"enum\":[10,25,50,100],\"type\":\"integer\"},\"sort\":{\"default\":\"-created_at\",\"description\":\"Sort field; \\\"-\\\" prefix sorts descending. The id is the tie-breaker.\",\"enum\":[\"created_at\",\"-created_at\"],\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}"),
 	},
 	{
 		Name:        "listDeviceLogins",
@@ -4705,6 +4741,24 @@ var tools = []Tool{
 		Summary:     "",
 		Description: "Roles: org_admin, org_operator. Replaces the device group memberships. A change that gives a user root on a device they did not have before (also through the combination of several profiles) needs org_admin (403 forbidden otherwise) and a step-up (403 step_up_required; API tokens cannot satisfy it).\n\nChanges data; needs your MCP write access.",
 		InputSchema: json.RawMessage("{\"properties\":{\"body\":{\"additionalProperties\":false,\"properties\":{\"device_group_ids\":{\"items\":{\"format\":\"uuid\",\"type\":\"string\"},\"maxItems\":100,\"type\":\"array\"}},\"required\":[\"device_group_ids\"],\"type\":\"object\"},\"id\":{\"format\":\"uuid\",\"type\":\"string\"}},\"required\":[\"body\",\"id\"],\"type\":\"object\"}"),
+	},
+	{
+		Name:        "setDeviceHandoverChecklist",
+		Method:      "PUT",
+		Path:        "/api/v1/devices/{id}/handovers/{handover_id}/checklist",
+		Pattern:     "PUT /api/v1/devices/{id}/handovers/{handover_id}/checklist",
+		Tag:         "devices",
+		Scope:       ScopeOrganization,
+		Class:       ClassWrite,
+		StepUp:      false,
+		Expose:      true,
+		Bootstrap:   false,
+		Destructive: false,
+		Idempotent:  true,
+		AuditCode:   "device.handover_checklist_changed",
+		Summary:     "",
+		Description: "Roles: org_admin, org_operator. Records what was done by hand after a hand-over: whether the boot PIN was changed and whether the previous user's data was handled. A hand-over of another device or organization: 404 not_found.\n\nChanges data; needs your MCP write access.",
+		InputSchema: json.RawMessage("{\"properties\":{\"body\":{\"additionalProperties\":false,\"properties\":{\"boot_pin_changed\":{\"type\":\"boolean\"},\"previous_user_data_handled\":{\"type\":\"boolean\"}},\"required\":[\"boot_pin_changed\",\"previous_user_data_handled\"],\"type\":\"object\"},\"handover_id\":{\"format\":\"uuid\",\"type\":\"string\"},\"id\":{\"format\":\"uuid\",\"type\":\"string\"}},\"required\":[\"body\",\"handover_id\",\"id\"],\"type\":\"object\"}"),
 	},
 	{
 		Name:        "setDeviceLoginAssignment",

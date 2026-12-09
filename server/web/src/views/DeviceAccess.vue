@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
+import DeviceHandovers from '../components/DeviceHandovers.vue'
 import TimeCell from '../components/TimeCell.vue'
 import { deviceDetailKey } from '../lib/deviceDetailPage'
 import { reportText } from '../lib/devices'
@@ -10,7 +11,7 @@ import { usePending } from '../composables/usePending'
 /** The Login & sudo tab of a device (plan M7c decision 29): login assignment, effective sudo rights, latest reports. */
 const page = inject(deviceDetailKey)
 if (!page) throw new Error('DeviceAccess outside the device frame')
-const { device, users, userGroups, loginUsers, loginGroups, loginSaved, sudo, saveLogin, toggleSuspension } = page
+const { device, users, userGroups, loginUsers, loginGroups, loginSaved, sudo, saveLogin, toggleSuspension, changed } = page
 const { t } = useI18n()
 const { pending, run } = usePending()
 const session = useSessionStore()
@@ -107,6 +108,14 @@ const d = computed(() => device.value!)
         </form>
       </div>
     </section>
+
+    <DeviceHandovers
+      :device-id="d.id"
+      :hostname="d.hostname"
+      :active="d.state === 'active'"
+      :can-write="session.canWrite"
+      @changed="changed"
+    />
 
     <section
       class="pd-panel"
