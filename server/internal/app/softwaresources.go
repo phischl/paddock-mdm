@@ -112,6 +112,9 @@ func (s *SoftwareSources) Create(ctx context.Context, in software.SourceInput) (
 		if err != nil {
 			return softwareSourceProblem(err)
 		}
+		if err := approvalGate(ctx, q, rec); err != nil {
+			return err
+		}
 		rec.SetParam("fingerprint", key.Fingerprint)
 		rec.SetParam("weak_key", key.WeakKey)
 		org, err := orgOf(ctx)
@@ -160,6 +163,9 @@ func (s *SoftwareSources) Update(ctx context.Context, id uuid.UUID, in SourceUpd
 		rec.SetTarget(sourceTarget(old))
 		if old.Kind == software.SourceKindPaddock {
 			return errSystemSource
+		}
+		if err := approvalGate(ctx, q, rec); err != nil {
+			return err
 		}
 		merged, fields := mergeSource(old, in)
 		rec.SetParam("name", software.DisplayParam(merged.Name, software.MaxNameLength))

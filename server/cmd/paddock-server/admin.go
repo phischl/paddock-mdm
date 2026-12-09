@@ -37,7 +37,7 @@ import (
 // agent-rollout-resume: ADR 0034 amendment 2026-10-26; upgrade-check: plan M16 decision 4; enrolment-link: ADR 0053
 // decision 1).
 type adminCommand struct {
-	name    string             // bump-bundle-seq | raise-bundle-seq | recompile | rebuild-cache | allowlist | agent-release | agent-rollout | agent-rollout-halt | agent-rollout-resume | security-review | end-sessions | auto-unseal | upgrade-check | record-bundle-prune | enrolment-link
+	name    string             // bump-bundle-seq | raise-bundle-seq | recompile | rebuild-cache | allowlist | agent-release | agent-rollout | agent-rollout-halt | agent-rollout-resume | security-review | end-sessions | auto-unseal | upgrade-check | record-bundle-prune | enrolment-link | four-eyes
 	by      int64              // bump-bundle-seq only
 	atLeast int64              // raise-bundle-seq only
 	sub     string             // allowlist: show | disable | add; auto-unseal: show | verify | disable
@@ -50,6 +50,8 @@ type adminCommand struct {
 	prune   app.BundlePrune    // record-bundle-prune
 	check   bool               // record-bundle-prune --check
 	user    string             // enrolment-link
+	org     string             // four-eyes disable
+	reason  string             // four-eyes disable
 }
 
 // parseAdmin parses the arguments after "admin"; every error is a usage error.
@@ -156,6 +158,16 @@ func parseAdmin(args []string) (adminCommand, error) {
 	case "enrolment-link":
 		fs.Func("username", "", onceFlag(&cmd.user))
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || strings.TrimSpace(cmd.user) == "" {
+			return adminCommand{}, errUsage
+		}
+	case "four-eyes":
+		if len(args) < 2 || args[1] != "disable" {
+			return adminCommand{}, errUsage
+		}
+		cmd.sub = args[1]
+		fs.Func("org", "", onceFlag(&cmd.org))
+		fs.Func("reason", "", onceFlag(&cmd.reason))
+		if fs.Parse(args[2:]) != nil || fs.NArg() != 0 || cmd.org == "" || strings.TrimSpace(cmd.reason) == "" {
 			return adminCommand{}, errUsage
 		}
 	default:
@@ -330,8 +342,26 @@ func runAdmin(ctx context.Context, l *config.Loader, args []string) error {
 		ak := authentik.New(akCfg.URL, akCfg.Token)
 		links := app.NewPlatformEnrolmentLinks(admin.Runner(), platformPool, ak, ak)
 		return runEnrolmentLink(ctx, links, cmd.user, os.Stdout)
+	case "four-eyes":
+		return runFourEyesDisable(ctx, app.NewApprovals(admin.Runner(), pool, platformPool, nil), cmd, os.Stdout)
 	}
 	return nil
+}
+
+// fourEyesDisabler is app.Approvals.
+type fourEyesDisabler interface {
+	DisableByPlatform(ctx context.Context, slug, reason string) error
+}
+
+// runFourEyesDisable is paddock-server admin four-eyes disable (plan M21 decision 26): it switches four-eyes approval
+// off for an organization that lost its second administrator and records
+// organization.four_eyes_disabled_by_platform in the organization's log.
+func runFourEyesDisable(ctx context.Context, approvals fourEyesDisabler, cmd adminCommand, out io.Writer) error {
+	if err := approvals.DisableByPlatform(ctx, cmd.org, strings.TrimSpace(cmd.reason)); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(out, "four-eyes approval is off for %s\n", cmd.org)
+	return err
 }
 
 // enrolmentLinkCreator is app.PlatformEnrolmentLinks.

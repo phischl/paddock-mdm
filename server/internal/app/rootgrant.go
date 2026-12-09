@@ -17,8 +17,9 @@ import (
 
 // requireRootGrant is the rule for every change that grants root in effect (plan M8s decision 7g): an organization
 // administrator with a fresh step-up. An API token is refused with the step-up detail first, whatever its role: it can
-// never complete the step-up (ADR 0034 decision 3). Any other role is problem.Forbidden; system principals pass.
-func requireRootGrant(ctx context.Context, rec Recorder) error {
+// never complete the step-up (ADR 0034 decision 3). Any other role is problem.Forbidden; system principals pass. After
+// these checks the four-eyes gate applies (ADR 0061 decision 2).
+func requireRootGrant(ctx context.Context, q *pgstore.Queries, rec Recorder) error {
 	p, ok := principal.From(ctx)
 	if !ok {
 		return problem.Unauthenticated
@@ -29,7 +30,10 @@ func requireRootGrant(ctx context.Context, rec Recorder) error {
 	if p.Kind != principal.KindSystem && p.Role != principal.RoleOrgAdmin {
 		return problem.Forbidden.WithDetail("granting root needs an organization administrator")
 	}
-	return rec.RequireStepUp()
+	if err := rec.RequireStepUp(); err != nil {
+		return err
+	}
+	return approvalGate(ctx, q, rec)
 }
 
 // grantGuard is the check of a change to a profile, an assignment or a declarative document (plan M8s decisions
@@ -77,7 +81,7 @@ func (g grantGuard) check(ctx context.Context, q *pgstore.Queries, rec Recorder)
 		return err
 	}
 	rec.SetParam("effective_class", string(privilege.ClassFull))
-	return requireRootGrant(ctx, rec)
+	return requireRootGrant(ctx, q, rec)
 }
 
 // assignedWitnesses are the root witnesses of the union of the commands of every profile with an assignment that
@@ -135,7 +139,7 @@ func (g subjectGuard) check(ctx context.Context, q *pgstore.Queries, rec Recorde
 	if !subjectsGain(g.before, after, fresh...) {
 		return nil
 	}
-	return requireRootGrant(ctx, rec)
+	return requireRootGrant(ctx, q, rec)
 }
 
 // requireTokenGroups is the gate of an enrollment token at creation (plan M8s decisions 7g-ter, 7g-quater and
@@ -161,14 +165,14 @@ func requireTokenGroups(ctx context.Context, q *pgstore.Queries, rec Recorder, g
 		return err
 	}
 	if len(privilege.NewWitnesses(everywhere, inGroups)) > 0 {
-		return requireRootGrant(ctx, rec)
+		return requireRootGrant(ctx, q, rec)
 	}
 	before, err := loadGuardIdentity(ctx, q)
 	if err != nil {
 		return err
 	}
 	if newDeviceGains(before, groups) {
-		return requireRootGrant(ctx, rec)
+		return requireRootGrant(ctx, q, rec)
 	}
 	return nil
 }

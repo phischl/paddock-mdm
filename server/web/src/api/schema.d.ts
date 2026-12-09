@@ -2354,6 +2354,142 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. Whether a second organization administrator must approve every change that grants administrator rights on devices in effect or writes a sensitive file (four-eyes approval, ADR 0061). Off until switched on. */
+        get: operations["getApprovalSettings"];
+        /**
+         * @description Roles: org_admin, with a step-up within the last 300 s (403 step_up_required); API tokens cannot satisfy it.
+         *     Switching four-eyes on needs at least two active members of the organization's administrators group in the
+         *     identity provider, counted at the request (409 second_admin_required; 502 upstream_unavailable when the
+         *     identity provider does not list them, nothing changes). Switching it off while it is on is itself a change
+         *     that needs a second administrator's approval (409 approval_required).
+         */
+        put: operations["updateApprovalSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/change-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description Roles: org_admin, org_auditor. The organization's change requests of four-eyes approval with their stored
+         *     operation, path parameters and body, reason and decision.
+         */
+        get: operations["listChangeRequests"];
+        put?: never;
+        /**
+         * @description Roles: org_admin, with a step-up within the last 300 s (403 step_up_required); API tokens cannot satisfy it.
+         *     Stores an operation that four-eyes approval refused (409 approval_required) for a second administrator's
+         *     approval: operation is the operation ID of the admin API, path_params its path parameters, body its request
+         *     body, decoded strictly with the operation's own request type. 409 invalid_state while four-eyes is off; 422
+         *     invalid_request for an operation that cannot be requested, a body the operation refuses, a reason outside 2 to
+         *     500 or a change_ref above 200 characters. The request expires after 7 days.
+         */
+        post: operations["createChangeRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/change-requests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_auditor. One change request. */
+        get: operations["getChangeRequest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/change-requests/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description Roles: org_admin other than the requester (403 self_approval), with a step-up within the last 300 s (403
+         *     step_up_required). 409 invalid_state unless the request is open. Approval executes the stored operation at
+         *     once under the caller's session: the answer is the request with state executed, or failed with result_code
+         *     stale_request when the target changed since the request, or with the problem code of the operation.
+         */
+        post: operations["approveChangeRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/change-requests/{id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description Roles: org_admin other than the requester (403 forbidden; the requester cancels instead). reason has 2 to 500
+         *     characters (422 invalid_request). 409 invalid_state unless the request is open.
+         */
+        post: operations["rejectChangeRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/change-requests/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Roles: org_admin; only the requester (403 forbidden otherwise). 409 invalid_state unless the request is open. */
+        post: operations["cancelChangeRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/baseline": {
         parameters: {
             query?: never;
@@ -9838,6 +9974,78 @@ export interface components {
                 reason: string;
             }[];
         };
+        ApprovalSettings: {
+            four_eyes_enabled: boolean;
+            /**
+             * Format: date-time
+             * @description Null until the setting was changed once.
+             */
+            updated_at: string | null;
+        };
+        ApprovalSettingsUpdate: {
+            four_eyes_enabled: boolean;
+        };
+        /** @enum {string} */
+        ChangeRequestState: "requested" | "executed" | "failed" | "rejected" | "cancelled" | "expired";
+        ChangeRequestCreate: {
+            /** @description The operation ID of the admin API, e.g. updatePermissionProfile. */
+            operation: string;
+            /** @description The operation's path parameters by name, for example id. */
+            path_params?: {
+                [key: string]: string;
+            };
+            /** @description The operation's request body. */
+            body: {
+                [key: string]: unknown;
+            };
+            reason: string;
+            /** @description An optional reference to the organization's change record. */
+            change_ref?: string;
+        };
+        ChangeRequestReject: {
+            reason: string;
+        };
+        ChangeRequest: {
+            /** Format: uuid */
+            id: string;
+            operation: string;
+            path_params: {
+                [key: string]: string;
+            };
+            body: {
+                [key: string]: unknown;
+            };
+            reason: string;
+            change_ref: string | null;
+            state: components["schemas"]["ChangeRequestState"];
+            requested_by_name: string;
+            /** Format: date-time */
+            requested_at: string;
+            /** Format: date-time */
+            expires_at: string;
+            decided_by_name: string | null;
+            /** Format: date-time */
+            decided_at: string | null;
+            decision_reason: string | null;
+            /** @description Of a failed request: stale_request when the target changed since the request, otherwise the problem code of the executed operation. */
+            result_code: string | null;
+            /**
+             * Format: uuid
+             * @description The audit event of the executed change.
+             */
+            executed_event_id: string | null;
+        };
+        ChangeRequestPage: {
+            items: components["schemas"]["ChangeRequest"][];
+            page: number;
+            page_size: number;
+            /** @description Matching items, counted up to 10000. */
+            total: number;
+            /** @description More than 10000 items match; total is 10000. */
+            total_capped: boolean;
+            /** @description Applied sort. */
+            sort: string;
+        };
         BaselineCheck: {
             key: string;
             title: string;
@@ -10686,6 +10894,8 @@ export interface components {
         DiagnosticsSort: "requested_at" | "-requested_at" | "hostname" | "-hostname" | "state" | "-state";
         /** @description Repeatable. */
         DiagnosticsStateFilter: components["schemas"]["DiagnosticsState"][];
+        /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+        ChangeRequestSort: "requested_at" | "-requested_at";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
         RevocationRequestSort: "requested_at" | "-requested_at" | "status" | "-status" | "action" | "-action" | "hostname" | "-hostname";
         /** @description Repeatable. */
@@ -14910,6 +15120,241 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
+        };
+    };
+    getApprovalSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The approval settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalSettings"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    updateApprovalSettings: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovalSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalSettings"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            502: components["responses"]["Problem"];
+        };
+    };
+    listChangeRequests: {
+        parameters: {
+            query?: {
+                /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+                /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+                sort?: components["parameters"]["ChangeRequestSort"];
+                /** @description Case-insensitive substring search over the fields listed in x-paddock-list.search. */
+                q?: components["parameters"]["Search"];
+                /** @description Repeatable. */
+                state?: components["schemas"]["ChangeRequestState"][];
+                /** @description Repeatable; an operation ID of the admin API. */
+                operation?: string[];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of change requests. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeRequestPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    createChangeRequest: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeRequestCreate"];
+            };
+        };
+        responses: {
+            /** @description The change request. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeRequest"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    getChangeRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The change request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeRequest"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    approveChangeRequest: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The decided change request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeRequest"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+        };
+    };
+    rejectChangeRequest: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeRequestReject"];
+            };
+        };
+        responses: {
+            /** @description The rejected change request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeRequest"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    cancelChangeRequest: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The cancelled change request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeRequest"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
         };
     };
     getBaseline: {

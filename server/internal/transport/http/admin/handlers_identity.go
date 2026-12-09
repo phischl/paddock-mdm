@@ -438,17 +438,7 @@ func (h *handlers) GetPermissionProfile(ctx context.Context, req adminapi.GetPer
 }
 
 func (h *handlers) UpdatePermissionProfile(ctx context.Context, req adminapi.UpdatePermissionProfileRequestObject) (adminapi.UpdatePermissionProfileResponseObject, error) {
-	b := req.Body
-	patch := app.ProfilePatch{Name: b.Name, Commands: b.Commands, RequirePassword: b.RequirePassword, TimestampTimeoutMin: b.TimestampTimeoutMin}
-	if b.Class != nil {
-		c := privilege.Class(*b.Class)
-		patch.Class = &c
-	}
-	if b.Lecture != nil {
-		l := privilege.Lecture(*b.Lecture)
-		patch.Lecture = &l
-	}
-	p, err := h.privileges.UpdateProfile(ctx, req.Id, patch)
+	p, err := h.privileges.UpdateProfile(ctx, req.Id, profilePatchOf(*req.Body))
 	if err != nil {
 		return nil, err
 	}
