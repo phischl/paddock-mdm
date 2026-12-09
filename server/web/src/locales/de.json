@@ -2831,7 +2831,8 @@
       "software_requests_open": "Softwareanfragen warten",
       "patch_sla_breached": "Patch-SLA überschritten",
       "baseline_failed": "Baseline-Prüfung schlägt fehl",
-      "fleetd_silent": "fleetd schweigt"
+      "fleetd_silent": "fleetd schweigt",
+      "agent_binary_changed": "Agent-Binärdatei unbekannt"
     },
     "action": {
       "stale_warning": "Gerät öffnen",
@@ -2855,7 +2856,8 @@
       "software_requests_open": "Gerät öffnen",
       "patch_sla_breached": "Gerät öffnen",
       "baseline_failed": "Gerät öffnen",
-      "fleetd_silent": "Gerät öffnen"
+      "fleetd_silent": "Gerät öffnen",
+      "agent_binary_changed": "Gerät öffnen"
     },
     "more": "+{count}",
     "empty": {

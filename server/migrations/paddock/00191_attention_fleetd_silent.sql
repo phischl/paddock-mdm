@@ -1,13 +1,11 @@
--- The attention kind fleetd_silent (PDK-1122e; plan M5a amendment 2026-11-16 c, E6): a device whose fleetd the watch
--- found silent while the device keeps checking in (device.tamper_fleetd_silent, PDK-1122d) stays on the attention page
--- until the watch clears fleet_silent_reported_at, as agent_not_running does for a stopped agent. The attention view is
--- recreated from its newest definition (00169) with every branch unchanged plus fleetd_silent; its columns and grants
--- stay. The partial index keeps the new branch from scanning device_inventory_ref of all devices. Forward-only: there
--- is no Down migration.
+-- The attention kinds fleetd_silent and agent_binary_changed (PDK-1122e; plan M5a amendment 2026-12-09 i). A device
+-- whose fleetd the watch found silent while the device keeps checking in (device.tamper_fleetd_silent, PDK-1122d)
+-- stays on the attention page until the watch clears fleet_silent_reported_at; a device whose agent binary matches no
+-- published release (device.tamper_agent_binary_changed) stays there until the paddock_agent_binary_known policy passes
+-- again. Both mirror agent_not_running for a stopped agent. The attention view is recreated from its newest definition
+-- (00169) with every branch unchanged plus the two new ones; its columns and grants stay. The partial indexes of both
+-- branches are built by the preceding migration. Forward-only: there is no Down migration.
 -- +goose Up
-CREATE INDEX device_inventory_ref_fleet_silent_idx ON device_inventory_ref (device_id)
-  WHERE fleet_silent_reported_at IS NOT NULL;
-
 CREATE OR REPLACE VIEW attention_condition WITH (security_invoker = true) AS
   SELECT a.kind, d.id AS device_id, d.hostname, a.raised_at AS since, ''::text AS detail, (a.kind || ':' || a.id::text)::text AS id
   FROM device_alert a JOIN device d ON d.id = a.device_id
@@ -126,6 +124,13 @@ CREATE OR REPLACE VIEW attention_condition WITH (security_invoker = true) AS
   -- clears fleet_silent_reported_at (fleetd answers again).
   SELECT 'fleetd_silent', d.id, d.hostname, i.fleet_silent_reported_at, '', 'fleetd_silent:' || d.id::text
   FROM device_inventory_ref i JOIN device d ON d.id = i.device_id
-  WHERE d.state = 'active' AND i.fleet_silent_reported_at IS NOT NULL;
+  WHERE d.state = 'active' AND i.fleet_silent_reported_at IS NOT NULL
+  UNION ALL
+  -- since is when device.tamper_agent_binary_changed was recorded for the current failure; the condition ends when the
+  -- policy passes again (UpsertPolicyResult clears alerted_at).
+  SELECT 'agent_binary_changed', d.id, d.hostname, r.alerted_at, '', 'agent_binary_changed:' || d.id::text
+  FROM inventory_policy_result r JOIN device d ON d.id = r.device_id
+  WHERE d.state = 'active' AND r.policy_key = 'paddock_agent_binary_known' AND NOT r.passing
+    AND r.alerted_at IS NOT NULL;
 
 -- +goose Down
