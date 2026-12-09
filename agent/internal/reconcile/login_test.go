@@ -1894,3 +1894,43 @@ func TestLoginDenyListFailureStaysVisible(t *testing.T) {
 		t.Fatalf("reported again without a replacement: %d", n)
 	}
 }
+
+// TestLoginDenyListFailureWithoutAChangeLeavesTheRecord (PDK-1126i): a deny-list failure on a pass on which no writer
+// changed the suspension state of the configuration neither writes nor removes the LoginPendingRecord (rule 13 and
+// the sentence after rule 12 of plan M3b amendment 2026-12-09).
+func TestLoginDenyListFailureWithoutAChangeLeavesTheRecord(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []string{"nothing pending", "restart pending"} {
+		t.Run(tc, func(t *testing.T) {
+			sys, l, _ := suspensionFixture(t)
+			s := loginSpec()
+			if tc == "restart pending" {
+				s.Himmelblau.PamAllowGroups = []string{"paddock.acme.g.staff"}
+				sys.FailCmd = "systemctl restart himmelblaud.service"
+				if res := l.Apply(ctx, loginResource(t, s)); res.Status != reconcile.Error {
+					t.Fatalf("apply with the failing restart %+v", res)
+				}
+				sys.FailCmd = ""
+				sys.TakeCalls()
+			}
+			before := pendingRecord(sys)
+			if (before != "") != (tc == "restart pending") {
+				t.Fatalf("record before %q", before)
+			}
+			s.LockedUsers = []string{"dave@acme.test"}
+			sys.FailWrite = reconcile.DenyList
+			if res := l.Apply(ctx, loginResource(t, s)); res.Status != reconcile.Error ||
+				!strings.HasPrefix(res.Message, protocol.LoginStageDenyList+": ") {
+				t.Fatalf("apply %+v", res)
+			}
+			for _, c := range sys.TakeCalls() {
+				if strings.HasSuffix(c, " "+reconcile.LoginPendingRecord) {
+					t.Fatalf("record touched: %s", c)
+				}
+			}
+			if got := pendingRecord(sys); got != before {
+				t.Fatalf("record %q, want %q", got, before)
+			}
+		})
+	}
+}

@@ -252,7 +252,7 @@ Binding rules:
    still terminated and counted). The new fields are read and written by `Apply` and the session step it calls
    (corrected 2026-12-09 b, C3 and C5); `Plan` MUST NOT read them and MUST NOT read the record.
 2. **Record file.** `LoginPendingRecord = "/var/lib/paddock/state/login-pending.json"`, content the JSON encoding of
-   `loginPending` (A7), which also carries the counted session IDs (corrected 2026-12-10, C12), mode `0600`, owner `0:0`, written with `l.Sys.WriteFileAtomic` and removed with
+   `loginPending` (A7), which also carries the counted session IDs (corrected 2026-12-09, C12), mode `0600`, owner `0:0`, written with `l.Sys.WriteFileAtomic` and removed with
    `l.Sys.Remove`, never through `writeManaged` and never handed to `Guard`. One unexported method (referred to as
    *persist* below) writes the record from the three values when `restartPending` or `suspensionPending` is true and
    removes it when both are false. A failed write or a failed removal (other than `fs.ErrNotExist`) MUST be logged
@@ -331,7 +331,7 @@ A pass that changes no configuration, has nothing pending and wrote no intent MU
 | --- | --- | --- |
 | `agent/internal/reconcile/login.go` | change | rules 1–10 and 13; doc comments of `Login`, `Apply` and `sessions` |
 | `agent/internal/reconcile/login_test.go` | change | tests T1, T2, T4–T14; the adjusted assertions named in A8 |
-| `agent/internal/reconcile/shield_hold_test.go` | change | test T3 and subtest `deferred` of T7 (corrected 2026-12-09 b, C9; (corrected 2026-12-10, C10)) |
+| `agent/internal/reconcile/shield_hold_test.go` | change | test T3 and subtest `deferred` of T7 (corrected 2026-12-09 b, C9; (corrected 2026-12-09, C10)) |
 | `agent/internal/reconcile/fakesys/fakesys.go` | change | `Loginctl`: `list-sessions` returns `("Failed to connect to bus\n", 1, nil)` when `FailCmd == "loginctl list-sessions"`; new field `WriteHook func(path string)`, called by `WriteFileAtomic` with the path before the `FailWrite` check (test T10 reads the record at the moment of the configuration write) |
 | `docs/operations/device-login.md` | change | section "Suspending logins", text in A7 |
 | `changelog.d/pdk-1126g.fixed.md` | new | operator-visible fix (both parts of A1) |
@@ -387,7 +387,7 @@ emitter>}` on the same `sys`.
   terminations; no `logins.suspension_applied`; one `login.apply_failed` with `"stage":"restart"`; `himmelblau.conf`
   on disk is the suspended render; `sys.Files[reconcile.LoginPendingRecord]` decodes to
   `{"restart":true,"suspension":true,"sessions_terminated":3,"terminated_sessions":["7","9","11"]}` (corrected 2026-12-09 b,
-  C3; (corrected 2026-12-10, C10)); `Plan` contains `restart himmelblaud`. Then
+  C3; (corrected 2026-12-09, C10)); `Plan` contains `restart himmelblaud`. Then
   `sys.FailCmd = ""`: the pass does not return `Error`; `systemctl restart himmelblaud.service` comes before the
   first `loginctl terminate-user`; both terminations again; exactly one `logins.suspension_applied` with
   `{"sessions_terminated":3}` (the same three session IDs are counted once); the record file is gone. One more
@@ -401,14 +401,14 @@ emitter>}` on the same `sys`.
   that asserts "a configuration restart of himmelblaud is waiting"). The suspended pass does not return `Error`,
   restarts nothing, has both terminations, emits no `logins.suspension_applied`; `Plan` contains `restart
   himmelblaud`. After the lock is released: restart, both terminations, one event with `{"sessions_terminated":3}` (corrected
-  2026-12-09 b, C3; (corrected 2026-12-10, C10)).
+  2026-12-09 b, C3; (corrected 2026-12-09, C10)).
 - **T4 `TestLoginSuspensionLiftedBeforeTheRestart`**. Failing restart on the suspended pass; then `sys.FailCmd = ""`
   and a pass with `loginSpec()`: `himmelblau.conf` equals `wantConf`, one restart, no termination, no
   `logins.suspension_applied`, the record file is gone. A following pass with `loginSpec()`: no calls.
 - **T5 `TestLoginPendingSuspensionSurvivesAnAgentRestart`**. Failing restart on the suspended pass; then
   `sys.FailCmd = ""` and an agent restart: the first `Apply` of the suspended spec restarts `himmelblaud`, has both
   terminations, emits one event with `{"sessions_terminated":3}` (the record carries the counted session IDs, so
-  the new process counts none of them again; corrected 2026-12-09 b, C3; (corrected 2026-12-10, C10)) and removes the record file.
+  the new process counts none of them again; corrected 2026-12-09 b, C3; (corrected 2026-12-09, C10)) and removes the record file.
 - **T6 `TestLoginSuspensionRetriesAFailedSessionList`**. `sys.FailCmd = "loginctl list-sessions"`; the suspended
   pass returns `Error` with prefix `sessions: `, emits no `logins.suspension_applied`, and the record decodes to
   `{"restart":false,"suspension":true,"sessions_terminated":0}`. With `sys.FailCmd = ""` the next pass does not
@@ -473,7 +473,7 @@ emitter>}` on the same `sys`.
   `{"restart":true,"suspension":true,"sessions_terminated":4,"terminated_sessions":["7","9","11","12"]}`. Then
   `sys.FailCmd = ""` and an agent restart: the pass has both terminations, emits exactly one
   `logins.suspension_applied` with `{"sessions_terminated":4}` and removes the record (corrected 2026-12-09 b, C3;
-  (corrected 2026-12-10, C10)).
+  (corrected 2026-12-09, C10)).
 - **Existing tests.** They MUST pass with these adjustments only:
   1. An assertion that compares a complete call list (`slices.Equal` on the calls of a pass that writes
      `himmelblau.conf`, restarts `himmelblaud` or applies a suspended bundle to a configuration that is not suspended) gains the calls `write /var/lib/paddock/state/login-pending.json`
@@ -486,7 +486,7 @@ emitter>}` on the same `sys`.
 - Regression proof: T1 (no event on the failing pass), T3, T6 and T7 fail against `login.go` before the change;
   T10 (`apply`, `upgrade`) and T11 fail against an implementation whose record before the configuration write
   carries `suspension: false`; T13 (both subtests, pass 2) fails without rule 13; T14 fails against an
-  implementation that counts terminations instead of distinct sessions (corrected 2026-12-10, C11).
+  implementation that counts terminations instead of distinct sessions (corrected 2026-12-09, C11).
 
 ### A9. Acceptance criteria
 
@@ -497,7 +497,7 @@ emitter>}` on the same `sys`.
 2. Given that state, when a later pass restarts `himmelblaud` successfully, then the directory sessions are
    terminated once more after the restart and the organization admin sees exactly one
    `device.logins_suspension_applied` with the number of distinct terminated sessions (T1, T2, T14) (corrected
-   2026-12-09 b, C3; (corrected 2026-12-10, C10); corrected 2026-12-10, C11).
+   2026-12-09 b, C3; (corrected 2026-12-09, C10); corrected 2026-12-09, C11).
 3. Given a package transaction that holds `himmelblaud`, when a suspension arrives, then the sessions are terminated
    at once, the event waits for the pass that restarted the daemon, and `paddockd`'s plan shows `restart himmelblaud`
    to the local admin meanwhile (T3).
@@ -615,12 +615,11 @@ that gets past the deny list, through rules 6–8. No new audit code, no event s
 
 | # | Item | Default |
 | --- | --- | --- |
-| R8 | While the deny list cannot be written at all, a suspension is neither enforced by a restart nor are sessions terminated; the device reports `device.login_apply_failed` with stage `deny_list` | Kept: option (c) would change the user lock. A device that cannot write the deny list below `/etc/paddock` (a full or read-only file system) usually cannot
-  write its record below `/var/lib/paddock/state` either (corrected 2026-12-10, C13). Open point for a later decision: whether a suspension should proceed past a failing deny list |
+| R8 | While the deny list cannot be written at all, a suspension is neither enforced by a restart nor are sessions terminated; the device reports `device.login_apply_failed` with stage `deny_list` | Kept: option (c) would change the user lock. A device that cannot write the deny list below `/etc/paddock` (a full or read-only file system) usually cannot write its record below `/var/lib/paddock/state` either (corrected 2026-12-09, C13). Open point for a later decision: whether a suspension should proceed past a failing deny list |
 
-### B7. Corrections 2026-12-10
+### B7. Corrections 2026-12-09
 
-Wording only, after the review of this amendment; no decision changes. Each place is marked "corrected 2026-12-10,
+Wording only, after the review of this amendment; no decision changes. Each place is marked "corrected 2026-12-09,
 C<n>".
 
 | # | Where | Correction |
