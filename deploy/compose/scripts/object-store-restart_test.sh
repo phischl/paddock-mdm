@@ -5,9 +5,9 @@ set -euo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/object-store-restart.sh"
 failures=0
-export PADDOCK_CHECK_NOW=1790000000 # 2026-09-21T13:33:20Z
-recent=2026-09-21T13:30:00.123456789Z
-old=2026-09-20T13:30:00.123456789Z
+# Start times relative to the real clock, so the shipped script needs no clock override.
+recent="$(date -u -d '-3 minutes' +%Y-%m-%dT%H:%M:%S).123456789Z"
+old="$(date -u -d '-1 day' +%Y-%m-%dT%H:%M:%S).123456789Z"
 
 # expect <name> <inspect> <usage> <pattern>...: every pattern must occur in the output, and the script exits 0.
 expect() {

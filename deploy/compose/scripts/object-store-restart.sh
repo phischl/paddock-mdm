@@ -43,8 +43,7 @@ limit="$(bytes "${usage##* / }")" || not_checked "unreadable usage \"$usage\""
 ((limit > 0)) || not_checked "unreadable usage \"$usage\""
 percent=$((used * 100 / limit))
 
-# PADDOCK_CHECK_NOW (epoch seconds) exists for the test only.
-now="${PADDOCK_CHECK_NOW:-$(date +%s)}"
+now="$(date +%s)"
 recent=""
 if started_epoch="$(date -d "$started" +%s 2>/dev/null)"; then
   ((now - started_epoch < recent_seconds)) && recent=1
