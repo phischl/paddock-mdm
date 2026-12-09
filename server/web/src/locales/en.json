@@ -429,7 +429,8 @@
       "deleted": "The organization {slug} was deleted",
       "recovery_exported": "{actor} exported the recovery keys and local administrator passwords of {devices, plural, one {# device} other {# devices}}, encrypted to a {recipient, select, public_key {public key} other {passphrase}}",
       "audit_retirement_requested": "Deletion of {slug}: the final verification of the audit log was requested",
-      "inactive_denied": "{actor} was refused: organization {organization_id} is {status, select, deleted {deleted} other {being deleted}} ({attempted_code})"
+      "inactive_denied": "{actor} was refused: organization {organization_id} is {status, select, deleted {deleted} other {being deleted}} ({attempted_code})",
+      "four_eyes_disabled_by_platform": "The platform operator switched four-eyes approval off: {reason}"
     },
     "device_group": {
       "created": "{actor} created the device group {name}",
@@ -668,7 +669,8 @@
       "privacy_changed": "{actor} changed the privacy settings: inventory of retired devices kept {retired_inventory_days, number} days, audit searches {audit_search_recorded, select, true {recorded} other {not recorded}}, inventory views {inventory_view_recorded, select, true {recorded} other {not recorded}}",
       "rollout_changed": "{actor} changed the rollout settings: staged rollouts {enabled, select, true {on} other {off}}",
       "patch_sla_changed": "{actor} changed the patch SLA: critical {critical_days, number} days, high {high_days, number} days, medium {medium_days, number} days, low {low_days, number} days (0 = no SLA)",
-      "baseline_changed": "{actor} changed the compliance baseline: {enabled, select, true {on} other {off}}"
+      "baseline_changed": "{actor} changed the compliance baseline: {enabled, select, true {on} other {off}}",
+      "approvals_changed": "{actor} switched four-eyes approval {four_eyes_enabled, select, true {on} other {off}}"
     },
     "package_hold": {
       "created": "{actor} held the package {package}",
@@ -767,6 +769,13 @@
     "patch_compliance": {
       "viewed": "{actor} opened the patch compliance report",
       "exported": "{actor} exported the patch compliance report of {from} to {to} as {format}"
+    },
+    "change_request": {
+      "requested": "{actor} requested approval of {operation}: {reason}",
+      "approved": "{actor} approved the change request of {requested_by} for {operation}",
+      "rejected": "{actor} rejected the change request of {requested_by} for {operation}: {decision_reason}",
+      "cancelled": "{actor} cancelled the change request for {operation}",
+      "expired": "{interrupted, select, true {The approved change request of {requested_by} for {operation} was interrupted before its change was executed} other {The change request of {requested_by} for {operation} expired without a decision}}"
     }
   },
   "organizations": {

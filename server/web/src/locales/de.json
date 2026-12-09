@@ -429,7 +429,8 @@
       "deleted": "Die Organisation {slug} wurde gelöscht",
       "recovery_exported": "{actor} hat die Wiederherstellungsschlüssel und lokalen Administratorpasswörter von {devices, plural, one {# Gerät} other {# Geräten}} exportiert, verschlüsselt mit {recipient, select, public_key {einem öffentlichen Schlüssel} other {einer Passphrase}}",
       "audit_retirement_requested": "Löschung von {slug}: die abschließende Prüfung des Audit-Protokolls wurde angefordert",
-      "inactive_denied": "{actor} wurde abgewiesen: Die Organisation {organization_id} {status, select, deleted {ist gelöscht} other {wird gelöscht}} ({attempted_code})"
+      "inactive_denied": "{actor} wurde abgewiesen: Die Organisation {organization_id} {status, select, deleted {ist gelöscht} other {wird gelöscht}} ({attempted_code})",
+      "four_eyes_disabled_by_platform": "Der Plattformbetreiber hat die Vier-Augen-Freigabe ausgeschaltet: {reason}"
     },
     "device_group": {
       "created": "{actor} hat die Gerätegruppe {name} angelegt",
@@ -668,7 +669,8 @@
       "privacy_changed": "{actor} hat die Datenschutzeinstellungen geändert: Inventar außer Betrieb genommener Geräte wird {retired_inventory_days, number} Tage aufbewahrt, Suchen im Audit-Protokoll werden {audit_search_recorded, select, true {protokolliert} other {nicht protokolliert}}, Inventaransichten werden {inventory_view_recorded, select, true {protokolliert} other {nicht protokolliert}}",
       "rollout_changed": "{actor} hat die Rollout-Einstellungen geändert: gestufte Rollouts {enabled, select, true {ein} other {aus}}",
       "patch_sla_changed": "{actor} hat die Patch-SLA geändert: kritisch {critical_days, number} Tage, hoch {high_days, number} Tage, mittel {medium_days, number} Tage, niedrig {low_days, number} Tage (0 = keine SLA)",
-      "baseline_changed": "{actor} hat die Compliance-Baseline geändert: {enabled, select, true {an} other {aus}}"
+      "baseline_changed": "{actor} hat die Compliance-Baseline geändert: {enabled, select, true {an} other {aus}}",
+      "approvals_changed": "{actor} hat die Vier-Augen-Freigabe {four_eyes_enabled, select, true {eingeschaltet} other {ausgeschaltet}}"
     },
     "package_hold": {
       "created": "{actor} hält das Paket {package} zurück",
@@ -767,6 +769,13 @@
     "patch_compliance": {
       "viewed": "{actor} hat den Patch-Compliance-Bericht geöffnet",
       "exported": "{actor} hat den Patch-Compliance-Bericht vom {from} bis {to} als {format} exportiert"
+    },
+    "change_request": {
+      "requested": "{actor} hat die Freigabe von {operation} beantragt: {reason}",
+      "approved": "{actor} hat den Änderungsantrag von {requested_by} für {operation} freigegeben",
+      "rejected": "{actor} hat den Änderungsantrag von {requested_by} für {operation} abgelehnt: {decision_reason}",
+      "cancelled": "{actor} hat den Änderungsantrag für {operation} zurückgezogen",
+      "expired": "{interrupted, select, true {Der freigegebene Änderungsantrag von {requested_by} für {operation} wurde unterbrochen, bevor die Änderung ausgeführt war} other {Der Änderungsantrag von {requested_by} für {operation} ist ohne Entscheidung abgelaufen}}"
     }
   },
   "organizations": {
