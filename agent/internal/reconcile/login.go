@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/sessions"
@@ -388,10 +389,19 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 	return Result{ID: r.ID, Status: Changed}
 }
 
+// failureCause is the stable part of an error: the errno when there is one, else the text. A file write puts a random
+// temporary name into its message, so on a read-only or full disk the text differs on every pass.
+func failureCause(err error) string {
+	if errno := syscall.Errno(0); errors.As(err, &errno) {
+		return errno.Error()
+	}
+	return err.Error()
+}
+
 // fail reports login.apply_failed once per distinct failure and returns the error result. A package operation
 // killed at its timeout has reason timeout.
 func (l *Login) fail(id, stage string, err error) Result {
-	if key := stage + ": " + err.Error(); key != l.lastFailure {
+	if key := stage + ": " + failureCause(err); key != l.lastFailure {
 		l.lastFailure = key
 		ev := protocol.LoginApplyFailed{Stage: stage, Message: err.Error()}
 		if errors.Is(err, context.DeadlineExceeded) {

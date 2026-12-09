@@ -3703,3 +3703,171 @@ The work in progress (branch `PDK-1101-async-deletion-uninstalls`, read on 2026-
      the index range of aa-4 on the integration database;
    - `pg_clear_relation_stats` or `pg_clear_attribute_stats` is not available on the integration test image;
    - the unique index `device_organization_id_id_key` does not exist or is not on `(organization_id, id)`.
+
+## Amendment 2026-12-09 ab — a prune round stays clearly under 25 s: two pages per organization, a start gate and a hard round limit (architect decision; main decisions-alpha12 §28; amends amendment w points 3.3–3.6, 5 and 6; ticket PDK-1100d)
+
+Status: Accepted (main §28 point 2 leaves the exact cap to the architect). It changes amendment w's drain only: neither
+the object-key contract, the device API, the bundle format, the data model, the delete grant, the counter, the alert,
+any ADR nor any dependency. The 25 s stop bound of amendment w point 6 is unchanged.
+
+### 1. What was measured (amendment w point 6, PDK-1100b AC6, development stack, host load 5–15)
+
+| Round (large organization) | Objects | Pages | Duration | Per page |
+| --- | --- | --- | --- | --- |
+| Run 2, two rounds (load 7.8) | 5 000 each | 5 | 4.9 s, 5.0 s | about 1.0 s (mean) |
+| Upgrade catch-up, first round | 3 000 | 3 | 21.9 s | about 7.3 s (mean); the budget ended it after page 3 |
+| Run 3, second round (load 8.7) | 5 000 | 5 | **26.2 s** | about 5.2 s (mean); page 5 started before 20 s, so it took at least 6.2 s |
+| Run 6 (load 5.3) | up to 5 000 | up to 5 | at most 5.0 s | about 1.0 s (mean) |
+
+A page (list transaction, one `DeleteObjects` request of 1 000 keys, clear transaction) takes about 1 s on a quiet
+store and up to about 7.3 s under load; the per-page time itself was not logged, so the figures above are means and a
+lower bound. Two faults made 26.2 s possible: five pages per organization give one organization up to 5 × 7.3 s, and
+`PruneRoundBudget` (20 s) is only checked after a page, so the page that crosses it runs to its end.
+
+### 2. Decisions (binding; PDK-1100d)
+
+1. **Cap: `PrunePagesPerOrg` = 2**, so at most **2 000** objects per organization and round. At the worst measured
+   mean page time two pages take about 14.6 s, about 10 s (40 %) under 25 s. Three pages would take about 21.9 s
+   (measured exactly so in the catch-up round), which is not clearly under the bound.
+2. **Page size unchanged: `objectstore.PurgeBatch` = 1 000.** Smaller pages would only make the overrun of one page
+   smaller, which points 3 and 4 already bound, at the price of more requests and transactions per deleted object;
+   `PurgeBatch` is also the page of the organization deletion's step `objects` and is not changed for the drain.
+3. **Start gate (`PruneRoundBudget` = 20 s, now checked before a page).** A *page* is one iteration that sends a
+   `DeleteObjects` request; its *page time* runs from the start of its list transaction to the end of its clear
+   transaction (or to the error that ends it). A listing that returns no row is no page. The round's first page always
+   starts. Every later page, in the same organization or the next one, starts only if
+   `elapsed + maxPage < PruneRoundBudget`, where `elapsed` is the wall time since the round started and `maxPage` the
+   longest page time of the round so far; otherwise the round ends (`ended = budget`) and the next round starts with
+   the organization after the last one it processed (amendment w point 3.2, unchanged). An organization whose first
+   page the gate refuses is not processed: `pruneLast` stays at the organization before it, so the next round starts
+   with it. The check after a page is removed. An in-flight page is never cut by the budget.
+4. **Hard round limit: `PruneRoundLimit` = 23 s.** The round runs under `context.WithTimeout(ctx, PruneRoundLimit)`;
+   every list, `DeleteObjects`, clear, defer and `CountDueBundleObjects` call of the round uses that context. When it
+   expires (and the parent context has not ended) the round ends at once with `ended = limit`: a cut `DeleteObjects`
+   counts its keys as `failed` (amendment w point 3.4, request-level error: nothing is deferred), a cut transaction
+   leaves its rows due, and the next round deletes those keys again, as `NoSuchKey` where the store had already removed
+   them. The 2 s between the limit and the bound cover the cancellation of the HTTP request or the database statement.
+   A round therefore cannot exceed 25 s; a round that reaches the limit is a failure that the counter, the alert and
+   the round line (point 5) show, never a silent overrun.
+5. **Logging.** Amendment w point 3.6's "there is no per-round summary line" is replaced:
+   - the per-organization line `bundle versions pruned` keeps `organization`, `deleted`, `failed`, `backlog`,
+     `duration` and gains `pages` (int, `DeleteObjects` requests for this organization in the round) and `max_page`
+     (duration, the longest page time of this organization in the round);
+   - **one round line** per round that sent at least one page or ended at the limit, message `bundle prune round`,
+     attributes `organizations` (int, organizations with work), `pages` (int), `deleted` (int), `failed` (int),
+     `duration` (the round's wall time from its start to just before this line, the per-organization counts included),
+     `max_page` (duration, the longest page time of the round) and `ended` (`done` | `budget` | `stopped` | `limit`).
+     Level INFO, WARN when `ended = limit`. A round without a page and without the limit logs nothing.
+   - Durations are `time.Duration` attributes, as the existing `duration` (nanoseconds in the JSON log).
+6. **Rates and drain times** (replaces amendment w point 3.5). A round starts 60 s (`PruneInterval`) after the previous
+   one ended, so the period is 60 s plus the round's duration (about 62 s on a quiet store, about 75 s at the worst
+   measured page time). One organization drains at most 2 000 objects per period, about 1 600–1 900 per minute.
+   - A **20 000-device organization** after `recompile --all`: 20 000 versions become due 10 minutes after their
+     publish; 10 rounds drain them in about **10–13 minutes** (9 periods plus the last round plus up to 60 s until the
+     first round), so every superseded object is gone about **20–25 minutes after the recompile** (amendment w before
+     this amendment: 4 rounds, about 4–5 minutes). Until then the organization holds up to three objects per device,
+     as during the 10-minute grace.
+   - The development stack's backlog of about 195 000: about 98 rounds, **about 1 hour 45 minutes to 2 hours** instead
+     of 40 minutes.
+   - Several organizations share the round's 20 s: on a quiet store about 20 pages (20 000 objects) per round, at the
+     worst measured page time two to three pages; the rotation of amendment w point 3.2 keeps it fair.
+7. **Amendment w's drain expectations and RR-147.** The rule of amendment w point 1 (two objects per device,
+   deletion 10 minutes after the supersede) and its steady state (one deletion per published version) are unchanged;
+   only the catch-up rate drops from 5 000 to 2 000 per organization and round, which point 3.5 stated as a
+   consequence, not as a requirement. A steady state needs one round per recompile, far below the rate. RR-147 depends
+   on how many objects a deletion removes, not on how fast: a slower drain neither raises its trigger nor lowers its
+   mitigation; the operator follows "Object store after a large deletion" once the dry run reports `would delete 0`,
+   which after a large catch-up now comes later (the documentation names the new figure, point 9). Amendment w point 6's
+   "expected 2 rounds until 10 000 deleted" becomes 5; for the re-measurement of section 6 below with 20 000 devices, 10.
+
+### 3. Interfaces (binding; PDK-1100d)
+
+```go
+// server/internal/compiler/prune.go
+const (
+	PruneGrace       = 10 * time.Minute // unchanged
+	PruneInterval    = 60 * time.Second // unchanged
+	PruneRetryAfter  = time.Hour        // unchanged
+	// PrunePagesPerOrg bounds the DeleteObjects requests per organization and round (2 000 deletions per round).
+	PrunePagesPerOrg = 2
+	// PruneRoundBudget: a page after the round's first starts only while elapsed + the round's longest page < budget.
+	PruneRoundBudget = 20 * time.Second
+	// PruneRoundLimit is the deadline of every call of a round; it keeps a round under the 25 s bound (amendment ab).
+	PruneRoundLimit = 23 * time.Second
+)
+
+// PruneEnd is why a round ended.
+type PruneEnd string
+
+const (
+	PruneEndDone    PruneEnd = "done"    // every organization was visited
+	PruneEndBudget  PruneEnd = "budget"  // the start gate refused the next page
+	PruneEndStopped PruneEnd = "stopped" // errPruneStopped (refused request or page)
+	PruneEndLimit   PruneEnd = "limit"   // PruneRoundLimit expired
+)
+
+// PruneResult is the outcome of one prune round.
+type PruneResult struct {
+	Deleted, Failed, Organizations, Pages int
+	MaxPage                               time.Duration
+	Ended                                 PruneEnd
+}
+
+// server/internal/compiler/compiler.go, Compiler fields (set in New):
+//   prunePages  = PrunePagesPerOrg, pruneBudget = PruneRoundBudget,
+//   pruneLimit  time.Duration = PruneRoundLimit,
+//   pruneClock  func() time.Time = time.Now  // elapsed and page times; tests advance it
+// server/internal/compiler/export_test.go adds:
+func (c *Compiler) SetPruneLimit(d time.Duration)
+func (c *Compiler) SetPruneClock(now func() time.Time)
+```
+
+`Prune` returns `(res, nil)` with `Ended = PruneEndLimit` when the limit expired and the parent context is still
+live; `(res, err)` with `Ended = PruneEndStopped` for `errPruneStopped`, as today. `RunPrune` is unchanged.
+`pruneClock` is only the round's stopwatch; `c.now` stays the clock of `due_at` and `PruneRetryAfter`.
+
+### 4. Tests (binding; PDK-1100d, `server/internal/compiler/prune_test.go`, integration database as today)
+
+1. Default cap: a compiler from `New` with `SetPruneBatch(1)` only and one device with six versions (four due) deletes
+   exactly 2 in one round; a test asserts `compiler.PrunePagesPerOrg*objectstore.PurgeBatch == 2000`.
+2. Start gate with the fake stopwatch: `SetPruneBatch(1)`, the store hook advances the clock by 7 s per
+   `DeleteObjects`; organization A with three due versions, its neighbour B with two. The round deletes A's two
+   (cap), then refuses B's first page (14 s + 7 s ≥ 20 s): `Pages = 2`, `MaxPage = 7 s`, `Ended = budget`, B
+   untouched; the next round starts with B.
+3. First page always runs: `SetPruneBudget(0)` deletes one page and ends with `budget` (the existing
+   `TestPruneRoundBounds` keeps passing unchanged in its assertions).
+4. Empty listing is no page: organizations without due rows before A do not count toward `Pages` or `MaxPage`.
+5. Hard limit (real time): `SetPruneLimit(300 * time.Millisecond)`, the store hook blocks until its context ends;
+   `Prune` returns within 2 s with `Ended = limit`, error `nil`, the page's keys counted `failed` (counter delta),
+   rows still due; with the hook removed the next round deletes them (`Ended = done`, failed +0).
+6. Shutdown is no limit: the parent context cancelled during a page returns the context error, not `Ended = limit`.
+7. Log lines: per-organization line has `pages` and `max_page` (exactly 7 s with the fake stopwatch); one
+   `bundle prune round` line with `organizations`, `pages`, `deleted`, `failed`, `duration`, `max_page`, `ended`;
+   WARN with `ended = limit`; no round line for a round without a page.
+8. The existing tests of amendment w (stops, deferral, deleting organization, rotation) pass with unchanged assertions.
+
+### 5. Documentation (binding; PDK-1100d)
+
+- `docs/operations/capacity.md`: "at most 5 000 objects per organization per minute" → "at most 2 000 objects per
+  organization per prune round (one round a minute)"; the catch-up paragraph: "at up to 2 000 objects per organization
+  and round (about two hours for 195 000)"; add: "after a recompile of a 20 000-device organization the superseded
+  versions are gone about 25 minutes later". The log sentence names both lines (`bundle versions pruned` per
+  organization, `bundle prune round` per round).
+- `docs/operations/upgrade.md`, the catch-up bullet: the same rate and "about two hours for 195 000".
+- `changelog.d/pdk-1100b.fixed.md` (not released yet): "at up to 5 000 versions per organization per minute" →
+  "at up to 2 000 versions per organization and minute". No new fragment.
+- The code comment of `PrunePagesPerOrg` and the field comment in `compiler.go`.
+
+### 6. Re-measurement (lead; main §28 point 3)
+
+On the cluster tip after PDK-1100d: organization ab-1100b topped up to 20 000 devices; at least three drain runs
+(`recompile --all`, then the drain) at a 1-minute load below 14. Per run record from the round lines: rounds, and per
+round `duration`, `pages`, `deleted`, `max_page`, `ended`. Pass: every round's `duration` < 25 s, no `ended = limit`,
+`failed` 0, the drain finished in 10 rounds of the large organization. A round with `ended = limit`, or `max_page`
+above 11.5 s (two such pages exceed 23 s), is a stop: report the figures to main; no tuning without main's decision.
+
+### 7. Not changed
+
+The 25 s bound, `PruneInterval`, `PruneGrace`, `PruneRetryAfter`, `PurgeBatch`, the stop rules of amendment w point
+3.4, the counter, the alert, `./paddock bundles prune`, the data model, the grant, `docs/adr/`, `docs/architecture.md`,
+`docs/compliance/residual-risks.md` (RR-146 and RR-147 texts stay correct), dependencies and images.
