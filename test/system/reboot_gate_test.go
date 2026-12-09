@@ -3,6 +3,7 @@ package system
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -180,15 +181,19 @@ func (g *rebootGate) setPolicy(t *testing.T, mode string) {
 	g.groupEvent(t, "device_group.reboot_policy_changed", func(p map[string]any) bool { return p["mode"] == mode })
 }
 
-// groupEvent fails unless an audit event of code for the device's group satisfies match.
+// groupEvent fails unless an audit event of code for the device's group satisfies match within a minute. The audit
+// writer stores events asynchronously, so the event is not readable in the same instant the PUT returns.
 func (g *rebootGate) groupEvent(t *testing.T, code string, match func(map[string]any) bool) {
 	t.Helper()
-	for _, e := range g.d.s.Events(t, code, g.d.Group) {
-		if e.Outcome == "success" && match(e.Params) {
-			return
-		}
-	}
-	t.Fatalf("%s: no %s event for group %s", g.d.Name, code, g.d.Group)
+	Until(t, fmt.Sprintf("%s: %s event for group %s", g.d.Name, code, g.d.Group), time.Minute, 2*time.Second, nil,
+		func() bool {
+			for _, e := range g.d.s.Events(t, code, g.d.Group) {
+				if e.Outcome == "success" && match(e.Params) {
+					return true
+				}
+			}
+			return false
+		})
 }
 
 // noDeviceEvents fails when the device has an audit event of one of codes.
