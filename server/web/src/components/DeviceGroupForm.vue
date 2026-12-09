@@ -3,9 +3,11 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { hasErrors, validateDeviceGroup } from '../lib/validation'
 import { useProblemText } from '../lib/problems'
-import type { AgentUpdatePolicy, DeviceGroupStaleness, DiskUnlockMode } from '../api/client'
+import RebootPolicyFields from './RebootPolicyFields.vue'
+import type { AgentUpdatePolicy, DeviceGroupStaleness, DiskUnlockMode, GroupRebootPolicy, RebootSettingsInput } from '../api/client'
 import type { DeviceGroupInput } from '../lib/deviceGroupPage'
 import { laptopStaleness } from '../lib/deviceGroups'
+import { defaultRebootPolicy, validateReboot } from '../lib/reboot'
 import { maxCriticalH, maxWarningH, validateStaleness } from '../lib/updates'
 
 const props = withDefaults(
@@ -16,11 +18,14 @@ const props = withDefaults(
     initialStaleness?: DeviceGroupStaleness | null
     initialAgentUpdatePolicy?: AgentUpdatePolicy | null
     initialDiskUnlockMode?: DiskUnlockMode | null
+    /** The restart policy override is a separate resource of an existing group: only the edit form shows it. */
+    showReboot?: boolean
+    initialRebootPolicy?: GroupRebootPolicy | null
     problem?: string
     idPrefix?: string
     pending?: boolean
   }>(),
-  { initialName: '', initialDescription: '', initialStaleness: null, initialAgentUpdatePolicy: null, initialDiskUnlockMode: null, problem: '', idPrefix: 'device-group', pending: false },
+  { initialName: '', initialDescription: '', initialStaleness: null, initialAgentUpdatePolicy: null, initialDiskUnlockMode: null, showReboot: false, initialRebootPolicy: null, problem: '', idPrefix: 'device-group', pending: false },
 )
 const emit = defineEmits<{
   submit: [form: DeviceGroupInput]
@@ -41,6 +46,17 @@ const policyItems = computed(() => [
   { value: 'automatic', title: t('updateSettings.agentUpdates.automatic') },
   { value: 'manual', title: t('updateSettings.agentUpdates.manual') },
 ])
+const rebootOverride = ref(props.initialRebootPolicy !== null)
+const rebootPolicy = ref<RebootSettingsInput>(
+  props.initialRebootPolicy
+    ? {
+      mode: props.initialRebootPolicy.mode as RebootSettingsInput['mode'], notify_after_days: props.initialRebootPolicy.notify_after_days,
+      deadline_days: props.initialRebootPolicy.deadline_days, max_deferrals: props.initialRebootPolicy.max_deferrals,
+      deferral_hours: props.initialRebootPolicy.deferral_hours,
+    }
+    : { ...defaultRebootPolicy },
+)
+const rebootInvalid = computed(() => props.showReboot && rebootOverride.value && hasErrors(validateReboot(rebootPolicy.value)))
 const diskUnlockMode = ref<DiskUnlockMode | null>(props.initialDiskUnlockMode)
 const unlockItems = computed(() => [
   { value: null, title: t('deviceGroups.inherit') },
@@ -62,12 +78,13 @@ const criticalError = computed(() => (touched.value && stalenessErrors.value.cri
 
 function submit(): void {
   touched.value = true
-  if (hasErrors(errors.value) || hasErrors(stalenessErrors.value)) return
+  if (hasErrors(errors.value) || hasErrors(stalenessErrors.value) || rebootInvalid.value) return
   emit('submit', {
     name: name.value, description: description.value,
     staleness: override.value ? { warning_h: Number(warningH.value), critical_h: Number(criticalH.value) } : null,
     agent_update_policy: agentUpdatePolicy.value,
     disk_unlock_mode: diskUnlockMode.value,
+    ...(props.showReboot ? { reboot_policy: rebootOverride.value ? { ...rebootPolicy.value } : null } : {}),
   })
 }
 </script>
@@ -163,6 +180,30 @@ function submit(): void {
       :label="t('deviceGroups.unlockMode.label')"
       data-testid="group-unlock-mode"
     />
+    <fieldset
+      v-if="showReboot"
+      class="pd-group-staleness"
+      data-testid="group-reboot"
+    >
+      <legend>{{ t('reboot.group.title') }}</legend>
+      <v-switch
+        :id="idPrefix + '-reboot-override'"
+        v-model="rebootOverride"
+        :label="t('reboot.group.override')"
+        color="primary"
+        hide-details
+        data-testid="group-reboot-override"
+      />
+      <RebootPolicyFields
+        v-if="rebootOverride"
+        v-model="rebootPolicy"
+        :id-prefix="idPrefix + '-reboot'"
+        :show-errors="touched"
+      />
+      <p class="pd-type-caption pd-muted">
+        {{ t('reboot.group.hint') }}
+      </p>
+    </fieldset>
     <p
       v-if="problem"
       class="form-error"
