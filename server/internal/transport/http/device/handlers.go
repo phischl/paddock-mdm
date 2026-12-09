@@ -229,10 +229,17 @@ func (g *gateway) checkin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The time ticket proves the contact to the dead man's switch (plan M4c decision 14); quarantined devices get it
-	// too (fail safe).
-	if out.TimeTicket, err = g.d.Cache.TimeTicket(r.Context(), dev.key.OrganizationID); err != nil {
+	// too (fail safe). A due pre-signed ticket keeps that proof going while issuance stalls (ADR 0065).
+	served, err := g.d.Cache.TimeTicket(r.Context(), dev.key.OrganizationID, g.d.Now(), g.d.TicketLadder)
+	if err != nil {
 		fail(err)
 		return
+	}
+	out.TimeTicket = served.Envelope
+	metricTimeTicketsServed.WithLabelValues(string(served.Source)).Inc()
+	if served.Problem != "" {
+		metricLadderErrors.WithLabelValues(string(served.Problem)).Inc()
+		g.logLadderProblem(r.Context(), served.Problem)
 	}
 	received := g.d.Now().UTC()
 	hb := ingest.Heartbeat{
@@ -701,4 +708,17 @@ func boundedResetAt(at *time.Time, received time.Time) *time.Time {
 	}
 	v := at.UTC()
 	return &v
+}
+
+// logLadderProblem logs a ladder problem at most once a minute per process, without ticket content: every check-in of
+// every device would otherwise log the same cause.
+func (g *gateway) logLadderProblem(ctx context.Context, problem devicecache.LadderProblem) {
+	now := g.d.Now().UnixNano()
+	last := g.ladderLogged.Load()
+	if last != 0 && now-last < int64(time.Minute) {
+		return
+	}
+	if g.ladderLogged.CompareAndSwap(last, now) {
+		slog.WarnContext(ctx, "pre-signed time ticket unusable; serving the regular ticket", "reason", string(problem))
+	}
 }

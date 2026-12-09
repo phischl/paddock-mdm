@@ -64,6 +64,12 @@ func TestACLRoleMatrix(t *testing.T) {
 
 	org, dev, account := uuid.New(), uuid.New(), uuid.New()
 	enrollment, escrow, cmdID, riCmdID, apiCmdID, diagID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	ladderOrg := uuid.New()
+	ladderKeys, err := devicecache.ParseLadderKeyring(strings.Repeat("A", 43))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ladder := devicecache.LadderFor(false, ladderKeys)
 	keyID, tokenHash, otherHash := "key-"+dev.String(), bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
 	cmd := devicecache.Command{ExpiresAt: now.Add(time.Hour), Envelope: json.RawMessage(`{}`)}
 	offer := agentrelease.Offer{Version: "1.2.3", Status: "running"}
@@ -109,7 +115,22 @@ func TestACLRoleMatrix(t *testing.T) {
 			{"PutBundlePointer over an existing pointer", func(ctx context.Context) error {
 				return cpCache.PutBundlePointer(ctx, dev, devicecache.BundlePointer{Version: 2, SHA256: "bb", ObjectKey: "o2"})
 			}},
-			{"PutTimeTicket", func(ctx context.Context) error { return cpCache.PutTimeTicket(ctx, org, []byte("ticket")) }},
+			{"PutTimeTicket", func(ctx context.Context) error {
+				return cpCache.PutTimeTicket(ctx, org, []byte("ticket"), now, now.Add(time.Hour))
+			}},
+			{"WriteTicketLadder", func(ctx context.Context) error {
+				return cpCache.WriteTicketLadder(ctx, ladderOrg, ladder, devicecache.LadderWrite{KeyVersion: 1, RungSpacing: 6 * time.Hour,
+					Slots: map[time.Time][]byte{ladder.Slot(now): []byte("rung")}, End: ladder.Slot(now), MetaExpiry: now.Add(time.Hour)})
+			}},
+			{"TicketLadderState", func(ctx context.Context) error {
+				st, err := cpCache.TicketLadderState(ctx, ladderOrg)
+				return errors.Join(err, want(len(st.Slots) == 1 && st.KeyVersion == 1, "ladder state missing"))
+			}},
+			{"PruneTicketLadder", func(ctx context.Context) error {
+				return cpCache.PruneTicketLadder(ctx, ladderOrg, []time.Time{ladder.Slot(now).Add(-6 * time.Hour)})
+			}},
+			{"PutTimeTicketKeys", func(ctx context.Context) error { return cpCache.PutTimeTicketKeys(ctx, 1, ladder.Keyring.KeyID()) }},
+			{"DeleteTicketLadder", func(ctx context.Context) error { return cpCache.DeleteTicketLadder(ctx, uuid.New()) }},
 		}},
 		{"revocation_issuer", []step{
 			{"JTIClaims.Claim", func(ctx context.Context) error {
@@ -201,8 +222,8 @@ func TestACLRoleMatrix(t *testing.T) {
 				return errors.Join(err, want(ok, "escrow status missing"))
 			}},
 			{"TimeTicket", func(ctx context.Context) error {
-				b, err := gwCache.TimeTicket(ctx, org)
-				return errors.Join(err, want(string(b) == "ticket", "time ticket missing"))
+				got, err := gwCache.TimeTicket(ctx, org, now, ladder)
+				return errors.Join(err, want(string(got.Envelope) == "ticket" && got.Problem == "", "time ticket missing or ladder read refused"))
 			}},
 			{"Offer", func(ctx context.Context) error {
 				_, ok, err := gwCache.Offer(ctx)
@@ -360,6 +381,11 @@ func TestACLRoleMatrix(t *testing.T) {
 		{"gateway", []string{"DEL", "bp:x"}},
 		{"gateway", []string{"SET", "tt:x", "v"}},
 		{"compiler", []string{"HGETALL", "cmd:x"}},
+		// The gateway only reads the time-ticket ladder and never sees its metadata (ADR 0051 amendment 2026-12-09).
+		{"gateway", []string{"HSET", "tt:x:ladder", "f", "v"}},
+		{"gateway", []string{"HDEL", "tt:x:ladder", "f"}},
+		{"gateway", []string{"DEL", "tt:x:ladder"}},
+		{"gateway", []string{"HGETALL", "tts:x"}},
 		{"escrow_reader", []string{"GET", "stepup:x"}},
 		{"escrow_reader", []string{"SET", "stepup:x", "v"}},
 		{"revocation_issuer", []string{"GET", "stepup:x"}},
@@ -383,6 +409,31 @@ func TestACLRoleMatrix(t *testing.T) {
 		err := c.Do(ctx, c.B().Arbitrary(d.args...).Build()).Error()
 		if err == nil || !strings.Contains(err.Error(), "NOPERM") {
 			t.Errorf("%s %v: err %v, want NOPERM", d.user, d.args, err)
+		}
+	}
+
+	// Commands of the time-ticket ladder no client method above sends on its own (ADR 0051 amendment 2026-12-09).
+	for _, a := range []struct {
+		user string
+		args []string
+	}{
+		{"compiler", []string{"HGET", "tt:x:ladder", "kv"}},
+		{"compiler", []string{"HKEYS", "tt:x:ladder"}},
+		{"compiler", []string{"HDEL", "tt:x:ladder", "1"}},
+		{"compiler", []string{"PEXPIREAT", "tt:x:ladder", "1"}},
+		{"compiler", []string{"HSET", "tts:x", "kv", "1"}},
+		{"compiler", []string{"HDEL", "tts:x", "kv"}},
+		{"compiler", []string{"PEXPIREAT", "tts:x", "1"}},
+		{"gateway", []string{"HGET", "tt:x:ladder", "1"}},
+		{"gateway", []string{"TIME"}},
+	} {
+		c, ok := clients[a.user]
+		if !ok {
+			c = srv.Client(t, a.user)
+			clients[a.user] = c
+		}
+		if err := c.Do(ctx, c.B().Arbitrary(a.args...).Build()).Error(); err != nil && !vk.IsValkeyNil(err) {
+			t.Errorf("%s %v: %v, want allowed", a.user, a.args, err)
 		}
 	}
 

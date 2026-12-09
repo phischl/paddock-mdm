@@ -33,16 +33,16 @@ type OffboardOrgKeys struct {
 //   - of every device bp:, hb:, au: and enr: (an enrollment request id is the id of the device it created);
 //   - the organization's et: and esc: from refs;
 //   - of a device that is not offboarded also cmd:, seq:, sd: and dk: of its keys;
-//   - the organization's tt:.
+//   - the organization's tt:, its time-ticket ladder tt:<org>:ladder and its metadata tts: (plan M4c.2 decision 10).
 //
 // An offboarded device keeps dk: (rewritten to status offboarded by the devices step), cmd: with its uninstall, and
 // seq: and sd:, which the gateway's request check needs; the worker deletes them on its agent.uninstalled or at the
-// 365-day purge. The worker may only delete bp: and tt: (its delete-only selector, M17 amendment k addendum point 2):
+// 365-day purge. The worker may only delete bp:, tt: and tts: (its delete-only selector, M17 amendment k addendum point 2):
 // Valkey allows a DEL only when the root permissions or one selector cover every key of it, and that selector grants
 // neither UNLINK nor scripts, so those keys go in plain DEL calls of their own.
 func (c *Cache) DeleteOrganization(ctx context.Context, org uuid.UUID, devices []OffboardDevice, refs OffboardOrgKeys) (int64, error) {
 	owned := make([]string, 0, 7*len(devices)+len(refs.TokenHashes)+len(refs.EscrowIDs))
-	deleteOnly := make([]string, 0, len(devices)+1)
+	deleteOnly := make([]string, 0, len(devices)+3)
 	for _, d := range devices {
 		owned = append(owned, heartbeatKey(d.ID), updateRequestKey(d.ID), enrollmentKey(d.ID))
 		deleteOnly = append(deleteOnly, bundleKey(d.ID))
@@ -60,7 +60,7 @@ func (c *Cache) DeleteOrganization(ctx context.Context, org uuid.UUID, devices [
 	for _, id := range refs.EscrowIDs {
 		owned = append(owned, escrowKey(id))
 	}
-	deleteOnly = append(deleteOnly, ticketKey(org))
+	deleteOnly = append(deleteOnly, ticketKey(org), ladderKey(org), ticketMetaKey(org))
 	total, err := c.deleteGroups(ctx, owned, deleteOnly)
 	if err != nil {
 		return total, fmt.Errorf("delete the device keys of organization %s: %w", org, err)

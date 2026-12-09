@@ -93,6 +93,9 @@ type Config struct {
 	// Credentials decrypts the read credential of an organization's Paddock repository (Transit key
 	// software-repo-credential, plan M13c decision 15); nil leaves the Paddock source out of every bundle.
 	Credentials CredentialDecrypter
+	// TicketLadder is the grid and keyring of pre-signed time tickets (ADR 0065); zero grid means production, nil
+	// keyring means no ladder is written.
+	TicketLadder devicecache.TicketLadder
 }
 
 // CredentialDecrypter decrypts a ciphertext of a derived Transit key for an organization and field (bao.Client).
@@ -136,15 +139,28 @@ type Compiler struct {
 	pruneClock func() time.Time
 	// pruneLast is the organization the previous prune round ended with (owned by Prune).
 	pruneLast uuid.UUID
+	// ladderBudget is devicecache.MaxRungsPerRound; tests lower it to reach the budget with few organizations.
+	ladderBudget int
+	// ladderRecheck re-reads whether an organization is laddered after its ladder was written (plan M4c.2 decision
+	// 6 step 6); tests replace it to make the re-read fail.
+	ladderRecheck func(ctx context.Context, org uuid.UUID) (laddered bool, err error)
 }
 
 // New creates a compiler.
 func New(pool *db.OrgPool, signer Signer, store Store, cache *devicecache.Cache, cfg Config) *Compiler {
 	cfg.AuthentikURL = strings.TrimRight(cfg.AuthentikURL, "/")
-	return &Compiler{pool: pool, signer: signer, store: store, cache: cache, cfg: cfg, now: time.Now, iconsStored: map[string]bool{},
+	if cfg.TicketLadder.Grid <= 0 {
+		cfg.TicketLadder = devicecache.LadderFor(false, cfg.TicketLadder.Keyring)
+	}
+	c := &Compiler{pool: pool, signer: signer, store: store, cache: cache, cfg: cfg, now: time.Now, iconsStored: map[string]bool{},
 		approvalAgent: approvalAgent, writeBatch: writeBatchSize,
 		pruneBatch: objectstore.PurgeBatch, prunePages: PrunePagesPerOrg, pruneBudget: PruneRoundBudget,
-		pruneLimit: PruneRoundLimit, pruneClock: time.Now}
+		pruneLimit: PruneRoundLimit, pruneClock: time.Now, ladderBudget: devicecache.MaxRungsPerRound}
+	c.ladderRecheck = func(ctx context.Context, org uuid.UUID) (bool, error) {
+		laddered, _, err := c.ladderSettings(systemContext(ctx, org))
+		return laddered, err
+	}
+	return c
 }
 
 // ObjectKey is the object of a bundle version (architecture §7.1).
@@ -353,6 +369,11 @@ var errSeqConflict = errors.New("bundle_seq changed concurrently")
 // left alone by that write; it is compiled again from a new snapshot, so its bundle reflects the latest inputs and no
 // update is lost (plan M17 amendment r point 7).
 func (c *Compiler) compileOrg(ctx context.Context, org uuid.UUID, events []statechange.Event) error {
+	if slices.ContainsFunc(events, func(ev statechange.Event) bool { return ev.Scope == statechange.ScopeOrg }) {
+		if err := c.dropLadderIfOff(ctx, org); err != nil {
+			return fmt.Errorf("time-ticket ladder: %w", err)
+		}
+	}
 	for round := 1; ; round++ {
 		conflicts, err := c.compileOrgOnce(ctx, org, events)
 		if err != nil || len(conflicts) == 0 {
