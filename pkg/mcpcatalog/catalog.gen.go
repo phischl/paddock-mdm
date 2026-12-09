@@ -5,7 +5,7 @@ package mcpcatalog
 import "encoding/json"
 
 // Version identifies this catalog: the SHA-256 of the JSON encoding of the tool table.
-const Version = "f9d7c7dcc05987f79ddf356511c9a2496a1c36e14d5a246b5bd558209ead0fca"
+const Version = "97c3a39965d98fef7526c4e6a09da6d6037213edc72665a18dd39dc74730db40"
 
 var tools = []Tool{
 	{
@@ -3587,8 +3587,8 @@ var tools = []Tool{
 		Idempotent:  true,
 		AuditCode:   "",
 		Summary:     "",
-		Description: "Roles: org_admin, org_operator, org_auditor. The hand-overs of the device, newest first (plan M20 decision 31).\n\nRead-only. Paged: page, page_size (10/25/50/100), sort (allow list: created_at).",
-		InputSchema: json.RawMessage("{\"properties\":{\"id\":{\"format\":\"uuid\",\"type\":\"string\"},\"page\":{\"default\":1,\"description\":\"Page number. page × page_size may not exceed 10000 (400 page_out_of_range).\",\"minimum\":1,\"type\":\"integer\"},\"page_size\":{\"default\":25,\"enum\":[10,25,50,100],\"type\":\"integer\"},\"sort\":{\"default\":\"-created_at\",\"description\":\"Sort field; \\\"-\\\" prefix sorts descending. The id is the tie-breaker.\",\"enum\":[\"created_at\",\"-created_at\"],\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}"),
+		Description: "Roles: org_admin, org_operator, org_auditor. The hand-overs of the device, newest first (plan M20 decision 31).\n\nRead-only. Paged: page, page_size (10/25/50/100), sort (allow list: created_at), q (search over: previous_owners, new_owners, reason, created_by_name).",
+		InputSchema: json.RawMessage("{\"properties\":{\"id\":{\"format\":\"uuid\",\"type\":\"string\"},\"page\":{\"default\":1,\"description\":\"Page number. page × page_size may not exceed 10000 (400 page_out_of_range).\",\"minimum\":1,\"type\":\"integer\"},\"page_size\":{\"default\":25,\"enum\":[10,25,50,100],\"type\":\"integer\"},\"q\":{\"description\":\"Case-insensitive substring search over the fields listed in x-paddock-list.search.\",\"maxLength\":100,\"minLength\":2,\"type\":\"string\"},\"sort\":{\"default\":\"-created_at\",\"description\":\"Sort field; \\\"-\\\" prefix sorts descending. The id is the tie-breaker.\",\"enum\":[\"created_at\",\"-created_at\"],\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}"),
 	},
 	{
 		Name:        "listDeviceLogins",

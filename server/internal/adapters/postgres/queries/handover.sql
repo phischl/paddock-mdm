@@ -21,6 +21,12 @@ RETURNING *;
 -- name: ListDeviceHandovers :many
 SELECT * FROM device_handover
 WHERE device_id = @device_id
+  AND (sqlc.narg(q_pattern)::text IS NULL
+    OR reason ILIKE sqlc.narg(q_pattern)::text ESCAPE '\'
+    OR created_by_name ILIKE sqlc.narg(q_pattern)::text ESCAPE '\'
+    OR EXISTS (
+      SELECT 1 FROM jsonb_array_elements(previous_owners || new_owners) o
+      WHERE o->>'username' ILIKE sqlc.narg(q_pattern)::text ESCAPE '\'))
 ORDER BY
   CASE WHEN @sort::text = 'created_at' THEN created_at END ASC,
   CASE WHEN @sort::text = '-created_at' THEN created_at END DESC,
@@ -29,7 +35,15 @@ LIMIT @max_rows OFFSET @skip_rows;
 
 -- name: CountDeviceHandovers :one
 SELECT count(*) FROM (
-  SELECT 1 FROM device_handover WHERE device_id = @device_id LIMIT @count_limit
+  SELECT 1 FROM device_handover
+  WHERE device_id = @device_id
+    AND (sqlc.narg(q_pattern)::text IS NULL
+      OR reason ILIKE sqlc.narg(q_pattern)::text ESCAPE '\'
+      OR created_by_name ILIKE sqlc.narg(q_pattern)::text ESCAPE '\'
+      OR EXISTS (
+        SELECT 1 FROM jsonb_array_elements(previous_owners || new_owners) o
+        WHERE o->>'username' ILIKE sqlc.narg(q_pattern)::text ESCAPE '\'))
+  LIMIT @count_limit
 ) matching;
 
 -- name: DeleteDeviceLoginAssignmentsOfUsers :exec
