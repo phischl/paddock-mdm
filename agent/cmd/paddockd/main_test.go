@@ -110,6 +110,7 @@ func TestUnenrollRelease(t *testing.T) {
 			Checks: []string{"signature", "payload", "device and organization"}},
 		{Started: true, CommandID: "c-1", Mode: "leave", Failed: "not executed before", Reason: release.ReasonUninstallPending,
 			Checks: []string{"signature"}},
+		{AwaitsServer: true, CommandID: "c-1", Mode: "leave", Failed: "signature", Reason: release.ReasonSignature},
 	} {
 		go func() {
 			for range 10000 {
@@ -132,7 +133,7 @@ func TestUnenrollRelease(t *testing.T) {
 		switch {
 		case answer.Started:
 			want = 0
-		case answer.Deferred:
+		case answer.Deferred, answer.AwaitsServer:
 			want = 3
 		}
 		if code != want || strings.Count(out.String(), "ok ") != len(answer.Checks) || !strings.Contains(out.String(), "not verified yet") {
@@ -141,10 +142,10 @@ func TestUnenrollRelease(t *testing.T) {
 		if !strings.Contains(out.String(), answer.Reason) || !strings.Contains(out.String(), answer.Hold) {
 			t.Fatalf("reason not printed: %s", out.String())
 		}
-		if (answer.Deferred || answer.Started) && strings.Contains(out.String(), "nothing was removed") {
+		if (answer.Deferred || answer.Started || answer.AwaitsServer) && strings.Contains(out.String(), "nothing was removed") {
 			t.Fatalf("a deferred removal reported as nothing removed: %s", out.String())
 		}
-		if answer.Deferred && !strings.Contains(out.String(), "unless the request is cancelled in the portal") {
+		if (answer.Deferred || answer.AwaitsServer) && !strings.Contains(out.String(), "unless the request is cancelled in the portal") {
 			t.Fatalf("the deferred answer omits that a cancel can still stop it: %s", out.String())
 		}
 	}

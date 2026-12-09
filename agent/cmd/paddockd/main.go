@@ -64,7 +64,8 @@ commands:
                  remove Paddock with a release file an administrator downloaded (root only): the running agent
                  verifies the signed command and starts the removal; exit 0 started, 1 refused or error (nothing
                  removed unless the outcome is reported unknown), 2 usage, 3 accepted and deferred (the removal starts
-                 on its own once the cause has passed, also without a connection)
+                 on its own once the cause has passed, also without a connection, or a removal requested online
+                 waits for the server); a removal already pending is always reported
   encrypt-abort  abandon a prepared in-place encryption before the restart (root only): the running agent removes
                  the module and the conversion key and rebuilds the initrd; exit 0 aborted, 2 refused, 1 error
   encrypt-resume [--partition DEV]
@@ -356,7 +357,9 @@ func runUninstall(ctx context.Context, layout paths.Layout, args []string) int {
 // runUnenroll hands an offline release file to the running agent (plan M20 decision 38, ADR 0059 decision 3) and
 // prints one line per check the agent passed. Exit 0: the removal started; 1: refused or no answer (the reason is
 // printed; nothing was removed unless the message says the outcome is unknown); 2: usage error; 3: accepted and
-// deferred — the agent starts the removal by itself once the cause has passed (review 1 finding 2).
+// deferred — the agent starts the removal by itself once the cause has passed (review 1 finding 2), or a removal
+// requested online is pending and starts once the server confirms it. A removal pending on the device is always
+// reported, also when this file is refused (reviews 2 and 3).
 func runUnenroll(ctx context.Context, layout paths.Layout, args []string, stdout io.Writer) int {
 	fs := flag.NewFlagSet("unenroll", flag.ContinueOnError)
 	file := fs.String("release", "", "the release file downloaded from the portal")
@@ -397,17 +400,18 @@ func runUnenroll(ctx context.Context, layout paths.Layout, args []string, stdout
 	for _, c := range resp.Checks {
 		_, _ = fmt.Fprintln(stdout, "ok     ", c)
 	}
-	pending := resp.Started || resp.Deferred
+	pending := resp.Started || resp.Deferred || resp.AwaitsServer
 	switch {
 	case resp.Failed != "" && pending:
 		_, _ = fmt.Fprintf(stdout, "refused %s: %s - this file was not used; a removal accepted earlier is pending\n", resp.Failed, resp.Reason)
-	case resp.Failed != "" && resp.Reason == release.ReasonUninstallPending:
-		_, _ = fmt.Fprintf(stdout, "refused %s: %s - this file was not used; a removal requested online is pending and starts "+
-			"once the server confirms it\n", resp.Failed, resp.Reason)
-		return 1
 	case resp.Failed != "":
 		_, _ = fmt.Fprintf(stdout, "refused %s: %s - nothing was removed\n", resp.Failed, resp.Reason)
 		return 1
+	}
+	if resp.AwaitsServer {
+		_, _ = fmt.Fprintf(stdout, "pending the removal of Paddock (command %s, mode %s) was requested online and starts once "+
+			"the server confirms it, unless the request is cancelled in the portal before it starts\n", resp.CommandID, resp.Mode)
+		return 3
 	}
 	if resp.Deferred {
 		_, _ = fmt.Fprintf(stdout, "deferred %s: the removal of Paddock (command %s, mode %s) is accepted and starts on its own "+

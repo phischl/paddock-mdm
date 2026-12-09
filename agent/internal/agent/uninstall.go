@@ -204,8 +204,10 @@ func (a *Agent) helperExecutable() error {
 
 // uninstallHold names what holds back the removal, "" when nothing does: an agent update waiting for the supervisor or
 // in its A/B trial (agentUpdateRuns, shared with rebootBlocked), or a supervisor upgrade (see supervisorUpgradeHolds;
-// the removal must not wait longer than the 30 minutes of the ADR 0037 amendment). The probation ends by itself, with
-// a pass or the supervisor's rollback, also offline.
+// the removal must not wait longer than the 30 minutes of the ADR 0037 amendment). The probation normally ends by
+// itself, with a pass or the supervisor's rollback, also offline; after a failed rollback (RollbackPending) it stays
+// until the supervisor's retried flip succeeds. That hold is unbounded by design: removing Paddock under an agent the
+// supervisor is still switching away from is the unsafe direction, waiting is the safe one.
 func (a *Agent) uninstallHold(ctx context.Context, commandID string) string {
 	hold := ""
 	holds, err := a.supervisorUpgradeHolds()

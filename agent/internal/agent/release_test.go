@@ -390,3 +390,96 @@ func TestReleaseFileWaitLoggedOnce(t *testing.T) {
 		t.Fatalf("a changed wait logged %d times: %s", n, buf.String())
 	}
 }
+
+// TestReleaseFileReportsEveryPendingState (review 3 finding 1): whatever file is run, a removal pending on the device
+// is reported from its state — accepted online or left unreleased by a stopped agent (awaits the server), released and
+// held (deferred), or running (started) — and a file that is expired, badly signed or of another command is not used.
+// Only the same command's file releases an unreleased removal.
+func TestReleaseFileReportsEveryPendingState(t *testing.T) {
+	const otherID = "0190f000-0000-7000-8000-0000000000e2"
+	same := releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour))
+	badSignature := append([]byte(nil), same...)
+	badSignature[len(badSignature)-5] ^= 0x01
+	files := map[string]struct {
+		envelope       []byte
+		failed, reason string
+	}{
+		"same":          {envelope: same},
+		"expired":       {releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(-10*time.Minute)), checkLifetime, release.ReasonExpired},
+		"bad signature": {badSignature, checkSignature, release.ReasonSignature},
+		"other":         {releaseEnvelope(t, otherID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour)), checkExecuted, release.ReasonUninstallPending},
+	}
+	type want struct{ started, deferred, awaits bool }
+	states := map[string]struct {
+		setup func(t *testing.T, a *Agent)
+		want  want
+		// adopted is the outcome when the same command's file releases the removal.
+		adopted want
+	}{
+		"unreleased after a stop": {
+			setup: func(t *testing.T, a *Agent) {
+				cmd := &command.Command{CommandID: releaseCmdID, DeviceID: testgw.DeviceID, OrganizationID: testgw.OrgID, Type: command.TypeUninstall,
+					Params: json.RawMessage(`{"mode":"leave","delivery":"release_file"}`), IssuedAt: time.Now().UTC().Add(-time.Hour)}
+				a.st.ExecutedCommands = map[string]time.Time{releaseCmdID: a.d.Now()}
+				if status, _ := a.uninstallCommand(context.Background(), cmd); status != protocol.CommandSucceeded {
+					t.Fatal(status)
+				}
+			},
+			want: want{awaits: true}, adopted: want{started: true},
+		},
+		"started online": {
+			setup: func(t *testing.T, a *Agent) {
+				cmd := &command.Command{CommandID: releaseCmdID, DeviceID: testgw.DeviceID, OrganizationID: testgw.OrgID, Type: command.TypeUninstall,
+					Params: json.RawMessage(`{"mode":"leave"}`), IssuedAt: time.Now().UTC().Add(-time.Hour)}
+				if status, _ := a.uninstallCommand(context.Background(), cmd); status != protocol.CommandSucceeded {
+					t.Fatal(status)
+				}
+				a.st.PendingUninstall.Reported = true
+				a.launchUninstall(context.Background())
+				if a.st.PendingUninstall.LaunchedAt == nil {
+					t.Fatal("online removal not launched")
+				}
+			},
+			want: want{started: true}, adopted: want{started: true},
+		},
+		"released and held": {
+			setup: func(t *testing.T, a *Agent) {
+				if err := fsutil.WriteFile(a.d.Layout.Probation(), []byte(`{"version":"1.2.0"}`), 0o600, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if resp := handRelease(t, a, same); !resp.Deferred {
+					t.Fatalf("setup %+v", resp)
+				}
+			},
+			want: want{deferred: true}, adopted: want{deferred: true},
+		},
+		"released and started": {
+			setup: func(t *testing.T, a *Agent) {
+				if resp := handRelease(t, a, same); !resp.Started {
+					t.Fatalf("setup %+v", resp)
+				}
+			},
+			want: want{started: true}, adopted: want{started: true},
+		},
+	}
+	for stateName, st := range states {
+		for fileName, f := range files {
+			a, launched, g := releaseAgent(t)
+			g.ResultFail = http.StatusServiceUnavailable
+			st.setup(t, a)
+			before := len(*launched)
+			resp := handRelease(t, a, f.envelope)
+			w := st.want
+			if fileName == "same" {
+				w = st.adopted
+			}
+			got := want{resp.Started, resp.Deferred, resp.AwaitsServer}
+			if got != w || resp.Failed != f.failed || resp.Reason != f.reason || resp.CommandID != releaseCmdID {
+				t.Errorf("%s × %s: %+v", stateName, fileName, resp)
+			}
+			if fileName != "same" && len(*launched) != before {
+				t.Errorf("%s × %s: a file that was not used started the removal", stateName, fileName)
+			}
+		}
+	}
+}

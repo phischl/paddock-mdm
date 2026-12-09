@@ -58,13 +58,13 @@ func (a *Agent) handleReleaseRequest(ctx context.Context) {
 // executor and hands an uninstall command to the same path as a delivered one (uninstallCommand, launchUninstall).
 // The result is kept like a delivered command's and reported while the server is reachable: a refusal of the result
 // (cancelled or expired on the server) withdraws the removal as online; an unreachable server does not hold it up.
-// A removal released earlier is answered from its state first, before this file is verified: the file may have
-// expired, the keys may have changed or it may be another file, and the answer must still say that the removal
-// starts or runs (review 2 finding 2); such a file is not used, which Failed and Reason name. A pending removal of
-// the same command that was not released yet (accepted before the agent stopped, or delivered online while the
-// server is unreachable) is adopted; one of another command refuses the file. When the removal cannot start yet
-// (agent or supervisor update, interrupted start) the answer is deferred, never a refusal: the released removal
-// starts from the session tick (launchReleased) without the server.
+// Whenever a removal is pending on the device, the answer reports its state (pendingState) whatever this file is: an
+// expired, badly signed or other file must never read as "nothing was removed" while a removal is pending or running
+// (reviews 2 and 3). Such a file is not used, which Failed and Reason name. Only one case uses the file: the same
+// command, accepted but neither released nor started (the agent stopped before the release was saved, or the command
+// was delivered online while the server is unreachable), which is adopted and released. When the removal cannot start
+// yet (agent or supervisor update, start pending) the answer is deferred, never a refusal: the released removal starts
+// from the session tick (launchReleased) without the server.
 func (a *Agent) release(ctx context.Context, envelope []byte) release.Response {
 	refuse := func(failed, reason string) release.Response {
 		resp := release.Response{Failed: failed, Reason: reason}
@@ -83,25 +83,18 @@ func (a *Agent) release(ctx context.Context, envelope []byte) release.Response {
 	if a.current != nil {
 		keys = a.current.Keys
 	}
-	if p := a.st.PendingUninstall; p != nil && p.Released {
+	if p := a.st.PendingUninstall; p != nil {
 		c, err := a.d.Commands.VerifyRelease(envelope, keys, a.st.DeviceID, a.d.Config.OrganizationID)
 		resp := release.Response{Checks: releaseChecks}
 		switch {
 		case err != nil:
+			slog.WarnContext(ctx, "release file refused", "error", err)
 			resp = refuse(releaseFailure(err))
 		case c.CommandID != p.CommandID:
 			resp = refuse(checkExecuted, release.ReasonUninstallPending)
 		}
-		return a.releasedState(ctx, resp)
-	}
-	if p := a.st.PendingUninstall; p != nil {
-		c, err := a.d.Commands.VerifyRelease(envelope, keys, a.st.DeviceID, a.d.Config.OrganizationID)
-		if err != nil {
-			slog.WarnContext(ctx, "release file refused", "error", err)
-			return refuse(releaseFailure(err))
-		}
-		if c.CommandID != p.CommandID {
-			return refuse(checkExecuted, release.ReasonUninstallPending)
+		if resp.Failed != "" || p.Released || p.LaunchedAt != nil {
+			return a.pendingState(ctx, resp)
 		}
 		slog.InfoContext(ctx, "release file adopts the accepted removal", "command_id", p.CommandID)
 		if !slices.ContainsFunc(a.st.CommandResults, func(r state.CommandResult) bool { return r.CommandID == p.CommandID }) && !p.Reported {
@@ -138,19 +131,24 @@ func (a *Agent) release(ctx context.Context, envelope []byte) release.Response {
 	if a.st.PendingUninstall == nil {
 		return refuse(checkStarted, release.ReasonNotStarted)
 	}
-	return a.releasedState(ctx, release.Response{Checks: releaseChecks})
+	return a.pendingState(ctx, release.Response{Checks: releaseChecks})
 }
 
-// releasedState completes resp with the state of the released removal: started once launched, otherwise deferred
-// with what it waits for. Without a removal pending any more (it failed to start) resp is returned unchanged.
-func (a *Agent) releasedState(ctx context.Context, resp release.Response) release.Response {
+// pendingState is the one decision on the removal pending on the device, completing resp: started once launched;
+// released by file but not launched, deferred with what it waits for; otherwise accepted online and waiting for the
+// server to confirm it (AwaitsServer). Without a removal pending (it failed to start) resp is returned unchanged.
+func (a *Agent) pendingState(ctx context.Context, resp release.Response) release.Response {
 	p := a.st.PendingUninstall
 	if p == nil {
 		return resp
 	}
 	resp.CommandID, resp.Mode = p.CommandID, p.Mode
-	if p.LaunchedAt != nil {
+	switch {
+	case p.LaunchedAt != nil:
 		resp.Started = true
+		return resp
+	case !p.Released:
+		resp.AwaitsServer = true
 		return resp
 	}
 	resp.Deferred = true
