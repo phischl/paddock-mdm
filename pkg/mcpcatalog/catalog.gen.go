@@ -5,7 +5,7 @@ package mcpcatalog
 import "encoding/json"
 
 // Version identifies this catalog: the SHA-256 of the JSON encoding of the tool table.
-const Version = "f9d7c7dcc05987f79ddf356511c9a2496a1c36e14d5a246b5bd558209ead0fca"
+const Version = "4b4f13783b521f0761ebefdd6b5eebbc6a3f3955ed02434990229aab457b4b2b"
 
 var tools = []Tool{
 	{
@@ -563,7 +563,7 @@ var tools = []Tool{
 		Idempotent:  false,
 		AuditCode:   "enrollment_token.created",
 		Summary:     "",
-		Description: "Roles: org_admin. The response carries the token secret and the enrollment configuration exactly once; only a hash of the secret is stored. A token whose device group would give an enrolled device root grants needs a step-up within the last 300 s (403 step_up_required; API tokens cannot satisfy it).\n\nChanges data; needs your MCP write access.",
+		Description: "Roles: org_admin. The response carries the token secret and the enrollment configuration exactly once; only a hash of the secret is stored. A token whose device group would give an enrolled device root grants needs a step-up within the last 300 s (403 step_up_required; API tokens cannot satisfy it). While four-eyes approval is on, such a token is refused (409 approval_unavailable; it cannot be requested, because the secret is shown only in this response): create the token without that device group and change the device's groups afterwards.\n\nChanges data; needs your MCP write access.",
 		InputSchema: json.RawMessage("{\"properties\":{\"body\":{\"additionalProperties\":false,\"properties\":{\"auto_approve\":{\"description\":\"Enrolled devices become active without approval.\",\"type\":\"boolean\"},\"device_group_id\":{\"description\":\"Enrolled devices join this group.\",\"format\":\"uuid\",\"type\":\"string\"},\"expires_at\":{\"description\":\"At most 30 days ahead.\",\"format\":\"date-time\",\"type\":\"string\"},\"max_uses\":{\"maximum\":1000,\"minimum\":1,\"type\":\"integer\"},\"name\":{\"maxLength\":100,\"minLength\":1,\"type\":\"string\"}},\"required\":[\"name\",\"expires_at\",\"max_uses\",\"auto_approve\"],\"type\":\"object\"}},\"required\":[\"body\"],\"type\":\"object\"}"),
 	},
 	{

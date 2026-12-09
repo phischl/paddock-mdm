@@ -65,9 +65,30 @@ type changeRequestMarker struct {
 	executed uuid.UUID
 	stale    bool
 	finished bool
+	// deferred: the gate passed in the prepare transaction of RunExternal, so the request ends with the transaction that
+	// records the external call's outcome (finishDeferredChangeRequest), never before the external side succeeded.
+	deferred bool
 }
 
 type changeRequestKey struct{}
+
+// externalPrepareKey marks the context of RunExternal's prepare transaction.
+type externalPrepareKey struct{}
+
+// finishDeferredChangeRequest ends the change request whose gate passed in RunExternal's prepare transaction as
+// executed, in the transaction that records the external call's success; a no-op for any other context.
+func finishDeferredChangeRequest(ctx context.Context, q *pgstore.Queries) error {
+	m, ok := ctx.Value(changeRequestKey{}).(*changeRequestMarker)
+	if !ok || !m.deferred || m.finished {
+		return nil
+	}
+	if _, err := q.FinishChangeRequest(ctx, pgstore.FinishChangeRequestParams{ID: m.id, State: changerequest.StateExecuted,
+		ExecutedEventID: uuid.NullUUID{UUID: m.executed, Valid: true}}); err != nil {
+		return fmt.Errorf("finish change request %s: %w", m.id, err)
+	}
+	m.finished = true
+	return nil
+}
 
 // WithChangeRequest marks ctx as the execution of the approved change request id, requested by requestedBy: Gate lets
 // it pass and names the request in the executed action's audit event (ADR 0061 decision 4).
@@ -125,6 +146,10 @@ func passApproved(ctx context.Context, q *pgstore.Queries, rec Recorder, m *chan
 	rec.SetParam("requested_by", m.requestedBy)
 	m.executed = rec.ActionID()
 	if !m.finish || m.finished {
+		return nil
+	}
+	if ctx.Value(externalPrepareKey{}) != nil {
+		m.deferred = true
 		return nil
 	}
 	if _, err := q.FinishChangeRequest(ctx, pgstore.FinishChangeRequestParams{ID: m.id, State: changerequest.StateExecuted,
