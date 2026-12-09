@@ -278,6 +278,28 @@ type Bundle struct {
 	Icons           json.RawMessage
 }
 
+type ChangeRequest struct {
+	ID              uuid.UUID
+	OrganizationID  uuid.UUID
+	Operation       string
+	PathParams      json.RawMessage
+	Body            json.RawMessage
+	Fingerprint     string
+	Reason          string
+	ChangeRef       *string
+	State           string
+	RequestedBy     uuid.UUID
+	RequestedByName string
+	RequestedAt     time.Time
+	ExpiresAt       time.Time
+	DecidedBy       uuid.NullUUID
+	DecidedByName   *string
+	DecidedAt       *time.Time
+	DecisionReason  *string
+	ResultCode      *string
+	ExecutedEventID uuid.NullUUID
+}
+
 type ChangeSet struct {
 	ID                 uuid.UUID
 	OrganizationID     uuid.UUID
@@ -1002,6 +1024,13 @@ type Organization struct {
 	OffboardingDbOrder          *int32
 	OffboardingCursor           *string
 	OffboardingFailuresRecorded []string
+}
+
+type OrganizationApprovalSetting struct {
+	OrganizationID  uuid.UUID
+	FourEyesEnabled bool
+	UpdatedAt       time.Time
+	UpdatedBy       uuid.NullUUID
 }
 
 type OrganizationBaseline struct {
