@@ -60,6 +60,22 @@ done
 expect "near misses are no bundle keys" "0 0" "$(printf '%s' "$odd" | bundles_prune_stats)"
 expect "stats count bundle keys and devices" "11 3" "$(fixture | bundles_prune_stats)"
 
+# The hint to the runbook (PDK-1107): above 20 000 deleted objects per GiB of the memory limit, never at or below it.
+runbook='"Object store after a large deletion"'
+hinted() { [[ "$(bundles_prune_hint "$1" "$2")" == *"$runbook"* ]] && echo yes || echo no; }
+expect "hint: below 20 000 per GiB" no "$(hinted 39999 2g)"
+expect "hint: exactly 20 000 per GiB" no "$(hinted 40000 2g)"
+expect "hint: above 20 000 per GiB" yes "$(hinted 40001 2g)"
+expect "hint: nothing deleted" no "$(hinted 0 2g)"
+expect "hint: a smaller limit lowers the threshold (512m: 10 000)" yes "$(hinted 10001 512m)"
+expect "hint: a smaller limit, at the threshold" no "$(hinted 10000 512m)"
+expect "hint: a larger limit raises it (4g: 80 000)" no "$(hinted 80000 4g)"
+expect "hint: GiB spelling" yes "$(hinted 80001 4GiB)"
+expect "hint: plain bytes" yes "$(hinted 40001 2147483648)"
+expect "hint: an unreadable limit counts as 2g" yes "$(hinted 40001 lots)"
+expect "hint: an empty limit counts as 2g" no "$(hinted 40000 "")"
+expect "hint: names the limit and the count" "hint: 50000 objects were deleted, more than 20 000 per GiB of PADDOCK_RUSTFS_MEM_LIMIT (2g); the object store can now be OOM-killed in a loop by its stale usage cache: see docs/operations/capacity.md, $runbook" "$(bundles_prune_hint 50000 2g)"
+
 for bad in "--keep 1" "--keep 0" "--keep x" "--keep 1001" "--keep" "--bogus"; do
   # shellcheck disable=SC2086
   if (bundles_prune_main $bad) >/dev/null 2>"$work/err"; then rc=0; else rc=$?; fi

@@ -64,7 +64,8 @@ commands:
   unenroll --release FILE
                  remove Paddock with a release file an administrator downloaded (root only): the running agent
                  verifies the signed command and starts the removal; exit 0 started, 1 refused or error (the file
-                 was not used and the device showed no removal), 2 usage, 3 accepted and deferred (the removal starts
+                 was not used and the device showed no removal when checked; also not root or another run busy,
+                 without that check), 2 usage, 3 accepted and deferred (the removal starts
                  on its own once the cause has passed, also without a connection, or a removal accepted earlier
                  waits for the server), 4 the file was not used but the device shows a removal pending, running
                  or ran, 5 the agent took the file but its answer did not arrive (outcome unknown); a removal
@@ -359,7 +360,7 @@ func runUninstall(ctx context.Context, layout paths.Layout, args []string) int {
 
 // runUnenroll hands an offline release file to the running agent (plan M20 decision 38, ADR 0059 decision 3) and
 // prints one line per check the agent passed. Exit 0: the removal started; 1: refused or no agent answered, and the
-// device showed no removal when checked (also: not root, another run busy); 2: usage error; 3: accepted and deferred — the agent starts the removal by itself
+// device showed no removal when checked (not root and another run busy are exit 1 without that check); 2: usage error; 3: accepted and deferred — the agent starts the removal by itself
 // once the cause has passed (review 1 finding 2) — or accepted earlier and waiting for the server; 4: this file was
 // not used, but the device itself shows a removal pending, running or ran (unusedFile); 5: the agent took the file but
 // its answer did not arrive, so whether the removal started is unknown. A removal pending on the device is always
