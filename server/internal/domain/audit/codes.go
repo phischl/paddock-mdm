@@ -1482,7 +1482,7 @@ var registry = map[Code]Definition{
 		Description: "A device finished a run of regular updates (paddock-updates.timer) or of the daily security updates (unattended-upgrades) (actor: the device).",
 		Params:      deviceEventParams,
 		Outcomes:    []Outcome{OutcomeSuccess},
-		Note:        "result is ok, failed or timeout; reboot_required is reported, Paddock never reboots for updates.",
+		Note:        "result is ok, failed or timeout; reboot_required is reported; Paddock restarts the device only under a restart policy in enforce mode.",
 	},
 	CodeDeviceStaleWarning: {
 		Code: CodeDeviceStaleWarning, Emitted: true,

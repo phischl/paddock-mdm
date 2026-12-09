@@ -2871,7 +2871,7 @@
       "heldBack": "Zurückgestellt",
       "holds": "Zurückgehaltene Pakete",
       "noHolds": "Keine",
-      "rebootRequired": "Das Gerät braucht einen Neustart, um seine Updates abzuschließen. Paddock startet Geräte nie für Updates neu.",
+      "rebootRequired": "Das Gerät braucht einen Neustart, um seine Updates abzuschließen. Paddock startet es nur neu, wenn eine Neustart-Richtlinie im Modus „Erzwingen“ gilt.",
       "conflict": "{package} wird mit unterschiedlichen Versionen zurückgehalten ({versions}); das Gerät behält {chosen}."
     }
   },

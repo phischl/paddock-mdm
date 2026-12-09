@@ -12473,7 +12473,7 @@ components:
           allOf:
             - $ref: "#/components/schemas/DeviceReport"
           nullable: true
-        reboot_required: { type: boolean, description: The last check-in reported a pending reboot; Paddock never reboots for updates. }
+        reboot_required: { type: boolean, description: The last check-in reported a pending reboot; Paddock restarts the device only under an organization or group restart policy in enforce mode (ADR 0058). }
         holds:
           type: array
           items: { $ref: "#/components/schemas/DeviceUpdateHold" }

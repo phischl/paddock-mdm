@@ -8710,7 +8710,7 @@ export interface components {
             last_security_run: components["schemas"]["DeviceReport"] | null;
             /** @description Latest updates.run of kind regular; null until reported. */
             last_regular_run: components["schemas"]["DeviceReport"] | null;
-            /** @description The last check-in reported a pending reboot; Paddock never reboots for updates. */
+            /** @description The last check-in reported a pending reboot; Paddock restarts the device only under an organization or group restart policy in enforce mode (ADR 0058). */
             reboot_required: boolean;
             holds: components["schemas"]["DeviceUpdateHold"][];
             conflicts: components["schemas"]["DeviceUpdateConflict"][];

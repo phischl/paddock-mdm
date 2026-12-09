@@ -2871,7 +2871,7 @@
       "heldBack": "Kept back",
       "holds": "Held packages",
       "noHolds": "None",
-      "rebootRequired": "The device needs a reboot to finish its updates. Paddock never reboots devices for updates.",
+      "rebootRequired": "The device needs a reboot to finish its updates. Paddock restarts it only when a restart policy in enforce mode applies.",
       "conflict": "{package} is held with different versions ({versions}); the device keeps {chosen}."
     }
   },
