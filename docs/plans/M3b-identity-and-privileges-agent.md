@@ -253,10 +253,24 @@ Binding rules:
    `pendingLoaded bool`), before `wasSuspended` is computed. A record that decodes: `Restart == true` →
    `l.restartPending.Store(true)`; `suspensionPending` and `suspensionTerminated` are taken from it. A file that
    exists and does not decode: `l.restartPending.Store(true)` only (one harmless restart). No file: nothing.
-4. **Restart intent before the write.** Immediately before `Apply` calls `l.writeManaged(HimmelblauConf, …)`, it
-   MUST write the record with `restart: true` and the current suspension values. After a successful write
-   `l.restartPending.Store(true)` as before; after a failed write *persist* (which restores the record to the values
-   in memory). Reason: a process that dies between the configuration write and the restart must leave the intent.
+4. **Intent before the write.** A process that dies after a configuration write must leave in the record everything
+   that write still owes. The record on disk is therefore written **before** the configuration, and it already
+   carries what the pass is about to owe; the values in memory change only when the write happened (rule 5).
+   - **Suspension intent.** When `s.Suspended && !wasSuspended && suspendedConf(st.wantConf)`, `Apply` MUST write the
+     record `{"restart":true,"suspension":true,"sessions_terminated":0}` immediately after `wasSuspended` is computed
+     and before `installPackages` is called. This covers both writers of the suspended configuration:
+     `installPackages` (before a package installation, which may run for minutes) and `Apply` itself. On such a pass
+     the restart intent below MUST NOT write the record a second time.
+   - **Restart intent.** On every other pass, immediately before `Apply` calls `l.writeManaged(HimmelblauConf, …)`, it
+     MUST write the record with `restart: true` and the suspension values in memory.
+   - After a successful `l.writeManaged(HimmelblauConf, …)`: `l.restartPending.Store(true)` as before.
+   - **Take back.** A pass that wrote an intent and on which, at the point of rule 5, neither the set condition of
+     rule 5 holds nor `Apply`'s configuration write succeeded, MUST *persist* there (which restores the record to the
+     values in memory, or removes it): the configuration write failed, or a failed first installation took the
+     configuration back.
+   Reason for the suspension intent: with only `restart: true` in the record, a process that died between the write
+   of the suspended configuration and rule 5 left a successor that found the configuration suspended already
+   (`wasSuspended == true`), restarted `himmelblaud`, terminated nothing and reported nothing.
 5. **Set and clear the suspension.** After the configuration step and the socket drop-in step, and before the
    restart gate (`if (applyConf || l.packagesPresent()) && confErr == nil && l.restartPending.Load()`):
    - `!s.Suspended && suspensionPending` → `suspensionPending = false`, `suspensionTerminated = 0`, *persist*. No
@@ -288,9 +302,9 @@ A pass that changes no configuration and has nothing pending MUST NOT write or r
 
 ### A5. Non-goals
 
-- The configuration write inside `installPackages` (before a package installation) gets no restart intent: the
-  package installation starts or restarts `himmelblaud` itself, and `Apply` writes the configuration again afterwards
-  under rule 4.
+- The configuration write inside `installPackages` gets no restart intent of its own for a change that is not a
+  suspension: the package installation starts or restarts `himmelblaud` itself, and `Apply` writes the configuration
+  again afterwards under rule 4. A suspension is covered by the suspension intent of rule 4.
 - A new device event, audit code, notification or portal change.
 - `agent/internal/revoke/`, `agent/cmd/paddock-revoke/`, `server/`, `pkg/`, `api/`, `docs/architecture.md`,
   `docs/adr/`.
@@ -300,9 +314,9 @@ A pass that changes no configuration and has nothing pending MUST NOT write or r
 | Path | Action | Purpose |
 | --- | --- | --- |
 | `agent/internal/reconcile/login.go` | change | rules 1–10; doc comments of `Login`, `Apply` and `sessions` |
-| `agent/internal/reconcile/login_test.go` | change | tests T1, T2, T4–T9; the adjusted assertions named in A8 |
+| `agent/internal/reconcile/login_test.go` | change | tests T1, T2, T4–T12; the adjusted assertions named in A8 |
 | `agent/internal/reconcile/shield_hold_test.go` | change | test T3 |
-| `agent/internal/reconcile/fakesys/fakesys.go` | change | `Loginctl`: `list-sessions` returns `("Failed to connect to bus\n", 1, nil)` when `FailCmd == "loginctl list-sessions"` |
+| `agent/internal/reconcile/fakesys/fakesys.go` | change | `Loginctl`: `list-sessions` returns `("Failed to connect to bus\n", 1, nil)` when `FailCmd == "loginctl list-sessions"`; new field `WriteHook func(path string)`, called by `WriteFileAtomic` with the path before the `FailWrite` check (test T10 reads the record at the moment of the configuration write) |
 | `docs/operations/device-login.md` | change | section "Suspending logins", text in A7 |
 | `changelog.d/pdk-1126g.fixed.md` | new | operator-visible fix (both parts of A1) |
 
@@ -387,16 +401,42 @@ emitter>}` on the same `sys`.
 - **T9 `TestLoginUnreadablePendingRecord`**. `sys.Files[reconcile.LoginPendingRecord]` holds `{not json`; an agent
   restart; the first `Apply` of `loginSpec()` restarts `himmelblaud` once, terminates nothing, emits no
   `logins.suspension_applied` and removes the file.
+- **T10 `TestLoginSuspensionIntentIsRecordedBeforeTheConfigurationWrite`** (mandatory), subtests `apply` and
+  `upgrade`. `sys.WriteHook` copies `sys.Files[reconcile.LoginPendingRecord].Data` at every write of
+  `reconcile.HimmelblauConf`. `apply`: one pass with the suspended spec; at the first such write the copy decodes to
+  `{"restart":true,"suspension":true,"sessions_terminated":0}`; the record is written once before it and not again
+  before the configuration write. `upgrade`: the suspended spec with `PackageVersion = "4.0.5"`,
+  `sys.AptVersion = "4.0.5-ubuntu24.04"` and `sys.FailCmd = "apt-get install"`; the same holds at the first write of
+  `himmelblau.conf`, which precedes the call `apt-get install …`. Third subtest `write fails`:
+  `sys.FailWrite = reconcile.HimmelblauConf` with the suspended spec; after the pass the record file does not exist,
+  nothing was terminated and no `logins.suspension_applied` was emitted.
+- **T11 `TestLoginSuspensionSurvivesAnAgentRestartAfterTheConfigurationWrite`** (mandatory), the state a process
+  leaves that died between the configuration write and rule 5: `sys.Files[reconcile.HimmelblauConf]` holds the
+  suspended render, `sys.Files[reconcile.LoginPendingRecord]` holds
+  `{"restart":true,"suspension":true,"sessions_terminated":0}`; an agent restart; the first `Apply` of the suspended
+  spec calls `systemctl restart himmelblaud.service` before the first `loginctl terminate-user`, has both
+  terminations, emits exactly one `logins.suspension_applied` with `{"sessions_terminated":3}` and removes the
+  record; one more pass: no calls, no events. Second subtest `died before the write`: the same record, but
+  `himmelblau.conf` still holds `wantConf`: the pass writes the suspended configuration, restarts, has both
+  terminations and emits exactly one event with `{"sessions_terminated":3}`.
+- **T12 `TestLoginPendingSuspensionWithoutASuspendedBundleEndsNothing`** (agent design contract 8), subtests by the
+  configuration on disk (`wantConf`; the suspended render). `sys.Files[reconcile.LoginPendingRecord]` holds
+  `{"restart":false,"suspension":true,"sessions_terminated":0}`; an agent restart; the first `Apply` of
+  `loginSpec()` (not suspended): no `loginctl terminate-user` and no `loginctl lock-session` call, no
+  `logins.suspension_applied`, the record is gone; with the suspended render on disk the allow list is written back
+  and `himmelblaud` restarted once.
 - **Existing tests.** They MUST pass with these adjustments only:
   1. An assertion that compares a complete call list (`slices.Equal` on the calls of a pass that writes
-     `himmelblau.conf` or restarts `himmelblaud`) gains the calls `write /var/lib/paddock/state/login-pending.json`
+     `himmelblau.conf`, restarts `himmelblaud` or applies a suspended bundle to a configuration that is not suspended) gains the calls `write /var/lib/paddock/state/login-pending.json`
      and `remove /var/lib/paddock/state/login-pending.json` at the positions rules 4–9 produce. No call is removed
      from an expected list.
   2. In `TestLoginSuspensionTerminatesDirectorySessions` the assertion on `calls[len(calls)-2:]` becomes an assertion
      that the calls of the pass with prefix `loginctl terminate-user` are exactly both terminations in this order.
   No other assertion of an existing test may change; in particular every "no calls" assertion on a pass without a
   configuration change stays.
-- Regression proof: T1 (no event on the failing pass), T3, T6 and T7 fail against `login.go` before the change.
+- Regression proof: T1 (no event on the failing pass), T3, T6 and T7 fail against `login.go` before the change;
+  T10 (`apply`, `upgrade`) and T11 fail against an implementation whose record before the configuration write
+  carries `suspension: false`.
 
 ### A9. Acceptance criteria
 
@@ -413,12 +453,16 @@ emitter>}` on the same `sys`.
 4. Given a pending suspension, when the server lifts it before the restart succeeded, then no further session is
    terminated and the organization admin sees no `device.logins_suspension_applied` (T4).
 5. Given a pending suspension, when the agent process restarts, then the next pass restarts `himmelblaud`,
-   terminates the sessions and reports the suspension once (T5).
+   terminates the sessions and reports the suspension once — also when the process ended directly after the
+   configuration write, during a package installation included (T5, T10, T11).
 6. Given a failing session listing on the suspension pass, then the next pass terminates and reports (T6).
 7. Given a lifted suspension or a changed allow list whose restart failed or was deferred, when the agent process
    restarts, then the next pass restarts `himmelblaud`, so that directory users of the allow list can sign in again
    and users outside it cannot (T7).
-8. A suspension whose restart succeeds on the first pass behaves as before: one pass, one termination, one event
+8. Given a record that says a suspension is pending and a bundle that is not suspended, then no session is
+   terminated or locked and no `device.logins_suspension_applied` is reported: the agent ends sessions only for a
+   suspension the server ordered (T12).
+9. A suspension whose restart succeeds on the first pass behaves as before: one pass, one termination, one event
    (existing tests).
 
 ### A10. Freedoms
@@ -441,4 +485,5 @@ cannot be met without changing a function listed in rule 12; a change outside th
 | R2 | The record cannot be written (state directory read-only) | The running process works from memory; only an agent restart in that window loses the pending state, as before this amendment |
 | R3 | The record cannot be removed and the agent restarts later | One more restart; for a suspension one more termination and event, which is true |
 | R4 | A local root user creates or edits the record file | At most one restart, and with a suspended bundle one termination and event. Root can do both without the file |
-| R5 | The agent dies during a package installation, after `installPackages` wrote the configuration | The package's own maintainer scripts start or restart the daemon; a reboot does too. Not covered by the record (A5) |
+| R5 | The agent dies during a package installation, after `installPackages` wrote a configuration that is not a suspension | The package's own maintainer scripts start or restart the daemon; a reboot does too. Not covered by the record (A5). A suspension is covered (rule 4) |
+| R6 | The agent dies after the suspension intent and before any configuration write | The successor restarts `himmelblaud` once without need and applies the suspension as on a first pass (T11, second subtest) |
