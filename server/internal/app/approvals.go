@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -72,6 +73,23 @@ type changeRequestMarker struct {
 
 type changeRequestKey struct{}
 
+// gateOperationKey carries the admin API operation of a request for the gate (WithGateOperation).
+type gateOperationKey struct{}
+
+type gateOperation struct {
+	id         string
+	registered bool
+}
+
+// WithGateOperation names the admin API operation of ctx for the four-eyes gate and whether the change request
+// registry knows it: an operation the registry can carry, one it refuses with a reason, or one that answers
+// approval_required by design (plan M21 decisions 30 and 35, amendment 2026-12-09 b). The gate refuses any other
+// operation that reaches it with approval_unavailable, so an operation that a refactoring or a new call path leads to
+// the gate never answers approval_required without a way to request it (PDK-1180).
+func WithGateOperation(ctx context.Context, id string, registered bool) context.Context {
+	return context.WithValue(ctx, gateOperationKey{}, gateOperation{id: id, registered: registered})
+}
+
 // externalPrepareKey marks the context of RunExternal's prepare transaction.
 type externalPrepareKey struct{}
 
@@ -116,10 +134,15 @@ func approvalGate(ctx context.Context, q *pgstore.Queries, rec Recorder) error {
 	if err != nil {
 		return fmt.Errorf("read four-eyes setting: %w", err)
 	}
-	if on {
-		return problem.ApprovalRequired.WithDetail("four-eyes approval is on: request this change for a second administrator's approval")
+	if !on {
+		return nil
 	}
-	return nil
+	if g, ok := ctx.Value(gateOperationKey{}).(gateOperation); ok && !g.registered {
+		slog.ErrorContext(ctx, "four-eyes: an operation outside the change request registry reached the gate", "operation", g.id)
+		return problem.ApprovalUnavailable.WithDetail("four-eyes approval is on and operation " + g.id +
+			" cannot be requested for a second administrator's approval")
+	}
+	return problem.ApprovalRequired.WithDetail("four-eyes approval is on: request this change for a second administrator's approval")
 }
 
 // passApproved lets the execution of an approved change request pass the gate: it re-checks the target's fingerprint
@@ -187,7 +210,7 @@ func loadApprovalSettings(ctx context.Context, q *pgstore.Queries) (ApprovalSett
 
 // Update switches four-eyes on or off (org_admin with a step-up; audited: settings.approvals_changed). Switching on
 // needs at least two active members of the organization's administrators group in the identity provider (409
-// second_admin_required; a failing listing is 502 upstream_unavailable). Switching off while it is on passes Gate.
+// second_admin_required; a failing listing is 502 upstream_unavailable). Switching off passes Gate.
 func (a *Approvals) Update(ctx context.Context, enabled bool) (ApprovalSettings, error) {
 	spec := SpecApprovalSettings
 	if org, err := orgOf(ctx); err == nil {
@@ -196,18 +219,17 @@ func (a *Approvals) Update(ctx context.Context, enabled bool) (ApprovalSettings,
 	spec.Params = map[string]any{"four_eyes_enabled": enabled}
 	var out ApprovalSettings
 	err := a.runner.RunTx(ctx, ScopeOrg, spec, func(ctx context.Context, q *pgstore.Queries, rec Recorder) error {
-		cur, err := loadApprovalSettings(ctx, q)
-		if err != nil {
-			return err
+		if err := q.LockSettings(ctx, "approvals"); err != nil {
+			return fmt.Errorf("lock approval settings: %w", err)
 		}
 		if enabled {
 			if err := a.requireSecondAdmin(ctx, q, rec); err != nil {
 				return err
 			}
-		} else if cur.FourEyesEnabled {
-			if err := approvalGate(ctx, q, rec); err != nil {
-				return err
-			}
+		} else if err := approvalGate(ctx, q, rec); err != nil {
+			// Also when four-eyes is already off: the gate passes then, but an approved request still re-checks its
+			// fingerprint, so a second approval of the same switch fails as stale (plan M21 decision 28).
+			return err
 		}
 		p, _ := principal.From(ctx)
 		row, err := q.UpsertApprovalSettings(ctx, pgstore.UpsertApprovalSettingsParams{

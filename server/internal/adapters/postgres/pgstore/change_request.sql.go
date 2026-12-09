@@ -175,8 +175,10 @@ type ExpireChangeRequestParams struct {
 	ClaimedBefore time.Time
 }
 
-// An unclaimed request expires. A claimed one was interrupted: a gated change ends its request in the executing
-// transaction, so its change did not commit; it fails with result_code interrupted and keeps the approver's decided_at.
+// An unclaimed request expires. A claimed one was interrupted; it fails with result_code interrupted and keeps the
+// approver's decided_at. A gated change ends its request in the executing transaction, so its change did not commit,
+// except for an operation with an identity provider step (RunExternal): its first transaction commits before the
+// request ends, so its change may be in effect (PDK-1180 review 1 finding L2, open for an architect decision).
 func (q *Queries) ExpireChangeRequest(ctx context.Context, arg ExpireChangeRequestParams) (ChangeRequest, error) {
 	row := q.db.QueryRow(ctx, expireChangeRequest,
 		arg.Interrupted,
@@ -542,6 +544,18 @@ func (q *Queries) ListChangeRequestsToExpire(ctx context.Context, arg ListChange
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockSettings = `-- name: LockSettings :exec
+SELECT pg_advisory_xact_lock(hashtextextended('settings:' || $1::text || ':' || current_setting('paddock.org_id'), 0))
+`
+
+// Serializes the writers of one settings row of the transaction's organization (named by @name), also before the row
+// exists: an approved change request re-checks its fingerprint under this lock, so a second approval of the same
+// settings fails as stale instead of overwriting the first (plan M21 decision 28).
+func (q *Queries) LockSettings(ctx context.Context, name string) error {
+	_, err := q.db.Exec(ctx, lockSettings, name)
+	return err
 }
 
 const upsertApprovalSettings = `-- name: UpsertApprovalSettings :one

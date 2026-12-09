@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,6 +96,17 @@ type feRequest struct {
 	direct map[string]any
 }
 
+// rows is the full state of the rows the query selects as r (a jsonb, usually to_jsonb of the row with the names of
+// the rows it references): every key but the IDs, keys, sequence numbers, times and actors, which differ between
+// organizations, sorted; the organization's own ID, slug and domain read as placeholders.
+func (o feOrg) rows(query string, args ...any) string {
+	out := o.text(`SELECT coalesce(jsonb_agg(s.r ORDER BY s.r::text), '[]')::text FROM (
+		SELECT (SELECT coalesce(jsonb_object_agg(k, v), '{}') FROM jsonb_each(q.r) e(k, v)
+			WHERE k <> 'id' AND k !~ '(_id|_at|_by|_pk|_seq)$') AS r FROM (`+query+`) q) s`, args...)
+	org := o.id.String()
+	return strings.NewReplacer(org, "<org>", org[24:], "<org>", o.domain, "<domain>", o.slug, "<slug>").Replace(out)
+}
+
 // feCase is one registry operation: setup prepares an organization with four-eyes off so that the operation reaches
 // the gate; read is the organization's observable state that the operation changes, free of IDs and times, so the
 // result of an approved change request compares with the result of the direct call with four-eyes off.
@@ -110,6 +122,21 @@ type feCase struct {
 // basic plane and a trailing blank.
 const fileContent = "line one\r\n\tzwei: äöü ß\n☃ 𝄞 \n"
 
+// assignmentRows are the organization's profile assignments with the names of their profile, subject and scope.
+func assignmentRows(o feOrg) string {
+	return o.rows(`SELECT to_jsonb(a) || jsonb_build_object('profile', p.name, 'scope', g.name, 'subject',
+		coalesce(u.username, ug.slug)) AS r FROM profile_assignment a JOIN permission_profile p ON p.id = a.profile_id
+		LEFT JOIN device_group g ON g.id = a.device_group_id LEFT JOIN app_user u ON u.id = a.subject_id
+		LEFT JOIN user_group ug ON ug.id = a.subject_id WHERE a.organization_id = $1`, o.id)
+}
+
+// userGroupRows are the user group with the slug and its members by user name.
+func userGroupRows(o feOrg, slug string) string {
+	return o.rows(`SELECT to_jsonb(g) || jsonb_build_object('members', (SELECT coalesce(jsonb_agg(u.username ORDER BY u.username), '[]')
+		FROM user_group_member m JOIN app_user u ON u.id = m.user_id WHERE m.group_id = g.id)) AS r
+		FROM user_group g WHERE g.organization_id = $1 AND g.slug = $2`, o.id, slug)
+}
+
 func feCases(t *testing.T) []feCase {
 	sourceBody := func(t *testing.T) map[string]any {
 		return map[string]any{"slug": "vendor", "name": "Vendor", "uris": []string{"https://apt.vendor.example/"},
@@ -117,8 +144,7 @@ func feCases(t *testing.T) []feCase {
 			"fingerprint": "8a36 7815 ed96 74ed 9013  609a 8f03 dff0 eb10 e2e4"}
 	}
 	profileRow := func(o feOrg, name string) string {
-		return o.text(`SELECT coalesce((SELECT class || '|' || lecture || '|' || require_password::text FROM permission_profile
-			WHERE organization_id = $1 AND name = $2), 'none')`, o.id, name)
+		return o.rows(`SELECT to_jsonb(p) AS r FROM permission_profile p WHERE organization_id = $1 AND name = $2`, o.id, name)
 	}
 	return []feCase{
 		{
@@ -144,8 +170,7 @@ func feCases(t *testing.T) []feCase {
 					body: map[string]any{"profile_id": o.fullProfile().String(), "subject_type": "global"}}
 			},
 			read: func(o feOrg, _ feRequest) string {
-				return o.text(`SELECT count(*)::text FROM profile_assignment a JOIN permission_profile p ON p.id = a.profile_id
-					WHERE a.organization_id = $1 AND p.name = $2 AND a.subject_type = 'global' AND a.device_group_id IS NULL`, o.id, o.fullName)
+				return assignmentRows(o)
 			},
 		},
 		{
@@ -156,8 +181,7 @@ func feCases(t *testing.T) []feCase {
 					body: map[string]any{"device_group_id": nil}}
 			},
 			read: func(o feOrg, _ feRequest) string {
-				return o.text(`SELECT coalesce(string_agg(coalesce(g.name, 'everywhere'), ','), 'none') FROM profile_assignment a
-					LEFT JOIN device_group g ON g.id = a.device_group_id WHERE a.organization_id = $1`, o.id)
+				return assignmentRows(o)
 			},
 		},
 		{
@@ -170,7 +194,8 @@ func feCases(t *testing.T) []feCase {
 				return feRequest{method: "POST", path: "/api/v1/users", body: map[string]any{"username": "fe-new@" + o.domain, "display_name": "FE New"}}
 			},
 			read: func(o feOrg, _ feRequest) string {
-				return o.text(`SELECT count(*)::text FROM app_user WHERE organization_id = $1 AND display_name = 'FE New' AND authentik_pk <> ''`, o.id)
+				return o.rows(`SELECT to_jsonb(u) || jsonb_build_object('has_identity', u.authentik_pk <> '') AS r FROM app_user u
+					WHERE organization_id = $1 AND display_name = 'FE New'`, o.id)
 			},
 			check: func(t *testing.T, o feOrg, _ feRequest) {
 				// The recovery link of the creation is discarded; the administrator issues one (plan M21 amendment 2026-12-09 b).
@@ -202,8 +227,7 @@ func feCases(t *testing.T) []feCase {
 					direct: map[string]any{"slug": "fe-mirror-direct", "name": "FE mirror direct", "upstream_group_id": upstream}}
 			},
 			read: func(o feOrg, _ feRequest) string {
-				return o.text(`SELECT coalesce((SELECT count(m.user_id)::text FROM user_group g LEFT JOIN user_group_member m ON m.group_id = g.id
-					WHERE g.organization_id = $1 AND g.slug = 'fe-mirror' GROUP BY g.id), 'none')`, o.id)
+				return userGroupRows(o, "fe-mirror")
 			},
 		},
 		{
@@ -217,8 +241,7 @@ func feCases(t *testing.T) []feCase {
 					body: map[string]any{"user_id": u.String()}}
 			},
 			read: func(o feOrg, _ feRequest) string {
-				return o.text(`SELECT count(*)::text FROM user_group_member m JOIN user_group g ON g.id = m.group_id
-					WHERE g.organization_id = $1 AND g.slug = 'fe-pair'`, o.id)
+				return userGroupRows(o, "fe-pair")
 			},
 		},
 		{
@@ -232,8 +255,8 @@ func feCases(t *testing.T) []feCase {
 					body: map[string]any{"device_group_ids": []string{g.String()}}}
 			},
 			read: func(o feOrg, r feRequest) string {
-				return o.text(`SELECT coalesce(string_agg(g.name, ','), 'none') FROM device_group_member m JOIN device_group g ON g.id = m.device_group_id
-					WHERE m.device_id = $1`, r.pathParams["id"])
+				return o.rows(`SELECT to_jsonb(m) || jsonb_build_object('group', g.name) AS r FROM device_group_member m
+					JOIN device_group g ON g.id = m.device_group_id WHERE m.device_id = $1`, r.pathParams["id"])
 			},
 		},
 		deviceCase("approveDevice", "pending", "/approve"),
@@ -244,8 +267,7 @@ func feCases(t *testing.T) []feCase {
 				return feRequest{method: "POST", path: "/api/v1/managed-files", body: map[string]any{"path": "/etc/cron.d/fe-new", "content": fileContent}}
 			},
 			read: func(o feOrg, _ feRequest) string {
-				return o.text(`SELECT coalesce((SELECT mode || '|' || owner || '|' || content FROM managed_file WHERE organization_id = $1
-					AND path = '/etc/cron.d/fe-new'), 'none')`, o.id)
+				return o.rows(`SELECT to_jsonb(f) AS r FROM managed_file f WHERE organization_id = $1 AND path = '/etc/cron.d/fe-new'`, o.id)
 			},
 			check: func(t *testing.T, o feOrg, _ feRequest) {
 				if got := o.text("SELECT content FROM managed_file WHERE organization_id = $1 AND path = '/etc/cron.d/fe-new'", o.id); got != fileContent {
@@ -268,7 +290,7 @@ func feCases(t *testing.T) []feCase {
 					body: map[string]any{"content": fileContent, "mode": "0600"}}
 			},
 			read: func(o feOrg, _ feRequest) string {
-				return o.text(`SELECT mode || '|' || content FROM managed_file WHERE organization_id = $1 AND path = '/etc/cron.d/fe-old'`, o.id)
+				return o.rows(`SELECT to_jsonb(f) AS r FROM managed_file f WHERE organization_id = $1 AND path = '/etc/cron.d/fe-old'`, o.id)
 			},
 			check: func(t *testing.T, o feOrg, _ feRequest) {
 				if got := o.text("SELECT content FROM managed_file WHERE organization_id = $1 AND path = '/etc/cron.d/fe-old'", o.id); got != fileContent {
@@ -289,8 +311,7 @@ func feCases(t *testing.T) []feCase {
 				return feRequest{method: "POST", path: "/api/v1/software-sources", body: sourceBody(t)}
 			},
 			read: func(o feOrg, _ feRequest) string {
-				return o.text(`SELECT coalesce((SELECT name || '|' || array_to_string(uris, ',') FROM software_source WHERE organization_id = $1
-					AND slug = 'vendor'), 'none')`, o.id)
+				return o.rows(`SELECT to_jsonb(s) AS r FROM software_source s WHERE organization_id = $1 AND slug = 'vendor'`, o.id)
 			},
 		},
 		{
@@ -308,7 +329,7 @@ func feCases(t *testing.T) []feCase {
 					body: map[string]any{"name": "Vendor renamed"}}
 			},
 			read: func(o feOrg, _ feRequest) string {
-				return o.text(`SELECT name FROM software_source WHERE organization_id = $1 AND slug = 'vendor'`, o.id)
+				return o.rows(`SELECT to_jsonb(s) AS r FROM software_source s WHERE organization_id = $1 AND slug = 'vendor'`, o.id)
 			},
 		},
 		{
@@ -324,7 +345,7 @@ func feCases(t *testing.T) []feCase {
 				return feRequest{method: "PUT", path: "/api/v1/settings/approvals", body: map[string]any{"four_eyes_enabled": false}}
 			},
 			read: func(o feOrg, _ feRequest) string {
-				return o.text("SELECT four_eyes_enabled::text FROM organization_approval_settings WHERE organization_id = $1", o.id)
+				return o.rows("SELECT to_jsonb(a) AS r FROM organization_approval_settings a WHERE organization_id = $1", o.id)
 			},
 		},
 	}
@@ -343,7 +364,7 @@ func deviceCase(op, state, verb string) feCase {
 			return feRequest{method: "POST", path: "/api/v1/devices/" + d.String() + verb, pathParams: map[string]string{"id": d.String()}}
 		},
 		read: func(o feOrg, r feRequest) string {
-			return o.text("SELECT state FROM device WHERE id = $1", r.pathParams["id"])
+			return o.rows("SELECT to_jsonb(d) AS r FROM device d WHERE id = $1", r.pathParams["id"])
 		},
 	}
 }
@@ -513,5 +534,106 @@ func TestFourEyesHandOver(t *testing.T) {
 		"new_owner_ids": []string{u.String()}, "reason": "new colleague", "confirm_hostname": hostname}})
 	if res.status != http.StatusOK {
 		t.Fatalf("hand-over with four-eyes on: %d %s", res.status, res.body)
+	}
+}
+
+// TestChangeRequestSettingsSerialized is plan M21 decision 28 for the settings rows (PDK-1180 review 1 finding L3): two
+// requests for the same settings change, requested with the same fingerprint and approved at the same moment, execute
+// one after the other under the settings lock; the second sees the first's change and fails as stale_request instead
+// of overwriting it.
+func TestChangeRequestSettingsSerialized(t *testing.T) {
+	e := newEnv(t)
+	for _, c := range feCases(t) {
+		var setting string
+		switch c.op {
+		case "updateDMSSettings":
+			setting = "dms"
+		case "updateApprovalSettings":
+			setting = "approvals"
+		default:
+			continue
+		}
+		t.Run(c.op, func(t *testing.T) {
+			e.t = t
+			o := newFEOrg(e)
+			r := c.setup(o)
+			o.fourEyes(true)
+			ids := make([]string, 2)
+			for i := range ids {
+				res := e.do(call{method: "POST", path: "/api/v1/change-requests", cookie: o.alice, body: map[string]any{
+					"operation": c.op, "path_params": map[string]string{}, "body": r.body, "reason": "needs a second pair of eyes"}})
+				if res.status != http.StatusCreated {
+					t.Fatalf("change request: %d %s", res.status, res.body)
+				}
+				var cr struct {
+					ID string `json:"id"`
+				}
+				res.decode(t, &cr)
+				ids[i] = cr.ID
+			}
+
+			ctx := context.Background()
+			holder, err := e.super.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(ctx) }()
+			if _, err := holder.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('settings:' || $1::text || ':' || $2::text, 0))",
+				setting, o.id.String()); err != nil {
+				t.Fatal(err)
+			}
+			type outcome struct {
+				status int
+				body   string
+			}
+			results := make(chan outcome, len(ids))
+			for _, id := range ids {
+				go func() {
+					res := e.do(call{method: "POST", path: "/api/v1/change-requests/" + id + "/approve", cookie: o.bob})
+					results <- outcome{res.status, string(res.body)}
+				}()
+			}
+			deadline := time.Now().Add(30 * time.Second)
+			for {
+				var waiting int
+				if err := holder.QueryRow(ctx, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted").Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting == len(ids) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("%d of %d approvals wait for the settings lock", waiting, len(ids))
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			var states []string
+			for range ids {
+				res := <-results
+				var done struct {
+					State      string  `json:"state"`
+					ResultCode *string `json:"result_code"`
+				}
+				if res.status != http.StatusOK {
+					t.Fatalf("approve: %d %s", res.status, res.body)
+				}
+				if err := json.Unmarshal([]byte(res.body), &done); err != nil {
+					t.Fatal(err)
+				}
+				state := done.State
+				if done.ResultCode != nil {
+					state += ":" + *done.ResultCode
+				}
+				states = append(states, state)
+			}
+			slices.Sort(states)
+			if want := []string{"executed", "failed:stale_request"}; !slices.Equal(states, want) {
+				t.Fatalf("outcomes %v, want %v", states, want)
+			}
+		})
 	}
 }

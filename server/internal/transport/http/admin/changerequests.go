@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -288,6 +289,41 @@ var operations = map[string]operation{
 var unrequestable = map[string]string{
 	"createEnrollmentToken": "its answer carries the token secret, which is shown once to the caller and never stored; " +
 		"create the token without the root-granting device group and request the change of the device's groups",
+}
+
+// answersWithoutRequest are the operations that reach app.Approvals.Gate and answer 409 approval_required although no
+// change request can carry them, with the reason: a declarative document is never executed from a change request
+// (plan M21 decision 30).
+var answersWithoutRequest = map[string]string{
+	"applyConfig":     "a declarative document, its dry run included, is never executed from a change request",
+	"revertChangeSet": "a revert executes a declarative document, which is never executed from a change request",
+}
+
+// gateRegistered reports whether the four-eyes gate may answer approval_required for the operation: the registry
+// carries it, refuses it with a reason, or it answers without a request by design. Every other operation that reaches
+// the gate is refused with approval_unavailable (app.WithGateOperation).
+func gateRegistered(operationID string) bool {
+	_, requestable := operations[operationID]
+	_, refused := unrequestable[operationID]
+	_, declarative := answersWithoutRequest[operationID]
+	return requestable || refused || declarative
+}
+
+// gateOperations names each request's admin API operation for the four-eyes gate (PDK-1180).
+func gateOperations(f adminapi.StrictHandlerFunc, operationID string) adminapi.StrictHandlerFunc {
+	id := lowerFirst(operationID)
+	registered := gateRegistered(id)
+	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return f(app.WithGateOperation(ctx, id, registered), w, r, request)
+	}
+}
+
+// lowerFirst turns the generated handler name of an operation into its operation ID.
+func lowerFirst(name string) string {
+	if name == "" {
+		return name
+	}
+	return strings.ToLower(name[:1]) + name[1:]
 }
 
 // createFingerprint is the fingerprint of an operation that creates its target.

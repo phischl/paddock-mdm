@@ -495,3 +495,61 @@ func TestChangeRequestExternalOutcome(t *testing.T) {
 		t.Fatalf("executed event %s is not the membership action", out.ExecutedEventID.UUID)
 	}
 }
+
+// sneakyRetire is the reviewer's reproduction of PDK-1180 review 1 finding M1: a handler of an operation outside the
+// change request registry that reaches the gate through a helper, invisible to the static call graph.
+func sneakyRetire(w combinationWorld) func(context.Context, uuid.UUID) (pgstore.Device, error) {
+	return w.devices.Approve
+}
+
+// TestGateRefusesUnregisteredOperation: with four-eyes on, an operation that the registry does not know and that
+// reaches the gate (here retireDevice through a helper to the device approval) is refused with approval_unavailable,
+// never approval_required, and changes nothing. The same use case under a registered operation answers
+// approval_required; with four-eyes off the unregistered operation passes unchanged.
+func TestGateRefusesUnregisteredOperation(t *testing.T) {
+	w := newCombinationWorld(t)
+	ctx := context.Background()
+	scoped, device := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	if _, err := w.super.Exec(ctx, "INSERT INTO device_group (id, organization_id, name) VALUES ($1, $2, 'scoped')", scoped, w.org); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.super.Exec(ctx, "INSERT INTO device (id, organization_id, hostname, state) VALUES ($1, $2, 'w', 'pending')", device, w.org); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.assign(w.operator, w.writer, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.assign(w.steppedUp, w.runner, &scoped); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.super.Exec(ctx, "INSERT INTO device_group_member (organization_id, device_group_id, device_id) VALUES ($1, $2, $3)",
+		w.org, scoped, device); err != nil {
+		t.Fatal(err)
+	}
+	retire := sneakyRetire(w)
+	as := func(operation string, registered bool) context.Context {
+		return app.WithGateOperation(w.ctx(w.steppedUp), operation, registered)
+	}
+
+	w.switchFourEyes(t, true)
+	got := w.during(t, func() {
+		if _, err := retire(as("retireDevice", false), device); !errors.Is(err, problem.ApprovalUnavailable) {
+			t.Errorf("unregistered operation through a helper = %v", err)
+		}
+		if _, err := w.devices.Approve(as("approveDevice", true), device); !errors.Is(err, problem.ApprovalRequired) {
+			t.Errorf("registered operation = %v", err)
+		}
+	})
+	want := []string{"device.approved:failure:approval_unavailable", "device.approved:failure:approval_required"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("actions %v, want %v", got, want)
+	}
+	if n := w.count(t, "SELECT count(*) FROM device WHERE id = $1 AND state = 'pending'", device); n != 1 {
+		t.Fatalf("refused approval changed the device: pending rows %d", n)
+	}
+
+	w.switchFourEyes(t, false)
+	if _, err := retire(as("retireDevice", false), device); err != nil {
+		t.Fatalf("unregistered operation with four-eyes off = %v", err)
+	}
+}

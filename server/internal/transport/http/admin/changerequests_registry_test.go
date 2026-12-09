@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -19,12 +20,9 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/problem"
 )
 
-// outsideRegistry are the admin operations whose use case reaches the four-eyes gate but that are neither requestable
-// nor unrequestable by design, each with its reason. The call graph is name-based, so it also names operations that
-// share a gated helper without reaching the gate; they are listed here with the condition that keeps them out.
+// outsideRegistry are admin operations that the call graph names although they never reach the four-eyes gate: the walk
+// is name-based, so operations that share a gated helper are listed with the condition that keeps them out.
 var outsideRegistry = map[string]string{
-	"applyConfig":           "a declarative document, its dry run included, is never executed from a change request; it answers 409 approval_required (plan M21 decision 30)",
-	"revertChangeSet":       "a revert executes a declarative document; it answers 409 approval_required (plan M21 decision 30)",
 	"rejectDevice":          "Devices.transition runs the root-grant guard only for approve and quarantine release (activates)",
 	"removeUserGroupMember": "recordMembershipChange gates only an addition; a removal only takes rights",
 }
@@ -174,7 +172,9 @@ func (a appFuncs) callees(fd *ast.FuncDecl) []string {
 
 // gateEntries walks the call graph of the app package backwards from the gate and returns the exported methods of
 // exported types that reach it. A function of the walk that is not such an entry and has no caller the walk can name
-// is returned in unattributed: its callers are invisible to the walk, so the check fails closed.
+// is returned in unattributed. The walk is an early warning, not the guarantee: a caller it cannot follow (a helper
+// in the admin package, a local alias, a field chain) stays invisible, and the gate itself refuses such an operation
+// with approval_unavailable (gateOperations, TestGateRefusesUnregisteredOperation).
 func gateEntries(t *testing.T, dir string) (entries, unattributed []string) {
 	t.Helper()
 	a := loadAppFuncs(t, dir)
@@ -218,7 +218,7 @@ var internalEntries = map[string]string{
 }
 
 // handlerOperations maps every admin handler that calls a gate entry to the entries it calls. A method of handlers
-// that is not an operation of the contract but calls an entry is reported in helpers, so the check fails closed.
+// that is not an operation of the contract but calls an entry is reported in helpers.
 func handlerOperations(t *testing.T, dir string, entries []string, operationIDs map[string]bool) (ops map[string][]string, helpers []string) {
 	t.Helper()
 	files := parseDir(t, dir)
@@ -295,11 +295,12 @@ func registryGaps(gated map[string][]string, ops map[string]operation, unreq map
 	for _, op := range slices.Sorted(maps.Keys(gated)) {
 		_, registered := ops[op]
 		_, refused := unreq[op]
+		_, declarative := answersWithoutRequest[op]
 		_, outside := outsideRegistry[op]
 		switch {
-		case registered && refused:
-			gaps = append(gaps, op+": in operations and in unrequestable")
-		case !registered && !refused && !outside:
+		case registered && refused, registered && declarative, refused && declarative:
+			gaps = append(gaps, op+": in more than one of operations, unrequestable and answersWithoutRequest")
+		case !registered && !refused && !declarative && !outside:
 			gaps = append(gaps, op+": reaches the gate through "+strings.Join(gated[op], ", ")+" but is not registered")
 		}
 	}
@@ -352,13 +353,18 @@ func gatedOperations(t *testing.T) map[string][]string {
 			t.Errorf("outsideRegistry names %s, which does not reach the gate", op)
 		}
 	}
+	for op := range answersWithoutRequest {
+		if _, ok := gated[op]; !ok {
+			t.Errorf("answersWithoutRequest names %s, which does not reach the gate", op)
+		}
+	}
 	return gated
 }
 
-// TestRegistryComplete is decision 35 of plan M21 with amendment 2026-12-09 b point 6: every admin operation whose use
-// case reaches app.Approvals.Gate is a key of operations or of unrequestable (or listed in outsideRegistry with its
-// reason), no key is in both, and no key is stale. The call graph is read from the source, so a new gate call site or a
-// new handler of a gated use case fails here until it is registered.
+// TestRegistryComplete is the static half of decision 35 of plan M21 with amendment 2026-12-09 b point 6: every admin
+// operation whose use case the call graph shows reaching app.Approvals.Gate is a key of operations, unrequestable or
+// answersWithoutRequest (or listed in outsideRegistry with its reason), no key is in two maps, and no key is stale.
+// It warns early; the guarantee is the gate's own refusal of unregistered operations (TestGateRefusesUnregisteredOperation).
 func TestRegistryComplete(t *testing.T) {
 	if gaps := registryGaps(gatedOperations(t), operations, unrequestable); len(gaps) > 0 {
 		t.Fatalf("registry gaps:\n%s", strings.Join(gaps, "\n"))
@@ -383,7 +389,7 @@ func TestRegistryCompleteFailsOnGaps(t *testing.T) {
 	}
 	both := maps.Clone(unrequestable)
 	both["createUser"] = "test"
-	if gaps := registryGaps(gated, operations, both); len(gaps) != 1 || !strings.Contains(gaps[0], "in operations and in unrequestable") {
+	if gaps := registryGaps(gated, operations, both); len(gaps) != 1 || !strings.Contains(gaps[0], "in more than one of") {
 		t.Errorf("createUser in both maps: gaps %v", gaps)
 	}
 }
@@ -500,4 +506,53 @@ func TestResolveOperationDecoders(t *testing.T) {
 	if _, err := h.resolveOperation("updateSoftwareSource", id, json.RawMessage(`{"kind":"rpm"}`)); !errors.Is(err, problem.InvalidRequestUnprocessed) {
 		t.Errorf("updateSoftwareSource with an unknown kind: %v", err)
 	}
+}
+
+// TestGateOperationNames: the names the generated strict handler hands gateOperations become the contract's operation
+// IDs (the login and MCP session endpoints are plain handlers outside it), so every key of the registry maps is reached under its own name; gateRegistered holds exactly for those keys,
+// and an operation outside them (retireDevice, the reproduction of review 1 finding M1) is not registered.
+func TestGateOperationNames(t *testing.T) {
+	src, err := os.ReadFile("adminapi/adminapi.gen.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ids := contractOperations(t)
+	named := map[string]bool{}
+	for _, m := range regexp.MustCompile(`middleware\(handler, "([A-Za-z0-9]+)"\)`).FindAllStringSubmatch(string(src), -1) {
+		id := lowerFirst(m[1])
+		if !ids[id] {
+			t.Errorf("generated name %s maps to %s, which is no operation of the contract", m[1], id)
+		}
+		named[id] = true
+	}
+	if len(named) < 300 {
+		t.Fatalf("the generated handler names only %d operations", len(named))
+	}
+	for _, m := range []map[string]bool{boolKeys(operations), boolKeys(unrequestable), boolKeys(answersWithoutRequest)} {
+		for id := range m {
+			if !named[id] || !gateRegistered(id) {
+				t.Errorf("%s: named %v, registered %v", id, named[id], gateRegistered(id))
+			}
+		}
+	}
+	registered := 0
+	for id := range named {
+		if gateRegistered(id) {
+			registered++
+		}
+	}
+	if want := len(operations) + len(unrequestable) + len(answersWithoutRequest); registered != want {
+		t.Errorf("%d operations registered for the gate, want %d", registered, want)
+	}
+	if gateRegistered("retireDevice") {
+		t.Error("retireDevice is registered for the gate")
+	}
+}
+
+func boolKeys[V any](m map[string]V) map[string]bool {
+	out := map[string]bool{}
+	for k := range m {
+		out[k] = true
+	}
+	return out
 }
