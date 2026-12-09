@@ -274,6 +274,7 @@ test: ## Unit and integration tests (requires Docker)
 	bash $(COMPOSE_DIR)/scripts/restore-drill-guard_test.sh
 	bash $(COMPOSE_DIR)/scripts/load-guard_test.sh
 	bash $(COMPOSE_DIR)/scripts/valkey-headroom_test.sh
+	bash $(COMPOSE_DIR)/scripts/object-store-restart_test.sh
 	VALKEY_IMAGE=$(VALKEY_IMAGE) bash $(COMPOSE_DIR)/valkey/entrypoint_test.sh
 	bash $(COMPOSE_DIR)/scripts/wait-healthy_test.sh
 	bash $(COMPOSE_DIR)/scripts/caddy-config-sync_test.sh

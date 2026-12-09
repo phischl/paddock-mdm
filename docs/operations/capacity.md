@@ -637,7 +637,11 @@ prints the number it deleted; an organization deletion records it as the count o
 until the prune has returned or the step `objects` has completed. The store is down for about a minute; run the
 procedure outside the busiest hours.
 
-**Recognise.** On the control-plane host:
+**Recognise.** `./paddock check --online` reports the object store (`rustfs`, on the audit host `audit-rustfs`) as a
+WARN "object store: … restarts" when its last exit was an out-of-memory kill, when it restarted and started less than an
+hour ago, or when it uses more than 90 % of its memory limit; it is a WARN only and reads "not checked" when docker
+cannot be queried. `./paddock bundles prune --yes` prints a hint to this section when it deleted more than 20 000 objects
+per GiB of `PADDOCK_RUSTFS_MEM_LIMIT`. On the control-plane host:
 
 ```bash
 id="$(./paddock compose ps -q rustfs)"
