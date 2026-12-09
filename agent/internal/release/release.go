@@ -7,6 +7,7 @@
 package release
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -183,17 +184,33 @@ func place(l paths.Layout, nonce string, data []byte, ops fileOps) error {
 		return fmt.Errorf("write release request: %w", err)
 	}
 	if err := ops.rename(staged, l.ReleaseRequest()); err != nil {
+		cause := fmt.Errorf("place release request: %w", err)
+		// The staged file still holding our content proves the rename did not happen. Anything else may mean it took
+		// effect despite the error and the agent already claimed the request (the claim leaves no trace), so the
+		// outcome is unknown unless the request is still there and can be withdrawn.
+		if kept, readErr := os.ReadFile(staged); readErr == nil && bytes.Equal(kept, data) { //nolint:gosec // the request path of the agent layout
+			if _, statErr := os.Lstat(l.ReleaseRequest()); errors.Is(statErr, os.ErrNotExist) {
+				_ = os.Remove(staged)
+				return cause
+			}
+		}
 		_ = os.Remove(staged)
-		return fmt.Errorf("place release request: %w", err)
+		return takeBack(l, nonce, ops, cause)
 	}
 	err := ops.syncDir(filepath.Dir(l.ReleaseRequest()))
 	if err == nil {
 		return nil
 	}
+	return takeBack(l, nonce, ops, err)
+}
+
+// takeBack withdraws a request that may be in place after cause and syncs the withdrawal; only a confirmed withdrawal
+// is reported as not handed over, anything else as unknown.
+func takeBack(l paths.Layout, nonce string, ops fileOps, cause error) error {
 	if withdraw(l, nonce) && ops.syncDir(filepath.Dir(l.ReleaseRequest())) == nil {
-		return fmt.Errorf("place release request (withdrawn): %w", err)
+		return fmt.Errorf("%w (withdrawn)", cause)
 	}
-	return fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
+	return fmt.Errorf("%w: %w", ErrOutcomeUnknown, cause)
 }
 
 // withdraw takes back the unclaimed request with nonce; false when the agent claimed it first (the rename is the

@@ -503,6 +503,25 @@ case "$cmd" in
       fi
       "$BUNDLE_DIR/scripts/valkey-headroom.sh" "$valkey_usage"
     fi
+    # The object store's restarts (PDK-1107, RR-147): RustFS killed in a loop by its stale usage cache after a large
+    # deletion. docker inspect and docker stats of its container, without a credential; a WARN only, and a listing that
+    # failed reads as not checked. rustfs is the control plane's store, audit-rustfs the audit domain's.
+    if [[ -n "$online" ]]; then
+      case "$PADDOCK_HOST" in
+        controlplane) store_services=(rustfs) ;;
+        audit) store_services=(audit-rustfs) ;;
+        *) store_services=(rustfs audit-rustfs) ;;
+      esac
+      for store in "${store_services[@]}"; do
+        store_state="" store_usage=""
+        if store_id="$(compose ps -q "$store" </dev/null)" && [[ -n "$store_id" ]]; then
+          store_state="$(docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}} {{.State.StartedAt}}' "$store_id" 2>/dev/null)" ||
+            store_state=""
+          store_usage="$(docker stats --no-stream --format '{{.MemUsage}}' "$store_id" 2>/dev/null)" || store_usage=""
+        fi
+        "$BUNDLE_DIR/scripts/object-store-restart.sh" "$store" "$store_state" "$store_usage"
+      done
+    fi
     rc=0
     PADDOCK_COMPOSE_EXTRA='' compose --profile '*' config --format json |
       docker run --rm -i --user 0:0 "${network[@]}" "${mounts[@]}" "${containers_mount[@]}" "${broker_mount[@]}" \
