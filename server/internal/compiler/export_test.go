@@ -82,4 +82,6 @@ func (c *Compiler) SetLadderBudget(n int) { c.ladderBudget = n }
 
 // SetLadderRecheck replaces the re-read of the switch after a ladder write (plan M4c.2 decision 6 step 6), so a test
 // can make it fail.
-func (c *Compiler) SetLadderRecheck(fn func(ctx context.Context, org uuid.UUID) (bool, error)) { c.ladderRecheck = fn }
+func (c *Compiler) SetLadderRecheck(fn func(ctx context.Context, org uuid.UUID) (bool, error)) {
+	c.ladderRecheck = fn
+}
