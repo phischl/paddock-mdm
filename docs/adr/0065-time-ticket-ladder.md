@@ -95,7 +95,8 @@ stored under the current slot. A rung is never served before its `issued_at`.
 - − **[Revised 2026-12-09, pass 3]** Future-dated signed tickets are stored server-side. The agent has no upper bound
   on `issued_at` and resets its count on every strictly newer ticket, so someone who could read the stored ladder and
   also interpose on a device's connection could delay that device's switch by up to `N` periods, `N` being the
-  number of distinct tickets in the ladder (decision 12; **[Revised 2026-12-09, pass 4]** at most 8). This is a reusable artefact: deleting the ladder or
+  number of distinct tickets in the ladder (decision 12; **[Revised 2026-12-09, pass 4]** at most 8 in steady state, up to 16 for one round during a settings
+  change or key rotation with several compiler replicas). This is a reusable artefact: deleting the ladder or
   rotating keys does not invalidate a rung that was already read. Sealing the rungs at rest (decision 7) narrows the
   readers from "any reader of Valkey, its volume, its AOF or a snapshot of them" to "a holder of the ladder key",
   which lives only in the compiler's and the gateway's secret files; the rung spacing bounds `N`. The compromise
@@ -354,7 +355,8 @@ its organization; the device accepts it only when it is newer than anything it h
 only through a check-in that the device signed, at or after the rung's time by both the gateway's and Valkey's clock.
 Nothing the device or the network can do makes the product release a rung earlier. Obtaining a newer ticket outside
 the product needs the stored ladder, which is sealed with a key held only by the compiler and the gateway, and yields
-at most `N = ⌈H_org / S⌉ + 1 ≤ 8` periods **[Revised 2026-12-09, pass 4]** (R2 residual, decision 12, RR-15; plus the
+at most `N = ⌈H_org / S⌉ + 1 ≤ 8` periods in steady state, up to 16 for one round during a settings change or key
+rotation with several compiler replicas **[Revised 2026-12-09, pass 4]** (R2 residual, decision 12, RR-15; plus the
 pre-existing period of the regular ticket of the same read). The protection
 goal of the switch — a device that does not reach Paddock locks after the period — holds up to that bounded residual.
 
@@ -379,8 +381,8 @@ Negative:
 - **[Revised 2026-12-09, pass 3]** The control plane stores future-dated tickets of organizations with the switch
   on, sealed at rest. Someone who could read the stored ladder and also interpose on a device's connection could
   delay that device's switch by up to `N = ⌈H_org / S⌉ + 1` periods (**[Revised 2026-12-09, pass 4]** decision 12:
-  3 periods at the default settings, 8 for period 7 with warning 3, at most 8 in every configuration; plus the
-  pre-existing period of the regular ticket of the same read); a rung once read stays usable whether the ladder is later
+  3 periods at the default settings, 8 for period 7 with warning 3, at most 8 in every configuration in steady state, up to 16 for one
+  round during a settings change or key rotation with several compiler replicas; plus the pre-existing period of the regular ticket of the same read); a rung once read stays usable whether the ladder is later
   deleted or rotated. Holding the ladder key is required to use a stored rung; the key lives only in the compiler's
   and the gateway's secret files. Residual recorded in RR-15.
 - **[Revised 2026-12-09, pass 3]** Organizations whose settings give `S ≥ (P − W)·u` get no ladder (decision 12;
@@ -442,7 +444,7 @@ After design review 2 and the maintainer's decisions:
    ladder defers a switch by up to `N = ⌈H / S⌉ + 1` periods, not by the horizon. The rung spacing is chosen per
    organization, `S = min(H/2, max(F, ⌊(P − W)·u / (2·G)⌋ · G))`, with a 6-hour floor and the 14-day horizon kept;
    organizations with `S ≥ (P − W)·u` get no ladder (documented limit). Formula, derivation and worked numbers in
-   decision 12; options S1–S3 and C-S1–C-S3 added. The cap `H/2` is added to the lead's rule so that every ladder
+   decision 12; options S1–S3 and C-S1–C-S3 added. The cap `H/2` is added to the maintainer's rule so that every ladder
    keeps a future rung.
 2. The gateway learns nothing about the spacing: slots stay on the fixed 6-hour grid and each slot holds a sealed
    copy of the rung due at it (option C-S3). Gateway reads, ACLs (ADR 0051 amendment), Valkey sizing, expiry and

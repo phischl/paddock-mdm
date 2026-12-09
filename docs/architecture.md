@@ -1962,7 +1962,8 @@ the shared catalog follow (plan M13c §3.4 to §3.6).
 > `paddock-revoke` are unchanged: a rung is a ticket like any other, and only a check-in obtains it through the
 > product, so a device that does not reach Paddock still locks after the period, up to a bounded residual for someone
 > who could read the stored ladder and also interpose on the device's connection: at most `⌈H_org / S⌉ + 1` periods,
-> **[pass 4]** at most 8 for every configuration (3 at the default settings; the regular ticket of the same read adds
+> **[pass 4]** at most 8 for every configuration in steady state, up to 16 for one round during a settings change or key rotation
+> with several compiler replicas (3 at the default settings; the regular ticket of the same read adds
 > one pre-existing period; RR-15). The worker probes ticket age and ladder end from metadata (`tts:<org>`, ladder
 > field names); Prometheus alerts `PaddockTimeTicketIssuanceStalled` (30 min), `PaddockTimeTicketIssuanceStalledLong`
 > (24 h), `PaddockTimeTicketLadderShort` (**[pass 4]** less than half of `H_org` left), `PaddockTimeTicketMissing`,
