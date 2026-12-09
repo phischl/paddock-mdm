@@ -256,6 +256,8 @@ type CommandResult struct {
 	CommandID string          `json:"command_id"`
 	Status    string          `json:"status"`
 	Result    json.RawMessage `json:"result,omitempty"`
+	// Type is the command's type; empty in entries written by agents before plan M17 amendment y, which are never retried.
+	Type string `json:"type,omitempty"`
 }
 
 // IntegritySuspension is one blocked object of the integrity check (plan M5a R4, R15).
