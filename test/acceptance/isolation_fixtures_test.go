@@ -1268,7 +1268,7 @@ var listIsolationQueries = map[string][]url.Values{
 	// seedGlobexUpstream is carol's, never alice's.
 	"/api/v1/upstream-groups":               {{"q": {"globex-iso"}}, {"page_size": {"100"}}},
 	"/api/v1/devices/{id}/commands":         {{"q": {"rotate"}}, {"type": {"rotate_admin_password"}, "status": {"pending", "delivered"}}},
-	"/api/v1/devices/{id}/handovers":        {{"sort": {"created_at"}}, {"sort": {"-created_at"}, "page_size": {"100"}}},
+	"/api/v1/devices/{id}/handovers":        {{"q": {"globex isolation"}}, {"sort": {"created_at"}}, {"sort": {"-created_at"}, "page_size": {"100"}}},
 	"/api/v1/software":                      {{"q": {"globex-iso"}}, {"has_vulnerabilities": {"true"}, "page_size": {"100"}}},
 	"/api/v1/vulnerabilities":               {{"q": {"CVE-2099"}, "page_size": {"100"}}, {"severity": {"high"}, "page_size": {"100"}}},
 	"/api/v1/devices/{id}/software":         {{"q": {"globex-iso"}}},

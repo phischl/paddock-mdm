@@ -15,7 +15,7 @@ export function listHandovers(deviceID: string): (p: ListParams) => Promise<Page
   return async (p) =>
     listPage(
       await api.GET('/api/v1/devices/{id}/handovers', {
-        params: { path: { id: deviceID }, query: { page: p.page, page_size: p.page_size, sort: p.sort as DeviceHandoverSort } },
+        params: { path: { id: deviceID }, query: { page: p.page, page_size: p.page_size, sort: p.sort as DeviceHandoverSort, q: p.q } },
       }),
     )
 }

@@ -2215,12 +2215,13 @@ paths:
       x-paddock-list:
         sort: [created_at]
         default_sort: -created_at
-        search: []
+        search: [previous_owners, new_owners, reason, created_by_name]
         filters: []
       parameters:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PageSize"
         - $ref: "#/components/parameters/DeviceHandoverSort"
+        - $ref: "#/components/parameters/Search"
       responses:
         "200":
           description: One page of hand-overs.
