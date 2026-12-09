@@ -124,33 +124,45 @@ else systemctl stop apt-daily-upgrade.timer; fi`,
 		sysctlCase("bl_core_dumps_restricted", "fs.suid_dumpable", "2", "0"),
 		sysctlCase("bl_dmesg_restricted", "kernel.dmesg_restrict", "0", "1"),
 		{
-			// The check reads ufw.conf and the unit's state, not the packet filter: the gate edits the file only. In
-			// the passing state ufw.service must be active; a stopped one is started while the file says no, which
-			// loads no rules and so cannot lock the gate's SSH connection out.
-			// The package is held meanwhile: an upgrade of ufw restarts the unit, which would load the default DROP
-			// policy while the file says yes.
+			// The check reads the nftables ruleset the kernel enforces (plan M21 amendment 2026-12-10 a), so the gate
+			// switches ufw for real. The 22/tcp rule is added in save, before any state: neither ufw --force enable nor
+			// a restart of ufw.service may cut the gate's SSH connection. The failing state is the file-only one,
+			// ENABLED=yes in ufw.conf with no rule loaded, because that is what separates the ruleset from the file.
+			// The package is held meanwhile: an upgrade of ufw restarts the unit, which would load the rules while the
+			// failing state is set.
 			key: "bl_firewall_enabled",
-			save: `grep -q '^ENABLED=' /etc/ufw/ufw.conf
+			save: `command -v ufw >/dev/null
+command -v nft >/dev/null
+grep -q '^ENABLED=' /etc/ufw/ufw.conf
 cp -p /etc/ufw/ufw.conf "$dir/ufw.conf"
-systemctl is-active ufw.service > "$dir/active" || true
+systemctl is-active ufw.service > "$dir/unit" || true
+if ufw status | grep -qx 'Status: active'; then echo active; else echo inactive; fi > "$dir/status"
+if ufw show added | grep -qx 'ufw allow 22/tcp'; then echo yes; else echo no; fi > "$dir/rule"
 apt-mark showhold ufw > "$dir/held"
-apt-mark hold ufw >/dev/null`,
-			fail: `grep -qx 'ENABLED=no' /etc/ufw/ufw.conf || sed -i 's/^ENABLED=.*/ENABLED=no/' /etc/ufw/ufw.conf`,
-			pass: `if ! systemctl is-active -q ufw.service; then
-sed -i 's/^ENABLED=.*/ENABLED=no/' /etc/ufw/ufw.conf
-systemctl start ufw.service
-fi
+apt-mark hold ufw >/dev/null
+ufw allow 22/tcp >/dev/null`,
+			fail: `ufw --force disable >/dev/null
 grep -qx 'ENABLED=yes' /etc/ufw/ufw.conf || sed -i 's/^ENABLED=.*/ENABLED=yes/' /etc/ufw/ufw.conf`,
-			restore: `cp -p "$dir/ufw.conf" /etc/ufw/ufw.conf
-if [ "$(cat "$dir/active")" != active ]; then systemctl stop ufw.service; fi
+			pass: `ufw --force enable >/dev/null`,
+			// Enabling or disabling comes before deleting the rule, so ufw never runs without 22/tcp in between.
+			restore: `if [ "$(cat "$dir/status")" = active ]; then ufw --force enable >/dev/null; else ufw --force disable >/dev/null; fi
+if [ "$(cat "$dir/rule")" = no ]; then ufw delete allow 22/tcp >/dev/null; fi
+cp -p "$dir/ufw.conf" /etc/ufw/ufw.conf
 if [ ! -s "$dir/held" ]; then apt-mark unhold ufw >/dev/null; fi`,
 			verify: func(t *testing.T, d *Device, state string) {
-				want := map[string]string{"failing": "no", "passing": "yes"}[state]
-				got := osqueryValues(t, d, "SELECT value AS v FROM augeas WHERE path = '/etc/ufw/ufw.conf' AND label = 'ENABLED';")
-				t.Logf("%s: osquery augeas /etc/ufw/ufw.conf ENABLED while %s: %q", d.Name, state, got)
-				if len(got) != 1 || strings.ToLower(got[0]) != want {
-					t.Errorf("%s: bl_firewall_enabled: augeas maps ENABLED of /etc/ufw/ufw.conf to %q while %s, want [%q]",
-						d.Name, got, state, want)
+				got := osqueryDaemonValues(t, d,
+					"SELECT value AS v FROM nftables WHERE key = 'name' AND value = 'ufw-user-input' AND parent LIKE '%/chain';")
+				t.Logf("%s: fleetd nftables chain-name rows ufw-user-input while %s: %q", d.Name, state, got)
+				if want := map[string]int{"failing": 0, "passing": 1}[state]; len(got) != want {
+					t.Errorf("%s: bl_firewall_enabled: fleetd's nftables table has %d chain-name rows ufw-user-input while %s, want %d",
+						d.Name, len(got), state, want)
+				}
+				if state != "failing" {
+					return
+				}
+				if enabled := d.MustRoot(`sed -n 's/^ENABLED=//p' /etc/ufw/ufw.conf`); enabled != "yes" {
+					t.Errorf("%s: bl_firewall_enabled: /etc/ufw/ufw.conf has ENABLED=%q while failing, want the file-only state ENABLED=yes",
+						d.Name, enabled)
 				}
 			},
 		},
@@ -343,6 +355,27 @@ func deviceBaseline(t *testing.T, d *Device) map[string]string {
 func osqueryValues(t *testing.T, d *Device, query string) []string {
 	t.Helper()
 	rows := osqueryShell(t, d, query)
+	values := make([]string, 0, len(rows))
+	for _, r := range rows {
+		values = append(values, fmt.Sprint(r["v"]))
+	}
+	return values
+}
+
+// osqueryDaemonValues runs query through the extension socket of the running osqueryd on the guest and returns column
+// v of every row. Tables of fleetd's extension (nftables) exist only there; osqueryShell starts a stand-alone shell.
+func osqueryDaemonValues(t *testing.T, d *Device, query string) []string {
+	t.Helper()
+	out := d.MustRootIn([]byte(query), `pid=$(pgrep -xo osqueryd) || { echo "no osqueryd is running" >&2; exit 1; }
+sock=$(tr '\0' '\n' < "/proc/$pid/cmdline" | sed -n 's/^--extensions_socket=//p' | head -n 1)
+[ -n "$sock" ] || { echo "osqueryd $pid has no --extensions_socket" >&2; exit 1; }
+q=$(cat)
+out=$(/opt/orbit/bin/osqueryd/linux/stable/osqueryd -S --json --connect "$sock" "$q") || exit 1
+printf '%s\n' "$out" | grep -v '^Connected to extension socket'`)
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		t.Fatalf("%s: osquery through the daemon's extension socket answered %q: %v", d.Name, out, err)
+	}
 	values := make([]string, 0, len(rows))
 	for _, r := range rows {
 		values = append(values, fmt.Sprint(r["v"]))

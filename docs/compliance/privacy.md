@@ -92,7 +92,7 @@ device**; Fleet receives pass or fail:
 | `bl_auto_updates_active` | `apt-daily-upgrade.timer` is active and the package `unattended-upgrades` is installed |
 | `bl_core_dumps_restricted` | the kernel setting `fs.suid_dumpable` is `0` |
 | `bl_dmesg_restricted` | the kernel setting `kernel.dmesg_restrict` is `1` |
-| `bl_firewall_enabled` | `ufw.service` is active and `/etc/ufw/ufw.conf` has `ENABLED=yes` |
+| `bl_firewall_enabled` | the nftables ruleset loaded on the device has ufw's chain `ufw-user-input` (ufw is enabled and its rules are in force). fleetd reads the ruleset on the device to answer one yes/no question; no rule is collected. Only ufw on the nftables backend is recognized ([baseline.md](baseline.md)). |
 | `bl_ip_forwarding_disabled` | the kernel setting `net.ipv4.ip_forward` is `0` |
 | `bl_legacy_services_absent` | none of the packages `telnetd`, `rsh-server`, `nis` and `tftpd-hpa` is installed |
 | `bl_no_empty_passwords` | a `root` entry exists in the shadow file and no local account has an empty password (the query reads the password status only, never a hash) |
