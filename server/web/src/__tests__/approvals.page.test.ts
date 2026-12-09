@@ -27,7 +27,7 @@ vi.mock('../lib/stepUp', async (original) => ({ ...(await original<typeof import
 
 const request = (over: Partial<ChangeRequest> = {}): ChangeRequest => ({
   id: 'r1', operation: 'updateManagedFile', path_params: { id: 'f1' }, body: { path: '/etc/sudoers.d/x', content: '<img src=x onerror=alert(1)>\nroot ALL=(ALL) ALL' },
-  reason: 'Rotate the file <b>now</b>', change_ref: 'CHG-42', state: 'requested', requested_by_name: 'Alice Admin',
+  reason: 'Rotate the file <b>now</b>', change_ref: 'CHG-42', state: 'requested', requested_by_id: 'u-alice', requested_by_name: 'Same Name',
   requested_at: '2026-12-09T10:00:00Z', expires_at: '2026-12-16T10:00:00Z', decided_by_name: null, decided_at: null, decision_reason: null,
   result_code: null, executed_event_id: null, ...over,
 })
@@ -61,10 +61,10 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-async function mountAt(path: string, role: string, displayName = 'Bob Admin'): Promise<void> {
+async function mountAt(path: string, role: string, meId = 'u-bob'): Promise<void> {
   const pinia = createPinia()
   setActivePinia(pinia)
-  useSessionStore().me = { id: 'b', username: 'bob', display_name: displayName, role, locale: 'en', organization: null } as never
+  useSessionStore().me = { id: meId, username: 'bob', display_name: 'Same Name', role, locale: 'en', organization: null } as never
   const stub = { render: () => null }
   const router = createRouter({
     history: createMemoryHistory(),
@@ -94,23 +94,23 @@ describe('Approvals page', () => {
     expect(byId('approval-tab-waiting')?.textContent).toContain('Waiting for me')
     expect(byId('approval-tab-mine')?.textContent).toContain('My requests')
     expect(byId('approval-tab-all')?.textContent).toContain('All')
-    expect(lib.listApprovals).toHaveBeenCalledWith('waiting', 'Bob Admin')
+    expect(lib.listApprovals).toHaveBeenCalledWith('waiting', 'u-bob')
     expect(text()).toContain('Change a managed file')
   })
 
   it('switches the tab through the URL query', async () => {
     lib.listApprovals.mockReturnValue(() => Promise.resolve(emptyPage))
     await mountAt('/approvals?view=mine', 'org_admin')
-    expect(lib.listApprovals).toHaveBeenCalledWith('mine', 'Bob Admin')
+    expect(lib.listApprovals).toHaveBeenCalledWith('mine', 'u-bob')
     await testRouter.replace('/approvals?view=all')
     await flushPromises()
-    expect(lib.listApprovals).toHaveBeenLastCalledWith('all', 'Bob Admin')
+    expect(lib.listApprovals).toHaveBeenLastCalledWith('all', 'u-bob')
   })
 
   it('shows an auditor the list of all requests without the personal tabs', async () => {
     lib.listApprovals.mockReturnValue(() => Promise.resolve({ ...emptyPage, items: [request()], total: 1 }))
     await mountAt('/approvals?view=waiting', 'org_auditor')
-    expect(lib.listApprovals).toHaveBeenCalledWith('all', 'Bob Admin')
+    expect(lib.listApprovals).toHaveBeenCalledWith('all', 'u-bob')
     expect(byId('approval-tabs')).toBeNull()
     expect(text()).toContain('Change a managed file')
   })
@@ -129,9 +129,9 @@ describe('Approval detail', () => {
     expect(text()).toContain('CHG-42')
   })
 
-  it('disables Approve for the requester and explains why', async () => {
+  it('disables Approve for the requester and explains why, though another administrator has the same display name', async () => {
     lib.getApproval.mockResolvedValue(request())
-    await mountAt('/approvals/r1', 'org_admin', 'Alice Admin')
+    await mountAt('/approvals/r1', 'org_admin', 'u-alice')
     expect((byId('approval-approve') as HTMLButtonElement).disabled).toBe(true)
     expect((byId('approval-reject') as HTMLButtonElement).disabled).toBe(true)
     expect(byId('approval-self-hint')?.textContent).toContain('You made this request')

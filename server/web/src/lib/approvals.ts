@@ -2,7 +2,6 @@ import {
   api, listPage, problemCode, type ApprovalSettings, type ChangeRequest, type ChangeRequestSort, type ChangeRequestState,
 } from '../api/client'
 import type { ListFilter, ListParams, Page } from './listQuery'
-import { pageSizes } from './listQuery'
 import type { StatusView } from './status'
 
 const csrf = { 'X-Paddock-CSRF': '1' } as const
@@ -57,62 +56,40 @@ export function changeRequestStatus(state: ChangeRequestState): StatusView {
 export const reasonMax = 500
 export const referenceMax = 200
 
-/**
- * Whether the viewer made the request. The API names the requester by display name only; the server refuses a
- * self-approval by identity, so a namesake who is blocked here is the only wrong outcome and the safe one.
- */
-export function isOwnRequest(r: Pick<ChangeRequest, 'requested_by_name'>, displayName: string | undefined): boolean {
-  return !!displayName && r.requested_by_name === displayName
+/** Whether the viewer made the request; the IDs are compared, never the display names (two administrators can share one). */
+export function isOwnRequest(r: Pick<ChangeRequest, 'requested_by_id'>, meId: string | undefined): boolean {
+  return !!meId && r.requested_by_id === meId
 }
 
 /** What the viewer can do with a request: only an open one, and never approve or reject one of their own. */
-export function reviewVerbs(r: ChangeRequest, orgAdmin: boolean, displayName: string | undefined): ('approve' | 'reject' | 'cancel')[] {
+export function reviewVerbs(r: ChangeRequest, orgAdmin: boolean, meId: string | undefined): ('approve' | 'reject' | 'cancel')[] {
   if (!orgAdmin || r.state !== 'requested') return []
-  return isOwnRequest(r, displayName) ? ['cancel'] : ['approve', 'reject']
+  return isOwnRequest(r, meId) ? ['cancel'] : ['approve', 'reject']
 }
-
-type ListQuery = {
-  page: number; page_size: ListParams['page_size']; sort: ChangeRequestSort; q?: string; state?: ChangeRequestState[]; operation?: string[]
-}
-
-async function fetchPage(query: ListQuery): Promise<Page<ChangeRequest>> {
-  return listPage(await api.GET('/api/v1/change-requests', { params: { query } }))
-}
-
-/** The most requests the filtering tabs read; requests expire after 7 days, so this is never reached in practice. */
-const maxScanned = 1000
 
 /**
- * One page of the tab. The API cannot filter by requester, so the tabs of the viewer read the requests of the state
- * they need (up to maxScanned) and cut the page here; the all tab pages on the server.
+ * One server page of the tab (ADR 0018): waiting is the filter waiting_for_me, mine the requester's ID, all neither.
  */
-export function listApprovals(view: ApprovalView, displayName: string | undefined): (p: ListParams) => Promise<Page<ChangeRequest>> {
-  return async (p) => {
-    const sort = (p.sort || '-requested_at') as ChangeRequestSort
-    const q = p.q
-    if (view === 'all') {
-      return fetchPage({ page: p.page, page_size: p.page_size, sort, q, state: p.state as ChangeRequestState[], operation: p.operation as string[] })
-    }
-    const state: ChangeRequestState[] | undefined = view === 'waiting' ? ['requested'] : undefined
-    const all: ChangeRequest[] = []
-    const size = pageSizes[pageSizes.length - 1]
-    for (let page = 1; all.length < maxScanned; page++) {
-      const got = await fetchPage({ page, page_size: size, sort, q, state })
-      all.push(...got.items)
-      if (page * size >= got.total || got.items.length === 0) break
-    }
-    const own = (r: ChangeRequest) => isOwnRequest(r, displayName)
-    const kept = all.filter((r) => (view === 'mine' ? own(r) : !own(r)))
-    const start = (p.page - 1) * p.page_size
-    return { items: kept.slice(start, start + p.page_size), page: p.page, page_size: p.page_size, total: kept.length, total_capped: false, sort }
-  }
+export function listApprovals(view: ApprovalView, meId: string | undefined): (p: ListParams) => Promise<Page<ChangeRequest>> {
+  return async (p) =>
+    listPage(
+      await api.GET('/api/v1/change-requests', {
+        params: {
+          query: {
+            page: p.page, page_size: p.page_size, sort: (p.sort || '-requested_at') as ChangeRequestSort, q: p.q,
+            state: p.state as ChangeRequestState[], operation: p.operation as string[],
+            waiting_for_me: view === 'waiting' ? true : undefined, requested_by_id: view === 'mine' ? meId : undefined,
+          },
+        },
+      }),
+    )
 }
 
 /** The number of requests the viewer can approve now (navigation badge); 0 when the list cannot be read. */
-export async function waitingApprovals(displayName: string | undefined): Promise<number> {
+export async function waitingApprovals(): Promise<number> {
   try {
-    const { data } = await api.GET('/api/v1/change-requests', { params: { query: { page: 1, page_size: 100, state: ['requested'] } } })
-    return data ? data.items.filter((r) => !isOwnRequest(r, displayName)).length : 0
+    const { data } = await api.GET('/api/v1/change-requests', { params: { query: { page: 1, page_size: 10, waiting_for_me: true } } })
+    return data?.total ?? 0
   } catch {
     // The badge is a hint; a network failure must not break the navigation.
     return 0

@@ -24,7 +24,7 @@ const view = computed<ApprovalView>(() => {
   const asked = approvalView(route.query.view)
   return views.value.includes(asked) ? asked : views.value[0]
 })
-const fetch = computed(() => listApprovals(view.value, session.me?.display_name))
+const fetch = computed(() => listApprovals(view.value, session.me?.id))
 
 const columns: ListColumn[] = [
   { key: 'operation', title: 'approvals.operation' },
@@ -65,7 +65,7 @@ function setView(value: unknown): void {
       :key="view"
       :columns="columns"
       :fetch="fetch"
-      :filters="view === 'all' ? approvalFilters : []"
+      :filters="view === 'waiting' ? [] : approvalFilters"
       searchable
       default-sort="-requested_at"
       item-value="id"

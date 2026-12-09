@@ -153,9 +153,9 @@ watch(
 // The change requests this administrator can approve, shown next to Approvals in the navigation (plan M21 decision 38).
 const approvals = ref(0)
 watch(
-  () => [route.fullPath, session.canDelete, session.me?.display_name] as const,
-  async ([, canApprove, name]) => {
-    approvals.value = canApprove ? await waitingApprovals(name) : 0
+  () => [route.fullPath, session.canDelete] as const,
+  async ([, canApprove]) => {
+    approvals.value = canApprove ? await waitingApprovals() : 0
   },
   { immediate: true },
 )
