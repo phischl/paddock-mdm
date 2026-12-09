@@ -3724,7 +3724,7 @@ paths:
         sort: [requested_at]
         default_sort: -requested_at
         search: [reason, requested_by_name]
-        filters: [state, operation]
+        filters: [state, operation, requested_by_id, waiting_for_me]
       parameters:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PageSize"
@@ -3746,6 +3746,16 @@ paths:
           schema:
             type: array
             items: { type: string, maxLength: 100 }
+        - name: requested_by_id
+          in: query
+          description: Only requests of the administrator with this ID (the id of GET /api/v1/me).
+          schema: { type: string, format: uuid }
+        - name: waiting_for_me
+          in: query
+          description: >-
+            true lists the requests the caller can approve: open, not being executed, not expired and requested by
+            another administrator; none for a caller who is not org_admin. false lists the others.
+          schema: { type: boolean }
       responses:
         "200":
           description: One page of change requests.
@@ -13887,7 +13897,7 @@ components:
         reason: { type: string, minLength: 2, maxLength: 500 }
     ChangeRequest:
       type: object
-      required: [id, operation, path_params, body, reason, change_ref, state, requested_by_name, requested_at, expires_at,
+      required: [id, operation, path_params, body, reason, change_ref, state, requested_by_id, requested_by_name, requested_at, expires_at,
         decided_by_name, decided_at, decision_reason, result_code, executed_event_id]
       properties:
         id: { type: string, format: uuid }
@@ -13903,6 +13913,7 @@ components:
         reason: { type: string }
         change_ref: { type: string, nullable: true }
         state: { $ref: "#/components/schemas/ChangeRequestState" }
+        requested_by_id: { type: string, format: uuid, description: The requesting administrator; the id of GET /api/v1/me. }
         requested_by_name: { type: string }
         requested_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time }

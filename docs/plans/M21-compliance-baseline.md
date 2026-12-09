@@ -1003,3 +1003,160 @@ audit log.
 A preview of what a change request grants (which users gain administrator rights on which devices, and why), shown
 to the approver and bound to the approval, so that an approval fails when the effect differs from the one shown. It
 removes the residual risk of point 6 and needs a dry-run mode for every registry operation — a plan of its own.
+
+## Amendment 2026-12-09 d (architect, PDK-1181) — the requester's ID and two list filters for change requests
+
+Status: Accepted (architect, 2026-12-09). Binding; where it contradicts §6.5, decision 38 or the scope line
+"Server changes" of ticket PDK-1181, it wins. No ADR changes: ADR 0061 decision 3 ("list contract") and ADR 0018 are
+applied, not altered. The API is new in 0.1.0-alpha.12 and unreleased, so the contract change needs no compatibility
+step.
+
+### Trigger (review 1 of PDK-1181, code at `d502789f`, branch `PDK-1181-approvals-portal`)
+
+`ChangeRequest` carries only `requested_by_name`. The portal therefore decides "my request" by comparing display names
+(`isOwnRequest` in `server/web/src/lib/approvals.ts`), which is wrong when two administrators share a name: the
+wrong one of *Approve* and *Cancel* is offered and the badge miscounts (the server still enforces the identity, so
+this is a display fault, not an authorization fault). The tabs *Waiting for me* and *My requests* page in the
+browser over up to 1000 requests (`maxScanned`), against ADR 0018.
+
+### Options weighed
+
+- **Requester in the response: (a) `requested_by_id`, the stored `change_request.requested_by`.** It is
+  `principal.ID` of the requester, the same value `GET /api/v1/me` answers as `id`. **Chosen.** (b) a computed
+  boolean `mine` per item — rejected: the response would differ per caller, and an auditor cannot tell two
+  requesters of the same name apart.
+- **"My requests": (a) filter `requested_by_id=<uuid>`** — a plain attribute filter like `owner_id` of the device
+  list, also useful to an auditor. **Chosen.** (b) `mine=true` or the value `me` — rejected: a second spelling for
+  an ID the portal already holds.
+- **"Waiting for me": (a) server-side filter `waiting_for_me`** — the rule "what this caller can approve" has four
+  conditions (open, not claimed, not expired, not the caller's own, caller is `org_admin`) and already lives in
+  `requireOpen` and `Approve`; the server answers it and the badge is one `total`. **Chosen.** (b) generic
+  `state=requested` plus a negated requester filter — rejected: needs a negation syntax the list contract does not
+  have, and misses the claimed and the expired request, so the badge would count requests whose *Approve* answers
+  409.
+
+### Decisions
+
+1. **Field.** `ChangeRequest` gets `requested_by_id` (`string`, `format: uuid`, required, never null), filled from
+   `change_request.requested_by`. `requested_by_name` stays. No `decided_by_id` (nothing reads it).
+2. **Filter `requested_by_id`** on `GET /api/v1/change-requests`: one UUID, not repeatable; only requests whose
+   requester has this ID. An ID that matches nothing answers an empty page (200), a value that is no UUID answers
+   400 like every malformed list parameter.
+3. **Filter `waiting_for_me`** on the same endpoint: boolean. `true` answers exactly the requests the caller could
+   approve now, apart from the step-up: `state = 'requested' AND decided_by IS NULL AND expires_at > now AND
+   requested_by <> caller` when the caller's role is `org_admin`, and no request for every other role
+   (`org_auditor`). `false` answers the complement, absent does not filter (the semantics of `component_outdated`).
+   `now` is the use case's clock (`c.now()`), passed as a query parameter, not the database's `now()`. The caller
+   is `principal.From(ctx)` inside `app.ChangeRequests.List` — never a request parameter.
+4. Both filters combine with `q`, `state`, `operation` and each other by AND; sort, paging and `total` are
+   unchanged.
+5. **No migration and no index.** `waiting_for_me=true` is served by `change_request_org_state_idx
+   (organization_id, state, requested_at DESC)`; `requested_by_id` filters the organization's rows, which are few
+   (gated changes of one organization, deleted 400 days after the decision, counted up to 10000).
+   `00183_four_eyes.sql` MUST NOT be edited.
+6. **Portal.** Own request: `request.requested_by_id === me.id`; `display_name` MUST NOT be compared anywhere. Tab
+   *Waiting for me* = `waiting_for_me=true`, *My requests* = `requested_by_id=<me.id>`, *All* = neither; every tab
+   is one server page per `DataList` page. The badge is `total` of `GET
+   /api/v1/change-requests?waiting_for_me=true&page=1&page_size=10`. `maxScanned` and the client-side paging and
+   filtering of `listApprovals` and `waitingApprovals` are removed.
+7. **Carrier.** Server and portal part go together in PR #793 (branch `PDK-1181-approvals-portal`), after PR #791
+   (PDK-1180) is merged into `cluster/alpha12-features` and #793 is updated onto it. PDK-1180 does not change.
+
+### Contract (`api/openapi/admin.yaml`, operation `listChangeRequests`, schema `ChangeRequest`)
+
+```yaml
+x-paddock-list:
+  sort: [requested_at]
+  default_sort: -requested_at
+  search: [reason, requested_by_name]
+  filters: [state, operation, requested_by_id, waiting_for_me]
+parameters:   # appended after operation
+  - name: requested_by_id
+    in: query
+    description: Only requests of the administrator with this ID (the id of GET /api/v1/me).
+    schema: { type: string, format: uuid }
+  - name: waiting_for_me
+    in: query
+    description: >-
+      true lists the requests the caller can approve: open, not being executed, not expired and requested by
+      another administrator; none for a caller who is not org_admin. false lists the others.
+    schema: { type: boolean }
+# ChangeRequest: add to required and properties, after state
+requested_by_id: { type: string, format: uuid, description: The requesting administrator; the id of GET /api/v1/me. }
+```
+
+```go
+// server/internal/app/changerequests.go
+type ChangeRequestQuery struct {
+	Page          ListPage
+	States        []string
+	Operations    []string
+	RequestedBy   uuid.NullUUID
+	WaitingForMe  *bool
+}
+```
+
+```sql
+-- server/internal/adapters/postgres/queries/change_request.sql: the same two lines in ListChangeRequests and
+-- CountChangeRequests, after the operations line
+  AND (sqlc.narg(requested_by)::uuid IS NULL OR requested_by = sqlc.narg(requested_by)::uuid)
+  AND (sqlc.narg(waiting_for_me)::boolean IS NULL
+       OR (@caller_can_approve::boolean AND state = 'requested' AND decided_by IS NULL
+           AND expires_at > @now::timestamptz AND requested_by <> @caller::uuid) = sqlc.narg(waiting_for_me)::boolean)
+```
+
+`caller_can_approve` is `p.Role == principal.RoleOrgAdmin`; `caller` is `p.ID`; `now` is `c.now()`.
+
+### Steps (PR #793, in order; each leaves `make typecheck` green)
+
+1. `api/openapi/admin.yaml` as above; `make gen`. Check: `make gen` leaves no further diff.
+2. Queries, `ChangeRequestQuery`, `ChangeRequests.List`, `ListChangeRequests` handler (pass both parameters),
+   `toChangeRequest` (`RequestedById: r.RequestedBy`). Check: `GOTOOLCHAIN=auto go test -count=1
+   ./server/internal/app/ ./server/internal/transport/http/admin/`.
+3. Portal per decision 6: `server/web/src/lib/approvals.ts` (`isOwnRequest(r, meId)`, `reviewVerbs`,
+   `listApprovals`, `waitingApprovals`), `views/Approvals.vue`, `views/ApprovalDetail.vue`, `App.vue`, and their
+   tests. Check: web unit tests, `make typecheck`, skill `frontend-verify`.
+
+Files outside these, `server/migrations/`, `docs/adr/` and the revocation path MUST NOT be touched.
+
+### Tests
+
+- Integration (`server/internal/app/approvals_integration_test.go`, new `TestChangeRequestListFilters`): admins A
+  and B **with the same display name**, an auditor; A has one open, one cancelled, one claimed (`decided_by` set,
+  state `requested`) and one request past `expires_at`; B has one open. Assert: `WaitingForMe=true` as B = A's
+  open one only, as A = B's open one only, as the auditor = none; `WaitingForMe=false` as B = the complement, and
+  the two counts add up to the unfiltered count; `RequestedBy=A` = A's four; combined with `States`; `Count`
+  equals the item count in every case; another organization's requests never appear.
+- HTTP (`changerequests_test.go`): `requested_by_id` in list, detail, create and approve responses;
+  `requested_by_id=not-a-uuid` and `waiting_for_me=maybe` answer 400; `TestListSpecsMatchContract` green.
+- Acceptance (`test/acceptance/four_eyes_test.go`, extend `TestFourEyes`, do not weaken an assertion): after A's
+  request, `waiting_for_me=true&page_size=10` has `total` 1 for B and 0 for A; `requested_by_id=<A>` has it.
+- Portal (`approvals.test.ts`, `approvals.page.test.ts`, `navigation.test.ts`): two administrators with the same
+  display name — the requester sees *Cancel* and a disabled *Approve*, the other sees *Approve*; each tab sends
+  the query of decision 6 and exactly one request per page; the badge shows `total`.
+
+### Acceptance criterion
+
+**AUD-15-6** Given four-eyes on and two organization administrators with the same display name, when one of them
+requests a change, then that administrator sees it under *My requests* with *Cancel* and without a usable
+*Approve* and no badge count for it, the other administrator sees it under *Waiting for me* with *Approve* and
+*Reject* and the navigation badge counts it, and an auditor sees it under *All* with no action and no badge.
+
+### Freedoms
+
+Go parameter and helper names, how the badge renders a capped total, when the badge refreshes (as built in
+`d502789f`).
+
+### Stop conditions (join §11)
+
+- `Me.id` and `change_request.requested_by` differ for the same signed-in administrator (also after a role switch,
+  ADR 0045).
+- `TestListSpecsMatchContract` or the list contract cannot express a boolean or caller-relative filter without
+  changing the test or `listing`.
+- A migration, an index or a change on the PDK-1180 branch turns out to be needed.
+
+### Open point (default chosen)
+
+An API token of role `org_admin` gets the same `waiting_for_me` rows as an administrator although it cannot
+satisfy the step-up of *Approve*; the filter answers by role and requester, not by step-up ability. Default: kept
+(a pipeline may watch for waiting requests).

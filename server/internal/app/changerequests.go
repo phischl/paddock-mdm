@@ -55,6 +55,10 @@ type ChangeRequestQuery struct {
 	Page       ListPage
 	States     []string
 	Operations []string
+	// RequestedBy limits the page to the requests of one administrator.
+	RequestedBy uuid.NullUUID
+	// WaitingForMe limits the page to the requests the caller can approve now (true) or to the others (false).
+	WaitingForMe *bool
 }
 
 // ChangeRequests are the four-eyes change requests (ADR 0061 decision 3).
@@ -147,13 +151,16 @@ func (c *ChangeRequests) Create(ctx context.Context, in ChangeRequestInput, reso
 // List returns one page of the organization's change requests (org_admin, org_auditor).
 func (c *ChangeRequests) List(ctx context.Context, query ChangeRequestQuery) (Listed[pgstore.ChangeRequest], error) {
 	var out Listed[pgstore.ChangeRequest]
-	if _, err := RequireOrg(ctx, RolesAudit); err != nil {
+	p, err := RequireOrg(ctx, RolesAudit)
+	if err != nil {
 		return out, err
 	}
-	err := c.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+	now, canApprove := c.now(), p.Role == principal.RoleOrgAdmin
+	err = c.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
 		states, operations := nilIfEmpty(query.States), nilIfEmpty(query.Operations)
 		n, err := q.CountChangeRequests(ctx, pgstore.CountChangeRequestsParams{
 			QPattern: query.Page.QPattern, States: states, Operations: operations, CountLimit: countLimit,
+			RequestedBy: query.RequestedBy, WaitingForMe: query.WaitingForMe, CallerCanApprove: canApprove, Now: now, Caller: p.ID,
 		})
 		if err != nil {
 			return fmt.Errorf("count change requests: %w", err)
@@ -161,6 +168,7 @@ func (c *ChangeRequests) List(ctx context.Context, query ChangeRequestQuery) (Li
 		out.Count = int(n)
 		out.Items, err = q.ListChangeRequests(ctx, pgstore.ListChangeRequestsParams{
 			QPattern: query.Page.QPattern, States: states, Operations: operations,
+			RequestedBy: query.RequestedBy, WaitingForMe: query.WaitingForMe, CallerCanApprove: canApprove, Now: now, Caller: p.ID,
 			Sort: query.Page.Sort, SkipRows: query.Page.Offset, MaxRows: query.Page.Limit,
 		})
 		if err != nil {
