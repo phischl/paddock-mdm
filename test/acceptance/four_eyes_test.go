@@ -233,8 +233,18 @@ func TestFourEyes(t *testing.T) {
 	if err := res.JSON(&settings); err != nil || settings.FourEyesEnabled {
 		t.Fatalf("four-eyes after the platform switch-off: %s", res.Body)
 	}
-	if evs, err := alice.portal.AuditEvents(testContext(t, time.Minute), "organization.four_eyes_disabled_by_platform"); err != nil || len(evs) != 1 {
-		t.Fatalf("organization.four_eyes_disabled_by_platform: %d events, %v", len(evs), err)
+	// The audit writer stores events asynchronously, so poll before counting.
+	var evs []env.AuditEvent
+	eventually(t, "organization.four_eyes_disabled_by_platform recorded", auditPollTimeout, func() bool {
+		var err error
+		evs, err = alice.portal.AuditEvents(testContext(t, time.Minute), "organization.four_eyes_disabled_by_platform")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(evs) > 0
+	})
+	if len(evs) != 1 {
+		t.Fatalf("organization.four_eyes_disabled_by_platform: %d events, want 1", len(evs))
 	}
 }
 
