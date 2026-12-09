@@ -657,6 +657,163 @@ func TestLoginSuspensionWaitsForTheConfiguration(t *testing.T) {
 	}
 }
 
+// suspensionPass counts what one Apply did about a suspension: terminate-user calls, himmelblaud restarts and
+// logins.suspension_applied events.
+func suspensionPass(sys *fakesys.System, events *[]event) (terminated, restarts, applied int) {
+	for _, c := range sys.TakeCalls() {
+		terminated += btoi(strings.HasPrefix(c, "loginctl terminate-user"))
+		restarts += btoi(c == "systemctl restart himmelblaud.service")
+	}
+	for _, e := range takeEvents(events) {
+		applied += btoi(e.typ == protocol.EventLoginsSuspensionApplied)
+	}
+	return terminated, restarts, applied
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// TestLoginSuspensionDoesNotWaitForAFailingUpgrade (PDK-1126f): while the upgrade of an installed Himmelblau fails,
+// pass after pass or within the back-off after a timeout, a suspension still writes the suspended himmelblau.conf,
+// restarts himmelblaud and terminates the directory sessions with one logins.suspension_applied; the next pass does
+// nothing again, and lifting the suspension takes effect the same way. Once the upgrade succeeds nothing is repeated.
+func TestLoginSuspensionDoesNotWaitForAFailingUpgrade(t *testing.T) {
+	ctx := context.Background()
+	for _, mode := range []string{"failure", "backoff"} {
+		t.Run(mode, func(t *testing.T) {
+			sys, l, events := loginFixture(t)
+			sys.Sessions = deviceSessions
+			now := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+			l.Now = func() time.Time { return now }
+			l.Apply(ctx, loginResource(t, loginSpec()))
+			sys.TakeCalls()
+			takeEvents(events)
+
+			s := loginSpec()
+			s.Himmelblau.PackageVersion = "4.0.5"
+			sys.AptVersion = "4.0.5-ubuntu24.04"
+			if mode == "failure" {
+				sys.FailCmd = "apt-get install"
+			} else {
+				sys.AptTimeout = true
+				if res := l.Apply(ctx, loginResource(t, s)); res.Status != reconcile.Error {
+					t.Fatalf("timed-out upgrade %+v", res)
+				}
+				sys.AptTimeout = false
+				sys.TakeCalls()
+				takeEvents(events)
+				now = now.Add(time.Minute)
+			}
+			suspended := s
+			suspended.Suspended, suspended.Himmelblau.PamAllowGroups = true, []string{}
+			r := loginResource(t, suspended)
+			suspendedConf := strings.Replace(wantConf, "pam_allow_groups = paddock.acme", "pam_allow_groups =", 1)
+
+			for pass := range 2 {
+				if res := l.Apply(ctx, r); res.Status != reconcile.Error || !strings.HasPrefix(res.Message, protocol.LoginStageApt+": ") {
+					t.Fatalf("pass %d: apply %+v, want an error of stage apt", pass, res)
+				}
+				if got := string(sys.Files[reconcile.HimmelblauConf].Data); got != suspendedConf {
+					t.Fatalf("pass %d: himmelblau.conf\n%s\nwant the suspended configuration", pass, got)
+				}
+				terminated, restarts, applied := suspensionPass(sys, events)
+				want := btoi(pass == 0)
+				if terminated != 2*want || restarts != want || applied != want {
+					t.Fatalf("pass %d: %d terminated, %d restarts, %d logins.suspension_applied", pass, terminated, restarts, applied)
+				}
+			}
+			if v := sys.PackageVersion("himmelblau"); !strings.HasPrefix(v, "4.0.4") {
+				t.Fatalf("himmelblau %q, want the failing upgrade to leave 4.0.4", v)
+			}
+
+			lifted := loginResource(t, s)
+			if res := l.Apply(ctx, lifted); res.Status != reconcile.Error {
+				t.Fatalf("lift: apply %+v", res)
+			}
+			if got := string(sys.Files[reconcile.HimmelblauConf].Data); got != wantConf {
+				t.Fatalf("lift: himmelblau.conf\n%s\nwant the allow list back", got)
+			}
+			if terminated, restarts, applied := suspensionPass(sys, events); terminated != 0 || restarts != 1 || applied != 0 {
+				t.Fatalf("lift: %d terminated, %d restarts, %d logins.suspension_applied", terminated, restarts, applied)
+			}
+
+			if l.Apply(ctx, r); suspendedConf != string(sys.Files[reconcile.HimmelblauConf].Data) {
+				t.Fatal("suspended again: himmelblau.conf not suspended")
+			}
+			suspensionPass(sys, events)
+			sys.FailCmd = ""
+			now = now.Add(5 * time.Hour)
+			if res := l.Apply(ctx, r); res.Status != reconcile.Changed {
+				t.Fatalf("upgrade %+v", res)
+			}
+			if v := sys.PackageVersion("himmelblau"); v != sys.AptVersion {
+				t.Fatalf("himmelblau %q after the upgrade", v)
+			}
+			if terminated, _, applied := suspensionPass(sys, events); terminated != 0 || applied != 0 {
+				t.Fatalf("upgrade: suspension applied again: %d terminated, %d events", terminated, applied)
+			}
+			if changes, err := l.Plan(ctx, r); err != nil || len(changes) != 0 {
+				t.Fatalf("plan after the upgrade %v %v", changes, err)
+			}
+		})
+	}
+}
+
+// TestLoginSuspensionWithASuccessfulUpgrade (PDK-1126f): a suspension in the same bundle as a successful upgrade is
+// applied once, as before.
+func TestLoginSuspensionWithASuccessfulUpgrade(t *testing.T) {
+	ctx := context.Background()
+	sys, l, events := loginFixture(t)
+	sys.Sessions = deviceSessions
+	l.Apply(ctx, loginResource(t, loginSpec()))
+	sys.TakeCalls()
+	takeEvents(events)
+
+	s := loginSpec()
+	s.Himmelblau.PackageVersion, sys.AptVersion = "4.0.5", "4.0.5-ubuntu24.04"
+	s.Suspended, s.Himmelblau.PamAllowGroups = true, []string{}
+	r := loginResource(t, s)
+	if res := l.Apply(ctx, r); res.Status != reconcile.Changed {
+		t.Fatalf("apply %+v", res)
+	}
+	if v := sys.PackageVersion("himmelblau"); v != sys.AptVersion {
+		t.Fatalf("himmelblau %q", v)
+	}
+	if terminated, restarts, applied := suspensionPass(sys, events); terminated != 2 || restarts != 1 || applied != 1 {
+		t.Fatalf("%d terminated, %d restarts, %d logins.suspension_applied", terminated, restarts, applied)
+	}
+	if res := l.Apply(ctx, r); res.Status != reconcile.OK {
+		t.Fatalf("second apply %+v", res)
+	}
+	if terminated, restarts, applied := suspensionPass(sys, events); terminated+restarts+applied != 0 {
+		t.Fatalf("second apply: %d terminated, %d restarts, %d logins.suspension_applied", terminated, restarts, applied)
+	}
+}
+
+// TestLoginSuspensionWaitsForAFirstInstallation (PDK-1126f): without an installed Himmelblau a failed installation
+// still takes the configuration back; there is no directory login to suspend.
+func TestLoginSuspensionWaitsForAFirstInstallation(t *testing.T) {
+	ctx := context.Background()
+	sys, l, events := loginFixture(t)
+	sys.Sessions = deviceSessions
+	sys.FailCmd = "apt-get install"
+	s := loginSpec()
+	s.Suspended, s.Himmelblau.PamAllowGroups = true, []string{}
+	if res := l.Apply(ctx, loginResource(t, s)); res.Status != reconcile.Error {
+		t.Fatalf("apply %+v", res)
+	}
+	if _, ok := sys.Files[reconcile.HimmelblauConf]; ok {
+		t.Fatal("configuration written without the package")
+	}
+	if terminated, restarts, applied := suspensionPass(sys, events); terminated+restarts+applied != 0 {
+		t.Fatalf("%d terminated, %d restarts, %d logins.suspension_applied", terminated, restarts, applied)
+	}
+}
+
 func TestLoginAptFailureIsReportedOnceAndLocksStillApply(t *testing.T) {
 	ctx := context.Background()
 	sys, l, events := loginFixture(t)
