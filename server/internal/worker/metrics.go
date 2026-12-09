@@ -17,7 +17,7 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 		metricRetentionLastSuccess, metricRetentionDeleted, metricRetentionStores,
 		metricAutoUnsealEnabled, metricAutoUnsealSharesPresent, metricAutoUnsealUnsealerUp,
 		metricDirectoryRefusals, metricUnknownEvents, metricDropped, metricConfigRollouts, metricUnmappedHosts, metricPolicyUnanswered,
-		metricHostBindings, metricClaimWatchSuppressed, metricBindingsSuspended, metricPreviousHosts, metricFleetSilentSuppressed,
+		metricHostBindings, metricClaimWatchSuppressed, metricBindingsSuspended, metricPreviousHosts, metricFleetSilentSuppressed, metricHardwareUUIDShared,
 		metricHostsSkipped,
 		metricOSVLastSuccess, metricOSVStale, metricOSVEntries,
 		metricOpenBaoSealed, metricOpenBaoReachable, metricTLSExpiry, metricTLSProbeSuccess, metricTLSProbeHosts,

@@ -59,8 +59,10 @@ chmod 000 "$tmp/token"
 if [[ -r "$tmp/token" ]]; then
   echo "skip unreadable token file (running as root)"
 else
+  # shellcheck disable=SC2016 # eval and bash -c get the expression unexpanded and expand it themselves
   check "unreadable token file fails" eval '! read_token_file "$tmp/token" >/dev/null 2>&1'
   # The script's own assignment must stop it, not continue with an empty token.
+  # shellcheck disable=SC2016 # eval and bash -c get the expression unexpanded and expand it themselves
   check "unreadable token file stops the assignment" eval \
     '! bash -c "set -e; . \"$here/fleet-bootstrap.sh\"; t=\"\$(read_token_file \"$tmp/token\")\"; echo reached" 2>/dev/null | grep -q reached'
 fi
@@ -108,6 +110,7 @@ if command -v python3 >/dev/null && command -v timeout >/dev/null; then
   check "Fleet answering /healthz with 200 is ready at the first poll" fleet_wait_healthy "$port" 5 1
   listen $'HTTP/1.0 503 Service Unavailable\r\n\r\n'
   check "healthz probe reads the status (503)" test "$(fleet_healthz_status "$port" 5)" = 503
+  # shellcheck disable=SC2016 # eval and bash -c get the expression unexpanded and expand it themselves
   check "Fleet answering /healthz with 503 is not ready" eval '! fleet_wait_healthy "$port" 2 1'
   check "healthz probe of a closed port: no status" test -z "$(fleet_healthz_status 1 2)"
   start=$SECONDS
@@ -115,6 +118,7 @@ if command -v python3 >/dev/null && command -v timeout >/dev/null; then
   check "readiness polling of a closed port stops at its deadline" test $((SECONDS - start)) -le 5
   listen ""
   start=$SECONDS
+  # shellcheck disable=SC2016 # eval and bash -c get the expression unexpanded and expand it themselves
   check "Fleet that accepts connections and never answers is not ready" eval '! fleet_wait_healthy "$port" 3 1'
   check "readiness polling of a hung Fleet stops at its deadline" test $((SECONDS - start)) -le 5
   check "six listeners are tracked for cleanup" test "${#listeners[@]}" -eq 6
@@ -142,6 +146,7 @@ rm -f "$tmp/calls"
 check "retry: a step that fails once succeeds at the second attempt" retry 3 0 "step" fails_until 2
 check "retry: ... after two calls" test "$(calls)" = 2
 rm -f "$tmp/calls"
+# shellcheck disable=SC2016 # eval and bash -c get the expression unexpanded and expand it themselves
 check "retry: a step that keeps failing fails" eval '! retry 3 0 "the initial setup of Fleet" fails_until 99 2>"$tmp/err"'
 check "retry: ... after exactly its attempts" test "$(calls)" = 3
 check "retry: ... naming what failed" grep -q "fleet: the initial setup of Fleet failed 3 times, 0 s apart; giving up" "$tmp/err"

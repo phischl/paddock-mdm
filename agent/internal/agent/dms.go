@@ -44,7 +44,7 @@ func dmsDay() time.Duration {
 
 // Files of the dead man's switch.
 const (
-	dmsIssueFile = "/etc/issue.d/80-paddock-dms.issue"
+	dmsIssueFile = paths.DMSIssueFile
 	selfLockFile = paths.SelfLockFile // stored by paddock-revoke
 )
 

@@ -984,6 +984,8 @@ restore_main() {
     expires="$(restore_plan_field "$json" expires_at)"
     [[ -n "$state" ]] || restore_die "cannot read the restore plan $plan"
     [[ "$state" == approved ]] || restore_die "the restore plan $plan is $state, not approved"
+    # A is the "has an expiry" test: a missing or past expiry takes the die branch on purpose.
+    # shellcheck disable=SC2015
     [[ -n "$expires" ]] && (($(date -u -d "$expires" +%s 2>/dev/null || echo 0) > $(date -u +%s))) ||
       restore_die "the restore plan $plan expired (24 hours after its approval); plan the restore again in the portal"
     at="$(restore_plan_field "$json" at)"

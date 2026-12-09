@@ -33,6 +33,7 @@ read_token_file() {
 # fleet_me_status <port> <timeout seconds>: the HTTP status of GET /api/latest/fleet/me at 127.0.0.1:<port> with
 # $TOKEN, empty when there is no answer within the timeout. bash's /dev/tcp needs no HTTP client in the image, and the
 # token stays in the environment.
+# shellcheck disable=SC2016 # the script is for the inner bash -c, $1 and $TOKEN expand there
 fleet_me_status() {
   timeout "$2" bash -c '
     exec 3<>"/dev/tcp/127.0.0.1/$1" || exit 0
@@ -43,6 +44,7 @@ fleet_me_status() {
 # fleet_healthz_status <port> <timeout seconds>: the HTTP status of GET /healthz at 127.0.0.1:<port>, empty when there
 # is no answer within the timeout. It needs no login: `fleetctl api` refuses to run before `fleetctl login`, so the
 # earlier probe with it never succeeded and always waited its full 120 s (PDK-517).
+# shellcheck disable=SC2016 # the script is for the inner bash -c, $1 and $TOKEN expand there
 fleet_healthz_status() {
   timeout "$2" bash -c '
     exec 3<>"/dev/tcp/127.0.0.1/$1" || exit 0

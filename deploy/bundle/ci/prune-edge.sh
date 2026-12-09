@@ -13,7 +13,7 @@ usage() {
   exit 2
 }
 
-dry_run= days=30 now= versions_json= api_base=/user
+dry_run='' days=30 now='' versions_json='' api_base=/user
 packages=()
 while (($#)); do
   case "$1" in

@@ -558,7 +558,7 @@ type fakeOffboardedCache struct {
 	deleted map[uuid.UUID][]string
 }
 
-func (f *fakeOffboardedCache) PutOffboardedDevice(context.Context, devicecache.OffboardedDevice, int64) error {
+func (f *fakeOffboardedCache) PutOffboardedDevices(context.Context, []devicecache.OffboardedDevice, map[uuid.UUID]int64) error {
 	return nil
 }
 

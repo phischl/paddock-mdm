@@ -289,6 +289,8 @@ PG_ROLE_MAX_CONNS=(
 # the superuser, 12 for pgBackRest and paddock-migrate and 4 for one operator command (plan M19 amendment c). FAIL
 # above that, WARN with fewer than 5 to spare. Prints
 # nothing for a configuration without the postgres service (the audit host). Returns 1 on FAIL.
+# status is a plain string that shellcheck misreads as an array.
+# shellcheck disable=SC2178,SC2128
 pg_budget() {
   local e svc replicas conns max="" seen="" sum=0 limit status=PASS parts=()
   declare -A role_max=()
@@ -342,7 +344,9 @@ case "$cmd" in
     # An image already present by its reference (tag and digest) is not pulled again: a host that loaded the images
     # with `docker load` (offline) and the CI upgrade job's locally built candidate pass the pull (decisions-alpha9
     # item 54). An image whose reference names a digest is identified by it, so a present one is the shipped one.
+    # shellcheck disable=SC2178 # a plain string that shellcheck misreads as an array
     refs="$(compose --profile '*' config --images)" || die "cannot read the images of this host's Compose files"
+    # shellcheck disable=SC2128 # a plain string, as above
     while IFS= read -r ref; do
       [[ -n "$ref" ]] || continue
       if docker image inspect "$ref" >/dev/null 2>&1; then
@@ -387,6 +391,8 @@ case "$cmd" in
     # "Pool overlaps" (decisions-alpha10 A10-1); the check container has no Docker socket.
     # A failed listing must not read as "no network overlaps": the item is then reported as not checked.
     docker_networks=()
+    # The braces are a Go template for docker, not shell expansions.
+    # shellcheck disable=SC2016
     if listing="$(
       docker network ls -q | xargs -r docker network inspect \
         --format '{{.Name}}={{range $i, $c := .IPAM.Config}}{{if $i}},{{end}}{{$c.Subnet}}{{end}}'
@@ -600,7 +606,9 @@ case "$cmd" in
     require_host controlplane lab "agent-release"
     release_dir="$(cd "$2" && pwd)"
     # paddock-api runs as uid 65532 and reads the directory through a read-only bind mount (plan M8x decision 50).
+    # shellcheck disable=SC2178 # a plain string that shellcheck misreads as an array
     unreadable="$(find "$release_dir" \( -type d ! -perm -o=rx \) -o \( -type f ! -perm -o=r \) | head -n 5)"
+    # shellcheck disable=SC2128 # a plain string, as above
     [[ -z "$unreadable" ]] ||
       die "the release directory must be readable by the paddock-api service (uid 65532): run 'chmod -R a+rX $release_dir' — not readable: $(printf '%s' "$unreadable" | tr '\n' ' ')"
     # shellcheck disable=SC2046
