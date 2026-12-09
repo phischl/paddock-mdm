@@ -127,10 +127,13 @@ type Compiler struct {
 	writeBatch int
 	// afterRead runs between a compile's snapshot read and its render; tests use it to change a device concurrently.
 	afterRead func()
-	// pruneBatch, prunePages and pruneBudget are objectstore.PurgeBatch, PrunePagesPerOrg and PruneRoundBudget; tests
-	// lower them to cross page and round boundaries with few versions.
-	pruneBatch, prunePages int
-	pruneBudget            time.Duration
+	// pruneBatch, prunePages, pruneBudget and pruneLimit are objectstore.PurgeBatch, PrunePagesPerOrg,
+	// PruneRoundBudget and PruneRoundLimit; tests lower them to cross page and round boundaries with few versions.
+	pruneBatch, prunePages  int
+	pruneBudget, pruneLimit time.Duration
+	// pruneClock is the stopwatch of a prune round (elapsed and page times), separate from now, the clock of due times,
+	// so tests can advance a round's time alone.
+	pruneClock func() time.Time
 	// pruneLast is the organization the previous prune round ended with (owned by Prune).
 	pruneLast uuid.UUID
 }
@@ -140,7 +143,8 @@ func New(pool *db.OrgPool, signer Signer, store Store, cache *devicecache.Cache,
 	cfg.AuthentikURL = strings.TrimRight(cfg.AuthentikURL, "/")
 	return &Compiler{pool: pool, signer: signer, store: store, cache: cache, cfg: cfg, now: time.Now, iconsStored: map[string]bool{},
 		approvalAgent: approvalAgent, writeBatch: writeBatchSize,
-		pruneBatch: objectstore.PurgeBatch, prunePages: PrunePagesPerOrg, pruneBudget: PruneRoundBudget}
+		pruneBatch: objectstore.PurgeBatch, prunePages: PrunePagesPerOrg, pruneBudget: PruneRoundBudget,
+		pruneLimit: PruneRoundLimit, pruneClock: time.Now}
 }
 
 // ObjectKey is the object of a bundle version (architecture §7.1).
