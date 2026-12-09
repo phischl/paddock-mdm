@@ -6186,3 +6186,71 @@ Not touched: the watch (`server/internal/inventory/fleetwatch.go`, the `inventor
 - **Other tamper codes.** `device.tamper_fleet_host_claimed` (an event per claim) and
   `device.tamper_hardware_uuid_shared` (amendment g) keep no attention kind. That is not decided here; it is not part
   of PDK-1122e.
+
+## Amendment 2026-12-09 j (architect, PDK-1122e stop at I-6; PDK-1283) — the inventory results get an index on organization and passing, and the attention view is bounded without statistics
+
+Status: Accepted for PDK-1122e (architect, 2026-12-09; within amendment i, no new dependency, no raised budget, but it
+replaces an index of plan M17, so main is informed);
+decision J-3 is Proposed together with ADR 0055 amendment 2026-12-09 (8). It amends amendment i: I-3 decision 4 (the
+index migration gains one index), I-5 (the `planOrgs` row holds), I-6 and I-7 (the never-analyzed risk is closed by
+PDK-1283).
+
+### J-1 Finding (the PDK-1122e stop)
+
+With the `planOrgs` seed of I-5 (an inventory reference and two passing policy results per device), the attention
+queries of `TestOrganizationPoolPlansPerExecution` read 700 107 to 700 110 tuples against the budget of 700 000
+(ADR 0055 amendment (7), decision 22); before the seed 560 058. The new branches read 3 rows each through their
+partial indexes. The cost is the `baseline_failed` branch of 00169: to find failing baseline results it reads every
+inventory policy result of the organization (`policy_key LIKE 'bl\_%' AND NOT passing AND failing_since < now() -
+interval '24 hours'` is no index condition); in the measured plan it is a sequential scan of the table (all
+organizations, 140 010 rows removed by the filter). In production every device carries the results of all its
+policies (the 20 baseline checks of plan M21 plus Paddock's own), so the branch reads many rows per device.
+
+The seed is not shrunk and the budget is not raised: the seed is the realistic minimum, and the branch's cost is a
+defect of its own.
+
+### J-2 Decision for PDK-1122e
+
+1. **The organization index of `inventory_policy_result` gains `passing`.** The index migration of I-3 decision 4
+   adds, after its two indexes, in the same pattern:
+
+   ```sql
+   DROP INDEX CONCURRENTLY IF EXISTS inventory_policy_result_org_passing_idx;
+   CREATE INDEX CONCURRENTLY inventory_policy_result_org_passing_idx
+     ON inventory_policy_result (organization_id, passing);
+   DROP INDEX CONCURRENTLY IF EXISTS inventory_policy_result_org_idx;
+   ```
+
+   The view text of `baseline_failed` does not change: its `NOT r.passing` becomes an index condition, so the branch
+   reads the organization's failing results only. The deletion's lookups by organization (plan M17 amendment q point
+   1, migration 00149) use the index's first column as before. An index led by `organization_id` alone would stay
+   a trap without statistics (ADR 0055 amendment 2026-12-09 (8), decision 27): the planner then takes it instead of
+   any partial index. The header comment of the index migration names this amendment and says that the third index
+   replaces the one of 00149.
+2. **The I-5 `planOrgs` row stays as written** (the implementer's seed patch, unchanged) and the attention budget
+   stays 10 × `planLargeDevices`.
+3. **Measured on the throwaway container** (schema of 45a643db plus this index, current statistics):
+   the `baseline_failed` branch alone reads 6 tuples (heap and index) instead of 144 010, with current and with
+   stale statistics. The whole queries are expected at about 700 107 − 144 010 ≈ 556 000 tuples in the test (not
+   measured with the test's exact seed; the container held several large organizations).
+4. **I-6 stop condition, reworded:** if the attention queries still exceed the budget with this index and the I-5
+   seed, stop and report the plan of each branch (`EXPLAIN (ANALYZE, BUFFERS)`); do not change the budget, the seed
+   or another branch.
+5. **Write load.** `passing` becomes an indexed column, so an update that flips `passing` is no longer a HOT update;
+   that happens once per change of a policy's state. The round's other writes of the table (`updated_at`,
+   `failing_since`, `alerted_at` unchanged) keep their HOT eligibility. The index is about a third larger than the
+   one it replaces (3.9 MB for 210 000 results).
+6. **Stop condition for PDK-1122e:** an offboarding test whose read bound or plan involves
+   `inventory_policy_result` fails after the swap → stop and report; do not keep both indexes.
+
+What the PDK-1122e implementer changes: the index migration (J-2.1) and its header comment; the seed patch
+(`planOrgs`, I-5) is applied as it is; nothing else.
+
+### J-3 Decision for PDK-1283 (never-analyzed and stale statistics)
+
+I-7's risk is wider than I-2 found: before an organization is in the statistics (bulk load into an analyzed
+database, "stale") the attention queries in an organization of 70 000 devices run for minutes as well, not only in a
+never-analyzed database. ADR 0055 amendment 2026-12-09 (8) decides the fix: the view is computed by the function
+`paddock_attention_conditions()` with a function-local `enable_nestloop = off`, its body reads `device` and
+`device_status` once as materialized CTEs and contains no `LATERAL` and no correlated subquery. PDK-1283 implements
+it after PDK-1122e has merged; the measurements are in that amendment. I-7's first bullet is closed by it.
