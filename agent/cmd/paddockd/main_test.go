@@ -285,18 +285,19 @@ func TestUnenrollOutcomeUnknown(t *testing.T) {
 	}
 	for _, interrupted := range []bool{true, false} {
 		layout := paths.Layout{Root: t.TempDir()}
+		d := testUnenrollDeps("")
 		claimed := make(chan struct{})
 		go func() {
 			defer close(claimed)
 			for range 5000 {
-				if req, err := release.Claim(layout, time.Now()); err == nil && req != nil {
+				// The fake clock, not the wall clock: the request carries its time, and a stale one is never claimed.
+				if req, err := release.Claim(layout, d.now()); err == nil && req != nil {
 					_ = release.Answer(layout, release.Response{Nonce: req.Nonce, State: release.StateRunning})
 					return
 				}
 				time.Sleep(time.Millisecond)
 			}
 		}()
-		d := testUnenrollDeps("")
 		if interrupted {
 			advance := d.sleep
 			d.sleep = func(ctx context.Context, wait time.Duration) error {

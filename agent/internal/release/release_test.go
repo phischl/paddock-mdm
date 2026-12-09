@@ -152,3 +152,57 @@ func TestHandSerialised(t *testing.T) {
 		t.Fatalf("after the first run ended: %v", got.err)
 	}
 }
+
+// TestHandWriteFault (review 6 finding 1): a failure after the request was placed (the directory sync) leaves it where
+// the agent may take it. A confirmed withdrawal reports it as not handed over; when the agent took it meanwhile or the
+// withdrawal cannot be confirmed, the outcome is unknown. A failed rename never placed it.
+func TestHandWriteFault(t *testing.T) {
+	syncErr := errors.New("sync: input/output error")
+	c := &clock{now: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)}
+	for name, tc := range map[string]struct {
+		rename  func(from, to string) error
+		syncDir func(l paths.Layout) func(string) error
+		unknown bool
+	}{
+		"sync fails, withdrawn": {syncDir: func(paths.Layout) func(string) error {
+			calls := 0
+			return func(string) error {
+				calls++
+				if calls == 1 {
+					return syncErr
+				}
+				return nil
+			}
+		}},
+		"sync fails, agent took it": {syncDir: func(l paths.Layout) func(string) error {
+			return func(string) error {
+				if req, err := release.Claim(l, c.Now()); err != nil || req == nil {
+					t.Errorf("agent claim: %+v %v", req, err)
+				}
+				return syncErr
+			}
+		}, unknown: true},
+		"sync fails, withdrawal unconfirmed": {syncDir: func(paths.Layout) func(string) error {
+			return func(string) error { return syncErr }
+		}, unknown: true},
+		"rename fails": {rename: func(string, string) error { return syncErr }, syncDir: func(paths.Layout) func(string) error {
+			return func(string) error { return nil }
+		}},
+	} {
+		l := paths.Layout{Root: t.TempDir()}
+		rename := os.Rename
+		if tc.rename != nil {
+			rename = tc.rename
+		}
+		_, err := release.HandWith(context.Background(), l, []byte("env"), c.Now, c.Sleep, rename, tc.syncDir(l))
+		if err == nil || errors.Is(err, release.ErrOutcomeUnknown) != tc.unknown {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, statErr := os.Lstat(l.ReleaseRequest()); !tc.unknown && !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("%s: request left in place: %v", name, statErr)
+		}
+		if _, statErr := os.Lstat(l.ReleaseRequest() + ".staged"); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("%s: staged request left: %v", name, statErr)
+		}
+	}
+}

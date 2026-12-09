@@ -63,9 +63,9 @@ commands:
                  (started by the agent in the transient unit paddock-uninstall)
   unenroll --release FILE
                  remove Paddock with a release file an administrator downloaded (root only): the running agent
-                 verifies the signed command and starts the removal; exit 0 started, 1 refused or error (nothing
-                 removed unless the outcome is reported unknown), 2 usage, 3 accepted and deferred (the removal starts
-                 on its own once the cause has passed, also without a connection, or a removal requested online
+                 verifies the signed command and starts the removal; exit 0 started, 1 refused or error (the file
+                 was not used and the device showed no removal), 2 usage, 3 accepted and deferred (the removal starts
+                 on its own once the cause has passed, also without a connection, or a removal accepted earlier
                  waits for the server), 4 the file was not used but the device shows a removal pending, running
                  or ran, 5 the agent took the file but its answer did not arrive (outcome unknown); a removal
                  already pending is always reported

@@ -107,6 +107,7 @@ var ErrOutcomeUnknown = errors.New("the Paddock agent took the release file; whe
 const (
 	claimSuffix    = ".claimed"
 	withdrawSuffix = ".withdrawn"
+	stagedSuffix   = ".staged"
 )
 
 // Hand writes the envelope as a request for the running agent and waits for its answer. Runs are serialised by an
@@ -115,6 +116,17 @@ const (
 // have been claimed, a wait that ends returns ErrOutcomeUnknown.
 func Hand(ctx context.Context, l paths.Layout, envelope []byte, now func() time.Time,
 	sleep func(ctx context.Context, d time.Duration) error) (Response, error) {
+	return hand(ctx, l, envelope, now, sleep, fileOps{rename: os.Rename, syncDir: fsutil.SyncDir})
+}
+
+// fileOps are the file system steps of placing the request, replaced in tests to inject faults.
+type fileOps struct {
+	rename  func(from, to string) error
+	syncDir func(dir string) error
+}
+
+func hand(ctx context.Context, l paths.Layout, envelope []byte, now func() time.Time,
+	sleep func(ctx context.Context, d time.Duration) error, ops fileOps) (Response, error) {
 	unlock, err := lock(l)
 	if err != nil {
 		return Response{}, err
@@ -129,7 +141,7 @@ func Hand(ctx context.Context, l paths.Layout, envelope []byte, now func() time.
 	if err != nil {
 		return Response{}, err
 	}
-	if err := fsutil.WriteFile(l.ReleaseRequest(), data, 0o600, 0o700); err != nil {
+	if err := place(l, req.Nonce, data, ops); err != nil {
 		return Response{}, err
 	}
 	start, claimed := now(), false
@@ -158,6 +170,30 @@ func Hand(ctx context.Context, l paths.Layout, envelope []byte, now func() time.
 			return Response{}, fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
 		}
 	}
+}
+
+// place puts the request where the agent looks for it. It is written under a name the agent ignores first, so a failed
+// write never reaches the agent; only the rename places it. A failure after the rename (the directory sync) leaves the
+// request in place, where the agent may take it: it is withdrawn and the withdrawal synced, and only then is it
+// reported as not handed over; otherwise the outcome is unknown (review 6 finding 1).
+func place(l paths.Layout, nonce string, data []byte, ops fileOps) error {
+	staged := l.ReleaseRequest() + stagedSuffix
+	if err := fsutil.WriteFile(staged, data, 0o600, 0o700); err != nil {
+		_ = os.Remove(staged)
+		return fmt.Errorf("write release request: %w", err)
+	}
+	if err := ops.rename(staged, l.ReleaseRequest()); err != nil {
+		_ = os.Remove(staged)
+		return fmt.Errorf("place release request: %w", err)
+	}
+	err := ops.syncDir(filepath.Dir(l.ReleaseRequest()))
+	if err == nil {
+		return nil
+	}
+	if withdraw(l, nonce) && ops.syncDir(filepath.Dir(l.ReleaseRequest())) == nil {
+		return fmt.Errorf("place release request (withdrawn): %w", err)
+	}
+	return fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
 }
 
 // withdraw takes back the unclaimed request with nonce; false when the agent claimed it first (the rename is the
