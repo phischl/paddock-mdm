@@ -6254,3 +6254,7 @@ never-analyzed database. ADR 0055 amendment 2026-12-09 (8) decides the fix: the 
 `paddock_attention_conditions()` with a function-local `enable_nestloop = off`, its body reads `device` and
 `device_status` once as materialized CTEs and contains no `LATERAL` and no correlated subquery. PDK-1283 implements
 it after PDK-1122e has merged; the measurements are in that amendment. I-7's first bullet is closed by it.
+
+Note 2026-12-09 (acceptance of amendment j): the index swap of J-2.1 ships as a migration of its own, after the
+migration with the two partial indexes of I-3 decision 3 and before the view migration; it is still built and dropped
+concurrently, outside a transaction. Everything else in J-2 is unchanged.

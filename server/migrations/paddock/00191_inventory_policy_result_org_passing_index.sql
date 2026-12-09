@@ -1,6 +1,6 @@
 -- The organization index of inventory_policy_result gains passing and replaces inventory_policy_result_org_idx of 00149
--- (PDK-1122e; plan M5a amendment 2026-12-09 j, J-2.1, in its own migration as main's condition in the alpha.12
--- decisions §27 point 2 requires). With passing as its second column the attention view's baseline_failed branch reads
+-- (PDK-1122e; plan M5a amendment 2026-12-09 j, J-2.1, in its own migration as the note at the end of amendment j
+-- records). With passing as its second column the attention view's baseline_failed branch reads
 -- only the organization's failing results, and the deletion's lookups by organization (plan M17 amendment q) still use
 -- its first column. An index led by organization_id alone would stay next to it as a trap without statistics, so it is
 -- dropped once the new one is valid. Built and dropped concurrently, outside a transaction, so the table keeps serving
