@@ -441,8 +441,10 @@ if [[ -n "${PADDOCK_INSTANCE:-}" && -f "$COMPOSE_DIR/.env" ]]; then
   unset _instance
 fi
 
+set -a
 # shellcheck disable=SC1091
-set -a; . "$COMPOSE_DIR/versions.env"; set +a
+. "$COMPOSE_DIR/versions.env"
+set +a
 
 # Compose prefers the process environment over its env files, and the line above has just exported versions.env; so
 # an operator's .env override of the Paddock images (a mirrored registry, plan M7b decision 12) is applied here.

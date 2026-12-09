@@ -137,8 +137,10 @@ for pkg in paddock-agent paddock-supervisor paddock-revoke; do : >"$work/deb/${p
 : >"$work/selfservice/paddock-self-service_0.1.0~alpha.1_all.deb"
 make -s -C "$root" --no-print-directory release-debs RELEASE_VERSION=0.1.0-alpha.1 RELEASE_DEB_DIR="$work/deb" \
   RELEASE_SELFSERVICE_DIR="$work/selfservice" RELEASE_DIR="$work/out"
+# shellcheck disable=SC2012 # the test asserts on the names as ls prints them
 check "release package names" "$(ls "$work/out" | LC_ALL=C sort | tr '\n' ' ')" \
   "paddock-agent_0.1.0-alpha.1_amd64-unsigned.deb paddock-revoke_0.1.0-alpha.1_amd64-unsigned.deb paddock-self-service_0.1.0-alpha.1_all-unsigned.deb paddock-supervisor_0.1.0-alpha.1_amd64-unsigned.deb "
+# shellcheck disable=SC2010 # the test asserts on the names as ls prints them
 if ls "$work/out" | grep -qv '^[A-Za-z0-9._+-]*$'; then got=1; else got=0; fi
 check "release file names keep to [A-Za-z0-9._+-]" "$got" 0
 if make -s -C "$root" --no-print-directory release-names-check RELEASE_DIR="$work/out" >/dev/null 2>&1; then got=0; else got=1; fi

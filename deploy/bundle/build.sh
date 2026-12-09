@@ -22,7 +22,7 @@ fail() {
   exit 1
 }
 
-version= channel= images= out=
+version='' channel='' images='' out=''
 while (($#)); do
   case "$1" in
     --version) version="${2:-}"; shift 2 || usage ;;
@@ -195,6 +195,8 @@ for host in controlplane audit lab; do
   if grep -qE '^[[:space:]]*build:' <<<"$rendered"; then fail "the $host configuration ($files) has a build section"; fi
 done
 
+# SHA256SUMS is only written by the redirect; the find excludes it, so the pipeline never reads it.
+# shellcheck disable=SC2094
 (cd "$dir" && find . -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort | xargs sha256sum >SHA256SUMS)
 chmod 0644 "$dir/SHA256SUMS"
 find "$dir" -type d -exec chmod 0755 {} +

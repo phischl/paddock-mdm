@@ -36,6 +36,7 @@ g() { git -C "$r" -c user.name=test -c user.email=test@example.invalid -c commit
 # The fake tokens come from the canary's alphabet, which has no l (PDK-388, PDK-522): the default's value-based global
 # allowlist drops any secret containing "false", ending in "null" or containing the alphabet stopword, so a token from
 # the full alphabet was skipped about twice in a million and a case that expects a leak then failed at random.
+# shellcheck disable=SC2016 # a make expression, expanded by make, not by the shell
 token_alphabet="$(make --no-print-directory -s -C "$root" \
   --eval 'print-gitleaks-canary-alphabet: ; @printf "%s" "$(GITLEAKS_CANARY_ALPHABET)"' print-gitleaks-canary-alphabet)"
 token_chars="$(printf '%s' {A..Z} {a..z} {0..9} | LC_ALL=C tr -dc "$token_alphabet")"
