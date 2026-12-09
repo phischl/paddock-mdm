@@ -263,3 +263,38 @@ Each kill cost every client its reads and writes until the AOF was loaded again.
 - There is no Prometheus metric for Valkey memory yet, because that needs an exporter image. The check is the only
   signal.
 - Implemented by PDK-1088.
+
+## Amendment 2026-12-09 — time-ticket ladder (ADR 0065, PDK-1328)
+
+**[Revised 2026-12-09]** (after design review 1 of PDK-1328: worker access through metadata only, ladder expiry,
+gateway clock guard, sealed rungs, 14-day horizon.)
+
+ADR 0065 adds the hash `tt:<org>:ladder` (sealed pre-signed time tickets of an organization whose dead man's switch is
+on; it falls under the existing `tt:*` patterns) and the metadata hashes `tts:<org>` and `tts:current` (no ticket
+content; `tts:*` does **not** match `tt:*`). Binding changes to `deploy/compose/valkey/users.acl.tmpl`:
+
+1. **compiler** gains the key pattern `~tts:*` (its keys become `~bp:* ~tt:* ~tts:*`) and the commands
+   `+hget +hkeys +hdel +pexpireat`: it reads the ladder's `kv`, `kid` and rung times, prunes past rungs, sets the
+   expiry of the ladder and of `tts:<org>`, and writes the metadata.
+2. **gateway** gains `+hget +time` (its `%R~tt:*` stays read-only): it reads the rungs of its current and previous
+   slot and Valkey's clock for the clock guard. AZ-4 is unchanged: the gateway still cannot write `tt:*`, and it has no
+   access to `tts:*`.
+3. **worker** gains the selectors `(%R~tt:* -@all +hkeys)` and `(%R~tts:* -@all +hgetall)` for the stall probe (ADR
+   0065 decision 5): it reads the rung times and the metadata, never a ticket or a rung (`GET`, `HGET` and `HGETALL`
+   on `tt:*` stay refused; the deny test `worker GET tt:x` stays a deny test). Its delete-only selector becomes
+   `(%W~bp:* %W~tt:* %W~tts:* -@all +del)`, so organization deletion removes `tts:<org>` with `tt:<org>` and
+   `tt:<org>:ladder`.
+4. **Sizing rule** (decision 3 of the amendment of 2026-11-16) gains two terms: `+ organizations with the dead man's
+   switch on × 28 KB` (57 sealed rungs of about 450 bytes plus hash overhead) `+ organizations × 0.2 KB`
+   (`tts:<org>`).
+
+**[Revised 2026-12-09, pass 3]** ADR 0065 now spaces the rungs per organization (decision 12). The hash keeps its
+fields on the fixed 6-hour slot grid, each slot holding a sealed copy of the rung due at it, and gains the field
+`rs` (rung spacing); `tts:<org>` gains `rs` as well. The gateway still reads only the values of its current and
+previous slot, so points 1–3 above and the sizing terms of point 4 are unchanged: no further ACL change.
+
+**[Revised 2026-12-09, pass 4]** ADR 0065 limits each organization's ladder to its organization horizon
+`H_org = min(14 days, 7 × rung spacing)` (at most 8 distinct rungs). A ladder holds `H_org / 6 h + 1` slot values,
+15 to 57, so the 28 KB term of point 4 is an upper bound per organization. The compiler's fill write stays an
+unconditional `MULTI` (a race between compiler replicas is accepted and heals in the next round, ADR 0065 decision 2),
+so no `+watch` is added: points 1–3 are unchanged.
