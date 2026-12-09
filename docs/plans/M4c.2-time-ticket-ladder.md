@@ -44,7 +44,8 @@ A stall in time-ticket issuance (OpenBao sealed, compiler role stopped, Transit 
 by the dead man's switch. After this plan, a device that keeps checking in does not lock because of such a stall
 shorter than `H_org − S + P` (**[Revised 2026-12-09, pass 4]** at least 3 days plus the period; 19 days for period
 7 with warning 3, 37 days at the default settings, 10 days for period 7 with warning 6), a device that does not reach
-Paddock still locks after the period, up to a bounded residual of `⌈H_org / S⌉ + 1` periods, at most 8, for someone
+Paddock still locks after the period, up to a bounded residual of `⌈H_org / S⌉ + 1` periods, at most 8 in steady state (up to 16 for one round during a
+settings change or key rotation with several compiler replicas; plus one pre-existing period of the regular ticket), for someone
 who could read the stored ladder and also interpose on its connection (decision 24), the stored pre-signed tickets
 are sealed at rest, and the platform operator is alerted within 35 minutes of a stall.
 
@@ -254,7 +255,7 @@ are sealed at rest, and the platform operator is alerted within 35 minutes of a 
     `gen-dev-secrets.sh` **MUST** create the file with `secret time_ticket_ladder_key` (default value `rand`). Nothing
     else creates, prints or copies it; no operator step exists. `deploy/compose/compose.yaml` **MUST** declare the
     top-level secret `time_ticket_ladder_key: { file: ./.secrets/time_ticket_ladder_key }` and mount it into
-    `paddock-gateway` and `paddock-compiler` with the variable of decision 15. Reason: the lead's condition "no manual
+    `paddock-gateway` and `paddock-compiler` with the variable of decision 15. Reason: the maintainer's condition "no manual
     operator step"; `./paddock upgrade` runs `./paddock secrets` before `up`.
 17. **[New 2026-12-09] Not needed for a restore.** The ladder key is deliberately not part of what a restore needs:
     a restore with a different, newly generated or missing key works (`./paddock secrets` creates a missing one), the
@@ -304,7 +305,7 @@ are sealed at rest, and the platform operator is alerted within 35 minutes of a 
     below the first warning at `gap`; fewer rungs bound the residual (decision 24); the cap `Horizon/2` keeps at
     least two future rungs in every ladder. **[Revised 2026-12-09, pass 4]** `H_org` (maintainer decision) caps the distinct
     rungs of a ladder at 8 for every configuration; it is computed from `S`, so the stored `rs` determines it and no
-    new field is stored. The cap `Horizon/2` is confirmed by the lead. `OrgHorizon` **MUST** be the only place that
+    new field is stored. The cap `Horizon/2` is confirmed by the maintainer. `OrgHorizon` **MUST** be the only place that
     computes `H_org`; the compiler and the worker probe both call it.
 24. **[Revised 2026-12-09, pass 4] Deferral bound (documented, tested).** One read of a laddered organization's
     ladder yields at most `N = ⌈H_org / S⌉ + 1 ≤ 8` distinct rungs; with the agent's rule (reset on every strictly
@@ -1088,14 +1089,13 @@ also prove the ACLs; setup and inspection use `srv.Client(t, "acceptance")`.
     development period 2, warnings `[1]` — and for every read instant `R = T0 + j·Grid`, `j = 0 … S/Grid` (one full
     rung cycle; `j = 0 … 60` for the no-ladder case), on an empty Valkey: run one `TopUpTicketLadders` at fake time
     `R`, read every slot value of `tt:<org>:ladder` with the `acceptance` user and open it with the test keyring
-    (`HGETALL`; the plain envelopes are also captured from the fake signer). Simulate an offline device that holds a
-    ticket older than every rung and an interposer that hands it the opened rungs in ascending `issued_at` order, each
-    one second before its count reaches the period, using the agent's rule (`timeticket.Verify`, accept if newer,
-    reset to 0). The deferral is the uptime at the self-lock minus one period. Assert, with the bound written out in
+    (`HGETALL`; the plain envelopes are also captured from the fake signer). Compute, with the agent's rule
+    (`timeticket.Verify`, accept if newer, reset to 0), the largest deferral of the self-lock that these rungs can
+    yield in any order and timing; the deferral is the uptime at the self-lock minus one period. Assert, with the bound written out in
     the test independently of the code (`H_org = min(H, 7·S)`, `N = ⌈H_org / S⌉ + 1`, `D_max = N · P · u`, with `S`
     written as a literal per configuration): `N ≤ 8` and `D_max ≤ 8 · P · u`; the deferral never exceeds `D_max` at
-    any `R`; its maximum over all `R` equals `N · (P · u − 1 s)` with `N` = 8, 3 and 8 for the three production
-    configurations (56 d, 90 d and 56 d less `N` seconds), so the documented bound is tight; and it is 0 for the
+    any `R`; its maximum over all `R` equals the bound up to the test's one-second resolution, with `N` = 8, 3 and 8
+    for the three production configurations; and it is 0 for the
     development no-ladder configuration (no ladder exists at any `R`). The regular ticket is deliberately not handed
     to the device (it is the pre-existing extra period of decision 24).
   - `TestLadderOfflineDeviceStillLocks` (R2) **[Revised 2026-12-09]**: same setup; the device stops checking in at
@@ -1245,10 +1245,10 @@ The existing R6 subtests and their assertions **MUST NOT** change.
 - **DMS-STALL-4 (platform operator):** Given the alert, when they open `docs/operations/revocation.md`, then
   *Time-ticket issuance stalled* tells them the cause checks and the remedy, and *Rotating the time-ticket keys* the
   rotation procedures.
-- **DMS-STALL-5 (security reviewer):** No rung is ever served before its `issued_at` by both the gateway's and
+- **DMS-STALL-5 (reviewer):** No rung is ever served before its `issued_at` by both the gateway's and
   Valkey's clock (`TestTimeTicketNeverAhead`, `TestTimeTicketClockGuard`), and `agent/`, `pkg/` and the revocation
   path are unchanged (`git diff --stat` of the PRs).
-- **[New 2026-12-09] DMS-STALL-6 (security reviewer):** Given a stored ladder, when its values are read from Valkey,
+- **[New 2026-12-09] DMS-STALL-6 (reviewer):** Given a stored ladder, when its values are read from Valkey,
   then they are sealed (no `payloadType` in clear, TT1/TT2), and a rung moved to another organization or slot is not
   served (`TestLadderSealBinding`, `TestTimeTicketLadderFallbacks` (e)).
 - **[New 2026-12-09] DMS-STALL-7 (organization administrator):** Given the switch on and a ladder stored, when the
@@ -1262,9 +1262,10 @@ The existing R6 subtests and their assertions **MUST NOT** change.
 - **[New 2026-12-09] DMS-STALL-9 (platform operator):** Given a rotation of the `time-ticket` key or of the ladder key
   performed as the runbook says, then every armed organization has a servable ladder at every moment
   (`TestTopUpRotationNoGap`).
-- **[Revised 2026-12-09, pass 4] DMS-STALL-10 (security reviewer, R2):** Given a laddered organization, when all
-  values of its stored ladder are read at any moment and handed to an offline device in the most effective order,
-  then its self-lock is deferred by at most `⌈H_org / S⌉ + 1` periods, at most 8 for every configuration — 8 for
+- **[Revised 2026-12-09, pass 4] DMS-STALL-10 (reviewer, R2):** Given a laddered organization, when all
+  values of its stored ladder are read at any moment and applied in any order,
+  then its self-lock is deferred by at most `⌈H_org / S⌉ + 1` periods, at most 8 for every configuration in steady
+  state and up to 16 for one round during a settings change or key rotation with several compiler replicas — 8 for
   period 7 with warning 3, 3 at the default settings, 8 for period 7 with warning 6 — and an organization whose
   settings give no ladder has none (`TestLadderDeferralBound`, `TestRungSpacing`, TT4); RR-15 and the changelog state
   that bound and RR-15 names the pre-existing extra period of the regular ticket.
@@ -1291,16 +1292,16 @@ The existing R6 subtests and their assertions **MUST NOT** change.
 
 ## 11. Stop conditions
 
-Stop and report to the lead if:
+Stop and report to the maintainers if:
 
 - any change in `agent/**`, `pkg/**`, `agent/internal/revoke/**` or `agent/cmd/paddock-revoke/**` seems necessary
-  (two-person rule; the lead must report it to the coordinator before implementation);
+  (two-person rule; report it to the maintainers before implementation);
 - a Valkey ACL change beyond decision 9 seems necessary;
 - the agent refuses a rung in TT1/TT2 or R6b (the design assumes rungs are indistinguishable from regular tickets);
 - the initial fill of a realistic installation would exceed one minute per round with `MaxRungsPerRound`;
 - a new dependency, migration, audit code or API change seems necessary;
 - the CI disruptive job cannot hold the new gate within 50 minutes;
-- the suite `revoke` exceeds its 2 h budget in `test/system/suites.txt` with R6b (a budget change needs the lead's
+- the suite `revoke` exceeds its 2 h budget in `test/system/suites.txt` with R6b (a budget change needs the maintainers'
   approval);
 - **[New 2026-12-09]** a change to `deploy/bundle/paddock`, `upgrade.sh` or `upgrade-check.sh` seems necessary for the
   secret to be generated or checked during an upgrade;
@@ -1321,8 +1322,8 @@ Stop and report to the lead if:
 
 | Risk | Countermeasure |
 | --- | --- |
-| **[pass 4]** Someone who could read the stored ladder and also interpose on a device's connection could delay that device's switch by up to `⌈H_org / S⌉ + 1` periods (3 at the default settings, 8 for period 7 with warning 3, at most 8 in every configuration; the regular ticket of the same read adds one pre-existing period) | Rung spacing and organization horizon per organization (decision 23); rungs sealed at rest with a key only compiler and gateway hold; 14-day horizon; immediate deletion on switch-off; expiry; the worker cannot read rungs; bound tested (`TestLadderDeferralBound`); RR-15 |
-| **[pass 4]** Narrow warning leads (`S` below 2 days) get a shorter organization horizon, so a stall is bridged for less (at least 3 days plus the period at `S` = 12 h instead of up to 12 days) | Lead maintainer decision accepted it; the 30-minute and 24-hour alerts fire at least 3 days before the first warning; runbook names it (§7 step 15); no restriction of warning days in validation |
+| **[pass 4]** Someone who could read the stored ladder and also interpose on a device's connection could delay that device's switch by up to `⌈H_org / S⌉ + 1` periods (3 at the default settings, 8 for period 7 with warning 3, at most 8 in every configuration in steady state, up to 16 for one round during a settings change or key rotation with several compiler replicas; the regular ticket of the same read adds one pre-existing period) | Rung spacing and organization horizon per organization (decision 23); rungs sealed at rest with a key only compiler and gateway hold; 14-day horizon; immediate deletion on switch-off; expiry; the worker cannot read rungs; bound tested (`TestLadderDeferralBound`); RR-15 |
+| **[pass 4]** Narrow warning leads (`S` below 2 days) get a shorter organization horizon, so a stall is bridged for less (at least 3 days plus the period at `S` = 12 h instead of up to 12 days) | Maintainer decision accepted it; the 30-minute and 24-hour alerts fire at least 3 days before the first warning; runbook names it (§7 step 15); no restriction of warning days in validation |
 | **[pass 4]** Stall longer than `H_org − S + P` | Alerts after 30 min / 24 h / half the organization horizon left; runbook; RR-15 |
 | **[pass 3]** Organizations whose settings give no ladder are not bridged | Not reachable in production with today's validation; development only; documented limit; ladder alerts exclude them (decision 23, §6.4) |
 | Gateway clock ahead releases rungs early | Clock guard (earlier of gateway and Valkey clock); NTP stays the operator's duty |
@@ -1341,10 +1342,10 @@ Open points, with the chosen default:
    the fixed 6-hour spacing; the 6-hour grid stays as slot grid and floor.
 2. ADR 0065 was accepted on 2026-12-09 after the review of this revision.
 3. **[New 2026-12-09]** No dedicated "secrets overview" document exists; `docs/operations/install.md` §4 serves as it
-   (step 16). If the lead wants a separate page, that is a documentation follow-up.
-4. **[Revised 2026-12-09, pass 3]** The cap `S ≤ H/2` is the architect's addition to the lead's rule (maintainer decision says "about
+   (step 16). If the maintainers want a separate page, that is a documentation follow-up.
+4. **[Revised 2026-12-09, pass 3]** The cap `S ≤ H/2` is the architect's addition to the maintainer's rule (maintainer decision says "about
    (period − largest warn day)/2"): without it, a gap `P − W` above 28 days (for example period 30 with warning 1)
    gives a spacing above the horizon, and the ladder can hold no future rung. Default: the cap stays. The worst-case
    deferral of 29 periods for `P − W` = 1 day follows from maintainer decision as decided; default: documented, no further limit.
-   **[Revised 2026-12-09, pass 4]** Closed by the lead (maintainer decision): the cap `H/2` is confirmed, and the organization horizon
+   **[Revised 2026-12-09, pass 4]** Closed by maintainer decision: the cap `H/2` is confirmed, and the organization horizon
    `H_org = min(H, 7·S)` limits every configuration to 8 rungs; the 29-period limit no longer exists.
