@@ -40,7 +40,8 @@ func TestRunMarksBeforeExecutingAndPrunes(t *testing.T) {
 	marked := 0
 	res, err = e.Run(context.Background(), []json.RawMessage{env, env}, testgw.CommandKeys(), testgw.DeviceID, testgw.OrgID, executed,
 		func() error { marked++; return nil })
-	if err != nil || len(res) != 1 || !ran || marked != 1 || res[0].Status != "succeeded" || string(res[0].Result) != "{}" {
+	if err != nil || len(res) != 1 || !ran || marked != 1 || res[0].Status != "succeeded" || string(res[0].Result) != "{}" ||
+		res[0].Type != "test" {
 		t.Fatalf("run: %+v %v, marked %d", res, err, marked)
 	}
 	if _, err := e.Run(context.Background(), []json.RawMessage{env}, nil, testgw.DeviceID, testgw.OrgID, executed, nil); !errors.Is(err, commands.ErrNoKeys) {

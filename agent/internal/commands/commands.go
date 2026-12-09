@@ -32,6 +32,8 @@ type Result struct {
 	CommandID string
 	Status    string
 	Result    json.RawMessage
+	// Type is the verified command's type, so the agent can decide which refused commands it may run again.
+	Type string
 }
 
 // Executor verifies and executes commands.
@@ -101,7 +103,7 @@ func (e *Executor) execute(ctx context.Context, c *command.Command) (Result, boo
 	if status == Deferred {
 		return Result{}, false
 	}
-	return Result{CommandID: c.CommandID, Status: status, Result: Encode(result)}, true
+	return Result{CommandID: c.CommandID, Status: status, Result: Encode(result), Type: c.Type}, true
 }
 
 // Encode returns a result object as JSON ({} for nil).
