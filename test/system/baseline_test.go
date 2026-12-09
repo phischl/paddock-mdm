@@ -135,7 +135,6 @@ else systemctl stop apt-daily-upgrade.timer; fi`,
 command -v nft >/dev/null
 grep -q '^ENABLED=' /etc/ufw/ufw.conf
 cp -p /etc/ufw/ufw.conf "$dir/ufw.conf"
-systemctl is-active ufw.service > "$dir/unit" || true
 if ufw status | grep -qx 'Status: active'; then echo active; else echo inactive; fi > "$dir/status"
 if ufw show added | grep -qx 'ufw allow 22/tcp'; then echo yes; else echo no; fi > "$dir/rule"
 apt-mark showhold ufw > "$dir/held"
