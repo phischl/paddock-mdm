@@ -37,6 +37,7 @@ import (
 	"github.com/phischl/paddock-mdm/agent/internal/reboot"
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
 	"github.com/phischl/paddock-mdm/agent/internal/selfservice"
+	"github.com/phischl/paddock-mdm/agent/internal/sessions"
 	"github.com/phischl/paddock-mdm/agent/internal/spool"
 	"github.com/phischl/paddock-mdm/agent/internal/state"
 	"github.com/phischl/paddock-mdm/agent/internal/update"
@@ -135,8 +136,10 @@ type Agent struct {
 	uninstallWait string
 	failures      int
 	lastAttempt   time.Time
-	localAdmin    *localadmin.Manager
-	luks          *reconcile.LUKS
+	// skippedSessions bounds the log of skipped sessions to one line per session (PDK-774).
+	skippedSessions sessions.SkipLog
+	localAdmin      *localadmin.Manager
+	luks            *reconcile.LUKS
 	// ticketAccepted is set by a check-in that accepted a time ticket: the loop restarts the dead man's switch ticks
 	// from it, so that the count reaches each lead time at a tick, not up to a tick later (gate R6).
 	ticketAccepted bool

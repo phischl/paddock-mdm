@@ -9,7 +9,8 @@ either mode, and the disk encryption, its keyslots, `/etc/crypttab`, `/etc/fstab
 never changed.
 
 API: `POST /api/v1/devices/{id}/uninstall` (`org_admin`, step-up, body `{mode, confirm_hostname, reason, clear_tpm,
-keep_local_admin}`) and `POST /api/v1/devices/{id}/uninstall/cancel`.
+keep_local_admin, delivery}`; `delivery` is `online`, the default, or `release_file`, see *Offline: the release file*),
+`GET /api/v1/devices/{id}/uninstall/release-file` and `POST /api/v1/devices/{id}/uninstall/cancel`.
 
 ## Preconditions
 
@@ -88,13 +89,31 @@ whoever is at the device to confirm the clear at the next boot (`tpm: requested_
 
 ## Offline: the release file
 
-For a device that cannot reach the server, request the removal with *Delivery: release file*. While the command is
-open, *Download release file* in the danger zone (step-up, then typing the hostname) saves
-`paddock-release-<hostname>.json` (`device.release_file_downloaded`). The file cannot be recalled; it stays valid until
-the command expires, so keep it like a key. On the device, root runs `sudo paddockd unenroll --release FILE`; the running
-agent verifies the signed command with the command keys of its configuration, exactly as for a delivered command, and
-prints one `ok` line per passed check. The hostname and device ID the command prints first come from the unsigned part
-of the file and are only a hint.
+For a device that cannot reach the server (ADR 0059, plan M20), request the removal with *Delivery: Also as a release
+file for a device without a connection* (`delivery: release_file`). Preconditions, step-up, typed hostname, reason and
+the 7-day lifetime are those of any removal, and `device.uninstall_requested` records `delivery`. The command is still
+delivered online when the device checks in first; the command ID makes both paths one execution. There is no removal
+without a signed command: the file is that command.
+
+1. The worker signs the command and stores the envelope with it (within about a minute; until then the download is 409
+   `invalid_state`).
+2. While the command is open (`pending` or `delivered`), *Download release file* in the danger zone (step-up, then
+   typing the hostname; `GET /api/v1/devices/{id}/uninstall/release-file`, `org_admin` only, never with an API token or
+   from the MCP) saves `paddock-release-<hostname>.json` (`device.release_file_downloaded`, params `command_id`,
+   `expires_at`; every download is recorded). It is 409 when there is no open removal with `release_file` or the command
+   is no longer open: the worker deletes the stored envelope as soon as the command is finished, expired, cancelled or
+   withdrawn.
+3. The file is `{"paddock_release": 1, "device_id", "hostname", "expires_at", "command"}` with the signed command as a
+   base64 DSSE envelope. It is a bearer instruction for **one** device that cannot be recalled before it expires
+   (RR-159), so keep it like a key. Cancelling the request withdraws the command on the server, not a file that already
+   left.
+4. On the device, root runs `sudo paddockd unenroll --release FILE`; the running agent verifies the signed command with
+   the command keys of its configuration, exactly as for a delivered command (signature, device, organization, type,
+   expiry, not executed before), and prints one `ok` line per passed check. A command of another type, device or
+   organization, an expired or replayed one is refused. The hostname and device ID the command prints first come from
+   the unsigned part of the file and are only a hint.
+5. The removal then runs as described above. The final report (`device.uninstalled`) reaches the server only when the
+   device can reach it afterwards; otherwise *When the report never arrived* applies.
 
 | Exit code | Meaning |
 |---|---|

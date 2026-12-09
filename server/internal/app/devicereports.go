@@ -767,14 +767,24 @@ func sessionLoginEntry(deviceID uuid.UUID, ev protocol.Event, receivedAt, now ti
 		n, err := q.InsertDeviceEventSeen(ctx, pgstore.InsertDeviceEventSeenParams{
 			DeviceID: deviceID, EventSeq: ev.EventSeq, OrganizationID: mustOrg(ctx), ReceivedAt: &receivedAt,
 		})
-		if err != nil || n != 1 || !valid {
+		if err != nil {
 			return false, err
+		}
+		if n != 1 {
+			slog.DebugContext(ctx, "session.login already recorded", "device_id", deviceID, "event_seq", ev.EventSeq)
+			return false, nil
+		}
+		if !valid {
+			// The username stays out of the line: it is device-chosen and failed validation.
+			slog.WarnContext(ctx, "session.login ignored: malformed event", "device_id", deviceID, "event_seq", ev.EventSeq)
+			return false, nil
 		}
 		if err := q.UpsertDeviceUserSeen(ctx, pgstore.UpsertDeviceUserSeenParams{
 			OrganizationID: mustOrg(ctx), DeviceID: deviceID, Username: username, LastSeenAt: at.UTC(),
 		}); err != nil {
 			return false, err
 		}
+		slog.DebugContext(ctx, "session.login recorded", "device_id", deviceID, "event_seq", ev.EventSeq)
 		if err := q.LockLoginHistoryShared(ctx); err != nil {
 			return false, err
 		}
