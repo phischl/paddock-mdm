@@ -251,7 +251,7 @@ jobs:
     needs: [acceptance-scope, lint, test, web, secrets, trivy]
     if: (github.event_name != 'pull_request' || github.base_ref == 'main') && needs.acceptance-scope.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 50 # make up 8 min + disruptive 6 min + ladder gate 10 min + e2e 10 min + logs
+    timeout-minutes: 60 # make up 8 min + disruptive 6 min + ladder gates 23 min + e2e 10 min + logs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
