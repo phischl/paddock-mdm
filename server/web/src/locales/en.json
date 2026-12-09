@@ -431,7 +431,8 @@
       "deleted": "The organization {slug} was deleted",
       "recovery_exported": "{actor} exported the recovery keys and local administrator passwords of {devices, plural, one {# device} other {# devices}}, encrypted to a {recipient, select, public_key {public key} other {passphrase}}",
       "audit_retirement_requested": "Deletion of {slug}: the final verification of the audit log was requested",
-      "inactive_denied": "{actor} was refused: organization {organization_id} is {status, select, deleted {deleted} other {being deleted}} ({attempted_code})"
+      "inactive_denied": "{actor} was refused: organization {organization_id} is {status, select, deleted {deleted} other {being deleted}} ({attempted_code})",
+      "four_eyes_disabled_by_platform": "The platform operator switched four-eyes approval off: {reason}"
     },
     "device_group": {
       "created": "{actor} created the device group {name}",
@@ -536,6 +537,7 @@
       "uninstall_cancelled": "{actor} cancelled the removal of Paddock from {hostname}",
       "uninstalled": "The device {target} removed Paddock ({mode}, {outcome})",
       "uninstall_failed": "The device {target} refused the removal of Paddock ({reason}); the request ended",
+      "release_file_downloaded": "{actor} downloaded the release file of {hostname}",
       "encrypt_requested": "{actor} asked to encrypt the disk of {hostname} in place",
       "encrypt_cancelled": "{actor} cancelled the in-place encryption of {hostname} ({mode})",
       "disk_conversion_prepared": "The device {target} prepared the in-place encryption of its disk and waits for a restart",
@@ -670,7 +672,8 @@
       "privacy_changed": "{actor} changed the privacy settings: inventory of retired devices kept {retired_inventory_days, number} days, audit searches {audit_search_recorded, select, true {recorded} other {not recorded}}, inventory views {inventory_view_recorded, select, true {recorded} other {not recorded}}",
       "rollout_changed": "{actor} changed the rollout settings: staged rollouts {enabled, select, true {on} other {off}}",
       "patch_sla_changed": "{actor} changed the patch SLA: critical {critical_days, number} days, high {high_days, number} days, medium {medium_days, number} days, low {low_days, number} days (0 = no SLA)",
-      "baseline_changed": "{actor} changed the compliance baseline: {enabled, select, true {on} other {off}}"
+      "baseline_changed": "{actor} changed the compliance baseline: {enabled, select, true {on} other {off}}",
+      "approvals_changed": "{actor} switched four-eyes approval {four_eyes_enabled, select, true {on} other {off}}"
     },
     "package_hold": {
       "created": "{actor} held the package {package}",
@@ -769,6 +772,13 @@
     "patch_compliance": {
       "viewed": "{actor} opened the patch compliance report",
       "exported": "{actor} exported the patch compliance report of {from} to {to} as {format}"
+    },
+    "change_request": {
+      "requested": "{actor} requested approval of {operation}: {reason}",
+      "approved": "{actor} approved the change request of {requested_by} for {operation}",
+      "rejected": "{actor} rejected the change request of {requested_by} for {operation}: {decision_reason}",
+      "cancelled": "{actor} cancelled the change request for {operation}",
+      "expired": "{interrupted, select, true {The approved change request of {requested_by} for {operation} was interrupted before its change was executed} other {The change request of {requested_by} for {operation} expired without a decision}}"
     }
   },
   "organizations": {
@@ -1495,6 +1505,17 @@
       "keepLocalAdmin": {
         "label": "Keep the managed local administrator account"
       },
+      "delivery": {
+        "label": "Delivery",
+        "online": {
+          "label": "At the device's next check-in",
+          "explanation": "The device receives the command when it contacts the server and removes Paddock."
+        },
+        "release_file": {
+          "label": "Also as a release file for a device without a connection",
+          "explanation": "After the request you can download a signed release file once you have confirmed your identity again. On the device, root runs: sudo paddockd unenroll --release followed by the path of the file. The file works only on this device, only once and until the command expires after 7 days. A downloaded file cannot be recalled: keep it like a key. If the device reaches the server first, it removes Paddock online as usual."
+        }
+      },
       "confirmLabel": "Remove Paddock",
       "typed": "Type the hostname to confirm. The device is retired once it reports the removal.",
       "pending": "Removal requested ({mode}) — {status}.",
@@ -1527,7 +1548,14 @@
         "not_requested": "not requested",
         "failed": "clearing failed"
       },
-      "offboarding": "Removal for the organization's deletion: the device removes Paddock because its organization is being deleted. Only cancelling the deletion of the organization withdraws it."
+      "offboarding": "Removal for the organization's deletion: the device removes Paddock because its organization is being deleted. Only cancelling the deletion of the organization withdraws it.",
+      "releaseFile": {
+        "pending": "A release file is offered for this removal: copy it to the device and, as root, run sudo paddockd unenroll --release with the path of the file.",
+        "download": "Download release file",
+        "downloaded": "Release file downloaded. It removes Paddock only from {hostname} and expires on {at}.",
+        "title": "Download the release file of {hostname}",
+        "confirm": "The release file removes Paddock from {hostname} when root runs it on that device. Once downloaded it cannot be recalled: it stays valid until the removal command expires. Store and pass it on like a key."
+      }
     },
     "components": {
       "title": "Components",

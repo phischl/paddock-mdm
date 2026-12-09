@@ -150,3 +150,27 @@ func TestTrustFromKeys(t *testing.T) {
 		t.Fatal("short key accepted")
 	}
 }
+
+// TestParseReleaseFile (plan M20 decision 38): a release file of version 1 carries the envelope as base64; another
+// version, a missing command or garbage is no release file.
+func TestParseReleaseFile(t *testing.T) {
+	env := []byte(`{"payloadType":"x"}`)
+	data, err := json.Marshal(ReleaseFile{PaddockRelease: 1, DeviceID: "d", Hostname: "h",
+		ExpiresAt: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC), Command: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := ParseReleaseFile(data)
+	if err != nil || string(f.Command) != string(env) || f.Hostname != "h" {
+		t.Fatalf("parse: %+v %v", f, err)
+	}
+	for _, bad := range []string{`{"paddock_release":2,"command":"eA=="}`, `{"paddock_release":1}`, `not json`,
+		`{"paddock_release":1,"command":"%%%"}`} {
+		if _, err := ParseReleaseFile([]byte(bad)); !errors.Is(err, ErrReleaseFile) {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	if _, err := ParseReleaseFile(make([]byte, MaxReleaseFileSize+1)); !errors.Is(err, ErrReleaseFile) {
+		t.Errorf("oversized: %v", err)
+	}
+}

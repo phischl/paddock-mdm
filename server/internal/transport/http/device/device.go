@@ -35,6 +35,10 @@ var (
 	metricAuthFailures = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "paddock_gateway_auth_failures_total", Help: "Rejected device requests by reason.",
 	}, []string{"reason"})
+	metricOffboardedFailures = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "paddock_gateway_offboarded_command_failures_total",
+		Help: "Failed results of the removal or the disarm that devices of deleted organizations reported, by command type and reason.",
+	}, []string{"type", "reason"})
 )
 
 // Request size limits.

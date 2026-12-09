@@ -85,6 +85,7 @@ var lists = map[string]struct {
 	"listDeviceBaseline":       {deviceBaselineList, "postgres/queries/baseline.sql", "ListDeviceBaseline", `c\.key`},
 
 	"listRevocationRequests": {revocationRequestList, "postgres/queries/revocation.sql", "ListRevocationRequests", `revocation_request\.id`},
+	"listChangeRequests":     {changeRequestList, "postgres/queries/change_request.sql", "ListChangeRequests", "id"},
 
 	"listUsers":              {userList, "postgres/queries/user.sql", "ListAppUsers", "id"},
 	"listDeviceLogins":       {deviceLoginList, "postgres/queries/login_history.sql", "ListDeviceLoginEvents", "id"},

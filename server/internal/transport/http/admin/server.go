@@ -106,6 +106,9 @@ type Deps struct {
 	Baseline *app.Baseline
 	// Compliance is the compliance dashboard: live numbers, stored snapshots and their export (plan M21 §3.5).
 	Compliance *app.ComplianceDashboard
+	// Approvals and ChangeRequests are four-eyes approval (ADR 0061, plan M21 decisions 22 to 32).
+	Approvals      *app.Approvals
+	ChangeRequests *app.ChangeRequests
 	// Diagnostics are the diagnostics bundles of devices (ADR 0048, plan M12 decisions 13 and 14).
 	Diagnostics *app.Diagnostics
 	// ServerVersion is the build version of paddock-server, answered as server_version of GET /api/v1/me (PDK-430).
@@ -204,6 +207,7 @@ var privileged = map[string]struct {
 	"POST /api/v1/devices/{id}/update-agent":                               {app.ScopeOrg, app.SpecAgentUpdateRequest},
 	"POST /api/v1/devices/{id}/uninstall":                                  {app.ScopeOrg, app.SpecUninstallRequest},
 	"POST /api/v1/devices/{id}/uninstall/cancel":                           {app.ScopeOrg, app.SpecUninstallCancel},
+	"GET /api/v1/devices/{id}/uninstall/release-file":                      {app.ScopeOrg, app.SpecReleaseFileDownload},
 	"POST /api/v1/devices/{id}/encrypt":                                    {app.ScopeOrg, app.SpecDiskConversionRequest},
 	"POST /api/v1/devices/{id}/encrypt/cancel":                             {app.ScopeOrg, app.SpecDiskConversionCancel},
 	"PUT /api/v1/devices/{id}/name":                                        {app.ScopeOrg, app.SpecDeviceSetName},
@@ -279,6 +283,11 @@ var privileged = map[string]struct {
 	"PUT /api/v1/settings/privacy":                                         {app.ScopeOrg, app.SpecPrivacySettings},
 	"PUT /api/v1/settings/patch-sla":                                       {app.ScopeOrg, app.SpecPatchSLASettings},
 	"PUT /api/v1/settings/baseline":                                        {app.ScopeOrg, app.SpecBaselineSettings},
+	"PUT /api/v1/settings/approvals":                                       {app.ScopeOrg, app.SpecApprovalSettings},
+	"POST /api/v1/change-requests":                                         {app.ScopeOrg, app.SpecChangeRequestCreate},
+	"POST /api/v1/change-requests/{id}/approve":                            {app.ScopeOrg, app.SpecChangeRequestApprove},
+	"POST /api/v1/change-requests/{id}/reject":                             {app.ScopeOrg, app.SpecChangeRequestReject},
+	"POST /api/v1/change-requests/{id}/cancel":                             {app.ScopeOrg, app.SpecChangeRequestCancel},
 	"GET /api/v1/patch-compliance/export":                                  {app.ScopeOrg, app.SpecPatchComplianceExported},
 	"GET /api/v1/compliance/snapshots/export":                              {app.ScopeOrg, app.SpecComplianceExported},
 	"PUT /api/v1/settings/rollout":                                         {app.ScopeOrg, app.SpecRolloutSettings},
@@ -394,6 +403,7 @@ func NewHandler(d Deps) http.Handler {
 		securityReview: d.SecurityReview,
 		accessReview:   d.AccessReview,
 		patchSLA:       d.PatchSLA, patchCompliance: d.PatchCompliance, baseline: d.Baseline, compliance: d.Compliance,
+		approvals: d.Approvals, changeRequests: d.ChangeRequests,
 		diagnostics: d.Diagnostics,
 		declarative: d.Declarative, ipAllowlist: d.IPAllowlist, now: d.Now, sessions: d.EndSessions,
 		autoUnseal:   d.AutoUnseal,

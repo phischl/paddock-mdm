@@ -175,6 +175,16 @@ groups:
         annotations:
           summary: "A worker does not consume worker.offboarding"
           description: "{{ $labels.instance }} has not consumed worker.offboarding for 15 minutes; organization deletions wait in step audit_final. Check the worker's log and the broker's permissions (./paddock check --online, ./paddock bootstrap broker)."
+      # A device of a deleted organization that cannot delete its self-lock token retries at every check-in (plan M17
+      # amendment y decision 5, PDK-1147); until it succeeds no server renews its time tickets.
+      - alert: PaddockOffboardedDisarmFailing
+        expr: sum(increase(paddock_gateway_offboarded_command_failures_total{type="delete_self_lock"}[1h])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A device of a deleted organization could not delete its dead man's switch token"
+          description: "The device retries at every check-in. While it fails, the device still holds an armed self-lock token and no server renews its time tickets. See docs/operations/organization-offboarding.md, \"Devices that refuse the removal\"."
       - alert: PaddockCompileLatencyHigh
         expr: histogram_quantile(0.95, sum by (le) (rate(paddock_compiler_latency_seconds_bucket[10m]))) > 30
         for: 10m
@@ -183,6 +193,14 @@ groups:
         annotations:
           summary: "Bundle compilation p95 above 30 s"
           description: "The 95th percentile from state change to published bundle is {{ $value | humanizeDuration }}."
+      - alert: PaddockBundlePruneFailing
+        expr: sum(increase(paddock_compiler_bundle_objects_pruned_total{result="failed"}[1h])) > 0
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Superseded bundle versions are not being deleted"
+          description: "For 2 hours the compiler has failed to delete objects of superseded bundle versions, so they pile up in the bundles bucket again. A missing delete grant is restored by ./paddock bootstrap buckets --add-missing; the compiler's log names the organization and the error code (docs/operations/monitoring.md)."
       - alert: PaddockGateway5xx
         expr: |
           sum(rate(paddock_gateway_requests_total{code=~"5.."}[5m]))

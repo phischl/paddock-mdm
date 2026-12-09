@@ -266,16 +266,39 @@ type BackupTargetStatus struct {
 }
 
 type Bundle struct {
-	DeviceID        uuid.UUID
-	Version         int64
+	DeviceID         uuid.UUID
+	Version          int64
+	OrganizationID   uuid.UUID
+	ContentSha256    []byte
+	EnvelopeSha256   []byte
+	ObjectKey        string
+	CreatedAt        time.Time
+	SchemaVersion    int32
+	ConfigRolloutID  uuid.NullUUID
+	Icons            json.RawMessage
+	ObjectPruneDueAt *time.Time
+}
+
+type ChangeRequest struct {
+	ID              uuid.UUID
 	OrganizationID  uuid.UUID
-	ContentSha256   []byte
-	EnvelopeSha256  []byte
-	ObjectKey       string
-	CreatedAt       time.Time
-	SchemaVersion   int32
-	ConfigRolloutID uuid.NullUUID
-	Icons           json.RawMessage
+	Operation       string
+	PathParams      json.RawMessage
+	Body            json.RawMessage
+	Fingerprint     string
+	Reason          string
+	ChangeRef       *string
+	State           string
+	RequestedBy     uuid.UUID
+	RequestedByName string
+	RequestedAt     time.Time
+	ExpiresAt       time.Time
+	DecidedBy       uuid.NullUUID
+	DecidedByName   *string
+	DecidedAt       *time.Time
+	DecisionReason  *string
+	ResultCode      *string
+	ExecutedEventID uuid.NullUUID
 }
 
 type ChangeSet struct {
@@ -651,6 +674,16 @@ type DeviceOwner struct {
 	AssignedBy     uuid.NullUUID
 }
 
+type DeviceReleaseFile struct {
+	CommandID        uuid.UUID
+	OrganizationID   uuid.UUID
+	DeviceID         uuid.UUID
+	Envelope         []byte
+	CreatedAt        time.Time
+	Downloads        int32
+	LastDownloadedAt *time.Time
+}
+
 type DeviceResourceStatus struct {
 	DeviceID       uuid.UUID
 	OrganizationID uuid.UUID
@@ -1002,6 +1035,13 @@ type Organization struct {
 	OffboardingDbOrder          *int32
 	OffboardingCursor           *string
 	OffboardingFailuresRecorded []string
+}
+
+type OrganizationApprovalSetting struct {
+	OrganizationID  uuid.UUID
+	FourEyesEnabled bool
+	UpdatedAt       time.Time
+	UpdatedBy       uuid.NullUUID
 }
 
 type OrganizationBaseline struct {

@@ -66,6 +66,7 @@ tags:
   - name: findings
   - name: notifications
   - name: software
+  - name: approvals
 paths:
   /api/auth/login:
     get:
@@ -1901,7 +1902,11 @@ paths:
         2–500 characters, a wrong confirm_hostname, or clear_tpm or keep_local_admin with mode leave. 409 invalid_state:
         the device is not active, an uninstall is already requested, an in-place encryption is active
         (disk_conversion.active, plan M8e §14.5 decision 36), or a Lock or Destroy is pending; 409
-        tpm_in_use_by_disk: clear_tpm while the last health report lists a TPM keyslot on any volume.
+        tpm_in_use_by_disk: clear_tpm while the last health report lists a TPM keyslot on any volume. With delivery
+        release_file (plan M20 decision 35) the command is also offered as a release file
+        (GET /api/v1/devices/{id}/uninstall/release-file) for a device that cannot reach the server; the device still
+        receives it at its next check-in, and the command ID makes both paths one execution. Agents before 0.1.0-alpha.12
+        refuse a release-file uninstall with invalid_params.
       x-paddock-audit: device.uninstall_requested
       parameters:
         - $ref: "#/components/parameters/Csrf"
@@ -1918,6 +1923,36 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
         "409": { $ref: "#/components/responses/Problem" }
         "422": { $ref: "#/components/responses/Problem" }
+  /api/v1/devices/{id}/uninstall/release-file:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: downloadDeviceReleaseFile
+      x-paddock-step-up: true
+      x-paddock-mcp: { expose: false }
+      tags: [devices]
+      description: |
+        Roles: org_admin, with a step-up within the last 300 s (403 step_up_required; API tokens and MCP sessions never
+        complete one). Returns the release file of the device's open uninstall requested with delivery release_file
+        (plan M20 decision 37, ADR 0059 decision 3): the signed uninstall command as the worker published it, which
+        root runs with `paddockd unenroll --release <file>` on a device that cannot reach the server. The file is
+        named paddock-release-<hostname>.json; device_id, hostname and expires_at are unsigned hints, the device trusts
+        only the verified command. Every download is recorded; a downloaded file cannot be recalled before it expires.
+        409 invalid_state: no open uninstall with delivery release_file, its command is no longer open, or the worker
+        has not stored the signed command yet (try again within a minute). HEAD is refused with 405 (Allow: GET).
+      x-paddock-audit: device.release_file_downloaded
+      responses:
+        "200":
+          description: The release file.
+          headers:
+            Content-Disposition: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceReleaseFile" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
   /api/v1/devices/{id}/uninstall/cancel:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -2215,12 +2250,13 @@ paths:
       x-paddock-list:
         sort: [created_at]
         default_sort: -created_at
-        search: []
+        search: [previous_owners, new_owners, reason, created_by_name]
         filters: []
       parameters:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PageSize"
         - $ref: "#/components/parameters/DeviceHandoverSort"
+        - $ref: "#/components/parameters/Search"
       responses:
         "200":
           description: One page of hand-overs.
@@ -3629,6 +3665,211 @@ paths:
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "422": { $ref: "#/components/responses/Problem" }
+  /api/v1/settings/approvals:
+    get:
+      operationId: getApprovalSettings
+      tags: [approvals]
+      description: "Roles: org_admin, org_operator, org_auditor. Whether a second organization administrator must approve every change that grants administrator rights on devices in effect or writes a sensitive file (four-eyes approval, ADR 0061). Off until switched on."
+      responses:
+        "200":
+          description: The approval settings.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalSettings" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+    put:
+      operationId: updateApprovalSettings
+      x-paddock-step-up: true
+      tags: [approvals]
+      description: |
+        Roles: org_admin, with a step-up within the last 300 s (403 step_up_required); API tokens cannot satisfy it.
+        Switching four-eyes on needs at least two active members of the organization's administrators group in the
+        identity provider, counted at the request (409 second_admin_required; 502 upstream_unavailable when the
+        identity provider does not list them, nothing changes). Switching it off while it is on is itself a change
+        that needs a second administrator's approval (409 approval_required).
+      x-paddock-audit: settings.approvals_changed
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApprovalSettingsUpdate" }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalSettings" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "502": { $ref: "#/components/responses/Problem" }
+  /api/v1/change-requests:
+    get:
+      operationId: listChangeRequests
+      tags: [approvals]
+      description: |
+        Roles: org_admin, org_auditor. The organization's change requests of four-eyes approval with their stored
+        operation, path parameters and body, reason and decision.
+      x-paddock-list:
+        sort: [requested_at]
+        default_sort: -requested_at
+        search: [reason, requested_by_name]
+        filters: [state, operation]
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/ChangeRequestSort"
+        - $ref: "#/components/parameters/Search"
+        - name: state
+          in: query
+          description: Repeatable.
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: { $ref: "#/components/schemas/ChangeRequestState" }
+        - name: operation
+          in: query
+          description: Repeatable; an operation ID of the admin API.
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: { type: string, maxLength: 100 }
+      responses:
+        "200":
+          description: One page of change requests.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeRequestPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+    post:
+      operationId: createChangeRequest
+      x-paddock-step-up: true
+      tags: [approvals]
+      description: |
+        Roles: org_admin, with a step-up within the last 300 s (403 step_up_required); API tokens cannot satisfy it.
+        Stores an operation that four-eyes approval refused (409 approval_required) for a second administrator's
+        approval: operation is the operation ID of the admin API, path_params its path parameters, body its request
+        body, decoded strictly with the operation's own request type. 409 invalid_state while four-eyes is off; 422
+        invalid_request for an operation that cannot be requested, a body the operation refuses, a reason outside 2 to
+        500 or a change_ref above 200 characters. The request expires after 7 days.
+      x-paddock-audit: change_request.requested
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChangeRequestCreate" }
+      responses:
+        "201":
+          description: The change request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeRequest" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /api/v1/change-requests/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getChangeRequest
+      tags: [approvals]
+      description: "Roles: org_admin, org_auditor. One change request."
+      responses:
+        "200":
+          description: The change request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeRequest" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+  /api/v1/change-requests/{id}/approve:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: approveChangeRequest
+      x-paddock-step-up: true
+      tags: [approvals]
+      description: |
+        Roles: org_admin other than the requester (403 self_approval), with a step-up within the last 300 s (403
+        step_up_required). 409 invalid_state unless the request is open. Approval executes the stored operation at
+        once under the caller's session: the answer is the request with state executed, or failed with result_code
+        stale_request when the target changed since the request, or with the problem code of the operation.
+      x-paddock-audit: change_request.approved
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      responses:
+        "200":
+          description: The decided change request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeRequest" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+  /api/v1/change-requests/{id}/reject:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: rejectChangeRequest
+      tags: [approvals]
+      description: |
+        Roles: org_admin other than the requester (403 forbidden; the requester cancels instead). reason has 2 to 500
+        characters (422 invalid_request). 409 invalid_state unless the request is open.
+      x-paddock-audit: change_request.rejected
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChangeRequestReject" }
+      responses:
+        "200":
+          description: The rejected change request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeRequest" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /api/v1/change-requests/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: cancelChangeRequest
+      tags: [approvals]
+      description: "Roles: org_admin; only the requester (403 forbidden otherwise). 409 invalid_state unless the request is open."
+      x-paddock-audit: change_request.cancelled
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      responses:
+        "200":
+          description: The cancelled change request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeRequest" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
   /api/v1/baseline:
     get:
       operationId: getBaseline
@@ -9054,6 +9295,14 @@ components:
       schema:
         type: array
         items: { $ref: "#/components/schemas/DiagnosticsState" }
+    ChangeRequestSort:
+      name: sort
+      in: query
+      description: Sort field; "-" prefix sorts descending. The id is the tie-breaker.
+      schema:
+        type: string
+        enum: [requested_at, -requested_at]
+        default: -requested_at
     RevocationRequestSort:
       name: sort
       in: query
@@ -10979,9 +11228,13 @@ components:
     DeviceUninstall:
       type: object
       required: [mode, requested_at, command_id, command_status, uninstalled_at, local_admin, tpm, report_overdue, refused_reason,
-        reason]
+        reason, delivery]
       properties:
         mode: { type: string, enum: [leave, reset] }
+        delivery:
+          type: string
+          enum: [online, release_file]
+          description: release_file when the uninstall is also offered as a release file (plan M20 decision 35).
         reason:
           type: string
           nullable: true
@@ -11018,6 +11271,25 @@ components:
         reason: { type: string, minLength: 2, maxLength: 500 }
         clear_tpm: { type: boolean, default: false, description: Mode reset only. }
         keep_local_admin: { type: boolean, default: false, description: Mode reset only. }
+        delivery:
+          type: string
+          enum: [online, release_file]
+          default: online
+          description: >-
+            release_file also offers the signed command as a release file for a device that cannot reach the server
+            (plan M20 decision 35).
+    DeviceReleaseFile:
+      type: object
+      description: >-
+        The offline release file (plan M20 decision 37). command is the signed DSSE envelope of the uninstall command;
+        device_id, hostname and expires_at are unsigned hints for the person handling the file.
+      required: [paddock_release, device_id, hostname, expires_at, command]
+      properties:
+        paddock_release: { type: integer, enum: [1] }
+        device_id: { type: string, format: uuid }
+        hostname: { type: string }
+        expires_at: { type: string, format: date-time }
+        command: { type: string, format: byte, description: "The DSSE envelope, base64." }
     DeviceDiskConversion:
       type: object
       description: >-
@@ -13814,6 +14086,80 @@ components:
             properties:
               check_key: { type: string }
               reason: { type: string }
+    ApprovalSettings:
+      type: object
+      required: [four_eyes_enabled, updated_at]
+      properties:
+        four_eyes_enabled: { type: boolean }
+        updated_at: { type: string, format: date-time, nullable: true, description: Null until the setting was changed once. }
+    ApprovalSettingsUpdate:
+      type: object
+      required: [four_eyes_enabled]
+      properties:
+        four_eyes_enabled: { type: boolean }
+    ChangeRequestState:
+      type: string
+      enum: [requested, executed, failed, rejected, cancelled, expired]
+    ChangeRequestCreate:
+      type: object
+      required: [operation, body, reason]
+      properties:
+        operation: { type: string, maxLength: 100, description: "The operation ID of the admin API, e.g. updatePermissionProfile." }
+        path_params:
+          type: object
+          additionalProperties: { type: string }
+          description: "The operation's path parameters by name, for example id."
+        body:
+          type: object
+          additionalProperties: true
+          description: The operation's request body.
+          x-go-type: json.RawMessage
+          x-go-type-skip-optional-pointer: true
+        reason: { type: string, minLength: 2, maxLength: 500 }
+        change_ref: { type: string, maxLength: 200, description: "An optional reference to the organization's change record." }
+    ChangeRequestReject:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 2, maxLength: 500 }
+    ChangeRequest:
+      type: object
+      required: [id, operation, path_params, body, reason, change_ref, state, requested_by_name, requested_at, expires_at,
+        decided_by_name, decided_at, decision_reason, result_code, executed_event_id]
+      properties:
+        id: { type: string, format: uuid }
+        operation: { type: string }
+        path_params:
+          type: object
+          additionalProperties: { type: string }
+        body:
+          type: object
+          additionalProperties: true
+          x-go-type: json.RawMessage
+          x-go-type-skip-optional-pointer: true
+        reason: { type: string }
+        change_ref: { type: string, nullable: true }
+        state: { $ref: "#/components/schemas/ChangeRequestState" }
+        requested_by_name: { type: string }
+        requested_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        decided_by_name: { type: string, nullable: true }
+        decided_at: { type: string, format: date-time, nullable: true }
+        decision_reason: { type: string, nullable: true }
+        result_code: { type: string, nullable: true, description: "Of a failed request: stale_request when the target changed since the request, otherwise the problem code of the executed operation." }
+        executed_event_id: { type: string, format: uuid, nullable: true, description: The audit event of the executed change. }
+    ChangeRequestPage:
+      type: object
+      required: [items, page, page_size, total, total_capped, sort]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ChangeRequest" }
+        page: { type: integer }
+        page_size: { type: integer }
+        total: { type: integer, description: "Matching items, counted up to 10000." }
+        total_capped: { type: boolean, description: "More than 10000 items match; total is 10000." }
+        sort: { type: string, description: Applied sort. }
     BaselineCheck:
       type: object
       required: [key, title, severity, iso, cis, bsi, sets, excepted, exception_reason, passing, failing, unanswered]

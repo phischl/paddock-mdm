@@ -47,6 +47,8 @@ type isolationWorld struct {
 	globexUpstream string
 	// globexRevocation is a Destroy request of globexDevice that waits for its approval (seedGlobexDevices).
 	globexRevocation string
+	// globexChangeRequest is an open four-eyes change request of globex (seedGlobexChangeRequest).
+	globexChangeRequest string
 	// globexCVE is a vulnerability found on globexDevice only (seedGlobexDevices).
 	globexCVE string
 	// globexHold is a package hold of globexDeviceGroup (seedGlobexDevices).
@@ -471,6 +473,8 @@ func seedGlobexDevices(t *testing.T, w *isolationWorld) {
 	storeInventory(t, dev.DeviceID, [][2]string{{pkg, "1.0"}}, [][4]string{{w.globexCVE, pkg, "1.0", "7.5"}})
 	w.globexIDs = append(w.globexIDs, w.globexCVE)
 	seedGlobexBaseline(t, dev.DeviceID)
+	w.globexChangeRequest = seedGlobexChangeRequest(t, dev.DeviceID)
+	w.globexIDs = append(w.globexIDs, w.globexChangeRequest)
 	// A Destroy waits for its second approval forever: nothing is ever issued.
 	stepUp(t, w.carol, env.Carol, true)
 	hostname := getDevice(t, w.carol, dev.DeviceID).Hostname
@@ -1003,6 +1007,32 @@ var isolationFixtures = map[string]isolationFixture{
 		map[string]any{"confirm_hostname": "x"}),
 	"POST /api/v1/devices/{id}/destroy": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/destroy" },
 		map[string]any{"confirm_hostname": "x"}),
+	"GET /api/v1/settings/approvals": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/settings/approvals", nil
+	}},
+	"PUT /api/v1/settings/approvals": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/settings/approvals", map[string]any{"four_eyes_enabled": false}
+	}},
+	"GET /api/v1/change-requests": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/change-requests?page_size=100", nil
+	}},
+	// acme has four-eyes off: a request naming globex's profile is refused before its target is read.
+	"POST /api/v1/change-requests": {kind: isoOwnRefused, refusal: "invalid_state", request: func(_ *testing.T, w *isolationWorld) (string, any) {
+		return "/api/v1/change-requests", map[string]any{"operation": "updatePermissionProfile",
+			"path_params": map[string]string{"id": w.globexProfile}, "body": map[string]any{"class": "full"}, "reason": "isolation"}
+	}},
+	"GET /api/v1/change-requests/{id}": itemFixture(func(w *isolationWorld) string {
+		return "/api/v1/change-requests/" + w.globexChangeRequest
+	}, nil),
+	"POST /api/v1/change-requests/{id}/approve": itemFixture(func(w *isolationWorld) string {
+		return "/api/v1/change-requests/" + w.globexChangeRequest + "/approve"
+	}, nil),
+	"POST /api/v1/change-requests/{id}/reject": itemFixture(func(w *isolationWorld) string {
+		return "/api/v1/change-requests/" + w.globexChangeRequest + "/reject"
+	}, map[string]any{"reason": "isolation"}),
+	"POST /api/v1/change-requests/{id}/cancel": itemFixture(func(w *isolationWorld) string {
+		return "/api/v1/change-requests/" + w.globexChangeRequest + "/cancel"
+	}, nil),
 	"GET /api/v1/revocation-requests": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/revocation-requests?page_size=100", nil
 	}},
@@ -1288,7 +1318,7 @@ var listIsolationQueries = map[string][]url.Values{
 	// seedGlobexUpstream is carol's, never alice's.
 	"/api/v1/upstream-groups":               {{"q": {"globex-iso"}}, {"page_size": {"100"}}},
 	"/api/v1/devices/{id}/commands":         {{"q": {"rotate"}}, {"type": {"rotate_admin_password"}, "status": {"pending", "delivered"}}},
-	"/api/v1/devices/{id}/handovers":        {{"sort": {"created_at"}}, {"sort": {"-created_at"}, "page_size": {"100"}}},
+	"/api/v1/devices/{id}/handovers":        {{"q": {"globex isolation"}}, {"sort": {"created_at"}}, {"sort": {"-created_at"}, "page_size": {"100"}}},
 	"/api/v1/software":                      {{"q": {"globex-iso"}}, {"has_vulnerabilities": {"true"}, "page_size": {"100"}}},
 	"/api/v1/vulnerabilities":               {{"q": {"CVE-2099"}, "page_size": {"100"}}, {"severity": {"high"}, "page_size": {"100"}}},
 	"/api/v1/devices/{id}/software":         {{"q": {"globex-iso"}}},
@@ -1308,6 +1338,8 @@ var listIsolationQueries = map[string][]url.Values{
 	// globex's baseline is on with one failing result on globexDevice (seedGlobexBaseline).
 	"/api/v1/baseline/{key}/devices": {{"result": {"failing"}, "page_size": {"100"}}, {"sort": {"-failing_since"}}},
 	"/api/v1/devices/{id}/baseline":  {{"q": {"secure"}}, {"sort": {"-severity"}}},
+	// globex's open change request (seedGlobexChangeRequest).
+	"/api/v1/change-requests": {{"q": {"globex-iso"}}, {"state": {"requested"}, "operation": {"updatePermissionProfile"}, "page_size": {"100"}}},
 	"/api/v1/revocation-requests": {
 		{"q": {"globex-iso"}},
 		{"action": {"destroy"}, "status": {"requested"}, "page_size": {"100"}},
@@ -1675,6 +1707,32 @@ func currentMCPPolicy(t *testing.T, p *env.Portal, path string) map[string]any {
 	}
 	return map[string]any{"enabled": cur["enabled"], "write_enabled": cur["write_enabled"], "mode": cur["mode"],
 		"allowed_operations": cur["allowed_operations"]}
+}
+
+// seedGlobexChangeRequest stores an open change request of globex as a requester would leave it (four-eyes approval,
+// plan M21 decision 27) and returns its ID; the change request endpoints need data of their own to make the isolation
+// checks non-vacuous. Nobody approves it, and it expires after 7 days.
+func seedGlobexChangeRequest(t *testing.T, device string) string {
+	t.Helper()
+	dsn, err := stack.PaddockOwnerDSN()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testContext(t, time.Minute)
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	id := uuid.Must(uuid.NewV7())
+	if _, err := conn.Exec(ctx, `INSERT INTO change_request (id, organization_id, operation, path_params, body, reason, state,
+		requested_by, requested_by_name, expires_at)
+		SELECT $2, organization_id, 'updatePermissionProfile', jsonb_build_object('id', $3::text), '{"class":"full"}',
+		  'globex-iso change', 'requested', $4, 'globex-iso requester', now() + interval '7 days'
+		FROM device WHERE id = $1`, device, id, uuid.NewString(), uuid.Must(uuid.NewV7())); err != nil {
+		t.Fatal(err)
+	}
+	return id.String()
 }
 
 // seedGlobexBaseline switches globex's baseline on and stores one failing result for its device, as the worker would

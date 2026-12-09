@@ -114,6 +114,7 @@ function names(users: { username: string }[]): string {
         ref="list"
         :columns="columns"
         :fetch="fetch"
+        searchable
         default-sort="-created_at"
         item-value="id"
         empty-icon="inbox"

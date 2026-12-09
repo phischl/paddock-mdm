@@ -10,6 +10,9 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/domain/statechange"
 )
 
+// MetricPruned exposes the prune counter so a test can read its deltas.
+var MetricPruned = metricPruned
+
 // RecordWarningsAt records warnings with codes for device as a compile that saw bundle seq would, so a test can
 // replay an outdated compile's write after a newer one.
 func (c *Compiler) RecordWarningsAt(ctx context.Context, org, device uuid.UUID, seq int64, codes ...string) error {
@@ -56,3 +59,12 @@ func (c *Compiler) ReadInputs(ctx context.Context, org uuid.UUID, events []state
 	in, err := c.readInputs(systemContext(ctx, org), org, events, v2Trust{}, c.now())
 	return len(in.targets), err
 }
+
+// SetPruneBatch makes c's prune rounds list and delete pages of n versions.
+func (c *Compiler) SetPruneBatch(n int) { c.pruneBatch = n }
+
+// SetPrunePages makes c's prune rounds handle at most n pages per organization.
+func (c *Compiler) SetPrunePages(n int) { c.prunePages = n }
+
+// SetPruneBudget makes c's prune rounds end after the page that crossed d of wall time.
+func (c *Compiler) SetPruneBudget(d time.Duration) { c.pruneBudget = d }

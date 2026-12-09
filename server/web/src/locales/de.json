@@ -431,7 +431,8 @@
       "deleted": "Die Organisation {slug} wurde gelöscht",
       "recovery_exported": "{actor} hat die Wiederherstellungsschlüssel und lokalen Administratorpasswörter von {devices, plural, one {# Gerät} other {# Geräten}} exportiert, verschlüsselt mit {recipient, select, public_key {einem öffentlichen Schlüssel} other {einer Passphrase}}",
       "audit_retirement_requested": "Löschung von {slug}: die abschließende Prüfung des Audit-Protokolls wurde angefordert",
-      "inactive_denied": "{actor} wurde abgewiesen: Die Organisation {organization_id} {status, select, deleted {ist gelöscht} other {wird gelöscht}} ({attempted_code})"
+      "inactive_denied": "{actor} wurde abgewiesen: Die Organisation {organization_id} {status, select, deleted {ist gelöscht} other {wird gelöscht}} ({attempted_code})",
+      "four_eyes_disabled_by_platform": "Der Plattformbetreiber hat die Vier-Augen-Freigabe ausgeschaltet: {reason}"
     },
     "device_group": {
       "created": "{actor} hat die Gerätegruppe {name} angelegt",
@@ -536,6 +537,7 @@
       "uninstall_cancelled": "{actor} hat die Entfernung von Paddock von {hostname} zurückgezogen",
       "uninstalled": "Das Gerät {target} hat Paddock entfernt ({mode}, {outcome})",
       "uninstall_failed": "Das Gerät {target} hat die Entfernung von Paddock abgelehnt ({reason}); die Anforderung ist beendet",
+      "release_file_downloaded": "{actor} hat die Freigabedatei von {hostname} heruntergeladen",
       "encrypt_requested": "{actor} hat angefordert, die Festplatte von {hostname} nachträglich zu verschlüsseln",
       "encrypt_cancelled": "{actor} hat die nachträgliche Verschlüsselung von {hostname} abgebrochen ({mode})",
       "disk_conversion_prepared": "Das Gerät {target} hat die nachträgliche Verschlüsselung seiner Festplatte vorbereitet und wartet auf einen Neustart",
@@ -670,7 +672,8 @@
       "privacy_changed": "{actor} hat die Datenschutzeinstellungen geändert: Inventar außer Betrieb genommener Geräte wird {retired_inventory_days, number} Tage aufbewahrt, Suchen im Audit-Protokoll werden {audit_search_recorded, select, true {protokolliert} other {nicht protokolliert}}, Inventaransichten werden {inventory_view_recorded, select, true {protokolliert} other {nicht protokolliert}}",
       "rollout_changed": "{actor} hat die Rollout-Einstellungen geändert: gestufte Rollouts {enabled, select, true {ein} other {aus}}",
       "patch_sla_changed": "{actor} hat die Patch-SLA geändert: kritisch {critical_days, number} Tage, hoch {high_days, number} Tage, mittel {medium_days, number} Tage, niedrig {low_days, number} Tage (0 = keine SLA)",
-      "baseline_changed": "{actor} hat die Compliance-Baseline geändert: {enabled, select, true {an} other {aus}}"
+      "baseline_changed": "{actor} hat die Compliance-Baseline geändert: {enabled, select, true {an} other {aus}}",
+      "approvals_changed": "{actor} hat die Vier-Augen-Freigabe {four_eyes_enabled, select, true {eingeschaltet} other {ausgeschaltet}}"
     },
     "package_hold": {
       "created": "{actor} hält das Paket {package} zurück",
@@ -769,6 +772,13 @@
     "patch_compliance": {
       "viewed": "{actor} hat den Patch-Compliance-Bericht geöffnet",
       "exported": "{actor} hat den Patch-Compliance-Bericht vom {from} bis {to} als {format} exportiert"
+    },
+    "change_request": {
+      "requested": "{actor} hat die Freigabe von {operation} beantragt: {reason}",
+      "approved": "{actor} hat den Änderungsantrag von {requested_by} für {operation} freigegeben",
+      "rejected": "{actor} hat den Änderungsantrag von {requested_by} für {operation} abgelehnt: {decision_reason}",
+      "cancelled": "{actor} hat den Änderungsantrag für {operation} zurückgezogen",
+      "expired": "{interrupted, select, true {Der freigegebene Änderungsantrag von {requested_by} für {operation} wurde unterbrochen, bevor die Änderung ausgeführt war} other {Der Änderungsantrag von {requested_by} für {operation} ist ohne Entscheidung abgelaufen}}"
     }
   },
   "organizations": {
@@ -1495,6 +1505,17 @@
       "keepLocalAdmin": {
         "label": "Das Konto des lokalen Administrators behalten"
       },
+      "delivery": {
+        "label": "Zustellung",
+        "online": {
+          "label": "Beim nächsten Check-in des Geräts",
+          "explanation": "Das Gerät erhält den Befehl, wenn es sich beim Server meldet, und entfernt Paddock."
+        },
+        "release_file": {
+          "label": "Zusätzlich als Freigabedatei für ein Gerät ohne Verbindung",
+          "explanation": "Nach der Anforderung können Sie eine signierte Freigabedatei herunterladen, sobald Sie Ihre Identität erneut bestätigt haben. Auf dem Gerät führt root aus: sudo paddockd unenroll --release gefolgt vom Pfad der Datei. Die Datei gilt nur für dieses Gerät, nur einmal und nur bis zum Ablauf des Befehls nach 7 Tagen. Eine heruntergeladene Datei lässt sich nicht zurückholen: Bewahren Sie sie wie einen Schlüssel auf. Erreicht das Gerät zuerst den Server, entfernt es Paddock wie gewohnt online."
+        }
+      },
       "confirmLabel": "Paddock entfernen",
       "typed": "Geben Sie den Hostnamen zur Bestätigung ein. Das Gerät wird außer Betrieb genommen, sobald es die Entfernung meldet.",
       "pending": "Entfernung angefordert ({mode}) — {status}.",
@@ -1527,7 +1548,14 @@
         "not_requested": "nicht angefordert",
         "failed": "Löschen fehlgeschlagen"
       },
-      "offboarding": "Entfernung wegen der Löschung der Organisation: Das Gerät entfernt Paddock, weil seine Organisation gelöscht wird. Nur das Abbrechen der Löschung der Organisation nimmt sie zurück."
+      "offboarding": "Entfernung wegen der Löschung der Organisation: Das Gerät entfernt Paddock, weil seine Organisation gelöscht wird. Nur das Abbrechen der Löschung der Organisation nimmt sie zurück.",
+      "releaseFile": {
+        "pending": "Für diese Entfernung wird eine Freigabedatei angeboten: Kopieren Sie sie auf das Gerät und führen Sie dort als root sudo paddockd unenroll --release mit dem Pfad der Datei aus.",
+        "download": "Freigabedatei herunterladen",
+        "downloaded": "Freigabedatei heruntergeladen. Sie entfernt Paddock nur von {hostname} und läuft am {at} ab.",
+        "title": "Freigabedatei von {hostname} herunterladen",
+        "confirm": "Die Freigabedatei entfernt Paddock von {hostname}, wenn root sie auf diesem Gerät ausführt. Einmal heruntergeladen lässt sie sich nicht zurückholen: Sie bleibt gültig, bis der Entfernungsbefehl abläuft. Bewahren Sie sie wie einen Schlüssel auf und geben Sie sie nur so weiter."
+      }
     },
     "components": {
       "title": "Komponenten",

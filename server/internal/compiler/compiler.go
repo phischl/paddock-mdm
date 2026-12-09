@@ -36,6 +36,7 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/domain/statechange"
 	"github.com/phischl/paddock-mdm/server/internal/platform/bao"
 	"github.com/phischl/paddock-mdm/server/internal/platform/db"
+	"github.com/phischl/paddock-mdm/server/internal/platform/objectstore"
 	"github.com/phischl/paddock-mdm/server/internal/principal"
 	"github.com/phischl/paddock-mdm/server/internal/problem"
 	"github.com/phischl/paddock-mdm/server/internal/revocationsign"
@@ -59,11 +60,13 @@ type Signer interface {
 	SignBatch(ctx context.Context, key string, messages [][]byte) ([]bao.RawSignature, error)
 }
 
-// Store uploads bundle objects (objectstore.Store).
+// Store uploads and deletes bundle objects (objectstore.Store).
 type Store interface {
 	Put(ctx context.Context, key, contentType, cacheControl string, body []byte) error
 	// Size tells whether an object exists; the compiler only checks content-addressed catalog icons with it.
 	Size(ctx context.Context, key string) (size int64, found bool, err error)
+	// DeleteObjects deletes the objects of superseded bundle versions in one request (plan M17 amendment w point 5).
+	DeleteObjects(ctx context.Context, keys []string) (failed map[string]string, err error)
 }
 
 // Config is the configuration of the schema v2 content (plan M3a decisions 15 and 16).
@@ -124,13 +127,20 @@ type Compiler struct {
 	writeBatch int
 	// afterRead runs between a compile's snapshot read and its render; tests use it to change a device concurrently.
 	afterRead func()
+	// pruneBatch, prunePages and pruneBudget are objectstore.PurgeBatch, PrunePagesPerOrg and PruneRoundBudget; tests
+	// lower them to cross page and round boundaries with few versions.
+	pruneBatch, prunePages int
+	pruneBudget            time.Duration
+	// pruneLast is the organization the previous prune round ended with (owned by Prune).
+	pruneLast uuid.UUID
 }
 
 // New creates a compiler.
 func New(pool *db.OrgPool, signer Signer, store Store, cache *devicecache.Cache, cfg Config) *Compiler {
 	cfg.AuthentikURL = strings.TrimRight(cfg.AuthentikURL, "/")
 	return &Compiler{pool: pool, signer: signer, store: store, cache: cache, cfg: cfg, now: time.Now, iconsStored: map[string]bool{},
-		approvalAgent: approvalAgent, writeBatch: writeBatchSize}
+		approvalAgent: approvalAgent, writeBatch: writeBatchSize,
+		pruneBatch: objectstore.PurgeBatch, prunePages: PrunePagesPerOrg, pruneBudget: PruneRoundBudget}
 }
 
 // ObjectKey is the object of a bundle version (architecture §7.1).
@@ -848,6 +858,11 @@ func (c *Compiler) commit(ctx context.Context, org uuid.UUID, r rendered, envelo
 			DeviceID: r.device, Version: version, OrganizationID: org, ContentSha256: r.content[:],
 			EnvelopeSha256: sum[:], ObjectKey: key, SchemaVersion: int32(r.schema), //nolint:gosec // 1 or 2
 			ConfigRolloutID: r.rollout, Icons: icons,
+		}); err != nil {
+			return err
+		}
+		if err := q.MarkBundleObjectSuperseded(ctx, pgstore.MarkBundleObjectSupersededParams{
+			DeviceID: r.device, NewVersion: version, DueAt: c.now().Add(PruneGrace),
 		}); err != nil {
 			return err
 		}

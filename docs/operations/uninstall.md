@@ -86,6 +86,32 @@ lockout authorization is set), the helper writes `5` to `/sys/class/tpm/tpm0/ppi
 whoever is at the device to confirm the clear at the next boot (`tpm: requested_at_next_boot`). Any other failure is
 `tpm: failed`.
 
+## Offline: the release file
+
+For a device that cannot reach the server, request the removal with *Delivery: release file*. While the command is
+open, *Download release file* in the danger zone (step-up, then typing the hostname) saves
+`paddock-release-<hostname>.json` (`device.release_file_downloaded`). The file cannot be recalled; it stays valid until
+the command expires, so keep it like a key. On the device, root runs `sudo paddockd unenroll --release FILE`; the running
+agent verifies the signed command with the command keys of its configuration, exactly as for a delivered command, and
+prints one `ok` line per passed check. The hostname and device ID the command prints first come from the unsigned part
+of the file and are only a hint.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | The removal started. |
+| `1` | Refused (the failed check and its reason are printed) or no agent answered; this file was not used, and the device showed no removal when checked (no uninstall unit running or failed, no plan in `/root/paddock-uninstall/`, no removal in the agent's state, no summary of that removal). Exit 1 without that check: not run as root, or another `unenroll --release` is running (nothing was handed over). |
+| `2` | Usage error. |
+| `3` | Deferred: the removal is accepted and starts by itself as soon as the printed cause has passed (`agent_update_running`: a new agent version waits for or is in its trial, or until a failed rollback is resolved — this hold has no time limit by design, waiting is the safe direction; `supervisor_upgrade_running`; `start_deferred`: the start is pending or was interrupted, the agent retries every 10 seconds), also without a connection to the server, unless the request is cancelled in the portal before it starts and the device reaches the server. A removal released by file starts from the agent's 10-second tick; one requested online and confirmed by the server starts after the agent's next check-in. Also `pending`: a removal accepted earlier starts once the server confirms it or the same, unexpired release file is run again. |
+| `4` | This file was not used (refused or no agent answered), and the device shows a removal pending, running or ran: the uninstall unit is running or failed, the helper's plan exists, the agent's state holds a removal or cannot be read, or the helper's summary belongs to that removal or Paddock is no longer enrolled (a summary of an earlier removal after which Paddock was enrolled again does not count). The evidence is printed; check `/root/paddock-uninstall/result.json` and `journalctl -u paddock-uninstall`. While the helper runs, the agent is stopped and cannot answer. |
+| `5` | Outcome unknown: the agent took this file, but its answer did not arrive (interrupted with Ctrl-C, no answer within 5 minutes, or a disk error after the file was put in place that could not be taken back). The agent may still accept the file and start the removal. Check `journalctl -u paddock-supervisor`, `journalctl -u paddock-uninstall` and `/root/paddock-uninstall/`, or run the file again, which reports the state. |
+
+Whenever a removal is pending on the device, the command reports it (exit 0 started, 3 deferred or pending, 4 when only
+the device's own evidence shows it), also when
+this file has expired, is badly signed or belongs to another request; such a file is printed as refused and not used. Only one
+`unenroll --release` runs at a time; a second one is refused and hands nothing over. Accepted residual risk:
+the agent accepts any validly signed, unexpired uninstall command for its device from a file, also one requested for
+online delivery. Root, who could capture such a command, keeps local administrator rights by design.
+
 ## Cancelling
 
 *Cancel request* in the danger zone (`POST …/uninstall/cancel`) withdraws the removal while the command is `pending`,
