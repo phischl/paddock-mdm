@@ -42,9 +42,6 @@ func (h *Helper) stopServices(ctx context.Context) string {
 	return stepDone
 }
 
-// dmsIssueFile is the dead man's switch warning on the login screen (agent dms.go).
-const dmsIssueFile = "/etc/issue.d/80-paddock-dms.issue"
-
 // deleteSelfLock deletes a stored self-lock token like the command delete_self_lock, and its warning; a missing token
 // is success. It runs once the agent is stopped, so nothing can store a new token before the removal (M17 amendment u
 // point 1).
@@ -52,8 +49,8 @@ func (h *Helper) deleteSelfLock(ctx context.Context) error {
 	if err := os.Remove(h.path(paths.SelfLockFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.Remove(h.path(dmsIssueFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		slog.WarnContext(ctx, "removing the dead man's switch warning failed", "path", dmsIssueFile, "error", err)
+	if err := os.Remove(h.path(paths.DMSIssueFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.WarnContext(ctx, "removing the dead man's switch warning failed", "path", paths.DMSIssueFile, "error", err)
 	}
 	return nil
 }
