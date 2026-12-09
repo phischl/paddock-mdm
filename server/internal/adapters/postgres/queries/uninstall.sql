@@ -20,7 +20,8 @@ SELECT d.uninstall_mode::text AS mode, d.uninstall_requested_at::timestamptz AS 
        d.uninstalled_at, coalesce(c.result ->> 'local_admin', '')::text AS local_admin,
        coalesce(c.result ->> 'tpm', '')::text AS tpm, c.delivered_at AS command_delivered_at,
        c.finished_at AS command_finished_at,
-       CASE WHEN c.status = 'failed' THEN left(coalesce(c.result ->> 'reason', ''), 256) ELSE '' END::text AS refused_reason
+       CASE WHEN c.status = 'failed' THEN left(coalesce(c.result ->> 'reason', ''), 256) ELSE '' END::text AS refused_reason,
+       CASE WHEN c.params ->> 'delivery' = 'release_file' THEN 'release_file' ELSE 'online' END::text AS delivery
 FROM device d LEFT JOIN device_command c ON c.id = d.uninstall_command_id
 WHERE d.id = @id AND d.uninstall_requested_at IS NOT NULL;
 

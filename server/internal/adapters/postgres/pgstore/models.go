@@ -674,6 +674,16 @@ type DeviceOwner struct {
 	AssignedBy     uuid.NullUUID
 }
 
+type DeviceReleaseFile struct {
+	CommandID        uuid.UUID
+	OrganizationID   uuid.UUID
+	DeviceID         uuid.UUID
+	Envelope         []byte
+	CreatedAt        time.Time
+	Downloads        int32
+	LastDownloadedAt *time.Time
+}
+
 type DeviceResourceStatus struct {
 	DeviceID       uuid.UUID
 	OrganizationID uuid.UUID

@@ -183,11 +183,13 @@ type SupervisorRetry struct {
 }
 
 // PendingUninstall is an accepted uninstall command; Reported is set once the server accepted its result (2xx),
-// LaunchedAt once the removal was started.
+// Released when it came from a release file and starts without that acceptance (plan M20 decision 38), LaunchedAt once
+// the removal was started.
 type PendingUninstall struct {
 	CommandID  string     `json:"command_id"`
 	Mode       string     `json:"mode"`
 	Reported   bool       `json:"reported,omitempty"`
+	Released   bool       `json:"released,omitempty"`
 	LaunchedAt *time.Time `json:"launched_at,omitempty"`
 }
 

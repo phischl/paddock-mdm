@@ -3,11 +3,13 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"mime"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/phischl/paddock-mdm/pkg/command"
 	"github.com/phischl/paddock-mdm/pkg/protocol"
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
 	"github.com/phischl/paddock-mdm/server/internal/app"
@@ -373,7 +375,8 @@ func (h *handlers) UpdateDeviceAgent(ctx context.Context, req adminapi.UpdateDev
 
 func (h *handlers) UninstallDevice(ctx context.Context, req adminapi.UninstallDeviceRequestObject) (adminapi.UninstallDeviceResponseObject, error) {
 	in := app.UninstallInput{Mode: string(req.Body.Mode), ConfirmHostname: req.Body.ConfirmHostname, Reason: req.Body.Reason,
-		ClearTPM: deref(req.Body.ClearTpm, false), KeepLocalAdmin: deref(req.Body.KeepLocalAdmin, false)}
+		ClearTPM: deref(req.Body.ClearTpm, false), KeepLocalAdmin: deref(req.Body.KeepLocalAdmin, false),
+		Delivery: string(deref(req.Body.Delivery, adminapi.DeviceUninstallRequestDeliveryOnline))}
 	d, err := h.transition(ctx, req.Id, func(ctx context.Context, id uuid.UUID) (pgstore.Device, error) {
 		return h.uninstalls.Request(ctx, id, in)
 	})
@@ -391,13 +394,29 @@ func (h *handlers) CancelDeviceUninstall(ctx context.Context, req adminapi.Cance
 	return adminapi.CancelDeviceUninstall200JSONResponse{DeviceJSONResponse: adminapi.DeviceJSONResponse(d)}, nil
 }
 
+// DownloadDeviceReleaseFile returns the offline release file of the device's open uninstall (plan M20 decision 37).
+func (h *handlers) DownloadDeviceReleaseFile(ctx context.Context, req adminapi.DownloadDeviceReleaseFileRequestObject) (adminapi.DownloadDeviceReleaseFileResponseObject, error) {
+	f, err := h.uninstalls.DownloadReleaseFile(ctx, req.Id)
+	if err != nil {
+		return nil, err
+	}
+	// Hostnames are any printable text the device reported; FormatMediaType quotes or encodes them.
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": "paddock-release-" + f.Hostname + ".json"})
+	return adminapi.DownloadDeviceReleaseFile200JSONResponse{
+		Body: adminapi.DeviceReleaseFile{PaddockRelease: command.ReleaseFileVersion, DeviceId: f.DeviceID, Hostname: f.Hostname,
+			ExpiresAt: f.ExpiresAt, Command: f.Envelope},
+		Headers: adminapi.DownloadDeviceReleaseFile200ResponseHeaders{ContentDisposition: &disposition},
+	}, nil
+}
+
 // toDeviceUninstall is the uninstall of a device; nil without one.
 func toDeviceUninstall(u *pgstore.GetDeviceUninstallRow, overdue bool) *adminapi.DeviceUninstall {
 	if u == nil {
 		return nil
 	}
 	out := &adminapi.DeviceUninstall{Mode: adminapi.DeviceUninstallMode(u.Mode), RequestedAt: u.RequestedAt.UTC(),
-		CommandId: u.CommandID, CommandStatus: u.CommandStatus, UninstalledAt: utcPtr(u.UninstalledAt), ReportOverdue: overdue}
+		CommandId: u.CommandID, CommandStatus: u.CommandStatus, UninstalledAt: utcPtr(u.UninstalledAt), ReportOverdue: overdue,
+		Delivery: adminapi.DeviceUninstallDelivery(u.Delivery)}
 	if u.LocalAdmin != "" {
 		out.LocalAdmin = &u.LocalAdmin
 	}
