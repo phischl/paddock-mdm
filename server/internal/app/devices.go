@@ -68,6 +68,8 @@ type DeviceQuery struct {
 	// decision 43).
 	EnrollmentMethods []string
 	ConfigModes       []string
+	// RebootPending selects the devices that wait for a restart (true) or do not (false), plan M20 decision 19.
+	RebootPending *bool
 }
 
 // List returns one page of devices with their status.
@@ -107,7 +109,7 @@ func listDevices(ctx context.Context, q *pgstore.Queries, query DeviceQuery, out
 	n, err := q.CountDevices(ctx, pgstore.CountDevicesParams{
 		QPattern: query.Page.QPattern, States: query.States, DeviceGroupID: group, DiskStates: query.DiskStates, Contacts: query.Contacts,
 		SecurityOverdueWindow: overdue, OwnerID: nullID(query.OwnerID), ComponentOutdated: query.ComponentOutdated, CountLimit: countLimit,
-		EnrollmentMethods: query.EnrollmentMethods, ConfigModes: query.ConfigModes,
+		EnrollmentMethods: query.EnrollmentMethods, ConfigModes: query.ConfigModes, RebootPending: query.RebootPending,
 	})
 	if err != nil {
 		return fmt.Errorf("count devices: %w", err)
@@ -117,6 +119,7 @@ func listDevices(ctx context.Context, q *pgstore.Queries, query DeviceQuery, out
 		QPattern: query.Page.QPattern, States: query.States, DeviceGroupID: group, DiskStates: query.DiskStates, Contacts: query.Contacts,
 		SecurityOverdueWindow: overdue, OwnerID: nullID(query.OwnerID), ComponentOutdated: query.ComponentOutdated, Sort: query.Page.Sort, SkipRows: query.Page.Offset,
 		MaxRows: query.Page.Limit, EnrollmentMethods: query.EnrollmentMethods, ConfigModes: query.ConfigModes,
+		RebootPending: query.RebootPending,
 	})
 	if err != nil {
 		return fmt.Errorf("list devices: %w", err)

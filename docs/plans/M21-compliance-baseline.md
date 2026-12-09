@@ -696,6 +696,76 @@ for a single number.
    organization are not counted; a worker-role `SELECT` on `api_token` and on `api_token_listed` fails with
    `insufficient_privilege`; the function without `paddock.org_id` set fails.
 
+## Amendment 2026-12-09 a (architect, PDK-1178) — api access for the live `api_tokens_active`
+
+Status: Accepted (architect, 2026-12-09). Binding; it extends amendment 2026-12-08 b point 2 ("execute for the worker
+only") and changes nothing else of amendments a and b. Trigger: `GET /api/v1/compliance/current` runs in the api role
+(`paddock_api`) and MUST call `complianceMetricsIn` (amendment 2026-12-08 a point 3), which reads
+`access.api_tokens_active` through `ComplianceActiveApiTokens`, that is through
+`paddock_compliance_active_api_tokens(integer)`. `paddock_api` has no EXECUTE on that function, so the live view would
+fail with `insufficient_privilege`. Verified against `origin/cluster/alpha12-features` at `4f551316` on 2026-12-09.
+
+Options considered:
+
+- (a) `GRANT EXECUTE` on the function to `paddock_api` — **chosen**.
+- (b) Another source in the api role (`CountApiTokens` on `api_token_listed`), chosen by a parameter or a branch in
+  `complianceMetricsIn` — rejected: it is a second implementation of one number, which amendment 2026-12-08 a point 3
+  forbids, and the live number and the stored number could drift apart unnoticed.
+- (c) Leave `api_tokens_active` out of the live view or copy it from the latest snapshot — rejected: `current` would
+  no longer return the `Metrics` shape "computed live" (decision 19), and a number up to 24 hours old would stand next
+  to live numbers without a mark.
+
+Why (a) adds no access. `paddock_api` already holds `SELECT, INSERT, UPDATE` on `api_token` under the policy `tenant`
+(`organization_id = current_setting('paddock.org_id')::uuid`, migration `00030_api_tokens.sql`). The function returns
+one count of rows the api role can already read in the same transaction; it takes no organization parameter and reads
+the organization only from `paddock.org_id` without `missing_ok`, which `db.OrgPool.InOrg` sets from the authenticated
+principal. The scoping under the api role is therefore the scoping of the `tenant` policy, and a transaction without
+an organization context fails. The function runs as `paddock_owner` (BYPASSRLS), so its `WHERE` clause is the only
+filter; the function body MUST NOT be changed by PDK-1178.
+
+1. **Migration.** PDK-1178 adds one forward-only migration with the provisional name
+   `server/migrations/paddock/00183_compliance_tokens_api_execute.sql` (the lead renumbers it to the cluster tip + 1
+   at merge). Exact content:
+   ```sql
+   -- The live compliance view (GET /api/v1/compliance/current, plan M21 amendment 2026-12-09 a) computes the same
+   -- metrics as the snapshot in the api role, so the api role may run the count of active API tokens. It adds no
+   -- access: paddock_api already reads api_token under its tenant policy, and the function reads the organization
+   -- only from paddock.org_id. Forward-only: there is no Down migration.
+   -- +goose Up
+   GRANT EXECUTE ON FUNCTION paddock_compliance_active_api_tokens(integer) TO paddock_api;
+
+   -- +goose Down
+   ```
+   The migration MUST NOT contain anything else. `00180_compliance_snapshot.sql` MUST NOT be edited (it is applied).
+2. **No other grant.** No role gets a new grant or policy on `api_token` or `api_token_listed`. No role other than
+   `paddock_worker` and `paddock_api` gets EXECUTE on the function. Amendment 2026-12-08 b point 1 (nothing on
+   `api_token` for the worker) stays.
+3. **No code branch.** `complianceMetricsIn`, `ComplianceActiveApiTokens` and the function stay unchanged.
+   `complianceMetricsIn` MUST NOT learn which role runs it. The handler of `current` calls it inside one `InOrg`
+   transaction with `now` = the server's current time.
+4. **Who sees the number.** `access.api_tokens_active` is shown in the live view to `org_admin`, `org_operator` and
+   `org_auditor`, exactly as in the stored snapshots these roles already read (decision 19). It is a count; no token
+   name, prefix, role or creator is returned.
+5. **Tests (PDK-1178, in addition to §8),** integration in `server/internal/app/compliance_integration_test.go`,
+   new test `TestComplianceAPITokenCount`:
+   - role `paddock_api` with `paddock.org_id` = organization A: `SELECT paddock_compliance_active_api_tokens(10001)`
+     equals `SELECT count(*) FROM api_token_listed WHERE status = 'active'` in the same transaction, with one active,
+     one revoked and one expired token in A and one active token in organization B (expected: 1);
+   - the same statement with `paddock.org_id` = B returns B's count (1) and not A's;
+   - role `paddock_api` without `paddock.org_id`: the statement fails;
+   - the grantees are closed: the roles returned by
+     `SELECT r.rolname FROM pg_roles r JOIN pg_proc p ON p.oid = 'paddock_compliance_active_api_tokens(integer)'::regprocedure WHERE r.rolname LIKE 'paddock\_%' AND NOT r.rolsuper AND r.oid <> p.proowner AND has_function_privilege(r.oid, p.oid, 'EXECUTE')`
+     are exactly `paddock_api` and `paddock_worker` (the query covers every role the test database has, including a
+     grant to PUBLIC), and role `paddock_platform` with `paddock.org_id` = A fails on the statement with
+     `insufficient_privilege` (42501);
+   - `TestComplianceWorkerTokenRead` stays unchanged and green.
+   The use-case test of `current` runs through the organization pool in the api role (not the superuser pool) and
+   asserts `access.api_tokens_active` equals the token list's `status=active` total.
+6. **Stop condition (added to §11).** `current` needs any further grant, policy or definer function for the api role
+   beyond point 1 → stop and report; do not add it.
+7. **ADRs.** ADR 0060 is not amended: its decision 4 names the schema and the aggregates-only rule, not database
+   grants. No changelog entry beyond the ticket's `changelog.d/PDK-1178.added.md`.
+
 ## Amendment 2026-12-09 b (architect, PDK-1180) — enrollment tokens and one-time secrets under four-eyes
 
 Status: Accepted (architect, 2026-12-09). Binding; where it contradicts decisions 34, 35 or 37, it wins. ADR 0061 is

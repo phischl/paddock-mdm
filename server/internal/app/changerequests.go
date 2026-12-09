@@ -213,6 +213,9 @@ func requireOpen(r pgstore.ChangeRequest, now time.Time) error {
 	return nil
 }
 
+// changeRequestBookkeepingTimeout bounds the bookkeeping that ends an approved request after its execution.
+const changeRequestBookkeepingTimeout = 30 * time.Second
+
 // Approve approves an open request (org_admin other than the requester, with a step-up; audited:
 // change_request.approved) and executes it at once in this order (plan M21 decision 28): the approval is recorded,
 // the stored fingerprint is compared with the target's current one (different: failed with stale_request), the
@@ -250,7 +253,10 @@ func (c *ChangeRequests) Approve(ctx context.Context, id uuid.UUID, resolve Chan
 	}
 	m, execErr := c.execute(ctx, claimed, resolve)
 	var out pgstore.ChangeRequest
-	err = c.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+	// A client that disconnects after the execution must not leave the request claimed until the interruption sweep.
+	bookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), changeRequestBookkeepingTimeout)
+	defer cancel()
+	err = c.org.InOrg(bookCtx, func(ctx context.Context, q *pgstore.Queries) error {
 		if m.finished && execErr == nil {
 			r, err := q.GetChangeRequest(ctx, id)
 			out = r

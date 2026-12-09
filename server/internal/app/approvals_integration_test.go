@@ -602,3 +602,64 @@ func TestChangeRequestListFilters(t *testing.T) {
 	same(ids(stranger, app.ChangeRequestQuery{WaitingForMe: &yes}))
 	same(ids(stranger, app.ChangeRequestQuery{RequestedBy: fromAlice}))
 }
+
+// cancellingOperation cancels the request context once the wrapped operation returned, like a client that
+// disconnects during the execution.
+type cancellingOperation struct {
+	app.ChangeOperation
+	cancel context.CancelFunc
+	err    error
+}
+
+func (o cancellingOperation) Execute(ctx context.Context) error {
+	err := o.err
+	if err == nil {
+		err = o.ChangeOperation.Execute(ctx)
+	}
+	o.cancel()
+	return err
+}
+
+// TestChangeRequestApproveClientDisconnect: a client that disconnects after the executor returned does not leave
+// the request claimed; it ends in its truthful state with exactly one change_request.approved event (PDK-1290).
+func TestChangeRequestApproveClientDisconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		execErr  error
+		state    string
+		wantCode string
+	}{
+		{name: "executed", state: changerequest.StateExecuted},
+		{name: "failed", execErr: problem.NameTaken, state: changerequest.StateFailed, wantCode: problem.NameTaken.Code},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newFourEyesWorld(t)
+			w.setFourEyes(t, true)
+			r, err := w.requests.Create(w.ctx(w.alice), w.fullRequest(), w.resolve)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := len(w.events(t, audit.CodeChangeRequestApproved))
+			ctx, cancel := context.WithCancel(w.ctx(w.bob))
+			defer cancel()
+			resolve := func(name string, pp map[string]string, body json.RawMessage) (app.ChangeOperation, error) {
+				op, err := w.resolve(name, pp, body)
+				return cancellingOperation{ChangeOperation: op, cancel: cancel, err: tc.execErr}, err
+			}
+			done, err := w.requests.Approve(ctx, r.ID, resolve)
+			if err != nil || done.State != tc.state {
+				t.Fatalf("approval = %+v, %v; want state %s", done, err, tc.state)
+			}
+			if tc.wantCode != "" && (done.ResultCode == nil || *done.ResultCode != tc.wantCode) {
+				t.Fatalf("result code = %v, want %s", done.ResultCode, tc.wantCode)
+			}
+			got, err := w.requests.Get(w.ctx(w.bob), r.ID)
+			if err != nil || got.State != tc.state {
+				t.Fatalf("stored request = %+v, %v; want state %s", got, err, tc.state)
+			}
+			if n := len(w.events(t, audit.CodeChangeRequestApproved)) - before; n != 1 {
+				t.Fatalf("%d change_request.approved events, want 1", n)
+			}
+		})
+	}
+}

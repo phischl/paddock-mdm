@@ -91,6 +91,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
     items: [
       { to: '/software', label: 'nav.software', icon: 'package-search', shortcut: 'g s', visible: orgReader },
       { to: '/vulnerabilities', label: 'nav.vulnerabilities', icon: 'bug', shortcut: 'g v', visible: orgReader },
+      { to: '/compliance', label: 'nav.compliance', icon: 'layout-dashboard', visible: orgReader, testid: 'nav-compliance' },
       { to: '/compliance/baseline', label: 'nav.baseline', icon: 'shield-check', visible: orgReader, testid: 'nav-baseline' },
       { to: '/patch-compliance', label: 'nav.patchCompliance', icon: 'file-check', visible: orgReader, testid: 'nav-patch-compliance' },
     ],
@@ -107,6 +108,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
       { to: '/settings/approvals', label: 'nav.approvalSettings', icon: 'shield-check', visible: orgReader, testid: 'nav-approval-settings' },
       { to: '/settings/mcp', label: 'nav.mcpSettings', icon: 'cog', visible: orgReader },
       { to: '/settings/updates', label: 'nav.updateSettings', icon: 'refresh-cw', visible: orgReader },
+      { to: '/settings/reboot', label: 'nav.rebootSettings', icon: 'refresh-cw', visible: orgReader },
       { to: '/settings/rollout', label: 'nav.rolloutSettings', icon: 'rocket', visible: orgReader },
       { to: '/settings/privacy', label: 'nav.privacySettings', icon: 'shield', visible: orgReader },
       { to: '/settings/patch-sla', label: 'nav.patchSlaSettings', icon: 'timer', visible: orgReader },

@@ -108,6 +108,8 @@ type handlers struct {
 	approvals       *app.Approvals
 	changeRequests  *app.ChangeRequests
 	patchCompliance *app.PatchCompliance
+	// compliance is the compliance dashboard (plan M21 §3.5).
+	compliance *app.ComplianceDashboard
 	// diagnostics are the diagnostics bundles of devices (ADR 0048).
 	diagnostics *app.Diagnostics
 	// mcpSettings are the MCP policies of the organizations and the platform (plan M14 §3.4 item 17).

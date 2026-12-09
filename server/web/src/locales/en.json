@@ -15,6 +15,47 @@
     "readOnly": "Only organization administrators can change the privacy settings.",
     "saved": "The privacy settings were saved."
   },
+  "reboot": {
+    "title": "Restarts",
+    "intro": "What devices do once a restart is pending after updates. A device group can override this.",
+    "legend": "Pending restart",
+    "mode": "Mode",
+    "modes": { "off": "Off", "notify": "Notify", "enforce": "Enforce" },
+    "modeHint": {
+      "off": "Devices only report that a restart is pending.",
+      "notify": "Users are told once a restart has been pending longer than the notice period.",
+      "enforce": "Devices restart on their own after the deadline; users can postpone."
+    },
+    "fields": {
+      "notify_after_days": "Tell users after",
+      "deadline_days": "Restart after",
+      "max_deferrals": "Postponements allowed",
+      "deferral_hours": "Each postponement adds"
+    },
+    "units": { "notify_after_days": "days", "deadline_days": "days", "max_deferrals": "times", "deferral_hours": "hours" },
+    "hints": {
+      "notify_after_days": "Days after the restart became pending until the user is told (0 to 30).",
+      "deadline_days": "Days after which an enforcing device restarts; greater than the notice period (1 to 60).",
+      "max_deferrals": "How often users may postpone one pending restart (0 to 10).",
+      "deferral_hours": "Hours each postponement adds (1 to 72)."
+    },
+    "range": "Enter a whole number from {min} to {max}.",
+    "deadlineAfterNotify": "The deadline must be later than the notice period.",
+    "notice": "With \"Enforce\", a device restarts on its own after the deadline, also while it cannot reach the server. A device with a boot PIN then waits at the PIN prompt until its user enters it. Unsaved work in programs that do not block a shutdown can be lost; users are warned 24 hours, 1 hour and 15 minutes before.",
+    "groupsHint": "A device in several groups with an override takes the least intrusive mode and the largest value of each number.",
+    "readOnly": "Only administrators and operators change the reboot policy.",
+    "saved": "Reboot policy saved.",
+    "enforceConfirm": {
+      "title": "Restart devices automatically?",
+      "waiting": "{count, plural, =0 {No device waits for a restart right now.} one {# device waits for a restart and restarts after the deadline.} other {# devices wait for a restart and restart after the deadline.}}",
+      "confirm": "Enforce restarts"
+    },
+    "group": {
+      "title": "Restart policy",
+      "override": "Override the organization's restart policy",
+      "hint": "Without an override the group's devices follow the organization's restart policy."
+    }
+  },
   "patchSla": {
     "title": "Patch SLA",
     "intro": "How many days a vulnerability with an available fix may stay open on a device, per severity. The patch compliance report and the attention list count a finding as breached once it is open longer; a daily summary event names the breaches.",
@@ -157,6 +198,7 @@
     "updateSettings": "Updates",
     "privacySettings": "Privacy",
     "patchSlaSettings": "Patch SLA",
+    "rebootSettings": "Restarts",
     "rolloutSettings": "Rollouts",
     "apiTokens": "API tokens",
     "changeSets": "Change sets",
@@ -187,6 +229,7 @@
     "platformAccessReview": "Platform access review",
     "softwareRequests": "Software requests",
     "baseline": "Baseline",
+    "compliance": "Compliance",
     "approvals": "Approvals",
     "approvalSettings": "Approval setting"
   },
@@ -376,7 +419,8 @@
       "purged": "{deleted, plural, one {# expired entry} other {# expired entries}} of {store} were deleted"
     },
     "compliance": {
-      "snapshot_recorded": "Compliance snapshot of {day} recorded: {devices_active, plural, one {# active device} other {# active devices}}, {encryption_compliant, number} encrypted, {findings_tamper_open, number} open tamper findings"
+      "snapshot_recorded": "Compliance snapshot of {day} recorded: {devices_active, plural, one {# active device} other {# active devices}}, {encryption_compliant, number} encrypted, {findings_tamper_open, number} open tamper findings",
+      "exported": "{actor} exported the compliance snapshots of {from} to {to} as {format}"
     },
     "title": "Audit log",
     "from": "From",
@@ -535,6 +579,9 @@
       "software_self_service": "{outcome, select, succeeded {{user} {action, select, install {installed} update {updated} remove {removed} other {changed}} an application on the device {target} through self-service} refused {The device {target} refused the self-service {action} of {user} ({reason})} other {The self-service {action} of {user} failed on the device {target} ({reason})}}",
       "software_requested": "{user} asked on the device {target} for an application that needs approval",
       "software_request_withdrawn": "{user} withdrew a request on the device {target} for an application that needs approval",
+      "reboot_deferred": "The device {target} postponed its restart ({deferrals_used, number} of {max_deferrals, number} postponements used)",
+      "reboot_performed": "The device {target} restarted to finish installing updates (pending since {pending_since}, {deferrals_used, number} postponements used)",
+      "reboot_failed": "The device {target} did not restart at its deadline ({reason, select, inhibited {a session or a running operation held it back} command_failed {the restart command failed} other {{reason}}})",
       "stale_warning": "The device {target} has not contacted Paddock for {threshold_h, number} hours (warning)",
       "stale_critical": "The device {target} has not contacted Paddock for {threshold_h, number} hours and is presumed lost",
       "stale_cleared": "The device {target} contacted Paddock again",
@@ -1586,6 +1633,13 @@
       "targetHint": "Target = last completed release. A running rollout does not move it; a component newer than its target counts as up to date."
     },
     "componentFilter": "Component outdated",
+    "reboot": {
+      "filter": "Restart",
+      "pending": "Restart pending",
+      "pendingSince": "Restart pending since",
+      "dueAt": "Restarts on {at}",
+      "deferralsUsed": "{count, plural, one {# postponement used} other {# postponements used}}"
+    },
     "reportOnly": {
       "banner": "This device is in report-only mode: it reports what it would change and changes nothing. Pending rows list the planned changes.",
       "chip": "Report-only",
@@ -2827,7 +2881,7 @@
       "heldBack": "Kept back",
       "holds": "Held packages",
       "noHolds": "None",
-      "rebootRequired": "The device needs a reboot to finish its updates. Paddock never reboots devices for updates.",
+      "rebootRequired": "The device needs a reboot to finish its updates. Paddock restarts it only when a restart policy in enforce mode applies.",
       "conflict": "{package} is held with different versions ({versions}); the device keeps {chosen}."
     }
   },
@@ -2857,7 +2911,8 @@
       "report_only": "Report-only, waiting for enforcement",
       "software_requests_open": "Software requests waiting",
       "patch_sla_breached": "Patch SLA breached",
-      "baseline_failed": "Baseline check failing"
+      "baseline_failed": "Baseline check failing",
+      "reboot_overdue": "Restart overdue"
     },
     "action": {
       "stale_warning": "Open device",
@@ -2880,7 +2935,8 @@
       "report_only": "Open device",
       "software_requests_open": "Open device",
       "patch_sla_breached": "Open device",
-      "baseline_failed": "Open device"
+      "baseline_failed": "Open device",
+      "reboot_overdue": "Open device"
     },
     "more": "+{count}",
     "empty": {
@@ -4218,6 +4274,71 @@
     "passphraseNote": "Use a generated passphrase of at least 20 characters, for example from a password manager. A public key is safer.",
     "until": "Recovery export available until {time}.",
     "closed": "The recovery export closed 20 minutes before the deletion."
+  },
+  "compliance": {
+    "title": "Compliance",
+    "statement": "These numbers describe what the devices and Paddock reported on that day. A check on a device can be falsified by someone with administrator rights on that device. Each day's numbers are sealed in the audit log; the hash shown here must equal the hash in the linked audit event.",
+    "day": "Day",
+    "dayHint": "Empty shows today, live",
+    "backToLive": "Today (live)",
+    "forbidden": {
+      "title": "No access to the compliance numbers",
+      "description": "Only administrators, operators and auditors of the organization can see them."
+    },
+    "noSnapshot": {
+      "title": "No snapshot for this day",
+      "description": "Paddock stored no numbers for {day}. Snapshots are taken once per UTC day and kept for 1095 days."
+    },
+    "liveNote": "Live numbers, computed now. They are not stored and not sealed; the daily snapshot of today is taken after midnight UTC.",
+    "storedNote": "Stored numbers of {day}, taken",
+    "hash": "SHA-256 of the numbers",
+    "sealLink": "Open the sealing audit events",
+    "sealEvent": "Sealing event",
+    "cves": "Vulnerabilities, counted as CVEs and not as devices: {critical, number} critical and {high, number} high. A count of more than 10000 shows as 10000.",
+    "kpi": {
+      "devicesActive": "Active devices",
+      "devicesActiveNote": "Devices in state active",
+      "encryption": "Disks compliant",
+      "encryptionNote": "Active devices with a compliant disk",
+      "agent": "Agent current",
+      "agentNote": "Active devices on the current agent release",
+      "staleCritical": "Contact lost (critical)",
+      "staleCriticalNote": "Active devices silent beyond the critical limit",
+      "securityOverdue": "Security updates overdue",
+      "securityOverdueNote": "Active devices",
+      "pastSla": "Past the patch SLA",
+      "pastSlaNote": "Devices with a finding open longer than the SLA",
+      "baseline": "Baseline all passing",
+      "baselineNote": "Active devices passing every applicable check",
+      "tamper": "Open tamper findings",
+      "tamperNote": "Findings on devices of any state"
+    },
+    "trends": {
+      "title": "Trends",
+      "range": "Trend range",
+      "days": "{days, plural, one {# day} other {# days}}",
+      "stored": "{count, plural, =0 {No stored day in this range} one {# stored day in this range} other {# stored days in this range}}",
+      "notEnough": "At least two stored days are needed for a trend.",
+      "series": "{label}: from {first, number} to {last, number}, lowest {min, number}, highest {max, number}",
+      "summary": "{first, number} to {last, number} (lowest {min, number}, highest {max, number})"
+    },
+    "checks": {
+      "title": "Baseline checks",
+      "off": "The baseline was off on this day: no check result was counted.",
+      "check": "Check",
+      "failing": "Failing",
+      "passing": "Passing",
+      "unanswered": "Unanswered",
+      "empty": {
+        "title": "No checks",
+        "description": "No baseline check matches your search."
+      },
+      "excepted": "Excepted"
+    },
+    "export": {
+      "title": "Export",
+      "description": "The stored days from {from} to {to} as a file for a management review or an audit: one line per day with the headline numbers and the hash."
+    }
   },
   "approvals": {
     "title": "Approvals",

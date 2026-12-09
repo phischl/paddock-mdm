@@ -104,6 +104,8 @@ type Deps struct {
 	PatchCompliance *app.PatchCompliance
 	// Baseline is the organization's baseline selection and results (plan M21 decisions 6 to 9).
 	Baseline *app.Baseline
+	// Compliance is the compliance dashboard: live numbers, stored snapshots and their export (plan M21 §3.5).
+	Compliance *app.ComplianceDashboard
 	// Approvals and ChangeRequests are four-eyes approval (ADR 0061, plan M21 decisions 22 to 32).
 	Approvals      *app.Approvals
 	ChangeRequests *app.ChangeRequests
@@ -287,6 +289,7 @@ var privileged = map[string]struct {
 	"POST /api/v1/change-requests/{id}/reject":                             {app.ScopeOrg, app.SpecChangeRequestReject},
 	"POST /api/v1/change-requests/{id}/cancel":                             {app.ScopeOrg, app.SpecChangeRequestCancel},
 	"GET /api/v1/patch-compliance/export":                                  {app.ScopeOrg, app.SpecPatchComplianceExported},
+	"GET /api/v1/compliance/snapshots/export":                              {app.ScopeOrg, app.SpecComplianceExported},
 	"PUT /api/v1/settings/rollout":                                         {app.ScopeOrg, app.SpecRolloutSettings},
 	"POST /api/v1/config-rollouts/{id}/halt":                               {app.ScopeOrg, app.SpecConfigRolloutHalt},
 	"POST /api/v1/config-rollouts/{id}/resume":                             {app.ScopeOrg, app.SpecConfigRolloutResume},
@@ -399,7 +402,8 @@ func NewHandler(d Deps) http.Handler {
 		inventory: d.Inventory, configStatus: d.ConfigStatus, updates: d.Updates, reboot: d.RebootPolicies, rolloutSettings: d.RolloutSettings, configRollouts: d.ConfigRollouts, privacy: d.Privacy, readAudit: d.ReadAudit, attention: d.Attention, findings: d.Findings, notifications: d.Notifications, accountList: d.AccountList, overview: d.Overview, apiTokens: d.APITokens, softwareSources: d.SoftwareSources, softwarePackages: d.SoftwarePackages, softwareCatalog: d.SoftwareCatalog, softwareRequests: d.SoftwareRequests, softwareStatus: d.SoftwareStatus, compileWarnings: d.CompileWarnings, backupTargets: d.BackupTargets, backupSchedule: d.BackupSchedule, backupRuns: d.BackupRuns, backupRestorePlans: d.BackupRestorePlans,
 		securityReview: d.SecurityReview,
 		accessReview:   d.AccessReview,
-		patchSLA:       d.PatchSLA, patchCompliance: d.PatchCompliance, baseline: d.Baseline, approvals: d.Approvals, changeRequests: d.ChangeRequests,
+		patchSLA:       d.PatchSLA, patchCompliance: d.PatchCompliance, baseline: d.Baseline, compliance: d.Compliance,
+		approvals: d.Approvals, changeRequests: d.ChangeRequests,
 		diagnostics: d.Diagnostics,
 		declarative: d.Declarative, ipAllowlist: d.IPAllowlist, now: d.Now, sessions: d.EndSessions,
 		autoUnseal:   d.AutoUnseal,
