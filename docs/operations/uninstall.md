@@ -86,6 +86,27 @@ lockout authorization is set), the helper writes `5` to `/sys/class/tpm/tpm0/ppi
 whoever is at the device to confirm the clear at the next boot (`tpm: requested_at_next_boot`). Any other failure is
 `tpm: failed`.
 
+## Offline: the release file
+
+For a device that cannot reach the server, request the removal with *Delivery: release file*. While the command is
+open, *Download release file* in the danger zone (step-up, then typing the hostname) saves
+`paddock-release-<hostname>.json` (`device.release_file_downloaded`). The file cannot be recalled; it stays valid until
+the command expires, so keep it like a key. On the device, root runs `sudo paddockd unenroll --release FILE`; the running
+agent verifies the signed command with the command keys of its configuration, exactly as for a delivered command, and
+prints one `ok` line per passed check. The hostname and device ID the command prints first come from the unsigned part
+of the file and are only a hint.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | The removal started. |
+| `1` | Refused (the failed check and its reason are printed), or no agent answered; nothing was removed unless the output says the outcome is unknown. |
+| `2` | Usage error. |
+| `3` | Deferred: the removal is accepted and starts by itself as soon as the printed cause has passed (`supervisor_upgrade_running`, `start_deferred`), also without a connection to the server. Do not cancel it in the portal expecting nothing to happen; running the file again reports the state. |
+
+Only one `unenroll --release` runs at a time; a second one is refused and hands nothing over. Accepted residual risk:
+the agent accepts any validly signed, unexpired uninstall command for its device from a file, also one requested for
+online delivery. Root, who could capture such a command, keeps local administrator rights by design.
+
 ## Cancelling
 
 *Cancel request* in the danger zone (`POST …/uninstall/cancel`) withdraws the removal while the command is `pending`,

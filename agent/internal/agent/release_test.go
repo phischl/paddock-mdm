@@ -12,6 +12,8 @@ import (
 
 	"github.com/phischl/paddock-mdm/agent/internal/fsutil"
 	"github.com/phischl/paddock-mdm/agent/internal/release"
+	"github.com/phischl/paddock-mdm/agent/internal/state"
+	"github.com/phischl/paddock-mdm/agent/internal/supervisorpkg"
 	"github.com/phischl/paddock-mdm/agent/internal/testgw"
 	"github.com/phischl/paddock-mdm/pkg/bundle"
 	"github.com/phischl/paddock-mdm/pkg/command"
@@ -178,5 +180,105 @@ func TestUninstallDeliveryParam(t *testing.T) {
 		if status, _ := a.uninstallCommand(context.Background(), uninstallCmd(params)); status != want {
 			t.Errorf("%s: %s, want %s", params, status, want)
 		}
+	}
+}
+
+// TestReleaseFileDeferredBySupervisorUpgrade (review 1 finding 2): while a supervisor upgrade runs, the file is accepted
+// and the answer is deferred, not a refusal; offline, the session tick starts the released removal once the upgrade
+// ended, without a check-in. An accepted online removal whose result the server has not accepted is never started by
+// the tick.
+func TestReleaseFileDeferredBySupervisorUpgrade(t *testing.T) {
+	a, launched, g := releaseAgent(t)
+	g.ResultFail = http.StatusServiceUnavailable
+	now := time.Now().UTC()
+	a.d.Now = func() time.Time { return now }
+	marker := `{"version":"1.2.0","from_version":"1.1.0","started_at":"` + now.Add(-time.Minute).Format(time.RFC3339) + `"}`
+	if err := fsutil.WriteFile(a.d.Layout.SupervisorUpgrade(), []byte(marker), 0o600, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	resp := handRelease(t, a, releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, now.Add(time.Hour)))
+	if resp.Started || !resp.Deferred || resp.Failed != "" || resp.Reason != release.ReasonSupervisorUpgrade || len(*launched) != 0 {
+		t.Fatalf("response %+v, launched %v", resp, *launched)
+	}
+	if st, _ := state.Load(a.d.Layout.State()); st.PendingUninstall == nil || !st.PendingUninstall.Released {
+		t.Fatalf("released mark not persisted: %+v", st.PendingUninstall)
+	}
+	a.launchReleased(context.Background())
+	if len(*launched) != 0 {
+		t.Fatal("started during the supervisor upgrade")
+	}
+	if err := supervisorpkg.WriteResult(a.d.Layout, supervisorpkg.Result{Version: "1.2.0", FromVersion: "1.1.0",
+		Outcome: protocol.SupervisorOutcomeRolledBack, At: now}); err != nil {
+		t.Fatal(err)
+	}
+	a.launchReleased(context.Background())
+	a.launchReleased(context.Background())
+	if len(*launched) != 1 || a.st.PendingUninstall.LaunchedAt == nil {
+		t.Fatalf("launched %v after the upgrade ended", *launched)
+	}
+	// Running the file again reports the started removal instead of a refusal.
+	if resp := handRelease(t, a, releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, now.Add(time.Hour))); !resp.Started {
+		t.Fatalf("second run: %+v", resp)
+	}
+
+	online, onlineLaunched, _ := releaseAgent(t)
+	if status, _ := online.uninstallCommand(context.Background(), uninstallCmd(`{"mode":"leave"}`)); status != protocol.CommandSucceeded {
+		t.Fatal(status)
+	}
+	online.launchReleased(context.Background())
+	if len(*onlineLaunched) != 0 {
+		t.Fatal("the tick started an online removal the server has not accepted")
+	}
+}
+
+// TestReleaseFileAdoptsAcceptedRemoval (review 1 finding 4): an agent that stopped after accepting the file's command
+// but before releasing it leaves a pending removal that no check-in resolves offline; running the file again adopts
+// it, keeps its result for the server and starts the removal. A pending removal of another command refuses the file.
+func TestReleaseFileAdoptsAcceptedRemoval(t *testing.T) {
+	a, launched, g := releaseAgent(t)
+	g.ResultFail = http.StatusServiceUnavailable
+	cmd := &command.Command{CommandID: releaseCmdID, DeviceID: testgw.DeviceID, OrganizationID: testgw.OrgID, Type: command.TypeUninstall,
+		Params: json.RawMessage(`{"mode":"leave","delivery":"release_file"}`), IssuedAt: time.Now().UTC().Add(-time.Hour)}
+	a.st.ExecutedCommands = map[string]time.Time{releaseCmdID: a.d.Now()}
+	if status, _ := a.uninstallCommand(context.Background(), cmd); status != protocol.CommandSucceeded {
+		t.Fatal(status)
+	}
+	resp := handRelease(t, a, releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour)))
+	if !resp.Started || len(*launched) != 1 || !a.st.PendingUninstall.Released {
+		t.Fatalf("response %+v, launched %v", resp, *launched)
+	}
+	if len(a.st.CommandResults) != 1 || a.st.CommandResults[0].CommandID != releaseCmdID || a.st.CommandResults[0].Status != protocol.CommandSucceeded {
+		t.Fatalf("result for the server %+v", a.st.CommandResults)
+	}
+
+	b, bLaunched, _ := releaseAgent(t)
+	if status, _ := b.uninstallCommand(context.Background(), uninstallCmd(`{"mode":"leave"}`)); status != protocol.CommandSucceeded {
+		t.Fatal(status)
+	}
+	resp = handRelease(t, b, releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour)))
+	if resp.Started || resp.Deferred || resp.Reason != release.ReasonUninstallPending || len(*bLaunched) != 0 {
+		t.Fatalf("other pending command: %+v, launched %v", resp, *bLaunched)
+	}
+}
+
+// TestReleaseFileDeferredByInterruptedStart (review 1 finding 2): an agent stop that interrupts systemd-run leaves the
+// released removal deferred, not refused; the next session tick starts it.
+func TestReleaseFileDeferredByInterruptedStart(t *testing.T) {
+	a, launched, g := releaseAgent(t)
+	g.ResultFail = http.StatusServiceUnavailable
+	ctx, cancel := context.WithCancel(context.Background())
+	run := a.d.RunUnit
+	a.d.RunUnit = func(context.Context, string, ...string) error {
+		cancel()
+		return errors.New("signal: terminated")
+	}
+	resp := a.release(ctx, releaseEnvelope(t, releaseCmdID, testgw.DeviceID, command.TypeUninstall, time.Now().Add(time.Hour)))
+	if resp.Started || !resp.Deferred || resp.Reason != release.ReasonStartDeferred || resp.Failed != "" {
+		t.Fatalf("response %+v", resp)
+	}
+	a.d.RunUnit = run
+	a.launchReleased(context.Background())
+	if len(*launched) != 1 || a.st.PendingUninstall == nil || a.st.PendingUninstall.LaunchedAt == nil {
+		t.Fatalf("launched %v, pending %+v", *launched, a.st.PendingUninstall)
 	}
 }

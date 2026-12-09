@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/commands"
@@ -57,6 +58,11 @@ func (a *Agent) handleReleaseRequest(ctx context.Context) {
 // executor and hands an uninstall command to the same path as a delivered one (uninstallCommand, launchUninstall).
 // The result is kept like a delivered command's and reported while the server is reachable: a refusal of the result
 // (cancelled or expired on the server) withdraws the removal as online; an unreachable server does not hold it up.
+// A pending removal of the same command (accepted but not released because the agent stopped in between, delivered
+// online while the server is unreachable, or released and deferred) is adopted instead of refused; one of another
+// command refuses the file. When the removal
+// cannot start yet (a supervisor upgrade runs, the start was interrupted), the answer is deferred, never a refusal:
+// the released removal starts from the session tick (launchReleased) without the server.
 func (a *Agent) release(ctx context.Context, envelope []byte) release.Response {
 	refuse := func(failed, reason string) release.Response {
 		resp := release.Response{Failed: failed, Reason: reason}
@@ -71,28 +77,44 @@ func (a *Agent) release(ctx context.Context, envelope []byte) release.Response {
 	if a.st.Status != state.StatusActive {
 		return refuse(checkDevice, release.ReasonNotActive)
 	}
-	if a.st.PendingUninstall != nil {
-		return refuse(checkExecuted, release.ReasonUninstallPending)
-	}
-	if a.st.ExecutedCommands == nil {
-		a.st.ExecutedCommands = map[string]time.Time{}
-	}
 	var keys *bundle.Keys
 	if a.current != nil {
 		keys = a.current.Keys
 	}
-	res, err := a.d.Commands.RunRelease(ctx, envelope, keys, a.st.DeviceID, a.d.Config.OrganizationID, a.st.ExecutedCommands,
-		func() error { return state.Save(a.d.Layout.State(), a.st) })
-	if err != nil {
-		slog.WarnContext(ctx, "release file refused", "error", err)
-		return refuse(releaseFailure(err))
-	}
-	a.st.CommandResults = append(a.st.CommandResults, state.CommandResult{CommandID: res.CommandID, Status: res.Status, Result: res.Result})
-	a.saveState()
-	if res.Status != protocol.CommandSucceeded || a.st.PendingUninstall == nil {
-		var r command.UninstallAccepted
-		_ = json.Unmarshal(res.Result, &r)
-		return refuse(checkAccepted, r.Reason)
+	if p := a.st.PendingUninstall; p != nil {
+		c, err := a.d.Commands.VerifyRelease(envelope, keys, a.st.DeviceID, a.d.Config.OrganizationID)
+		if err != nil {
+			slog.WarnContext(ctx, "release file refused", "error", err)
+			return refuse(releaseFailure(err))
+		}
+		if c.CommandID != p.CommandID {
+			return refuse(checkExecuted, release.ReasonUninstallPending)
+		}
+		if p.LaunchedAt != nil {
+			return release.Response{Started: true, CommandID: p.CommandID, Mode: p.Mode, Checks: releaseChecks}
+		}
+		slog.InfoContext(ctx, "release file adopts the accepted removal", "command_id", p.CommandID)
+		if !slices.ContainsFunc(a.st.CommandResults, func(r state.CommandResult) bool { return r.CommandID == p.CommandID }) && !p.Reported {
+			a.st.CommandResults = append(a.st.CommandResults, state.CommandResult{CommandID: p.CommandID, Status: protocol.CommandSucceeded,
+				Result: commands.Encode(map[string]any{"accepted": true})})
+		}
+	} else {
+		if a.st.ExecutedCommands == nil {
+			a.st.ExecutedCommands = map[string]time.Time{}
+		}
+		res, err := a.d.Commands.RunRelease(ctx, envelope, keys, a.st.DeviceID, a.d.Config.OrganizationID, a.st.ExecutedCommands,
+			func() error { return state.Save(a.d.Layout.State(), a.st) })
+		if err != nil {
+			slog.WarnContext(ctx, "release file refused", "error", err)
+			return refuse(releaseFailure(err))
+		}
+		a.st.CommandResults = append(a.st.CommandResults, state.CommandResult{CommandID: res.CommandID, Status: res.Status, Result: res.Result})
+		a.saveState()
+		if res.Status != protocol.CommandSucceeded || a.st.PendingUninstall == nil {
+			var r command.UninstallAccepted
+			_ = json.Unmarshal(res.Result, &r)
+			return refuse(checkAccepted, r.Reason)
+		}
 	}
 	p := a.st.PendingUninstall
 	p.Released = true
@@ -104,10 +126,26 @@ func (a *Agent) release(ctx context.Context, envelope []byte) release.Response {
 		return refuse(checkAccepted, release.ReasonWithdrawn)
 	}
 	a.launchUninstall(ctx)
-	if a.st.PendingUninstall == nil || a.st.PendingUninstall.LaunchedAt == nil {
+	switch {
+	case a.st.PendingUninstall == nil:
 		return refuse(checkStarted, release.ReasonNotStarted)
+	case a.st.PendingUninstall.LaunchedAt == nil:
+		reason := release.ReasonStartDeferred
+		if holds, _ := a.supervisorUpgradeHolds(); holds {
+			reason = release.ReasonSupervisorUpgrade
+		}
+		return release.Response{Deferred: true, Reason: reason, CommandID: p.CommandID, Mode: p.Mode,
+			Checks: releaseChecks[:len(releaseChecks)-1]}
 	}
 	return release.Response{Started: true, CommandID: p.CommandID, Mode: p.Mode, Checks: releaseChecks}
+}
+
+// launchReleased starts a removal released by file that could not start when it was handed over (plan M20 decision
+// 38, review 1 finding 2); it runs on the session tick, so an offline device completes it without a check-in.
+func (a *Agent) launchReleased(ctx context.Context) {
+	if p := a.st.PendingUninstall; p != nil && p.Released {
+		a.launchUninstall(ctx)
+	}
 }
 
 // releaseFailure maps a refusal of commands.Executor.RunRelease to the failed check and its reason.

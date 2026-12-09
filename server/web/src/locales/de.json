@@ -1538,7 +1538,9 @@
       "releaseFile": {
         "pending": "Für diese Entfernung wird eine Freigabedatei angeboten: Kopieren Sie sie auf das Gerät und führen Sie dort als root sudo paddockd unenroll --release mit dem Pfad der Datei aus.",
         "download": "Freigabedatei herunterladen",
-        "downloaded": "Freigabedatei heruntergeladen. Sie entfernt Paddock nur von {hostname} und läuft am {at} ab."
+        "downloaded": "Freigabedatei heruntergeladen. Sie entfernt Paddock nur von {hostname} und läuft am {at} ab.",
+        "title": "Freigabedatei von {hostname} herunterladen",
+        "confirm": "Die Freigabedatei entfernt Paddock von {hostname}, wenn root sie auf diesem Gerät ausführt. Einmal heruntergeladen lässt sie sich nicht zurückholen: Sie bleibt gültig, bis der Entfernungsbefehl abläuft. Bewahren Sie sie wie einen Schlüssel auf und geben Sie sie nur so weiter."
       }
     },
     "components": {

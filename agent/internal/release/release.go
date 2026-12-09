@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/fsutil"
@@ -54,7 +56,14 @@ const (
 	ReasonUninstallPending = "uninstall_pending"   // another removal is already accepted
 	ReasonWithdrawn        = "withdrawn"           // the server refused the result: the request was cancelled
 	ReasonInternal         = "internal_error"      // the agent could not record the execution
-	ReasonNotStarted       = "removal_not_started" // the removal could not be started
+	ReasonNotStarted       = "removal_not_started" // the removal could not be started and was given up
+)
+
+// Reasons of a deferred release: the removal is accepted and starts on its own once the cause has passed, also while
+// the server cannot be reached.
+const (
+	ReasonSupervisorUpgrade = "supervisor_upgrade_running" // a supervisor upgrade must end first
+	ReasonStartDeferred     = "start_deferred"             // the start was interrupted; the agent retries every 10 seconds
 )
 
 // Request is /var/lib/paddock/release.request.
@@ -65,11 +74,13 @@ type Request struct {
 }
 
 // Response is /var/lib/paddock/release.response: running once the agent claimed the request, done with the outcome.
-// Checks are the checks that passed, in order; Failed names the check that refused the file.
+// Checks are the checks that passed, in order; Failed names the check that refused the file. Deferred means the
+// removal is accepted but starts later (Reason says why); it is never a refusal.
 type Response struct {
 	Nonce     string   `json:"nonce"`
 	State     string   `json:"state"`
 	Started   bool     `json:"started"`
+	Deferred  bool     `json:"deferred,omitempty"`
 	CommandID string   `json:"command_id,omitempty"`
 	Mode      string   `json:"mode,omitempty"`
 	Checks    []string `json:"checks,omitempty"`
@@ -80,6 +91,9 @@ type Response struct {
 // ErrNoAgent is returned when no agent claimed the request within Pickup; the request is withdrawn.
 var ErrNoAgent = errors.New("no running Paddock agent picked up the release file")
 
+// ErrBusy is returned when another `paddockd unenroll --release` is running; nothing was handed over.
+var ErrBusy = errors.New("another paddockd unenroll --release is running")
+
 // ErrOutcomeUnknown is returned when the wait ended after the agent may have claimed the request.
 var ErrOutcomeUnknown = errors.New("the Paddock agent took the release file; whether the removal started is unknown")
 
@@ -88,11 +102,17 @@ const (
 	withdrawSuffix = ".withdrawn"
 )
 
-// Hand writes the envelope as a request for the running agent and waits for its answer. It withdraws the request and
-// returns ErrNoAgent when no agent claims it within Pickup or ctx ends first; once the request may have been claimed,
-// a wait that ends returns ErrOutcomeUnknown.
+// Hand writes the envelope as a request for the running agent and waits for its answer. Runs are serialised by an
+// exclusive lock (ErrBusy for a second one), so one run never replaces or withdraws another's request. It withdraws
+// the request and returns ErrNoAgent when no agent claims it within Pickup or ctx ends first; once the request may
+// have been claimed, a wait that ends returns ErrOutcomeUnknown.
 func Hand(ctx context.Context, l paths.Layout, envelope []byte, now func() time.Time,
 	sleep func(ctx context.Context, d time.Duration) error) (Response, error) {
+	unlock, err := lock(l)
+	if err != nil {
+		return Response{}, err
+	}
+	defer unlock()
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return Response{}, err
@@ -116,7 +136,7 @@ func Hand(ctx context.Context, l paths.Layout, envelope []byte, now func() time.
 		}
 		elapsed := now().Sub(start)
 		if !claimed && elapsed >= Pickup {
-			if withdraw(l) {
+			if withdraw(l, req.Nonce) {
 				return Response{}, ErrNoAgent
 			}
 			claimed = true
@@ -125,7 +145,7 @@ func Hand(ctx context.Context, l paths.Layout, envelope []byte, now func() time.
 			return Response{}, ErrOutcomeUnknown
 		}
 		if err := sleep(ctx, poll); err != nil {
-			if !claimed && withdraw(l) {
+			if !claimed && withdraw(l, req.Nonce) {
 				return Response{}, fmt.Errorf("%w: %w", ErrNoAgent, err)
 			}
 			return Response{}, fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
@@ -133,14 +153,40 @@ func Hand(ctx context.Context, l paths.Layout, envelope []byte, now func() time.
 	}
 }
 
-// withdraw takes back an unclaimed request; false when the agent claimed it first (the rename is the arbiter).
-func withdraw(l paths.Layout) bool {
+// withdraw takes back the unclaimed request with nonce; false when the agent claimed it first (the rename is the
+// arbiter). A request with another nonce that was moved aside is put back.
+func withdraw(l paths.Layout, nonce string) bool {
 	withdrawn := l.ReleaseRequest() + withdrawSuffix
 	if err := os.Rename(l.ReleaseRequest(), withdrawn); err != nil {
 		return false
 	}
+	raw, err := os.ReadFile(withdrawn) //nolint:gosec // the request path of the agent layout
+	var req Request
+	if err == nil && json.Unmarshal(raw, &req) == nil && req.Nonce != nonce {
+		_ = os.Rename(withdrawn, l.ReleaseRequest())
+		return false
+	}
 	_ = os.Remove(withdrawn)
 	return true
+}
+
+// lock takes the exclusive hand-off lock without waiting.
+func lock(l paths.Layout) (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(l.ReleaseLock()), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(l.ReleaseLock(), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the lock path of the agent layout
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // a file descriptor fits an int
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, ErrBusy
+		}
+		return nil, err
+	}
+	return func() { _ = f.Close() }, nil
 }
 
 func readResponse(l paths.Layout, nonce string) (Response, bool) {

@@ -62,7 +62,9 @@ commands:
                  (started by the agent in the transient unit paddock-uninstall)
   unenroll --release FILE
                  remove Paddock with a release file an administrator downloaded (root only): the running agent
-                 verifies the signed command and starts the removal; exit 0 started, 1 refused or error, 2 usage
+                 verifies the signed command and starts the removal; exit 0 started, 1 refused or error (nothing
+                 removed unless the outcome is reported unknown), 2 usage, 3 accepted and deferred (the removal starts
+                 on its own once the cause has passed, also without a connection)
   encrypt-abort  abandon a prepared in-place encryption before the restart (root only): the running agent removes
                  the module and the conversion key and rebuilds the initrd; exit 0 aborted, 2 refused, 1 error
   encrypt-resume [--partition DEV]
@@ -352,8 +354,9 @@ func runUninstall(ctx context.Context, layout paths.Layout, args []string) int {
 }
 
 // runUnenroll hands an offline release file to the running agent (plan M20 decision 38, ADR 0059 decision 3) and
-// prints one line per check. Exit 0: the removal started; 1: refused or no answer (the reason is printed; nothing was
-// removed unless the message says the outcome is unknown); 2: usage error.
+// prints one line per check the agent passed. Exit 0: the removal started; 1: refused or no answer (the reason is
+// printed; nothing was removed unless the message says the outcome is unknown); 2: usage error; 3: accepted and
+// deferred — the agent starts the removal by itself once the cause has passed (review 1 finding 2).
 func runUnenroll(ctx context.Context, layout paths.Layout, args []string, stdout io.Writer) int {
 	fs := flag.NewFlagSet("unenroll", flag.ContinueOnError)
 	file := fs.String("release", "", "the release file downloaded from the portal")
@@ -369,7 +372,8 @@ func runUnenroll(ctx context.Context, layout paths.Layout, args []string, stdout
 	if err == nil {
 		var f command.ReleaseFile
 		if f, err = command.ParseReleaseFile(data); err == nil {
-			_, _ = fmt.Fprintf(stdout, "ok      release file for %s (device %s), expires %s\n", f.Hostname, f.DeviceID,
+			// The hints are unsigned; only the agent's verification of the command counts.
+			_, _ = fmt.Fprintf(stdout, "file    says: for %s (device %s), expires %s - not verified yet\n", f.Hostname, f.DeviceID,
 				f.ExpiresAt.UTC().Format(time.RFC3339))
 			data = f.Command
 		}
@@ -380,6 +384,9 @@ func runUnenroll(ctx context.Context, layout paths.Layout, args []string, stdout
 	}
 	resp, err := release.Hand(ctx, layout, data, time.Now, sleep)
 	switch {
+	case errors.Is(err, release.ErrBusy):
+		_, _ = fmt.Fprintln(stdout, "refused another paddockd unenroll --release is running; nothing was handed over")
+		return 1
 	case errors.Is(err, release.ErrNoAgent):
 		_, _ = fmt.Fprintln(stdout, "refused no running Paddock agent answered; nothing was removed (systemctl status paddock-supervisor)")
 		return 1
@@ -389,6 +396,11 @@ func runUnenroll(ctx context.Context, layout paths.Layout, args []string, stdout
 	}
 	for _, c := range resp.Checks {
 		_, _ = fmt.Fprintln(stdout, "ok     ", c)
+	}
+	if resp.Deferred {
+		_, _ = fmt.Fprintf(stdout, "deferred %s: the removal of Paddock (command %s, mode %s) is accepted and starts on its own "+
+			"once this has passed, also without a connection to the server\n", resp.Reason, resp.CommandID, resp.Mode)
+		return 3
 	}
 	if !resp.Started {
 		_, _ = fmt.Fprintf(stdout, "refused %s: %s - nothing was removed\n", resp.Failed, resp.Reason)

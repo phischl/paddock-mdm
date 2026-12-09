@@ -180,6 +180,9 @@ func (l Layout) EncryptAbortRequest() string { return l.Join("/var/lib/paddock/e
 // the agent stays the only writer of its state and its spool).
 func (l Layout) ReleaseRequest() string { return l.Join("/var/lib/paddock/release.request") }
 
+// ReleaseLock serialises `paddockd unenroll --release` runs: one hand-off at a time.
+func (l Layout) ReleaseLock() string { return l.Join("/var/lib/paddock/release.lock") }
+
 // ReleaseResponse is the running agent's answer to ReleaseRequest.
 func (l Layout) ReleaseResponse() string { return l.Join("/var/lib/paddock/release.response") }
 

@@ -113,3 +113,42 @@ func TestClaimStale(t *testing.T) {
 		t.Fatal("the subcommand got an answer to a stale request")
 	}
 }
+
+// TestHandSerialised (review 1 finding 5): a second run while the first waits is refused with ErrBusy and leaves the
+// first run's request in place; once the first ends, a new run can hand over again.
+func TestHandSerialised(t *testing.T) {
+	l := paths.Layout{Root: t.TempDir()}
+	c := &clock{now: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)}
+	first := make(chan handResult, 1)
+	started := make(chan struct{})
+	go func() {
+		resp, err := release.Hand(context.Background(), l, []byte("first"), c.Now, func(ctx context.Context, d time.Duration) error {
+			select {
+			case <-started:
+			default:
+				close(started)
+			}
+			time.Sleep(5 * time.Millisecond)
+			return nil
+		})
+		first <- handResult{resp, err}
+	}()
+	<-started
+	if _, err := release.Hand(context.Background(), l, []byte("second"), c.Now, c.Sleep); !errors.Is(err, release.ErrBusy) {
+		t.Fatalf("second run: %v", err)
+	}
+	req, err := release.Claim(l, c.Now())
+	if err != nil || req == nil || string(req.Envelope) != "first" {
+		t.Fatalf("first request %+v %v", req, err)
+	}
+	if err := release.Answer(l, release.Response{Nonce: req.Nonce, State: release.StateDone, Deferred: true,
+		Reason: release.ReasonSupervisorUpgrade}); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-first; got.err != nil || !got.resp.Deferred {
+		t.Fatalf("first: %+v %v", got.resp, got.err)
+	}
+	if got := <-hand(l, c); !errors.Is(got.err, release.ErrNoAgent) {
+		t.Fatalf("after the first run ended: %v", got.err)
+	}
+}

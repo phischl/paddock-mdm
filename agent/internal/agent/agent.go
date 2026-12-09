@@ -494,6 +494,7 @@ func (a *Agent) loop(ctx context.Context, logins <-chan localadmin.Login) error 
 			a.trackSessions(ctx)
 			a.tickConversionSessions(ctx)
 			a.handleReleaseRequest(ctx)
+			a.launchReleased(ctx)
 			a.softwareSessions(ctx)
 		case <-dms.C:
 			a.tickDMS(ctx)

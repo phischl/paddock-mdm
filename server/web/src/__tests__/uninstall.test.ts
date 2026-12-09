@@ -182,6 +182,13 @@ describe('remove Paddock (plan M8d decision 42)', () => {
     expect(text('uninstall-release-file')).toContain('sudo paddockd unenroll --release')
     await w.find('[data-testid="uninstall-release-file-download"]').trigger('click')
     await flushPromises()
+    expect(pendingConfirm.value?.options).toMatchObject({
+      title: 'Download the release file of lt-1', confirmLabel: 'Download release file', destructive: true, requireTypedText: 'lt-1',
+    })
+    expect(pendingConfirm.value?.options.message).toContain('cannot be recalled')
+    expect(started).toEqual([])
+    settleConfirm({ reason: '' })
+    await flushPromises()
     expect(started).toEqual(['release-file'])
     expect(saved).toEqual([])
     w.unmount()
@@ -192,6 +199,22 @@ describe('remove Paddock (plan M8d decision 42)', () => {
     await mountZone({ uninstall: { ...pending, delivery: 'release_file' } })
     expect(saved).toEqual(['paddock-release-lt-1.json'])
     expect(text('uninstall-release-file-downloaded')).toContain('It removes Paddock only from lt-1')
+  })
+
+  it('downloads nothing when the administrator does not confirm the release file', async () => {
+    releaseAnswer = { blob: new Blob(['{}']), filename: 'paddock-release-lt-1.json', expiresAt: '2026-10-25T09:00:00Z' }
+    const w = await mountZone({ uninstall: { ...pending, delivery: 'release_file' } })
+    await w.find('[data-testid="uninstall-release-file-download"]').trigger('click')
+    await flushPromises()
+    settleConfirm(false)
+    await flushPromises()
+    expect(saved).toEqual([])
+    expect(started).toEqual([])
+    await w.find('[data-testid="uninstall-release-file-download"]').trigger('click')
+    await flushPromises()
+    settleConfirm({ reason: '' })
+    await flushPromises()
+    expect(saved).toEqual(['paddock-release-lt-1.json'])
   })
 
   it('shows why a release file cannot be downloaded', async () => {

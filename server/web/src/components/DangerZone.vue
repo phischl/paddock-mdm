@@ -141,10 +141,22 @@ async function submitUninstall(answer: UninstallAnswer): Promise<void> {
   emit('changed')
 }
 
-/** Downloads the release file; without a fresh step-up the download starts one and runs again on return. */
+/**
+ * Downloads the release file. The administrator first confirms with the typed hostname, because a downloaded file
+ * cannot be recalled (ADR 0018); without a fresh step-up the download starts one and runs again on return, without
+ * asking a second time.
+ */
 async function downloadRelease(stepUp: boolean): Promise<void> {
   problem.value = ''
   releaseDownloaded.value = ''
+  if (stepUp) {
+    const confirmed = await confirm({
+      title: t('devices.uninstall.releaseFile.title', { hostname: props.hostname }),
+      message: t('devices.uninstall.releaseFile.confirm', { hostname: props.hostname }),
+      confirmLabel: t('devices.uninstall.releaseFile.download'), destructive: true, requireTypedText: props.hostname,
+    })
+    if (!confirmed) return
+  }
   releaseBusy.value = true
   const res = await downloadReleaseFile(props.deviceId, props.hostname)
   releaseBusy.value = false
