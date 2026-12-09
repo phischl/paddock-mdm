@@ -4,7 +4,8 @@
 -- published release (device.tamper_agent_binary_changed) stays there until the paddock_agent_binary_known policy passes
 -- again. Both mirror agent_not_running for a stopped agent. The attention view is recreated from its newest definition
 -- (00169) with every branch unchanged plus the two new ones; its columns and grants stay. The partial indexes of both
--- branches are built by the preceding migration. Forward-only: there is no Down migration.
+-- branches are built by the earlier migration attention_inventory_indexes, the index of the baseline_failed branch by
+-- inventory_policy_result_org_passing_index. Forward-only: there is no Down migration.
 -- +goose Up
 CREATE OR REPLACE VIEW attention_condition WITH (security_invoker = true) AS
   SELECT a.kind, d.id AS device_id, d.hostname, a.raised_at AS since, ''::text AS detail, (a.kind || ':' || a.id::text)::text AS id
