@@ -61,6 +61,8 @@ type fakeIdP struct {
 	onLock func()
 	// onEnsure runs at the start of EnsureOrganization with its context; its error is returned.
 	onEnsure func(ctx context.Context) error
+	// onEnsureGroup runs at the start of EnsureGroup, between the transactions of a user group's creation.
+	onEnsureGroup func()
 	// roleGroups are the direct members of the role groups RoleGroupsMembers lists; a group without a key is missing.
 	roleGroups map[string][]ports.IdentityUser
 	// failRoleGroups makes only RoleGroupsMembers fail, so a caller that swallowed a listing error would be caught.
@@ -247,6 +249,9 @@ func (f *fakeIdP) UserMembership(context.Context, string, string) (ports.Identit
 }
 
 func (f *fakeIdP) EnsureGroup(_ context.Context, _, name string) (string, error) {
+	if f.onEnsureGroup != nil {
+		f.onEnsureGroup()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.err(); err != nil {

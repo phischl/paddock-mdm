@@ -418,7 +418,7 @@ func NewHandler(d Deps) http.Handler {
 	if d.ExposeStepUp {
 		h.stepUpTiming = &stepUpTiming{window: d.Runner.StepUpWindow(), maxAuthAge: d.StepUpMaxAuthAge}
 	}
-	strict := adminapi.NewStrictHandlerWithOptions(h, []adminapi.StrictMiddlewareFunc{uploadDeadlines, namedOperation},
+	strict := adminapi.NewStrictHandlerWithOptions(h, strictMiddlewares(),
 		adminapi.StrictHTTPServerOptions{
 			RequestErrorHandlerFunc:  s.rejected,
 			ResponseErrorHandlerFunc: httpx.WriteProblem,
@@ -628,6 +628,11 @@ func limitBody(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// strictMiddlewares wrap every operation of the admin API.
+func strictMiddlewares() []adminapi.StrictMiddlewareFunc {
+	return []adminapi.StrictMiddlewareFunc{uploadDeadlines, namedOperation, gateOperations}
 }
 
 // namedOperation names the request's context by its operation ID, the label op of the metrics of its database work

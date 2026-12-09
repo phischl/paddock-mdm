@@ -1035,7 +1035,9 @@ paths:
       description: |
         Roles: org_admin. The response carries the token secret and the enrollment configuration exactly once; only
         a hash of the secret is stored. A token whose device group would give an enrolled device root grants needs a
-        step-up within the last 300 s (403 step_up_required; API tokens cannot satisfy it).
+        step-up within the last 300 s (403 step_up_required; API tokens cannot satisfy it). While four-eyes approval is
+        on, such a token is refused (409 approval_unavailable; it cannot be requested, because the secret is shown only
+        in this response): create the token without that device group and change the device's groups afterwards.
       x-paddock-audit: enrollment_token.created
       parameters:
         - $ref: "#/components/parameters/Csrf"
@@ -1055,6 +1057,7 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
         "502": { $ref: "#/components/responses/Problem" }
   /api/v1/enrollment-tokens/{id}:
     parameters:
@@ -2065,6 +2068,7 @@ paths:
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
   /api/v1/devices/{id}/logins:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -3286,6 +3290,7 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
 
   /api/v1/settings/managed-files:
     get:
@@ -3330,6 +3335,7 @@ paths:
         "400": { $ref: "#/components/responses/Problem" }
         "401": { $ref: "#/components/responses/Problem" }
         "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
         "422": { $ref: "#/components/responses/Problem" }
 
   /api/v1/settings/watched-units:

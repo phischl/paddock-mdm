@@ -101,3 +101,17 @@ Corrections within the accepted direction: decision 1 counts only active adminis
 second administrator cannot approve, so it must not satisfy the precondition); decision 5 keeps secrets out of
 stored request bodies. Device hand-over and user offboarding do not reach the gate (plan M20 decision 30, plan M21
 decision 36). Details: plan M21 decisions 25, 33, 35a and 36.
+
+## Amendment 2026-12-09 (architect, PDK-1180)
+
+Decision 5 gets an exception and a second rule. An operation whose success response carries a value that is shown
+once and never stored cannot be executed for someone else: the approver's request would receive the value or
+nobody would. Such an operation stays out of the registry unless another operation issues the value again. Creating
+an enrollment token is the one case today: while four-eyes is on, a token for a device group that gives root grants
+is refused with 409 `approval_unavailable` (new code) instead of `approval_required` and cannot be requested; the
+administrator creates the token without that group and requests the change of the enrolled device's groups, so the
+second administrator approves a named device instead of a token for up to 1000 unknown ones. Creating a user stays
+requestable, because the setup link can be issued again. Returning the secret to the approver, storing it for the
+requester and gating only auto-approve tokens were rejected; a requestable token whose secret is issued after
+approval is an open follow-up. Consequence: the first sentence of *Consequences* holds with this exception — that
+change has no request, it is refused. Details: plan M21 amendment 2026-12-09 b.

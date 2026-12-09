@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -32,48 +33,398 @@ type operation struct {
 	Execute     func(h *handlers, ctx context.Context, input any) error
 }
 
-// operations is the registry of the operations that can be requested while four-eyes is on, keyed by operation ID.
-// PDK-1179 registers the reference entry updatePermissionProfile; PDK-1180 adds every other operation that reaches
-// app.Approvals.Gate.
+// operations is the registry of the operations that can be requested while four-eyes is on, keyed by operation ID:
+// every admin API operation whose use case can reach app.Approvals.Gate (plan M21 decisions 33 and 34, amendment
+// 2026-12-09 b). No entry's request body may carry a secret (decision 35a), and no entry's success response may carry
+// a value shown once that no other operation issues again (amendment 2026-12-09 b point 7).
 var operations = map[string]operation{
-	"updatePermissionProfile": {
+	"createPermissionProfile": {
 		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
-			id, err := decodeID(pathParams)
+			b, err := decodeBody[adminapi.PermissionProfileCreate](pathParams, body)
 			if err != nil {
 				return nil, err
 			}
-			var b adminapi.PermissionProfileUpdate
-			if err := decodeStrict(body, &b); err != nil {
+			if err := validEnums(enumField{"class", string(b.Class), b.Class.Valid()}, optionalEnum("lecture", b.Lecture)); err != nil {
 				return nil, err
 			}
-			// The strict server validates enums of a direct request; a stored body is decoded here only, so a value outside
-			// the enum must be refused at create, not first at approval.
-			if b.Class != nil && !b.Class.Valid() {
-				return nil, problem.InvalidRequestUnprocessed.WithDetail("body.class: unknown value " + string(*b.Class))
+			return b, nil
+		},
+		Fingerprint: createFingerprint,
+		Execute: func(h *handlers, ctx context.Context, input any) error {
+			_, err := h.privileges.CreateProfile(ctx, newProfileOf(input.(adminapi.PermissionProfileCreate)))
+			return err
+		},
+	},
+	"updatePermissionProfile": {
+		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
+			in, err := decodeIDBody[adminapi.PermissionProfileUpdate](pathParams, body)
+			if err != nil {
+				return nil, err
 			}
-			if b.Lecture != nil && !b.Lecture.Valid() {
-				return nil, problem.InvalidRequestUnprocessed.WithDetail("body.lecture: unknown value " + string(*b.Lecture))
+			if err := validEnums(optionalEnum("class", in.body.Class), optionalEnum("lecture", in.body.Lecture)); err != nil {
+				return nil, err
 			}
-			return profileUpdate{id: id, body: b}, nil
+			return in, nil
 		},
 		Fingerprint: func(h *handlers, ctx context.Context, input any) (string, error) {
-			p, err := h.privileges.GetProfile(ctx, input.(profileUpdate).id)
+			p, err := h.privileges.GetProfile(ctx, input.(idBody[adminapi.PermissionProfileUpdate]).id)
 			if err != nil {
 				return "", err
 			}
 			return updatedAt(p.UpdatedAt), nil
 		},
 		Execute: func(h *handlers, ctx context.Context, input any) error {
-			in := input.(profileUpdate)
+			in := input.(idBody[adminapi.PermissionProfileUpdate])
 			_, err := h.privileges.UpdateProfile(ctx, in.id, profilePatchOf(in.body))
+			return err
+		},
+	},
+	"createProfileAssignment": {
+		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
+			b, err := decodeBody[adminapi.ProfileAssignmentCreate](pathParams, body)
+			if err != nil {
+				return nil, err
+			}
+			if err := validEnums(enumField{"subject_type", string(b.SubjectType), b.SubjectType.Valid()}); err != nil {
+				return nil, err
+			}
+			return b, nil
+		},
+		Fingerprint: createFingerprint,
+		Execute: func(h *handlers, ctx context.Context, input any) error {
+			_, err := h.privileges.CreateAssignment(ctx, newAssignmentOf(input.(adminapi.ProfileAssignmentCreate)))
+			return err
+		},
+	},
+	"updateProfileAssignment": {
+		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
+			return decodeIDBody[adminapi.ProfileAssignmentUpdate](pathParams, body)
+		},
+		// An assignment has no updated_at; its scope is the only state the operation changes.
+		Fingerprint: func(h *handlers, ctx context.Context, input any) (string, error) {
+			a, err := h.privileges.GetAssignment(ctx, input.(idBody[adminapi.ProfileAssignmentUpdate]).id)
+			if err != nil {
+				return "", err
+			}
+			if !a.DeviceGroupID.Valid {
+				return "device_group:none", nil
+			}
+			return "device_group:" + a.DeviceGroupID.UUID.String(), nil
+		},
+		Execute: func(h *handlers, ctx context.Context, input any) error {
+			in := input.(idBody[adminapi.ProfileAssignmentUpdate])
+			_, err := h.privileges.UpdateAssignmentScope(ctx, in.id, in.body.DeviceGroupId)
+			return err
+		},
+	},
+	"createUser": {
+		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
+			return decodeBody[adminapi.UserCreate](pathParams, body)
+		},
+		Fingerprint: createFingerprint,
+		// The recovery link of the answer is discarded, never logged or stored: POST /users/{id}/enrolment-link issues a
+		// new one (plan M21 amendment 2026-12-09 b point 7).
+		Execute: func(h *handlers, ctx context.Context, input any) error {
+			_, err := h.users.Create(ctx, newUserOf(input.(adminapi.UserCreate)))
+			return err
+		},
+	},
+	"createUserGroup": {
+		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
+			return decodeBody[adminapi.UserGroupCreate](pathParams, body)
+		},
+		Fingerprint: createFingerprint,
+		Execute: func(h *handlers, ctx context.Context, input any) error {
+			_, err := h.userGroups.Create(ctx, newUserGroupOf(input.(adminapi.UserGroupCreate)))
+			return err
+		},
+	},
+	"addUserGroupMember": {
+		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
+			return decodeIDBody[adminapi.UserGroupMemberAdd](pathParams, body)
+		},
+		Fingerprint: createFingerprint,
+		Execute: func(h *handlers, ctx context.Context, input any) error {
+			in := input.(idBody[adminapi.UserGroupMemberAdd])
+			return h.userGroups.AddMember(ctx, in.id, in.body.UserId)
+		},
+	},
+	"setDeviceGroups": {
+		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
+			return decodeIDBody[adminapi.DeviceGroupsUpdate](pathParams, body)
+		},
+		// The device's groups are the state the operation replaces.
+		Fingerprint: func(h *handlers, ctx context.Context, input any) (string, error) {
+			d, err := h.devices.Get(ctx, input.(idBody[adminapi.DeviceGroupsUpdate]).id)
+			if err != nil {
+				return "", err
+			}
+			ids := make([]string, len(d.Groups))
+			for i, g := range d.Groups {
+				ids[i] = g.ID.String()
+			}
+			slices.Sort(ids)
+			return "device_groups:" + strings.Join(ids, ","), nil
+		},
+		Execute: func(h *handlers, ctx context.Context, input any) error {
+			in := input.(idBody[adminapi.DeviceGroupsUpdate])
+			_, err := h.devices.SetGroups(ctx, in.id, in.body.DeviceGroupIds)
+			return err
+		},
+	},
+	"approveDevice":           deviceTransition(func(h *handlers) deviceAction { return h.devices.Approve }),
+	"releaseDeviceQuarantine": deviceTransition(func(h *handlers) deviceAction { return h.devices.ReleaseQuarantine }),
+	"createManagedFile": {
+		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
+			return decodeBody[adminapi.ManagedFileCreate](pathParams, body)
+		},
+		Fingerprint: createFingerprint,
+		// A requested change has no rollout parameters: the urgent opt-out has no approval flow (plan M21 §4).
+		Execute: func(h *handlers, ctx context.Context, input any) error {
+			_, err := h.managed.CreateFile(ctx, newFileOf(input.(adminapi.ManagedFileCreate)), rolloutOptions(nil, nil))
+			return err
+		},
+	},
+	"updateManagedFile": {
+		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
+			return decodeIDBody[adminapi.ManagedFileUpdate](pathParams, body)
+		},
+		Fingerprint: func(h *handlers, ctx context.Context, input any) (string, error) {
+			f, err := h.managed.GetFile(ctx, input.(idBody[adminapi.ManagedFileUpdate]).id)
+			if err != nil {
+				return "", err
+			}
+			return updatedAt(f.UpdatedAt), nil
+		},
+		Execute: func(h *handlers, ctx context.Context, input any) error {
+			in := input.(idBody[adminapi.ManagedFileUpdate])
+			_, err := h.managed.UpdateFile(ctx, in.id, fileUpdateOf(in.body), rolloutOptions(nil, nil))
+			return err
+		},
+	},
+	"updateDMSSettings": {
+		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
+			return decodeBody[adminapi.DMSSettingsUpdate](pathParams, body)
+		},
+		Fingerprint: func(h *handlers, ctx context.Context, _ any) (string, error) {
+			s, err := h.dms.Get(ctx)
+			return settingsUpdatedAt(s.UpdatedAt), err
+		},
+		Execute: func(h *handlers, ctx context.Context, input any) error {
+			_, err := h.dms.Update(ctx, dmsSettingsOf(input.(adminapi.DMSSettingsUpdate)))
+			return err
+		},
+	},
+	"createSoftwareSource": {
+		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
+			b, err := decodeBody[adminapi.SoftwareSourceCreate](pathParams, body)
+			if err != nil {
+				return nil, err
+			}
+			if err := validEnums(append(architectures(b.Architectures), optionalEnum("kind", b.Kind))...); err != nil {
+				return nil, err
+			}
+			return b, nil
+		},
+		Fingerprint: createFingerprint,
+		Execute: func(h *handlers, ctx context.Context, input any) error {
+			_, err := h.softwareSources.Create(ctx, sourceInputOf(input.(adminapi.SoftwareSourceCreate)))
+			return err
+		},
+	},
+	"updateSoftwareSource": {
+		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
+			in, err := decodeIDBody[adminapi.SoftwareSourceUpdate](pathParams, body)
+			if err != nil {
+				return nil, err
+			}
+			if err := validEnums(append(architectures(in.body.Architectures), optionalEnum("kind", in.body.Kind))...); err != nil {
+				return nil, err
+			}
+			return in, nil
+		},
+		Fingerprint: func(h *handlers, ctx context.Context, input any) (string, error) {
+			s, err := h.softwareSources.Get(ctx, input.(idBody[adminapi.SoftwareSourceUpdate]).id)
+			if err != nil {
+				return "", err
+			}
+			return updatedAt(s.UpdatedAt), nil
+		},
+		Execute: func(h *handlers, ctx context.Context, input any) error {
+			in := input.(idBody[adminapi.SoftwareSourceUpdate])
+			_, err := h.softwareSources.Update(ctx, in.id, sourceUpdateOf(in.body))
+			return err
+		},
+	},
+	"updateManagedFileSettings": {
+		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
+			return decodeBody[adminapi.ManagedFileSettingsUpdate](pathParams, body)
+		},
+		Fingerprint: func(h *handlers, ctx context.Context, _ any) (string, error) {
+			s, err := h.managed.GetManagedFileSettings(ctx)
+			return settingsUpdatedAt(s.UpdatedAt), err
+		},
+		Execute: func(h *handlers, ctx context.Context, input any) error {
+			_, err := h.managed.SetOperatorRoots(ctx, input.(adminapi.ManagedFileSettingsUpdate).OperatorRoots)
+			return err
+		},
+	},
+	"updateApprovalSettings": {
+		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
+			return decodeBody[adminapi.ApprovalSettingsUpdate](pathParams, body)
+		},
+		Fingerprint: func(h *handlers, ctx context.Context, _ any) (string, error) {
+			s, err := h.approvals.Get(ctx)
+			return settingsUpdatedAt(s.UpdatedAt), err
+		},
+		Execute: func(h *handlers, ctx context.Context, input any) error {
+			_, err := h.approvals.Update(ctx, input.(adminapi.ApprovalSettingsUpdate).FourEyesEnabled)
 			return err
 		},
 	},
 }
 
-type profileUpdate struct {
+// unrequestable are the operations that reach app.Approvals.Gate but cannot be requested, with the reason the 422
+// names (plan M21 amendment 2026-12-09 b point 5); their use case answers approval_unavailable instead.
+var unrequestable = map[string]string{
+	"createEnrollmentToken": "its answer carries the token secret, which is shown once to the caller and never stored; " +
+		"create the token without the root-granting device group and request the change of the device's groups",
+}
+
+// answersWithoutRequest are the operations that reach app.Approvals.Gate and answer 409 approval_required although no
+// change request can carry them, with the reason: a declarative document is never executed from a change request
+// (plan M21 decision 30).
+var answersWithoutRequest = map[string]string{
+	"applyConfig":     "a declarative document, its dry run included, is never executed from a change request",
+	"revertChangeSet": "a revert executes a declarative document, which is never executed from a change request",
+}
+
+// gateRegistered reports whether the four-eyes gate may answer approval_required for the operation: the registry
+// carries it, refuses it with a reason, or it answers without a request by design. Every other operation that reaches
+// the gate is refused with approval_unavailable (app.WithGateOperation).
+func gateRegistered(operationID string) bool {
+	_, requestable := operations[operationID]
+	_, refused := unrequestable[operationID]
+	_, declarative := answersWithoutRequest[operationID]
+	return requestable || refused || declarative
+}
+
+// gateOperations names each request's admin API operation for the four-eyes gate (PDK-1180).
+func gateOperations(f adminapi.StrictHandlerFunc, operationID string) adminapi.StrictHandlerFunc {
+	id := lowerFirst(operationID)
+	registered := gateRegistered(id)
+	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return f(app.WithGateOperation(ctx, id, registered), w, r, request)
+	}
+}
+
+// lowerFirst turns the generated handler name of an operation into its operation ID.
+func lowerFirst(name string) string {
+	if name == "" {
+		return name
+	}
+	return strings.ToLower(name[:1]) + name[1:]
+}
+
+// createFingerprint is the fingerprint of an operation that creates its target.
+func createFingerprint(*handlers, context.Context, any) (string, error) { return "", nil }
+
+// deviceAction is a use case of a device state change.
+type deviceAction func(context.Context, uuid.UUID) (pgstore.Device, error)
+
+// deviceTransition is the entry of a device state change without a body; its fingerprint is the device's state and
+// when it was entered, because a device has no updated_at.
+func deviceTransition(action func(h *handlers) deviceAction) operation {
+	return operation{
+		Decode: func(pathParams map[string]string, body json.RawMessage) (any, error) {
+			in, err := decodeIDBody[struct{}](pathParams, body)
+			return in.id, err
+		},
+		Fingerprint: func(h *handlers, ctx context.Context, input any) (string, error) {
+			d, err := h.devices.Get(ctx, input.(uuid.UUID))
+			if err != nil {
+				return "", err
+			}
+			return d.Device.State + "@" + updatedAt(d.Device.StateChangedAt), nil
+		},
+		Execute: func(h *handlers, ctx context.Context, input any) error {
+			_, err := action(h)(ctx, input.(uuid.UUID))
+			return err
+		},
+	}
+}
+
+// idBody is the input of an operation on one target: the path parameter id and the body.
+type idBody[T any] struct {
 	id   uuid.UUID
-	body adminapi.PermissionProfileUpdate
+	body T
+}
+
+// decodeBody decodes the body of an operation without path parameters strictly.
+func decodeBody[T any](pathParams map[string]string, body json.RawMessage) (T, error) {
+	var b T
+	if len(pathParams) != 0 {
+		return b, problem.InvalidRequestUnprocessed.WithDetail("path_params must be empty")
+	}
+	err := decodeStrict(body, &b)
+	return b, err
+}
+
+// decodeIDBody decodes the path parameter id and the body of an operation on one target strictly.
+func decodeIDBody[T any](pathParams map[string]string, body json.RawMessage) (idBody[T], error) {
+	var in idBody[T]
+	id, err := decodeID(pathParams)
+	if err != nil {
+		return in, err
+	}
+	in.id = id
+	err = decodeStrict(body, &in.body)
+	return in, err
+}
+
+// enumField is one enum value of a stored body: the strict server checks enums of a direct request, a stored body is
+// decoded here only, so a value outside the enum must be refused at create, not first at approval.
+type enumField struct {
+	name, value string
+	valid       bool
+}
+
+func optionalEnum[E interface {
+	~string
+	Valid() bool
+}](name string, v *E) enumField {
+	if v == nil {
+		return enumField{name: name, valid: true}
+	}
+	return enumField{name, string(*v), (*v).Valid()}
+}
+
+func architectures(v *[]adminapi.SoftwareArchitecture) []enumField {
+	if v == nil {
+		return nil
+	}
+	out := make([]enumField, len(*v))
+	for i, a := range *v {
+		out[i] = enumField{"architectures", string(a), a.Valid()}
+	}
+	return out
+}
+
+func validEnums(fields ...enumField) error {
+	for _, f := range fields {
+		if !f.valid {
+			return problem.InvalidRequestUnprocessed.WithDetail("body." + f.name + ": unknown value " + f.value)
+		}
+	}
+	return nil
+}
+
+// settingsUpdatedAt is the fingerprint of organization settings, "" while they were never saved.
+func settingsUpdatedAt(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return updatedAt(*t)
 }
 
 // updatedAt is the fingerprint of a target with an updated_at column.
@@ -119,6 +470,9 @@ func (b boundOperation) Execute(ctx context.Context) error { return b.op.Execute
 
 // resolveOperation is the app.ChangeOperationResolver of the registry.
 func (h *handlers) resolveOperation(name string, pathParams map[string]string, body json.RawMessage) (app.ChangeOperation, error) {
+	if reason, ok := unrequestable[name]; ok {
+		return nil, problem.InvalidRequestUnprocessed.WithDetail("operation " + name + " cannot be requested: " + reason)
+	}
 	op, ok := operations[name]
 	if !ok {
 		return nil, problem.InvalidRequestUnprocessed.WithDetail("operation " + name + " cannot be requested; known: " +
