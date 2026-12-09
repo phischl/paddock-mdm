@@ -97,7 +97,7 @@ func TestUnenrollRelease(t *testing.T) {
 		t.Fatalf("a bad file reached the agent: %v", err)
 	}
 	data, err := json.Marshal(command.ReleaseFile{PaddockRelease: 1, DeviceID: "d", Hostname: "pc-1",
-		ExpiresAt: time.Now().Add(time.Hour), Command: []byte("envelope")})
+		ExpiresAt: testClockStart().Add(time.Hour), Command: []byte("envelope")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,9 +117,11 @@ func TestUnenrollRelease(t *testing.T) {
 		{Deferred: true, Online: true, Hold: release.ReasonAgentUpdate, CommandID: "c-1", Mode: "leave", Failed: "lifetime",
 			Reason: release.ReasonExpired, Checks: []string{"signature"}},
 	} {
+		d := testUnenrollDeps("")
 		go func() {
 			for range 10000 {
-				req, err := release.Claim(layout, time.Now())
+				// The fake clock of the command side: the request carries its time, and the wall clock would make it stale.
+				req, err := release.Claim(layout, d.now())
 				if err != nil || req != nil {
 					if req == nil || string(req.Envelope) != "envelope" {
 						t.Errorf("request %+v %v", req, err)
@@ -133,7 +135,7 @@ func TestUnenrollRelease(t *testing.T) {
 			}
 		}()
 		out.Reset()
-		code := runUnenroll(context.Background(), layout, []string{"--release", file}, &out, testUnenrollDeps(""))
+		code := runUnenroll(context.Background(), layout, []string{"--release", file}, &out, d)
 		want := 1
 		switch {
 		case answer.Started:
@@ -160,11 +162,15 @@ func TestUnenrollRelease(t *testing.T) {
 	}
 }
 
+// testClockStart is where every fake clock of these tests starts; the tests never read the wall clock, so they do not
+// depend on the date they run on.
+func testClockStart() time.Time { return time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC) }
+
 // testUnenrollDeps is a clock that advances with every wait, so the hand-off's minute passes in milliseconds, and a
 // fixed state of the uninstall unit.
 func testUnenrollDeps(unit string) unenrollDeps {
 	var mu sync.Mutex
-	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	now := testClockStart()
 	return unenrollDeps{
 		now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now },
 		sleep: func(_ context.Context, d time.Duration) error {
@@ -184,7 +190,7 @@ func testUnenrollDeps(unit string) unenrollDeps {
 // as "nothing was removed"; without any of them, no agent means exit 1 and "no removal was started".
 func TestUnenrollReportsLocalRemoval(t *testing.T) {
 	envelope, err := json.Marshal(command.ReleaseFile{PaddockRelease: 1, DeviceID: "d", Hostname: "pc-1",
-		ExpiresAt: time.Now().Add(time.Hour), Command: []byte("envelope")})
+		ExpiresAt: testClockStart().Add(time.Hour), Command: []byte("envelope")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,10 +238,11 @@ func TestUnenrollReportsLocalRemoval(t *testing.T) {
 		if tc.setup != nil {
 			tc.setup(t, layout)
 		}
+		d := testUnenrollDeps(tc.unit)
 		if tc.answer != nil {
 			go func(answer release.Response) {
 				for range 2000 {
-					if req, err := release.Claim(layout, time.Now()); err == nil && req != nil {
+					if req, err := release.Claim(layout, d.now()); err == nil && req != nil {
 						answer.Nonce, answer.State = req.Nonce, release.StateDone
 						_ = release.Answer(layout, answer)
 						return
@@ -245,7 +252,7 @@ func TestUnenrollReportsLocalRemoval(t *testing.T) {
 			}(*tc.answer)
 		}
 		var out bytes.Buffer
-		code := runUnenroll(context.Background(), layout, []string{"--release", file}, &out, testUnenrollDeps(tc.unit))
+		code := runUnenroll(context.Background(), layout, []string{"--release", file}, &out, d)
 		if code != tc.want || !strings.Contains(out.String(), tc.says) {
 			t.Errorf("%s: exit %d, output %s", name, code, out.String())
 		}
@@ -275,7 +282,7 @@ func writeSummary(t *testing.T, l paths.Layout, commandID string) {
 // that nothing was removed, because the agent may still start the removal.
 func TestUnenrollOutcomeUnknown(t *testing.T) {
 	envelope, err := json.Marshal(command.ReleaseFile{PaddockRelease: 1, DeviceID: "d", Hostname: "pc-1",
-		ExpiresAt: time.Now().Add(time.Hour), Command: []byte("envelope")})
+		ExpiresAt: testClockStart().Add(time.Hour), Command: []byte("envelope")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,5 +323,45 @@ func TestUnenrollOutcomeUnknown(t *testing.T) {
 			strings.Contains(out.String(), "not used") || strings.Contains(out.String(), "nothing was removed") {
 			t.Errorf("interrupted %v: exit %d, output %s", interrupted, code, out.String())
 		}
+	}
+}
+
+// TestUnenrollStaleRequestStillRefused (PDK-1320): with the agent side on the command's fake clock, a request that
+// is older than 10 minutes on that clock is still refused by the agent and never starts a removal.
+func TestUnenrollStaleRequestStillRefused(t *testing.T) {
+	envelope, err := json.Marshal(command.ReleaseFile{PaddockRelease: 1, DeviceID: "d", Hostname: "pc-1",
+		ExpiresAt: testClockStart().Add(time.Hour), Command: []byte("envelope")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "release.json")
+	if err := os.WriteFile(file, envelope, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	layout := paths.Layout{Root: t.TempDir()}
+	d := testUnenrollDeps("")
+	refused := make(chan error, 1)
+	go func() {
+		for range 5000 {
+			// A literal ten minutes, not release.Stale: the test must fail if the stale bound is ever raised.
+			req, err := release.Claim(layout, d.now().Add(10*time.Minute+time.Second))
+			if err != nil || req != nil {
+				if req != nil {
+					_ = release.Answer(layout, release.Response{Nonce: req.Nonce, State: release.StateDone, Started: true})
+				}
+				refused <- err
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		refused <- nil
+	}()
+	var out bytes.Buffer
+	code := runUnenroll(context.Background(), layout, []string{"--release", file}, &out, d)
+	if err := <-refused; err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("a request older than 10 minutes on the fake clock was not refused as stale: %v", err)
+	}
+	if code == 0 {
+		t.Fatalf("a stale request reported a started removal: %s", out.String())
 	}
 }
