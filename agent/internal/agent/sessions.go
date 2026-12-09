@@ -76,8 +76,9 @@ func sessionAttrs(s sessions.Session) []any {
 	return []any{"user", s.User, "session_id", s.ID, "class", s.Class, "type", s.Type, "seat", s.Seat}
 }
 
-// logSkippedSessions logs once per session, why a session of the poll is no login to report. The
-// sessions of logins are the new ones of this poll and are logged as found.
+// logSkippedSessions logs once per session and reason why a session of the poll is no login to report. The sessions
+// of logins are the new ones of this poll and are logged as found. The lines carry the UID, not the user name: a
+// skipped session may belong to a user whose UPN never resolved.
 func (a *Agent) logSkippedSessions(ctx context.Context, list, logins []sessions.Session, local map[string]int) {
 	reasons := map[string]string{}
 	for _, s := range list {
@@ -91,7 +92,7 @@ func (a *Agent) logSkippedSessions(ctx context.Context, list, logins []sessions.
 		delete(reasons, sessions.Key(s))
 	}
 	for _, s := range a.skippedSessions.Fresh(list, reasons) {
-		slog.InfoContext(ctx, "session not reported", append(sessionAttrs(s), "reason", reasons[sessions.Key(s)])...)
+		slog.InfoContext(ctx, "session not reported", "uid", s.UID, "session_id", s.ID, "class", s.Class, "type", s.Type, "seat", s.Seat, "reason", reasons[sessions.Key(s)])
 	}
 }
 

@@ -255,8 +255,8 @@ func NewLogins(sessions []Session, local map[string]int, seen map[string]time.Ti
 
 // Reasons a session is not reported as a login; SkipReason returns the first two, the caller knows the third.
 const (
-	SkipNotUserSession = "not a user session"
-	SkipLocalAccount   = "local account"
+	SkipNotUserSession  = "not a user session"
+	SkipLocalAccount    = "local account"
 	SkipAlreadyReported = "already reported"
 )
 

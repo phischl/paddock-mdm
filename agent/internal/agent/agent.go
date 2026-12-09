@@ -136,7 +136,7 @@ type Agent struct {
 	uninstallWait string
 	failures      int
 	lastAttempt   time.Time
-	// skippedSessions bounds the debug log of skipped sessions to one line per session (PDK-774).
+	// skippedSessions bounds the log of skipped sessions to one line per session (PDK-774).
 	skippedSessions sessions.SkipLog
 	localAdmin      *localadmin.Manager
 	luks            *reconcile.LUKS

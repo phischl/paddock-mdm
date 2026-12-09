@@ -784,7 +784,7 @@ func sessionLoginEntry(deviceID uuid.UUID, ev protocol.Event, receivedAt, now ti
 		}); err != nil {
 			return false, err
 		}
-		slog.InfoContext(ctx, "session.login recorded", "device_id", deviceID, "event_seq", ev.EventSeq)
+		slog.DebugContext(ctx, "session.login recorded", "device_id", deviceID, "event_seq", ev.EventSeq)
 		if err := q.LockLoginHistoryShared(ctx); err != nil {
 			return false, err
 		}
