@@ -3649,6 +3649,9 @@ Seed and states of `TestOffboardIssueFunctionPagesBoundedAndIsolated`:
 
 ### aa-4 Re-check before the implementation (2026-12-09)
 
+Main accepted this re-check as the low-load measurement of decisions-alpha12 §18 point 3 and §25 point 4 (§27 point 1);
+the timings on the development stack (PDK-1101 AC7) stay with the lead.
+
 Throwaway container `postgres:18.7` (the image of `deploy/compose/versions.env`), F4 installed, autovacuum off. The
 walked organization (218 034 active devices, issue phase) was seeded after the last `ANALYZE`; seven organizations (2 000
 to 218 034 devices) have ids before it and one of 30 000 devices has an id after it. Before each walk the organization

@@ -708,7 +708,7 @@ covered"), and goose 165 finishes it in 49.6 s (both under shared load, see abov
 
 ## Amendment 2026-12-09 (7) — The regression test bounds tuples read, not wall-clock time (PDK-1243, PDK-1243a)
 
-Status of this amendment: Accepted (architect, 2026-12-09; alpha.12 blocker, decisions-alpha12 §26). It restates the
+Status of this amendment: Accepted (architect, 2026-12-09; approved by main, decisions-alpha12 §27 point 1; alpha.12 blocker, §26). It restates the
 proof of decision 5 (its time bound) and of decision 7. Decisions 1 to 4 and 6, the pool-mode test of decision 5 and
 the `EXPLAIN` check of decision 5 stay as they are. Implemented by PDK-1243 (PR #789, merged), which this amendment
 ratifies.
@@ -781,7 +781,7 @@ it is not the plan-reuse defect decision 5 guards against.
 
 ## Amendment 2026-12-09 (8) — The attention view is planned without nested loops and reads each large table once (PDK-1283, PDK-1122e)
 
-Status of this amendment: Accepted (architect, 2026-12-09; accepted with the conditions below; alpha.12 blocker). It adds decisions
+Status of this amendment: Accepted (architect, 2026-12-09; approved by main with the conditions below, decisions-alpha12 §27 points 3 to 5; alpha.12 blocker). It adds decisions
 25 to 29. Decisions 1 to 24 stay; the planner setting of decision 25 is scoped to one function, like the two settings
 of the deletion issue function (plan M17 amendment aa), and changes nothing on the pools. Implementation: PDK-1283,
 after PDK-1122e has merged. The index of decision 27 is added by PDK-1122e (plan M5a amendment 2026-12-09 j).
@@ -904,6 +904,9 @@ per branch, above the budget in every state.
     lookups by organization (plan M17 amendment q point 1) use the prefix. With statistics a partial index is
     preferred; without them an organization-only index looks as cheap and wins (measured above). PDK-1122e makes the
     change in its index migration, because its seed exposes the cost (plan M5a amendment j); PDK-1283 relies on it.
+    The new index is created concurrently in its own migration, and an EXPLAIN test (or plan assertion) shows that the
+    deletion and offboarding lookups by organization still use its prefix (main, decisions-alpha12 §27 point 2; plan M5a
+    amendment j).
 28. **Proof.** A new test in `server/internal/platform/db` runs the six queries once each on the organization pool in
     the organization of `planLargeDevices` devices, with the seed of `planOrgs` (including M5a amendment i, I-5), in
     the states stale, none and current as defined above, in this order, and asserts the attention budget of decision
@@ -926,10 +929,10 @@ per branch, above the budget in every state.
 - − Filters of `ListAttention` and `CountAttention` (`q`, `kinds`) no longer skip branches; every call computes the
   whole view. The measurement above already includes that.
 - − `TestAttentionDevicesGenericPlan` (PDK-094) asserts that `device_alert` is scanned by exactly one plan node of
-  `ListAttentionDevices`. Behind a function scan no table node is visible; PDK-1283 restates that test as "the plan
-  contains exactly one function scan of `paddock_attention_conditions` and no table node that refers to a query
-  parameter", which is the same property (the filters stay outside the view's computation), now guaranteed by the
-  function boundary.
+  `ListAttentionDevices`. Behind a function scan no table node is visible; PDK-1283 restates that test as condition 6
+  below requires: a tuple budget per organization call plus a check that a foreign organization's rows are never read
+  or returned. The property it guarded (the filters stay outside the view's computation) now holds by construction of
+  the function boundary.
 - Follow-up: `docs/operations/capacity.md` ("Query planning") names the function and its setting.
 
 ### Conditions of acceptance (2026-12-09)
@@ -943,6 +946,7 @@ per branch, above the budget in every state.
 6. `TestAttentionDevicesGenericPlan` is restated, not dropped: it asserts the same property in another form, a tuple
    budget per organization call plus a check that a foreign organization's rows are never read or returned.
 7. The branches `uninstall_pending` (`device_command`) and `patch_sla_breached` (`vulnerability_finding`) are seeded
-   and measured before PDK-1283 merges.
+   and measured before PDK-1283 merges: their rows become part of the seed of the decision 28 test, so the tuple budget
+   covers them on every run, not only in a one-time measurement.
 8. A branch added to the view before PDK-1283 is implemented (for example `reboot_overdue`, PDK-1168) moves into the
    function body and is covered by the same equality test.
