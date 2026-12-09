@@ -67,7 +67,8 @@ commands:
                  removed unless the outcome is reported unknown), 2 usage, 3 accepted and deferred (the removal starts
                  on its own once the cause has passed, also without a connection, or a removal requested online
                  waits for the server), 4 the file was not used but the device shows a removal pending, running
-                 or ran; a removal already pending is always reported
+                 or ran, 5 the agent took the file but its answer did not arrive (outcome unknown); a removal
+                 already pending is always reported
   encrypt-abort  abandon a prepared in-place encryption before the restart (root only): the running agent removes
                  the module and the conversion key and rebuilds the initrd; exit 0 aborted, 2 refused, 1 error
   encrypt-resume [--partition DEV]
@@ -357,11 +358,12 @@ func runUninstall(ctx context.Context, layout paths.Layout, args []string) int {
 }
 
 // runUnenroll hands an offline release file to the running agent (plan M20 decision 38, ADR 0059 decision 3) and
-// prints one line per check the agent passed. Exit 0: the removal started; 1: refused, no answer or outcome unknown,
-// and the device shows no removal; 2: usage error; 3: accepted and deferred — the agent starts the removal by itself
+// prints one line per check the agent passed. Exit 0: the removal started; 1: refused or no agent answered, and the
+// device showed no removal when checked (also: not root, another run busy); 2: usage error; 3: accepted and deferred — the agent starts the removal by itself
 // once the cause has passed (review 1 finding 2) — or accepted earlier and waiting for the server; 4: this file was
-// not used, but the device itself shows a removal pending, running or ran (unusedFile). A removal pending on the
-// device is always reported, also when this file is refused (reviews 2 to 4).
+// not used, but the device itself shows a removal pending, running or ran (unusedFile); 5: the agent took the file but
+// its answer did not arrive, so whether the removal started is unknown. A removal pending on the device is always
+// reported, also when this file is refused (reviews 2 to 5).
 func runUnenroll(ctx context.Context, layout paths.Layout, args []string, stdout io.Writer, d unenrollDeps) int {
 	fs := flag.NewFlagSet("unenroll", flag.ContinueOnError)
 	file := fs.String("release", "", "the release file downloaded from the portal")
@@ -394,9 +396,17 @@ func runUnenroll(ctx context.Context, layout paths.Layout, args []string, stdout
 	case errors.Is(err, release.ErrNoAgent):
 		return unusedFile(ctx, layout, d, stdout, "refused no running Paddock agent answered",
 			"this file was not used and no removal was started (systemctl status paddock-supervisor)", 1)
+	case errors.Is(err, release.ErrOutcomeUnknown):
+		// The agent took the file and may still accept it and start the removal, so nothing here may say the file
+		// was not used or nothing was removed (review 5 finding 1).
+		_, _ = fmt.Fprintf(stdout, "unknown %v - check journalctl -u paddock-supervisor and journalctl -u %s, and %s\n",
+			err, agent.UninstallUnit, filepath.Dir(layout.UninstallSummary()))
+		if evidence := removalEvidence(ctx, layout, d.unitState); len(evidence) > 0 {
+			_, _ = fmt.Fprintf(stdout, "removal the device already shows a removal (%s)\n", strings.Join(evidence, "; "))
+		}
+		return 5
 	case err != nil:
-		return unusedFile(ctx, layout, d, stdout, fmt.Sprintf("unknown %v", err),
-			"check the agent's log (journalctl -u paddock-supervisor)", 1)
+		return unusedFile(ctx, layout, d, stdout, fmt.Sprintf("refused %v", err), "the file was not handed over", 1)
 	}
 	for _, c := range resp.Checks {
 		_, _ = fmt.Fprintln(stdout, "ok     ", c)
@@ -457,22 +467,41 @@ func unusedFile(ctx context.Context, layout paths.Layout, d unenrollDeps, stdout
 }
 
 // removalEvidence lists what on this device shows a removal of Paddock pending, running or ran, read without the
-// agent: the uninstall unit's state, the helper's plan and summary, and a removal pending in the agent's state.
+// agent: the uninstall unit's state, the helper's plan, a removal pending in the agent's state (an unreadable state
+// counts), and the helper's summary when it belongs to that removal or Paddock is no longer enrolled. A summary of an
+// earlier removal after which Paddock kept running or was enrolled again does not count (review 5 finding 2).
 func removalEvidence(ctx context.Context, layout paths.Layout, unitState func(ctx context.Context) string) []string {
 	var evidence []string
 	switch s := unitState(ctx); s {
 	case "active", "activating", "deactivating", "reloading", "failed":
 		evidence = append(evidence, agent.UninstallUnit+".service is "+s)
 	}
-	for _, f := range []struct{ path, what string }{{layout.UninstallPlan(), "removal plan"}, {layout.UninstallSummary(), "removal summary"}} {
-		if _, err := os.Lstat(f.path); err == nil {
-			evidence = append(evidence, f.what+" "+f.path)
-		}
+	if _, err := os.Lstat(layout.UninstallPlan()); err == nil {
+		evidence = append(evidence, "removal plan "+layout.UninstallPlan())
 	}
-	if st, err := state.Load(layout.State()); err == nil && st.PendingUninstall != nil {
+	st, err := state.Load(layout.State())
+	switch {
+	case err != nil:
+		evidence = append(evidence, "agent state unreadable: "+err.Error())
+	case st.PendingUninstall != nil:
 		evidence = append(evidence, "agent state holds removal command "+st.PendingUninstall.CommandID)
 	}
+	if s, ok := readSummary(layout); ok && err == nil &&
+		(st.DeviceID == "" || (st.PendingUninstall != nil && st.PendingUninstall.CommandID == s.CommandID)) {
+		evidence = append(evidence, fmt.Sprintf("removal summary %s (command %s, outcome %s, %s)", layout.UninstallSummary(),
+			s.CommandID, s.Outcome, s.At.UTC().Format(time.RFC3339)))
+	}
 	return evidence
+}
+
+// readSummary reads the uninstall helper's summary; false when there is none or it cannot be read.
+func readSummary(layout paths.Layout) (uninstall.Summary, bool) {
+	var s uninstall.Summary
+	data, err := os.ReadFile(layout.UninstallSummary())
+	if err != nil || json.Unmarshal(data, &s) != nil {
+		return s, false
+	}
+	return s, true
 }
 
 // uninstallUnitState is the ActiveState of the uninstall unit, "" when systemd cannot tell.

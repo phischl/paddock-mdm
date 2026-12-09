@@ -205,12 +205,25 @@ func TestUnenrollReportsLocalRemoval(t *testing.T) {
 		want   int
 		says   string
 	}{
-		"no evidence":       {want: 1, says: "no removal was started"},
-		"unit active":       {unit: "active", want: 4, says: "paddock-uninstall.service is active"},
-		"unit failed":       {unit: "failed", want: 4, says: "paddock-uninstall.service is failed"},
-		"plan":              {setup: func(t *testing.T, l paths.Layout) { write(t, l.UninstallPlan()) }, want: 4, says: "removal plan"},
-		"summary":           {setup: func(t *testing.T, l paths.Layout) { write(t, l.UninstallSummary()) }, want: 4, says: "removal summary"},
-		"pending in state":  {setup: func(t *testing.T, l paths.Layout) { savePending(t, l) }, want: 4, says: "removal command c-9"},
+		"no evidence":      {want: 1, says: "no removal was started"},
+		"unit active":      {unit: "active", want: 4, says: "paddock-uninstall.service is active"},
+		"unit failed":      {unit: "failed", want: 4, says: "paddock-uninstall.service is failed"},
+		"plan":             {setup: func(t *testing.T, l paths.Layout) { write(t, l.UninstallPlan()) }, want: 4, says: "removal plan"},
+		"summary":          {setup: func(t *testing.T, l paths.Layout) { write(t, l.UninstallSummary()) }, want: 4, says: "removal summary"},
+		"pending in state": {setup: func(t *testing.T, l paths.Layout) { savePending(t, l) }, want: 4, says: "removal command c-9"},
+		"earlier summary, enrolled again": {setup: func(t *testing.T, l paths.Layout) {
+			writeSummary(t, l, "c-1")
+			if err := state.Save(l.State(), state.State{DeviceID: "d", Status: state.StatusActive}); err != nil {
+				t.Fatal(err)
+			}
+		}, want: 1, says: "no removal was started"},
+		"summary of the pending removal": {setup: func(t *testing.T, l paths.Layout) { writeSummary(t, l, "c-9"); savePending(t, l) },
+			want: 4, says: "outcome helper_failed"},
+		"state unreadable": {setup: func(t *testing.T, l paths.Layout) {
+			write(t, l.State())
+			_ = os.WriteFile(l.State(), []byte("{"), 0o600)
+		},
+			want: 4, says: "agent state unreadable"},
 		"refused, no trace": {answer: &release.Response{Failed: "signature", Reason: release.ReasonSignature}, want: 1, says: "nothing was removed"},
 		"refused, summary": {setup: func(t *testing.T, l paths.Layout) { write(t, l.UninstallSummary()) },
 			answer: &release.Response{Failed: "signature", Reason: release.ReasonSignature}, want: 4, says: "removal summary"},
@@ -246,5 +259,61 @@ func savePending(t *testing.T, l paths.Layout) {
 	t.Helper()
 	if err := state.Save(l.State(), state.State{PendingUninstall: &state.PendingUninstall{CommandID: "c-9", Mode: "leave"}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func writeSummary(t *testing.T, l paths.Layout, commandID string) {
+	t.Helper()
+	data := `{"command_id":"` + commandID + `","mode":"leave","outcome":"helper_failed","delivered":false,"at":"2026-12-01T10:00:00Z"}`
+	if err := fsutil.WriteFile(l.UninstallSummary(), []byte(data), 0o600, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestUnenrollOutcomeUnknown (review 5 finding 1): once the agent took the file, an interrupted run (Ctrl-C) and a
+// wait that passes without an answer exit 5 and say the outcome is unknown — never that the file was not used or
+// that nothing was removed, because the agent may still start the removal.
+func TestUnenrollOutcomeUnknown(t *testing.T) {
+	envelope, err := json.Marshal(command.ReleaseFile{PaddockRelease: 1, DeviceID: "d", Hostname: "pc-1",
+		ExpiresAt: time.Now().Add(time.Hour), Command: []byte("envelope")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "release.json")
+	if err := os.WriteFile(file, envelope, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, interrupted := range []bool{true, false} {
+		layout := paths.Layout{Root: t.TempDir()}
+		claimed := make(chan struct{})
+		go func() {
+			defer close(claimed)
+			for range 5000 {
+				if req, err := release.Claim(layout, time.Now()); err == nil && req != nil {
+					_ = release.Answer(layout, release.Response{Nonce: req.Nonce, State: release.StateRunning})
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+		d := testUnenrollDeps("")
+		if interrupted {
+			advance := d.sleep
+			d.sleep = func(ctx context.Context, wait time.Duration) error {
+				select {
+				case <-claimed:
+					return context.Canceled
+				default:
+					return advance(ctx, wait)
+				}
+			}
+		}
+		var out bytes.Buffer
+		code := runUnenroll(context.Background(), layout, []string{"--release", file}, &out, d)
+		<-claimed
+		if code != 5 || !strings.Contains(out.String(), "whether the removal started is unknown") ||
+			strings.Contains(out.String(), "not used") || strings.Contains(out.String(), "nothing was removed") {
+			t.Errorf("interrupted %v: exit %d, output %s", interrupted, code, out.String())
+		}
 	}
 }
