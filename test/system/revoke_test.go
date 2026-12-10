@@ -579,6 +579,112 @@ func TestDeadMansSwitchGate(t *testing.T) {
 			t.Logf("%s: warnings after %.2f and %.2f min, self-lock after %.2f min (period %d)", vm.Name, first, second, locked, dmsPeriod)
 		})
 
+		// Time tickets come from the compiler's ladder: a stalled issuance must neither lock a device in contact nor
+		// keep one that is cut off from the self-lock (PDK-1328).
+		t.Run("issuance stalled: in contact no lock, offline lock", func(t *testing.T) {
+			vm.Bind(t)
+			wouldReboot := func() bool { return d.Must("test -e /run/paddock/revoke-would-reboot && echo yes || echo no") == "yes" }
+			freshTicket := func(what string) {
+				t.Helper()
+				before, _ := dmsState(t, d)
+				Until(t, vm.Name+": "+what, 3*time.Minute, 5*time.Second, d.Checkin, func() bool {
+					at, triggered := dmsState(t, d)
+					return at.After(before) && !triggered
+				})
+			}
+			d.Must("sudo rm -f /run/paddock/revoke-would-reboot /var/lib/paddock/revoke/state.json")
+			target.format(t)
+			freshTicket("fresh ticket before the stall")
+
+			compilerUp := true
+			compiler := func(step, action string) {
+				t.Helper()
+				// A stop that fails half-way may leave the compiler down, so the cleanup must start it again.
+				if action == "stop" {
+					compilerUp = false
+				}
+				vm.Together(t, "R6b", step, func() string {
+					if out, err := compose(t, action, "paddock-compiler"); err != nil {
+						t.Fatalf("%s paddock-compiler: %v: %s", action, err, out)
+					}
+					return ""
+				})
+				compilerUp = action == "start"
+			}
+			t.Cleanup(func() {
+				if compilerUp {
+					return
+				}
+				// A failed run must not wait for the other VM at a rendezvous it may never reach.
+				if t.Failed() {
+					if out, err := portal.Compose(context.Background(), "start", "paddock-compiler"); err != nil {
+						t.Logf("start paddock-compiler: %v: %s", err, out)
+					}
+					return
+				}
+				compiler("start compiler", "start")
+			})
+
+			compiler("stop compiler", "stop")
+			// The development ladder reaches a device in contact its first warning only 17 minutes after the last
+			// top-up, so 14 minutes of stall exceed the period without reaching it.
+			stalled := time.Now()
+			last, _ := dmsState(t, d)
+			advances := 0
+			for minute := 1; minute <= dmsPeriod+6; minute++ {
+				time.Sleep(time.Until(stalled.Add(time.Duration(minute) * time.Minute)))
+				d.Checkin()
+				time.Sleep(5 * time.Second)
+				at, triggered := dmsState(t, d)
+				if at.After(last) {
+					advances++
+					last = at
+				}
+				if w := issue(d); w != "" || triggered || wouldReboot() {
+					t.Fatalf("minute %d of the stall: warning %q, triggered %v, self-lock %v", minute, w, triggered, wouldReboot())
+				}
+			}
+			if n := target.slots(t); advances < 6 || n != 2 {
+				t.Fatalf("after %d minutes in contact: ticket advanced %d times, %d keyslots", dmsPeriod+6, advances, n)
+			}
+			t.Logf("%s: in contact for %d minutes without compiler: ticket advanced %d times, no warning", vm.Name, dmsPeriod+6, advances)
+
+			// The ladder may hold no further rung by now: refresh it, then stall again before cutting the device off.
+			compiler("start compiler to refresh the ladder", "start")
+			refreshed, _ := dmsState(t, d)
+			advances = 0
+			Until(t, vm.Name+": ladder refreshed", 3*time.Minute, 5*time.Second, d.Checkin, func() bool {
+				if at, _ := dmsState(t, d); at.After(refreshed) {
+					advances++
+					refreshed = at
+				}
+				return advances >= 3
+			})
+			compiler("stop compiler again", "stop")
+			freshTicket("fresh ticket from the refreshed ladder")
+
+			blockStack(d, true)
+			start := time.Now()
+			t.Cleanup(func() { blockStack(d, false) })
+			// The device counts in ticks of a minute from the ticket, accepted a few seconds before start.
+			const early = 0.25
+			for !wouldReboot() {
+				if m := time.Since(start).Minutes(); m > dmsPeriod+2 {
+					t.Fatalf("no self-lock %.2f min after the stack went away, issuance stalled", m)
+				}
+				time.Sleep(10 * time.Second)
+			}
+			locked := time.Since(start).Minutes()
+			if locked < dmsPeriod-early {
+				t.Fatalf("self-locked after %.2f min, before the period", locked)
+			}
+			if n := target.slots(t); n != 0 {
+				t.Fatalf("%d keyslots left after the self-lock", n)
+			}
+			t.Logf("%s: issuance stalled, offline self-lock after %.2f min (period %d)", vm.Name, locked, dmsPeriod)
+			compiler("start compiler", "start")
+		})
+
 		t.Run("switch off: nothing happens", func(t *testing.T) {
 			vm.Bind(t)
 			before := d.bundleVersion()

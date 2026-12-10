@@ -43,8 +43,8 @@
     "deadlineAfterNotify": "The deadline must be later than the notice period.",
     "notice": "With \"Enforce\", a device restarts on its own after the deadline, also while it cannot reach the server. A device with a boot PIN then waits at the PIN prompt until its user enters it. Unsaved work in programs that do not block a shutdown can be lost; users are warned 24 hours, 1 hour and 15 minutes before.",
     "groupsHint": "A device in several groups with an override takes the least intrusive mode and the largest value of each number.",
-    "readOnly": "Only administrators and operators change the reboot policy.",
-    "saved": "Reboot policy saved.",
+    "readOnly": "Only administrators and operators change the restart policy.",
+    "saved": "Restart policy saved.",
     "enforceConfirm": {
       "title": "Restart devices automatically?",
       "waiting": "{count, plural, =0 {No device waits for a restart right now.} one {# device waits for a restart and restarts after the deadline.} other {# devices wait for a restart and restart after the deadline.}}",
@@ -1514,7 +1514,7 @@
       "encryption": "Disk encryption",
       "agent": "Agent version",
       "security": "Security updates",
-      "reboot": "Reboot",
+      "reboot": "Restart",
       "login": "Login configuration",
       "sudo": "Sudo configuration",
       "notReported": "Not reported",
@@ -1524,8 +1524,8 @@
       "configFailed": "Failed",
       "agentCurrent": "Current",
       "agentOutdated": "Outdated",
-      "rebootRequired": "Reboot required",
-      "rebootNone": "Not required"
+      "rebootRequired": "Restart required",
+      "rebootNone": "No restart required"
     },
     "copyId": "Copy device ID",
     "copied": "Copied.",
@@ -2883,7 +2883,7 @@
       "heldBack": "Kept back",
       "holds": "Held packages",
       "noHolds": "None",
-      "rebootRequired": "The device needs a reboot to finish its updates. Paddock restarts it only when a restart policy in enforce mode applies.",
+      "rebootRequired": "The device needs a restart to finish its updates. Paddock restarts it only when a restart policy in enforce mode applies.",
       "conflict": "{package} is held with different versions ({versions}); the device keeps {chosen}."
     }
   },
@@ -3228,7 +3228,7 @@
       "notEncrypted": "Not encrypted",
       "criticalHigh": "Critical / high CVEs",
       "securityOverdue": "Security updates overdue",
-      "rebootRequired": "Reboot required",
+      "rebootRequired": "Restart required",
       "ofActive": "of {count} active",
       "silentNote": "{count, number} without contact for more than 15 minutes, {critical, number} critical",
       "presumedLostNote": "retire, lock or keep",
@@ -3264,7 +3264,7 @@
     "updates": {
       "title": "Updates and agent rollout",
       "securityOverdue": "Security updates overdue (> 48 h)",
-      "rebootRequired": "Reboot required",
+      "rebootRequired": "Restart required",
       "agent": "Agent {version}",
       "agentOnCurrent": "{on} / {active} on the current release",
       "agentNone": "No agent rollout completed yet",
@@ -3547,8 +3547,8 @@
       "help": "At least one local account has an empty password, or the shadow file could not be read. Set a password or lock the account (passwd -l)."
     },
     "bl_no_reboot_pending": {
-      "title": "No reboot is pending",
-      "help": "The device has installed updates that need a restart (/var/run/reboot-required exists). Restart the device; the reboot policy of Paddock can schedule restarts outside working hours."
+      "title": "No restart is pending",
+      "help": "The device has installed updates that need a restart (/var/run/reboot-required exists). Restart the device; the restart policy of Paddock can schedule restarts outside working hours."
     },
     "bl_ptrace_restricted": {
       "title": "ptrace is restricted",
@@ -4300,7 +4300,7 @@
     "hash": "SHA-256 of the numbers",
     "sealLink": "Open the sealing audit events",
     "sealEvent": "Sealing event",
-    "cves": "Vulnerabilities, counted as CVEs and not as devices: {critical, number} critical and {high, number} high. A count of more than 10000 shows as 10000.",
+    "cves": "Vulnerabilities, counted as CVEs and not as devices: {critical} critical and {high} high. A count of more than 10000 shows as >10000.",
     "kpi": {
       "devicesActive": "Active devices",
       "devicesActiveNote": "Devices in state active",

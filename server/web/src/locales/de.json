@@ -1525,7 +1525,7 @@
       "agentCurrent": "Aktuell",
       "agentOutdated": "Veraltet",
       "rebootRequired": "Neustart erforderlich",
-      "rebootNone": "Nicht erforderlich"
+      "rebootNone": "Kein Neustart erforderlich"
     },
     "copyId": "Geräte-ID kopieren",
     "copied": "Kopiert.",
@@ -4300,7 +4300,7 @@
     "hash": "SHA-256 der Zahlen",
     "sealLink": "Versiegelnde Audit-Ereignisse öffnen",
     "sealEvent": "Versiegelndes Ereignis",
-    "cves": "Schwachstellen, gezählt als CVEs und nicht als Geräte: {critical, number} kritische und {high, number} hohe. Eine Zahl über 10000 wird als 10000 gezeigt.",
+    "cves": "Schwachstellen, gezählt als CVEs und nicht als Geräte: {critical} kritische und {high} hohe. Eine Zahl über 10000 wird als >10000 gezeigt.",
     "kpi": {
       "devicesActive": "Aktive Geräte",
       "devicesActiveNote": "Geräte im Zustand aktiv",

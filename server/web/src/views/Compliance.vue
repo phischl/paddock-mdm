@@ -7,7 +7,7 @@ import EmptyState from '../components/EmptyState.vue'
 import KpiStrip from '../components/KpiStrip.vue'
 import TimeCell from '../components/TimeCell.vue'
 import {
-  complianceCells, complianceExportUrl, dayMinus, getComplianceCurrent, getComplianceSnapshot, getComplianceTrend, pageOfDayChecks,
+  complianceCells, complianceExportUrl, countText, dayMinus, getComplianceCurrent, getComplianceSnapshot, getComplianceTrend, pageOfDayChecks,
   sealingEventLink, trendRanges, trends, utcToday, type ComplianceBaselineCheck, type ComplianceMetrics, type ComplianceSnapshot,
   type TrendRange,
 } from '../lib/compliance'
@@ -133,17 +133,25 @@ const exportItems = [{ format: 'json' as const, label: 'accessReview.exportJson'
     </p>
 
     <div class="controls">
-      <v-text-field
-        :model-value="live ? '' : day"
-        type="date"
-        :label="t('compliance.day')"
-        :max="dayMinus(today, 1)"
-        :hint="t('compliance.dayHint')"
-        persistent-hint
-        class="day-field"
-        data-testid="compliance-day"
-        @update:model-value="chooseDay"
-      />
+      <div class="day-field">
+        <v-text-field
+          :model-value="live ? '' : day"
+          type="date"
+          :label="t('compliance.day')"
+          :max="dayMinus(today, 1)"
+          hide-details
+          aria-describedby="compliance-day-hint"
+          data-testid="compliance-day"
+          @update:model-value="chooseDay"
+        />
+        <p
+          id="compliance-day-hint"
+          class="pd-type-caption pd-muted day-hint"
+          data-testid="compliance-day-hint"
+        >
+          {{ t('compliance.dayHint') }}
+        </p>
+      </div>
       <v-btn
         v-if="!live"
         variant="tonal"
@@ -221,7 +229,7 @@ const exportItems = [{ format: 'json' as const, label: 'accessReview.exportJson'
         class="pd-type-caption pd-muted"
         data-testid="compliance-cves"
       >
-        {{ t('compliance.cves', { critical: metrics.vulnerabilities.cves_critical, high: metrics.vulnerabilities.cves_high }) }}
+        {{ t('compliance.cves', { critical: countText(metrics.vulnerabilities.cves_critical, locale), high: countText(metrics.vulnerabilities.cves_high, locale) }) }}
       </p>
 
       <h2>{{ t('compliance.trends.title') }}</h2>
@@ -361,6 +369,9 @@ const exportItems = [{ format: 'json' as const, label: 'accessReview.exportJson'
 .day-field {
   min-width: 13rem;
   max-width: 16rem;
+}
+.day-hint {
+  margin: 0.25rem 0 0 1rem;
 }
 .seal {
   display: flex;
