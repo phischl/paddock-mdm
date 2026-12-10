@@ -718,6 +718,15 @@ organization is deleted no earlier than `grace_days` after its devices were told
 - The deletion steps that run after the grace period have no such limit: every step whose work grows with the
   organization yields and continues in the next round.
 
+Measured on the development stack (22 cores, 2026-12-10) with an organization of **20 000** active devices: the
+request answered in 5 ms; the worker started issuing about 30 s later, at its next deletion round, and issued the
+20 000 uninstalls in 20 pages within about 4 s (about 0.2 s per page); the organization showed all 20 000 issued 34 s
+after the request. Cancelling after the issue withdrew 20 000 uninstalls and answered in 2.5 s.
+
+Extrapolated, not measured, for **218 034** devices: the per-page work is bounded and stayed flat, so the issue takes
+about ⌈218 034 / 1 000⌉ × 0.2 s ≈ 44 s of paging plus the wait for the next round; the cancel grows linearly with the
+devices, about 2.5 s × 218 034 / 20 000 ≈ 27 s, below the 60 s proxy threshold above.
+
 ## PostgreSQL connection budget
 
 Every Paddock role opens its own connection pools, and every connection counts against the database's
