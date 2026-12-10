@@ -1231,6 +1231,67 @@ An API token of role `org_admin` gets the same `waiting_for_me` rows as an admin
 satisfy the step-up of *Approve*; the filter answers by role and requester, not by step-up ability. Default: kept
 (a pipeline may watch for waiting requests).
 
+## Amendment 2026-12-09 e (architect, PDK-1182) — the system gate follows the shipped catalog; SSH checks
+
+Status: Accepted (architect, 2026-12-09). Binding for PDK-1182 and PDK-1196. It narrows §8 (*System*) and decision 40
+to the catalog that is shipped, and it changes no decision about the SSH checks themselves (decisions 2 and 2a, §6.1
+and §11 stand).
+
+### Trigger
+
+§11 let PDK-1174 ship the catalog without the three `bl_ssh_*` checks, because no released fleetd carries
+`fleetd_sshd_config`. The catalog therefore has 17 checks: 16 `bl_*` checks and `disk_encrypted`. §8 still asks
+`TestBaselineGates` for "every check of §6.1" and for the drop-in case of the SSH checks, and decision 40 asks
+`privacy.md` for one row per check. Both cannot be met for checks that do not exist.
+
+### Options weighed
+
+1. **Add the SSH checks now on another table** (osquery's `sshd_config`, `augeas`). Refused by decision 2a: both
+   report a pass while a drop-in overrides the main file.
+2. **Add the SSH checks now on `fleetd_sshd_config`.** The query fails on every fleetd that is released today, the
+   checks stay unanswered on every device, and the gate rule "none stays unanswered" could only be met by an
+   exemption list in the gate. Rejected: a permanently unanswered check is noise for the auditor, and an exemption
+   list is a weakened gate.
+3. **The gate covers the shipped catalog and fails when the catalog and the gate drift apart; the SSH case moves to
+   the ticket that adds the checks.** Chosen: nothing is asserted about checks that do not exist, and the SSH checks
+   cannot be added later without their drop-in case.
+
+### Decisions
+
+1. In §8 (*System*) and in decision 40, "every check of §6.1" means every check of the shipped catalog: the checks
+   that `listDeviceBaseline` (`GET /api/v1/devices/{id}/baseline`, `page_size=100`) returns for a device of an
+   organization with the baseline on and without exceptions.
+2. `TestBaselineGates` MUST hold one gate case per check key, written out in `test/system/baseline_test.go`. A case
+   is either a *toggle case* (the test puts the VM into the failing state and back and sees `failing`, then
+   `passing`) or a *consistency case* (the answer is compared with the state of the VM). Consistency cases are
+   exactly `bl_secure_boot_enabled` (against `mokutil --sb-state`) and `disk_encrypted` (against whether the device
+   of `/` is on a dm-crypt mapping); every other check is a toggle case.
+3. Before the first case runs, the gate MUST compare the set of keys returned by `listDeviceBaseline` with the set
+   of gate case keys and fail on any difference in either direction, naming the keys. The gate MUST NOT contain a
+   skip list, an expected count or a case for a `bl_ssh_*` key. Reason: the day PDK-1196 adds a check, the gate is
+   red until its case exists; and a `bl_ssh_*` check that reaches the catalog by another way is reported as a
+   check without a gate case.
+4. The last sentence of §8 (*System*) — the SSH failing state set only by the drop-in
+   `/etc/ssh/sshd_config.d/00-paddock-gate.conf` while `/etc/ssh/sshd_config` says `no` — binds PDK-1196, not
+   PDK-1182. PDK-1196 adds the three checks and their three toggle cases in one change.
+5. "None stays unanswered after two inventory cycles" holds for every check of the shipped catalog on both VMs,
+   without exception.
+6. The documents of decision 40 state the shipped catalog: 17 checks, and that the three SSH checks follow with the
+   first released fleetd that carries `fleetd_sshd_config`. `docs/architecture.md` §15 (amendment of 2026-12-08)
+   says "20 checks" and MUST be corrected by PDK-1182 to 17 with that sentence. PDK-1196 adds the three rows to
+   `privacy.md` (policy table) and `docs/compliance/baseline.md` and raises every stated count to 20.
+
+### Acceptance criterion
+
+- **AUD-12-4** Given both test VMs with the baseline on, when `TestBaselineGates` runs, then a maintainer reads in
+  its log one line per check of the shipped catalog with the observed answers, and the gate is red when the catalog
+  holds a check without a gate case or the gate holds a case without a check.
+
+### Stop conditions (join §11)
+
+- A check of the shipped catalog other than the two consistency cases cannot be toggled on a VM.
+- `listDeviceBaseline` returns a `bl_ssh_*` key before PDK-1196 is done.
+
 ## Amendment 2026-12-10 a (architect, PDK-1334) — firewall check reads the loaded ruleset
 
 Status: Accepted (architect, 2026-12-10; source chosen by the coordinator, §F16). Binding; where it contradicts
