@@ -129,8 +129,16 @@ func (p *pausingListener) state() (chan struct{}, net.Listener) {
 }
 
 func (p *pausingListener) Accept() (net.Conn, error) {
-	for {
-		paused, ln := p.state()
+	paused, ln := p.state()
+	if paused != nil {
+		select {
+		case <-paused:
+			return nil, net.ErrClosed
+		default:
+		}
+	}
+	c, err := ln.Accept()
+	if err != nil {
 		if paused != nil {
 			select {
 			case <-paused:
@@ -138,19 +146,9 @@ func (p *pausingListener) Accept() (net.Conn, error) {
 			default:
 			}
 		}
-		c, err := ln.Accept()
-		if err != nil {
-			if paused != nil {
-				select {
-				case <-paused:
-					return nil, net.ErrClosed
-				default:
-				}
-			}
-			return nil, err
-		}
-		return c, nil
+		return nil, err
 	}
+	return c, nil
 }
 
 func (p *pausingListener) Pause(context.Context) error {
