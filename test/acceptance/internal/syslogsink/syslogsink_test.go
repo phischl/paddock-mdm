@@ -1,6 +1,7 @@
 package syslogsink
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -105,5 +106,82 @@ func TestSinkRecordsMalformedFraming(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("malformed framing not recorded")
 		}
+	}
+}
+
+// pausingListener stands in for the relay: Pause makes Accept return without closing anything, and the address stays
+// served by the same object.
+type pausingListener struct {
+	net.Listener
+	pauses, resumes, closes int
+	paused                  chan struct{}
+}
+
+func (p *pausingListener) Accept() (net.Conn, error) {
+	for {
+		select {
+		case <-p.paused:
+			return nil, net.ErrClosed
+		default:
+		}
+		c, err := p.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case <-p.paused:
+			_ = c.Close()
+			return nil, net.ErrClosed
+		default:
+			return c, nil
+		}
+	}
+}
+
+func (p *pausingListener) Pause(context.Context) error {
+	p.pauses++
+	p.paused = make(chan struct{})
+	close(p.paused)
+	// Wake a blocked Accept the way the relay's closed socket does.
+	if tl, ok := p.Listener.(*net.TCPListener); ok {
+		_ = tl.SetDeadline(time.Now())
+	}
+	return nil
+}
+
+func (p *pausingListener) Resume(context.Context) error {
+	p.resumes++
+	p.paused = make(chan struct{})
+	if tl, ok := p.Listener.(*net.TCPListener); ok {
+		_ = tl.SetDeadline(time.Time{})
+	}
+	return nil
+}
+
+func (p *pausingListener) Close() error { p.closes++; return p.Listener.Close() }
+
+func TestStopKeepsAPausableListenerAndRestartResumesIt(t *testing.T) {
+	var pl *pausingListener
+	s := newSink(t, func(_ string, port int) (net.Listener, error) {
+		ln, err := listenLocal("", port)
+		pl = &pausingListener{Listener: ln}
+		return pl, err
+	})
+	s.Stop()
+	if pl.pauses != 1 || pl.closes != 0 {
+		t.Fatalf("Stop paused %d times and closed %d times, want 1 and 0", pl.pauses, pl.closes)
+	}
+	s.Restart(t)
+	if pl.resumes != 1 || pl.closes != 0 {
+		t.Fatalf("Restart resumed %d times and closed %d times, want 1 and 0", pl.resumes, pl.closes)
+	}
+	c, err := dial(t, s)
+	if err != nil {
+		t.Fatalf("a restarted sink refuses connections: %v", err)
+	}
+	_ = c.Close()
+	s.shutdown()
+	if pl.closes != 1 {
+		t.Fatalf("shutdown closed the listener %d times, want 1", pl.closes)
 	}
 }

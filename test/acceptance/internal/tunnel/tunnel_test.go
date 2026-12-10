@@ -12,6 +12,11 @@ import (
 	"github.com/phischl/paddock-mdm/test/acceptance/internal/stack"
 )
 
+// keepOpen stops http.Server from closing the listener when Accept returns after a Pause, which would remove the relay.
+type keepOpen struct{ net.Listener }
+
+func (keepOpen) Close() error { return nil }
+
 // TestListenReachesTheTestProcessFromTheNetwork runs on a network of its own, so it needs Docker and the pinned Caddy
 // image but no stack.
 func TestListenReachesTheTestProcessFromTheNetwork(t *testing.T) {
@@ -42,7 +47,8 @@ func TestListenReachesTheTestProcessFromTheNetwork(t *testing.T) {
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "hello "+r.URL.Path)
 	}), ReadHeaderTimeout: 10 * time.Second}
-	go func() { _ = srv.Serve(ln) }()
+	serve := func() { _ = srv.Serve(keepOpen{ln}) }
+	go serve()
 	t.Cleanup(func() { _ = srv.Close() })
 
 	// More requests than idle connections: the pool must be refilled between them.
@@ -51,6 +57,22 @@ func TestListenReachesTheTestProcessFromTheNetwork(t *testing.T) {
 		if err != nil || out != "hello /x" {
 			t.Fatalf("request %d: %q: %v", i, out, err)
 		}
+	}
+
+	// A paused relay keeps its alias, so the name resolves and the connection is refused rather than failing in DNS.
+	if err := ln.(*listener).Pause(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := stack.Docker(ctx, nil, "run", "--rm", "--network", network, image, "sh", "-c",
+		"getent hosts "+alias+" >/dev/null && ! wget -q -T 3 -O - http://"+alias+":8080/x"); err != nil {
+		t.Fatalf("paused relay must resolve and refuse: %v: %s", err, out)
+	}
+	if err := ln.(*listener).Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	go serve()
+	if out, err := stack.Docker(ctx, nil, "run", "--rm", "--network", network, image, "wget", "-q", "-O", "-", "http://"+alias+":8080/x"); err != nil || out != "hello /x" {
+		t.Fatalf("after Resume: %q: %v", out, err)
 	}
 
 	if err := ln.Close(); err != nil {

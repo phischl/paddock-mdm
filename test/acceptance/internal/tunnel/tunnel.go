@@ -6,6 +6,7 @@
 package tunnel
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -27,6 +28,7 @@ import (
 const (
 	relayPackage = "github.com/phischl/paddock-mdm/test/acceptance/internal/tunnel/relay"
 	poolPort     = "9000"
+	ctlPort      = "9001"
 	// idleConns is how many unused connections the test keeps open; a burst larger than this waits until they are
 	// replaced, which takes milliseconds.
 	idleConns = 4
@@ -62,16 +64,25 @@ func Listen(ctx context.Context, alias string, port int) (net.Listener, error) {
 	name := "paddock-sink-relay-" + hex.EncodeToString(b)
 	if out, err := stack.Docker(ctx, nil, "run", "-d", "--rm", "--name", name, "--label", "paddock.sink-relay="+stack.Project(),
 		"--network", stack.Network("data"), "--network-alias", alias, "-p", "127.0.0.1::"+poolPort,
-		"-v", bin+":/relay:ro", image, "/relay", "-listen", ":"+strconv.Itoa(port), "-pool", ":"+poolPort); err != nil {
+		"-p", "127.0.0.1::"+ctlPort, "-v", bin+":/relay:ro", image, "/relay", "-listen", ":"+strconv.Itoa(port),
+		"-pool", ":"+poolPort, "-ctl", ":"+ctlPort); err != nil {
 		return nil, fmt.Errorf("tunnel: start relay: %w: %s", err, out)
 	}
-	l := &listener{name: name, port: port, ch: make(chan net.Conn), done: make(chan struct{}), idle: map[net.Conn]struct{}{}}
-	out, err := stack.Docker(ctx, nil, "port", name, poolPort+"/tcp")
-	if err != nil {
-		l.remove()
-		return nil, fmt.Errorf("tunnel: published port: %w", err)
+	l := &listener{
+		name: name, port: port, ch: make(chan net.Conn), done: make(chan struct{}), idle: map[net.Conn]struct{}{},
+		paused: make(chan struct{}),
 	}
-	l.addr = strings.TrimSpace(strings.Fields(out)[0])
+	for _, p := range []struct {
+		container string
+		dst       *string
+	}{{poolPort, &l.addr}, {ctlPort, &l.ctlAddr}} {
+		out, err := stack.Docker(ctx, nil, "port", name, p.container+"/tcp")
+		if err != nil {
+			l.remove()
+			return nil, fmt.Errorf("tunnel: published port: %w", err)
+		}
+		*p.dst = strings.TrimSpace(strings.Fields(out)[0])
+	}
 	ready := make(chan struct{}, idleConns)
 	for i := 0; i < idleConns; i++ {
 		l.wg.Add(1)
@@ -131,9 +142,10 @@ func relayBinary() (string, error) {
 }
 
 type listener struct {
-	name string
-	port int
-	addr string
+	name    string
+	port    int
+	addr    string
+	ctlAddr string
 
 	ch   chan net.Conn
 	done chan struct{}
@@ -142,6 +154,8 @@ type listener struct {
 	mu     sync.Mutex
 	idle   map[net.Conn]struct{}
 	closed bool
+	// paused is closed while the relay does not listen; Resume replaces it with an open channel.
+	paused chan struct{}
 	rmOnce sync.Once
 }
 
@@ -175,11 +189,20 @@ func (l *listener) slot(ready chan<- struct{}) {
 		l.untrack(c)
 		select {
 		case l.ch <- c:
+		case <-l.pausedCh():
+			// Accepted just before the pause; the sender has given up on it by the time a Resume could deliver it.
+			_ = c.Close()
 		case <-l.done:
 			_ = c.Close()
 			return
 		}
 	}
+}
+
+func (l *listener) pausedCh() <-chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.paused
 }
 
 func (l *listener) track(c net.Conn) bool {
@@ -203,9 +226,60 @@ func (l *listener) Accept() (net.Conn, error) {
 	select {
 	case c := <-l.ch:
 		return c, nil
+	case <-l.pausedCh():
+		return nil, net.ErrClosed
 	case <-l.done:
 		return nil, net.ErrClosed
 	}
+}
+
+// Pause makes the relay stop listening while the container and its alias stay, so the stack's connections are
+// refused, as they are on a resolvable host whose receiver is stopped. Pending Accept calls return net.ErrClosed.
+func (l *listener) Pause(ctx context.Context) error {
+	if err := l.control(ctx, "pause"); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	select {
+	case <-l.paused:
+	default:
+		close(l.paused)
+	}
+	return nil
+}
+
+// Resume makes the relay listen on the same port again.
+func (l *listener) Resume(ctx context.Context) error {
+	if err := l.control(ctx, "resume"); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	select {
+	case <-l.paused:
+		l.paused = make(chan struct{})
+	default:
+	}
+	return nil
+}
+
+func (l *listener) control(ctx context.Context, cmd string) error {
+	d := net.Dialer{Timeout: 5 * time.Second}
+	c, err := d.DialContext(ctx, "tcp", l.ctlAddr)
+	if err != nil {
+		return fmt.Errorf("tunnel: %s: %w", cmd, err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := c.Write([]byte(cmd + "\n")); err != nil {
+		return fmt.Errorf("tunnel: %s: %w", cmd, err)
+	}
+	reply, err := bufio.NewReader(c).ReadString('\n')
+	if err != nil || strings.TrimSpace(reply) != "ok" {
+		return fmt.Errorf("tunnel: %s: reply %q: %v", cmd, reply, err)
+	}
+	return nil
 }
 
 // Close removes the relay container, so the alias stops resolving, and ends the idle connections.

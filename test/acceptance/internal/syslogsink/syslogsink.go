@@ -128,13 +128,23 @@ type Sink struct {
 	caPEM  string
 	tlsCfg *tls.Config
 
-	mu       sync.Mutex
+	mu sync.Mutex
+	// ln is the listener while the sink runs; relay is the one listener kept for the sink's lifetime when it can pause.
 	ln       net.Listener
+	relay    pausable
 	conns    map[net.Conn]struct{}
 	messages []Message
 	bad      []error
 	refused  []error
 	wg       sync.WaitGroup
+}
+
+// pausable is a listener that can stop accepting while the address it serves stays reachable, so that a connection is
+// refused instead of failing to resolve (package tunnel).
+type pausable interface {
+	net.Listener
+	Pause(ctx context.Context) error
+	Resume(ctx context.Context) error
 }
 
 // Start makes the sink reachable on the compose network under an alias of its own and stops when the test ends.
@@ -166,17 +176,34 @@ func newSink(t testing.TB, listen func(host string, port int) (net.Listener, err
 	if err := s.listenOn(0); err != nil {
 		t.Fatalf("syslogsink: listen: %v", err)
 	}
-	t.Cleanup(s.Stop)
+	t.Cleanup(s.shutdown)
 	return s
 }
 
 func (s *Sink) listenOn(port int) error {
+	s.mu.Lock()
+	relay := s.relay
+	s.mu.Unlock()
+	if relay != nil {
+		if err := relay.Resume(context.Background()); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.ln = relay
+		s.mu.Unlock()
+		s.wg.Add(1)
+		go s.accept(relay)
+		return nil
+	}
 	ln, err := s.listen(s.host, port)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	s.ln, s.port = ln, ln.Addr().(*net.TCPAddr).Port
+	if p, ok := ln.(pausable); ok {
+		s.relay = p
+	}
 	s.mu.Unlock()
 	s.wg.Add(1)
 	go s.accept(ln)
@@ -268,13 +295,29 @@ func (s *Sink) Port() int {
 // CAPEM is the sink's self-signed certificate, the syslog_ca_pem of a destination that trusts it.
 func (s *Sink) CAPEM() string { return s.caPEM }
 
-// Stop closes the listener and every open connection; connections to the port are refused until Restart.
+// shutdown stops the sink and releases the listener for good, which for a relay removes its container.
+func (s *Sink) shutdown() {
+	s.Stop()
+	s.mu.Lock()
+	relay := s.relay
+	s.relay = nil
+	s.mu.Unlock()
+	if relay != nil {
+		_ = relay.Close()
+	}
+}
+
+// Stop closes the listener and every open connection; connections to the port are refused until Restart. A relay keeps
+// its container and alias, so the name still resolves and only the connection fails.
 func (s *Sink) Stop() {
 	s.mu.Lock()
-	ln := s.ln
+	ln, relay := s.ln, s.relay
 	s.ln = nil
 	s.mu.Unlock()
-	if ln != nil {
+	switch {
+	case relay != nil && ln != nil:
+		_ = relay.Pause(context.Background())
+	case ln != nil:
 		_ = ln.Close()
 	}
 	// After the listener is closed no connection is added, so the snapshot is complete.
