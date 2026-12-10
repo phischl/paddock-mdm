@@ -43,8 +43,8 @@
     "deadlineAfterNotify": "The deadline must be later than the notice period.",
     "notice": "With \"Enforce\", a device restarts on its own after the deadline, also while it cannot reach the server. A device with a boot PIN then waits at the PIN prompt until its user enters it. Unsaved work in programs that do not block a shutdown can be lost; users are warned 24 hours, 1 hour and 15 minutes before.",
     "groupsHint": "A device in several groups with an override takes the least intrusive mode and the largest value of each number.",
-    "readOnly": "Only administrators and operators change the reboot policy.",
-    "saved": "Reboot policy saved.",
+    "readOnly": "Only administrators and operators change the restart policy.",
+    "saved": "Restart policy saved.",
     "enforceConfirm": {
       "title": "Restart devices automatically?",
       "waiting": "{count, plural, =0 {No device waits for a restart right now.} one {# device waits for a restart and restarts after the deadline.} other {# devices wait for a restart and restart after the deadline.}}",

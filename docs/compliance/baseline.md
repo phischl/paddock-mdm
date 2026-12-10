@@ -23,7 +23,7 @@ A check is only as honest as the device: a user with administrator rights on a d
 | `bl_ip_forwarding_disabled` | IPv4 forwarding is disabled | medium | A.8.20 | 3.3.1 | - | - |
 | `bl_legacy_services_absent` | No legacy network services are installed | medium | A.8.9 | - | - | software catalog (forbid) |
 | `bl_no_empty_passwords` | No local account has an empty password | high | A.5.17 | 7.2.2 | - | - |
-| `bl_no_reboot_pending` | No reboot is pending | medium | A.8.8 | - | - | reboot policy (M20) |
+| `bl_no_reboot_pending` | No restart is pending | medium | A.8.8 | - | - | reboot policy (M20) |
 | `bl_ptrace_restricted` | ptrace is restricted | low | A.8.7 | 1.5.2 | - | - |
 | `bl_root_account_locked` | The root account has no usable password | high | A.8.2 | 5.4.2.4 | - | - |
 | `bl_secure_boot_enabled` | Secure Boot is enabled | medium | A.8.1 | - | - | - |
