@@ -950,3 +950,84 @@ per branch, above the budget in every state.
    covers them on every run, not only in a one-time measurement.
 8. A branch added to the view before PDK-1283 is implemented (for example `reboot_overdue`, PDK-1168) moves into the
    function body and is covered by the same equality test.
+
+## Amendment 2026-12-10 (8a) — The page of `ListAttentionDevices` reads `device` and `device_status` by key lookup; the rare-branch wording of decision 26 (PDK-1283 stop)
+
+Status of this amendment: Accepted (architect, 2026-12-10). It adds decisions 30 and 31 and corrects the wording of
+decision 26. Decisions 1 to 29 stay; no function privilege, `search_path`, setting or row-level-security rule changes.
+Implementation: PDK-1283.
+
+### Finding
+
+PDK-1283's implementation measured the function of decisions 25 to 27 with the seed of decision 28 (12 attention
+devices in the organization of 70 000). Five of the six queries read 420 041 tuples (stale), 420 039 (none) and 210 055
+(current), all inside the budget. `ListAttentionDevices` read 1 301 406 tuples in the stale state (none 420 090,
+current 210 107). Cause: the function is bounded, but the final statement of that query runs outside it, where
+`enable_nestloop` is on. It joins the `page` CTE (12 devices) to `device d` and `device_status s`. For an
+organization the statistics do not know, the planner estimates one page row and takes a Nested Loop Left Join that
+materializes the 70 000 devices of the organization per page row (`device_org_state_idx`, loops=12) and scans
+`device_status_disk_state_idx` by organization alone (loops=12). Cost: page rows × organization devices, quadratic in
+the page size (at most 50). The measurement of amendment (8) (490 039) had 6 attention devices and large analyzed
+neighbours; it did not expose this.
+
+### Options
+
+- **A — Scalar subqueries by key in the select list** (`(SELECT d.state FROM device d WHERE d.id = p.device_id)`).
+  + A subplan is executed per page row by primary-key lookup; the planner has no join order or join method to
+  choose, so no estimate can turn it into a scan of the organization. At most `page_size` (50) rows × 3 lookups.
+  Row-level security applies to the subselects as to any read. No new setting. − The query text of one query changes.
+  **Chosen.**
+- **B — Return `state`, `os_release`, `last_contact_at` from the function and the view.** + The final join
+  disappears. − Changes the view's column contract and the function's signature that decision 25 and the test of
+  decision 28 fix; the other five queries and the worker would carry three more columns through every branch.
+  Rejected.
+- **C — A second function-local setting or `SET LOCAL enable_nestloop = off` in the query.** − The query would need
+  a setting at statement level that no other pool query uses, or a second PL/pgSQL wrapper around the final join; both
+  add surface for a problem a key lookup does not have. Rejected.
+- **D — `LEFT JOIN LATERAL (… WHERE d.id = p.device_id)`.** − The planner flattens a simple lateral subquery back
+  into the join; the shape is not guaranteed. Rejected.
+
+### Decision
+
+30. **`ListAttentionDevices` final statement.** In `server/internal/adapters/postgres/queries/attention.sql` only the
+    last `SELECT` of `ListAttentionDevices` changes (the `WITH` chain `ranked`, `grouped`, `page` stays verbatim):
+
+    ```sql
+    SELECT p.device_id, p.hostname, p.severity, p.since, p.conditions,
+           (SELECT d.state FROM device d WHERE d.id = p.device_id) AS state,
+           (SELECT d.os_release FROM device d WHERE d.id = p.device_id) AS os_release,
+           (SELECT s.last_contact_at FROM device_status s WHERE s.device_id = p.device_id) AS last_contact_at
+    FROM page p
+    ORDER BY <the existing ORDER BY, unchanged>;
+    ```
+
+    - The result is unchanged: every page device exists in `device` (the conditions are computed from it; the
+      revocation branch lists requests of retired devices, which are still rows of `device`), and a missing status row
+      stays NULL as with the former `LEFT JOIN`.
+    - The Go row type and the response of the admin API DO NOT change. If sqlc generates a different Go type for
+      `state` (a scalar subquery is nullable to sqlc), the type is restored in the query by sqlc's own mechanism or
+      by the adapter's mapping; the handler, the use case and `api/openapi/admin.yaml` stay untouched.
+    - The statement that "the six queries' SQL is unchanged" in PDK-1283 is lifted for this one statement and for
+      nothing else (decision 29 applies to the other five).
+31. **Wording of decision 26 corrected.** The sentences "contains no `LATERAL` and no subquery that refers to an outer
+    column" and "contains no `LATERAL` or correlated subquery" are replaced by: the two rewrites of decision 26
+    (`config_behind`, `disk_conversion_failed`) are the only ones required; the existing correlated or lateral forms of
+    `reboot_overdue` (correlated deadline lookup), `patch_sla_breached` (`LATERAL` on a constant `CASE`) and
+    `agent_rollback_pending` (`NOT EXISTS`) stay verbatim because they probe tables whose rows are rare and the
+    decision 28 test seeds those rows and holds them to the budget. A NEW branch SHOULD follow the shape rules of
+    decision 26; one that needs a correlated form is allowed only when its table is rare, it is seeded in the decision
+    28 test and the budget holds; otherwise it goes to the architect. The stop condition "a branch cannot be expressed
+    without `LATERAL` or a correlated subquery" of PDK-1283 applies only to `config_behind` and
+    `disk_conversion_failed`.
+
+### Consequences
+
+- + `ListAttentionDevices` reads a constant number of rows beyond the function: at most 150 key lookups per call,
+  independent of statistics and of the organization's size. The expected total is the function's cost plus the page,
+  in the range of the other five queries (420 000 stale), inside the budget.
+- + The budget of decision 28 (10 × `planLargeDevices`) is not raised; the seed is not reduced (12 attention
+  devices stay).
+- − Three subplans instead of one join in one query; at 50 rows this is negligible.
+- Test: `TestAttentionPlansBoundedInEveryStatisticsState` stays as specified, in particular `ListAttentionDevices` in
+  state stale with `-severity`, 50; it MUST pass at the unchanged bound. Result equality with state (c) covers the
+  unchanged output.
