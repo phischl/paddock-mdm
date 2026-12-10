@@ -1766,3 +1766,171 @@ func TestLoginSuspensionCountsEachSessionOnce(t *testing.T) {
 		t.Fatalf("record left: %q", got)
 	}
 }
+
+// TestLoginSuspensionSurvivesADenyListFailureDuringAnUpgrade (PDK-1126i): installPackages writes a suspension or its
+// lifting before the deny list; when the deny list then fails, the next pass of the same process still restarts
+// himmelblaud and, for a suspension, terminates and reports it once (plan M3b amendment 2026-12-09 b, rule 13).
+func TestLoginSuspensionSurvivesADenyListFailureDuringAnUpgrade(t *testing.T) {
+	ctx := context.Background()
+	upgrade := func(sys *fakesys.System, s bundle.LoginSpec) bundle.LoginSpec {
+		s.LockedUsers, s.Himmelblau.PackageVersion = []string{"dave@acme.test"}, "4.0.5"
+		sys.AptVersion, sys.FailCmd, sys.FailWrite = "4.0.5-ubuntu24.04", "apt-get install", reconcile.DenyList
+		return s
+	}
+	t.Run("suspend", func(t *testing.T) {
+		sys, l, events := suspensionFixture(t)
+		r := loginResource(t, upgrade(sys, suspendedSpec()))
+		if res := l.Apply(ctx, r); res.Status != reconcile.Error || !strings.HasPrefix(res.Message, protocol.LoginStageDenyList+": ") {
+			t.Fatalf("pass 1 %+v", res)
+		}
+		if got := string(sys.Files[reconcile.HimmelblauConf].Data); got != suspendedConfText {
+			t.Fatalf("himmelblau.conf\n%s", got)
+		}
+		if got := terminations(sys.TakeCalls()); len(got) != 0 {
+			t.Fatalf("pass 1 terminations %v", got)
+		}
+		if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); len(got) != 0 {
+			t.Fatalf("pass 1 suspension reported %v", got)
+		}
+		if got := pendingRecord(sys); got != `{"restart":true,"suspension":true,"sessions_terminated":0}` {
+			t.Fatalf("record %q", got)
+		}
+
+		sys.FailWrite = ""
+		if res := l.Apply(ctx, r); res.Status != reconcile.Error || !strings.HasPrefix(res.Message, protocol.LoginStageApt+": ") {
+			t.Fatalf("pass 2 %+v", res)
+		}
+		calls := sys.TakeCalls()
+		restart, first := slices.Index(calls, "systemctl restart himmelblaud.service"), slices.Index(calls, bothTerminations[0])
+		if restart < 0 || first < restart {
+			t.Fatalf("pass 2 calls %v, want the restart before the terminations", calls)
+		}
+		if got := terminations(calls); !slices.Equal(got, bothTerminations) {
+			t.Fatalf("pass 2 terminations %v", got)
+		}
+		if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); !slices.Equal(got,
+			[]event{{protocol.EventLoginsSuspensionApplied, `{"sessions_terminated":3}`}}) {
+			t.Fatalf("pass 2 logins.suspension_applied %v", got)
+		}
+
+		l.Apply(ctx, r)
+		calls = sys.TakeCalls()
+		if slices.Contains(calls, "systemctl restart himmelblaud.service") || len(terminations(calls)) != 0 {
+			t.Fatalf("pass 3 calls %v", calls)
+		}
+		if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); len(got) != 0 {
+			t.Fatalf("pass 3 suspension reported %v", got)
+		}
+	})
+	t.Run("lift", func(t *testing.T) {
+		sys, l, events := suspensionFixture(t)
+		l.Apply(ctx, loginResource(t, suspendedSpec()))
+		sys.TakeCalls()
+		takeEvents(events)
+
+		r := loginResource(t, upgrade(sys, loginSpec()))
+		if res := l.Apply(ctx, r); res.Status != reconcile.Error || !strings.HasPrefix(res.Message, protocol.LoginStageDenyList+": ") {
+			t.Fatalf("pass 1 %+v", res)
+		}
+		if got := string(sys.Files[reconcile.HimmelblauConf].Data); got != wantConf {
+			t.Fatalf("himmelblau.conf\n%s", got)
+		}
+		if got := pendingRecord(sys); got != `{"restart":true,"suspension":false,"sessions_terminated":0}` {
+			t.Fatalf("record %q", got)
+		}
+		sys.TakeCalls()
+		takeEvents(events)
+
+		sys.FailWrite = ""
+		l.Apply(ctx, r)
+		if terminated, restarts, applied := suspensionPass(sys, events); terminated != 0 || restarts != 1 || applied != 0 {
+			t.Fatalf("pass 2: %d terminated, %d restarts, %d logins.suspension_applied", terminated, restarts, applied)
+		}
+		if changes, err := l.Plan(ctx, r); err != nil || slices.Contains(changes, "restart himmelblaud") {
+			t.Fatalf("plan %v %v", changes, err)
+		}
+	})
+}
+
+// TestLoginDenyListFailureStaysVisible (PDK-1126i): the server shows only the latest login.* event of a device, so a
+// lasting deny-list failure is reported again once another login.* event replaced it, and never on every pass.
+func TestLoginDenyListFailureStaysVisible(t *testing.T) {
+	ctx := context.Background()
+	sys, l, events := suspensionFixture(t)
+	l.Shield = &reconcile.NSSShield{Sys: sys, Events: l.Events, LockFile: filepath.Join(t.TempDir(), "nss-shield.lock"),
+		LockWait: 10 * time.Millisecond}
+	s := loginSpec()
+	s.LockedUsers = []string{"dave@acme.test"}
+	r := loginResource(t, s)
+	sys.FailWrite = reconcile.DenyList
+	failures := func() int {
+		n := 0
+		for _, e := range eventsOf(takeEvents(events), protocol.EventLoginApplyFailed) {
+			if strings.Contains(e.data, `"stage":"deny_list"`) {
+				n++
+			}
+		}
+		return n
+	}
+	l.Apply(ctx, r)
+	if n := failures(); n != 1 {
+		t.Fatalf("first pass: %d login.apply_failed deny_list", n)
+	}
+	l.Apply(ctx, r)
+	if n := failures(); n != 0 {
+		t.Fatalf("unchanged failure reported again: %d", n)
+	}
+
+	sys.Files[reconcile.NSSShieldReport] = &fakesys.File{Data: []byte(`[{"action":"dpkg -i","outcome":"restored"}]`), Mode: 0o600}
+	l.Apply(ctx, r)
+	evs := takeEvents(events)
+	shield, failed := slices.IndexFunc(evs, func(e event) bool { return e.typ == protocol.EventLoginNSSShield }),
+		slices.IndexFunc(evs, func(e event) bool { return e.typ == protocol.EventLoginApplyFailed })
+	if shield < 0 || failed < shield || !strings.Contains(evs[failed].data, `"stage":"deny_list"`) {
+		t.Fatalf("events %v, want login.apply_failed deny_list after login.nss_shield", evs)
+	}
+	l.Apply(ctx, r)
+	if n := failures(); n != 0 {
+		t.Fatalf("reported again without a replacement: %d", n)
+	}
+}
+
+// TestLoginDenyListFailureWithoutAChangeLeavesTheRecord (PDK-1126i): a deny-list failure on a pass on which no writer
+// changed the suspension state of the configuration neither writes nor removes the LoginPendingRecord (rule 13 and
+// the sentence after rule 12 of plan M3b amendment 2026-12-09).
+func TestLoginDenyListFailureWithoutAChangeLeavesTheRecord(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []string{"nothing pending", "restart pending"} {
+		t.Run(tc, func(t *testing.T) {
+			sys, l, _ := suspensionFixture(t)
+			s := loginSpec()
+			if tc == "restart pending" {
+				s.Himmelblau.PamAllowGroups = []string{"paddock.acme.g.staff"}
+				sys.FailCmd = "systemctl restart himmelblaud.service"
+				if res := l.Apply(ctx, loginResource(t, s)); res.Status != reconcile.Error {
+					t.Fatalf("apply with the failing restart %+v", res)
+				}
+				sys.FailCmd = ""
+				sys.TakeCalls()
+			}
+			before := pendingRecord(sys)
+			if (before != "") != (tc == "restart pending") {
+				t.Fatalf("record before %q", before)
+			}
+			s.LockedUsers = []string{"dave@acme.test"}
+			sys.FailWrite = reconcile.DenyList
+			if res := l.Apply(ctx, loginResource(t, s)); res.Status != reconcile.Error ||
+				!strings.HasPrefix(res.Message, protocol.LoginStageDenyList+": ") {
+				t.Fatalf("apply %+v", res)
+			}
+			for _, c := range sys.TakeCalls() {
+				if strings.HasSuffix(c, " "+reconcile.LoginPendingRecord) {
+					t.Fatalf("record touched: %s", c)
+				}
+			}
+			if got := pendingRecord(sys); got != before {
+				t.Fatalf("record %q, want %q", got, before)
+			}
+		})
+	}
+}
