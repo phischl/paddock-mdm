@@ -20,7 +20,7 @@ import (
 
 // TestDeleteOrganizationKeys (plan M17 decision 13, amendment k addendum point 2, amendment l point 3): under the
 // worker's real ACL user the deletion removes every key of a device that is not offboarded and the organization's time
-// ticket, bp: and tt: included. An offboarded device loses only bp:, hb: and au:; its dk:, cmd:, seq:, sd: and nonce:
+// ticket, bp: and tt: included, and its time-ticket ladder and metadata (plan M4c.2 decision 10). An offboarded device loses only bp:, hb: and au:; its dk:, cmd:, seq:, sd: and nonce:
 // stay for its uninstall; its enr: goes with the rest, as do the organization's et: and esc: (PDK-1059). Another organization's keys stay. A single DEL that mixes bp: with dk: is refused for the
 // worker, which is why the two go in calls of their own.
 func TestDeleteOrganizationKeys(t *testing.T) {
@@ -35,10 +35,10 @@ func TestDeleteOrganizationKeys(t *testing.T) {
 	}
 	devGone, devRest := perDevice(dev, "key-a")
 	hash, otherHash, escrow, otherEscrow := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), uuid.New(), uuid.New()
-	mine := append(append(devGone, devRest...), "tt:"+org.String(), "et:"+hex.EncodeToString(hash), "esc:"+escrow.String())
+	mine := append(append(devGone, devRest...), "tt:"+org.String(), "tt:"+org.String()+":ladder", "tts:"+org.String(), "et:"+hex.EncodeToString(hash), "esc:"+escrow.String())
 	leavingGone, leavingKept := perDevice(leaving, "key-l")
 	theirsGone, theirsRest := perDevice(otherDev, "key-b")
-	theirs := append(append(theirsGone, theirsRest...), "tt:"+other.String(), "et:"+hex.EncodeToString(otherHash), "esc:"+otherEscrow.String())
+	theirs := append(append(theirsGone, theirsRest...), "tt:"+other.String(), "tt:"+other.String()+":ladder", "tts:"+other.String(), "et:"+hex.EncodeToString(otherHash), "esc:"+otherEscrow.String())
 	all := append(append(append(append([]string{}, mine...), leavingGone...), leavingKept...), theirs...)
 	for _, k := range all {
 		if err := admin.Do(ctx, admin.B().Set().Key(k).Value("x").Build()).Error(); err != nil {

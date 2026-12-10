@@ -151,6 +151,7 @@
 0 TestWaitBlueprintsTimeoutKeepsLastAPIError
 0 TestWaitBrandFlowsFailsWhileUnset
 0 TestAutoUnsealRestart
+0 TestTimeTicketLadderStall
 0 TestWithoutOwnFailedAttempts
 0 TestSessionsEndAll
 0 TestSessionsPlatformEmptied

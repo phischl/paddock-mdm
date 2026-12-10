@@ -1165,6 +1165,10 @@ previous directory; its output never contains the file content.
   `role="paddock-gateway"`, the same for `role="paddock-compiler"`, does not fire for 1 or for 9 minutes of 0
   followed by 1, and does not fire for a series of another role.
 
+**[Implementation note 2026-12-09]** Development settings use DB-valid periods ≥ 7 (`organization_dms_settings`
+checks `period_days BETWEEN 7 AND 365`): 7/[4] (rung spacing 1 min, organization horizon 7 min, as 4/[1]) replaces
+4/[1] in TT1/TT2, and 7/[6] (no ladder, as 2/[1]) replaces 2/[1] in TT4 and the no-ladder test cases.
+
 **Acceptance (PDK-1328a)** — `test/acceptance/dms_ticket_ladder_test.go`. Setup: acme's switch on (org
 administrator with step-up; **[Revised 2026-12-09, pass 3]** settings per test below, because the rung spacing
 follows them), cleanup turns it off; one simulated device (`activeDevice`), its bundle fetched with `Fetch`, keys from

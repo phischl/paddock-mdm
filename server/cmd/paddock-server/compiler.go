@@ -72,6 +72,7 @@ func serveCompiler(ctx context.Context, l *config.Loader, common config.Common) 
 		return err
 	}
 	store := objectstore.New(endpoint, accessKey, secretKey, bucket)
+	ladder := devicecache.LadderFor(common.Development(), loadLadderKeyring(ctx, l))
 	comp := compiler.New(pool, signer, store, devicecache.New(vk), compiler.Config{
 		AuthentikURL: authentikURL, HimmelblauVersion: himmelblau, Sudoers: compiler.Visudo{Path: visudo},
 		// The compiler records only organization events (device.bundle_render_failed): no platform pool.
@@ -82,7 +83,8 @@ func serveCompiler(ctx context.Context, l *config.Loader, common config.Common) 
 		FleetURL:          fleetURL,
 		FleetEnrollSecret: fleetEnrollSecret,
 		// The read credentials of the Paddock repositories (plan M13c decision 15): decrypt on software-repo-credential.
-		Credentials: signer,
+		Credentials:  signer,
+		TicketLadder: ladder,
 	})
 
 	mqCfg := mq.Config{URL: amqpCfg.URL, User: amqpCfg.User, Password: amqpCfg.Password}
