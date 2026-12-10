@@ -549,6 +549,10 @@ The two organization terms are the pre-signed time tickets of the dead man's swi
 28 KB is an upper bound per organization: its tickets reach 15 to 57 slots of 6 hours ahead, depending on its period
 and warnings, and 57 is the most; the terms do not depend on how far apart the tickets are.
 
+The compiler's round also maintains these tickets. At 10 000 organizations with the switch on it adds about 20 000 read
+transactions to a round of 10 minutes, about 30 to 60 seconds per round; plan the compiler's database connections and
+CPU with that in mind (`docs/operations/revocation.md`, *Time-ticket issuance stalled*, has the rebuild times).
+
 Count the devices of an organization from the moment its deletion runs as offboarded devices. The deletion frees each
 device's live entries before it writes its offboarded ones, page by page, so a deleting organization never holds both.
 

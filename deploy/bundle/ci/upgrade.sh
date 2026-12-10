@@ -242,6 +242,8 @@ compiler_acl_current() {
   valkey_probe compiler HGET tts:ci-upgrade-acl-probe issued_at
   valkey_probe compiler HKEYS tt:ci-upgrade-acl-probe:ladder
   valkey_probe worker DEL tts:ci-upgrade-acl-probe
+  valkey_probe worker HKEYS tt:ci-upgrade-acl-probe:ladder
+  valkey_probe worker HGETALL tts:ci-upgrade-acl-probe
   echo "valkey ACL of the candidate in effect"
 }
 

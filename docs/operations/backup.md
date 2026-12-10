@@ -12,8 +12,11 @@ store is **not** part of the backup: it is protected by WORM and its replica (`d
 | OpenBao (`openbao`) | encrypted Raft snapshot every 6 hours by default and after every key operation you take by hand | 6 h | 4 h |
 | Fleet MySQL (`fleet`) | encrypted dump every 24 hours by default; rebuildable from the devices | 24 h | 8 h |
 | Escrowed LUKS headers (`escrow`) | the escrow bucket's objects, copied into the set every hour by default (they are already sealed to `escrow-wrap`) | 1 h | 4 h |
-| Bundles bucket, Valkey | not backed up; rebuilt by the restore (`admin recompile --all`, `admin rebuild-cache`) | – | 1 h |
+| Bundles bucket, Valkey (including the time-ticket ladder) | not backed up; rebuilt by the restore (`admin recompile --all`, `admin rebuild-cache`) | – | 1 h |
 | RabbitMQ | not backed up; definitions are code, devices re-send | – | – |
+
+`.secrets/time_ticket_ladder_key` is deliberately not needed for a restore: a new key only makes the compiler rebuild the
+ladder over the next rounds (ADR 0065; recovery formula in `docs/operations/revocation.md`).
 
 The RTO figures are the targets that cover a rebuilt host, the custodians' arrival and the copy of the set; the
 measured technical part of a restore is in the drill table of `docs/operations/restore.md`.
