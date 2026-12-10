@@ -599,6 +599,10 @@ func TestDeadMansSwitchGate(t *testing.T) {
 			compilerUp := true
 			compiler := func(step, action string) {
 				t.Helper()
+				// A stop that fails half-way may leave the compiler down, so the cleanup must start it again.
+				if action == "stop" {
+					compilerUp = false
+				}
 				vm.Together(t, "R6b", step, func() string {
 					if out, err := compose(t, action, "paddock-compiler"); err != nil {
 						t.Fatalf("%s paddock-compiler: %v: %s", action, err, out)
