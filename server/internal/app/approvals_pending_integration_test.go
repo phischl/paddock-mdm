@@ -43,7 +43,6 @@ func TestFourEyesReferencedGroupCannotBeRaisedAlone(t *testing.T) {
 	w := newCombinationWorld(t)
 	ctx := context.Background()
 
-	// Setup with four-eyes off.
 	full, err := w.privileges.CreateProfile(w.ctx(w.steppedUp), privilege.Profile{Name: "full", Class: privilege.ClassFull,
 		Lecture: privilege.LectureOnce})
 	if err != nil {
