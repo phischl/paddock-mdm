@@ -3526,7 +3526,7 @@
     },
     "bl_firewall_enabled": {
       "title": "Host-Firewall ist aktiv",
-      "help": "ufw ist nicht aktiv oder seine Konfiguration aktiviert es nicht. ufw installieren, ENABLED=yes in /etc/ufw/ufw.conf setzen und ufw.service starten; Paddock kann Datei und Unit als verwaltete Konfiguration pflegen."
+      "help": "Die Regeln von ufw sind nicht geladen: ufw ist nicht installiert, deaktiviert oder seine Regeln wurden entfernt. ufw installieren und ufw enable ausführen, oder ENABLED=yes in /etc/ufw/ufw.conf setzen und ufw.service neu starten; Paddock kann Datei und Unit als verwaltete Konfiguration pflegen. Die Prüfung erkennt nur ufw auf nftables: firewalld, nftables-Regeln ohne ufw und ufw auf iptables-legacy bestehen sie nicht."
     },
     "bl_ip_forwarding_disabled": {
       "title": "IPv4-Weiterleitung ist deaktiviert",
