@@ -223,7 +223,19 @@ The deny list holds the user's full name and the short name before `@`, except w
 
 *Suspend logins* on a device (`POST /api/v1/devices/{id}/suspend-logins`) empties the device's allow list: at its next
 check-in the device refuses every directory login and ends the sessions of all directory users
-(`device.logins_suspension_applied`). Local accounts keep working. *Resume logins* restores the allow list.
+(`device.logins_suspension_applied`). Local accounts keep working. *Resume logins* restores the allow list. The
+device ends the sessions on the pass that writes the empty allow list. It reports `device.logins_suspension_applied`
+only after its login service restarted with the empty allow list. While that restart fails or waits for a package
+transaction, the device ends directory sessions again at every pass, reports `device.login_apply_failed` with stage
+`restart` for a failure, and tries the restart again. The reported number counts every ended session once. If the
+agent itself restarts at the moment of the report, the report can appear twice.
+
+If the device cannot write its login deny list (`device.login_apply_failed` with stage `deny_list`), a pending
+suspension waits: the device neither restarts its login service nor ends sessions until the deny list can be written
+again. The device reports the failure once, and the attention page shows it as *Login configuration failed* until the
+device reports its next login event. Fix the cause on the device (usually a full or read-only file system), then
+restart the agent (`systemctl restart paddock-supervisor`), so that the suspension proceeds even when the failure
+happened during a Himmelblau upgrade.
 
 ## Break-glass accounts and sudo
 

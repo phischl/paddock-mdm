@@ -100,12 +100,31 @@ const himmelblauCacheTimeout = 2592000
 // sudo_groups (plan M8x decision 54).
 const himmelblauNoSudoGroup = "paddock-no-sudo"
 
+// LoginPendingRecord keeps what a change of himmelblau.conf still owes across passes and agent restarts: the restart
+// of himmelblaud, which reads pam_allow_groups only at start, and a suspension that is not reported yet (plan M3b
+// amendment 2026-12-09).
+const LoginPendingRecord = "/var/lib/paddock/state/login-pending.json"
+
+// loginPending is the content of the LoginPendingRecord. TerminatedSessions are the logind IDs of the sessions
+// SessionsTerminated counts, at most maxTerminatedSessions: a session that logind still lists while it closes is
+// terminated again on the next pass but counted once.
+type loginPending struct {
+	Restart            bool     `json:"restart"`
+	Suspension         bool     `json:"suspension"`
+	SessionsTerminated int      `json:"sessions_terminated"`
+	TerminatedSessions []string `json:"terminated_sessions,omitempty"`
+}
+
+// maxTerminatedSessions bounds the session IDs a pending suspension keeps; sessions beyond it are still counted.
+const maxTerminatedSessions = 1024
+
 // restartWait bounds the wait for himmelblaud to become active after a restart.
 const restartWait = 30 * time.Second
 
 // Login reconciles the login resource (plan M3b decisions 6–10): the Himmelblau packages, himmelblau.conf, the deny
 // list of locked users and the sessions of newly locked users or, when logins are suspended, of all directory
-// users. It verifies the PAM configuration but never edits it.
+// users. It verifies the PAM configuration but never edits it. An outstanding himmelblaud restart and a suspension
+// not reported yet are kept in the LoginPendingRecord, so that neither is lost when the agent restarts.
 type Login struct {
 	Sys    System
 	Events *Events
@@ -128,6 +147,13 @@ type Login struct {
 	restartPending atomic.Bool
 	// reloadPending marks socket drop-ins written whose daemon-reload failed; the next pass retries it.
 	reloadPending atomic.Bool
+	// suspensionPending marks a suspension whose himmelblau.conf is written but not yet in effect in a restarted
+	// himmelblaud, suspensionTerminated the distinct sessions terminated for it so far and suspensionSessions their
+	// IDs; pendingLoaded that the LoginPendingRecord was read. Only Apply uses them.
+	suspensionPending    bool
+	suspensionTerminated int
+	suspensionSessions   []string
+	pendingLoaded        bool
 	// Guard sees every write of the LoginManagedFiles; nil: they are not checked.
 	Guard FileGuard
 	// prev is the login spec of the last enforced bundle, prevApplied whether there was one: what Paddock wrote
@@ -293,7 +319,9 @@ func (l *Login) reportDaemon(ctx context.Context) {
 // Apply implements Reconciler: package, deny list, configuration with daemon restart, sessions, PAM check. The deny
 // list and the sessions do not depend on the package: neither a failed installation nor a failed configuration write
 // before it delays a lock (PDK-1126e). Neither does a suspension or its lifting while an installed Himmelblau fails to
-// upgrade (PDK-1126f): the configuration that changes it is applied anyway.
+// upgrade (PDK-1126f): the configuration that changes it is applied anyway. A suspension terminates the directory
+// sessions on every pass until himmelblaud restarted with it and is reported once, after that restart (plan M3b
+// amendment 2026-12-09).
 func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 	s, err := l.spec(r)
 	if err != nil {
@@ -314,9 +342,21 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 		l.Guard.Expect(DenyList, renderDenyList(*l.prev, st.local))
 	}
 	l.confirmManaged(st, true)
+	if !l.pendingLoaded {
+		l.pendingLoaded = true
+		l.loadPending(ctx)
+	}
 	var changed []string
 	var aptErr error
 	wasSuspended := suspendedConf(l.read(HimmelblauConf))
+	// The suspension intent goes first, before either writer of the suspended configuration (installPackages before a
+	// package installation, then Apply): a process that dies after that write leaves a successor that finds the
+	// configuration suspended already and would otherwise neither terminate nor report.
+	suspensionIntent := s.Suspended && !wasSuspended && suspendedConf(st.wantConf)
+	intentWritten := suspensionIntent
+	if suspensionIntent {
+		l.writeRecord(ctx, loginPending{Restart: true, Suspension: true})
+	}
 	// A suspension and its lifting must not wait for an upgrade that may fail for hours (apt back-off): the packages
 	// already installed read pam_allow_groups too. Without them there is no directory login to suspend, and the
 	// configuration still never stays without the package (plan M4b.1 step 6).
@@ -341,10 +381,17 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 	var confErr error
 	confStage := protocol.LoginStageConfig
 	applyConf := aptErr == nil || suspensionChanges
+	confApplied := false
 	if applyConf && (confWritten || !l.fileIs(HimmelblauConf, st.wantConf)) {
+		// The intent goes first: a process that dies between this write and the restart must still owe the restart.
+		if !suspensionIntent {
+			l.writePending(ctx, true)
+			intentWritten = true
+		}
 		if confErr = l.writeManaged(HimmelblauConf, st.wantConf); confErr == nil {
 			changed = append(changed, "config")
 			l.restartPending.Store(true)
+			confApplied = true
 		}
 	}
 	if aptErr == nil && confErr == nil {
@@ -354,10 +401,26 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 		}
 		confErr = err
 	}
+	switch {
+	case !s.Suspended && l.suspensionPending:
+		l.suspensionPending, l.suspensionTerminated, l.suspensionSessions = false, 0, nil
+		l.persistPending(ctx)
+	case s.Suspended && !wasSuspended && suspendedConf(l.read(HimmelblauConf)):
+		l.suspensionPending, l.suspensionTerminated, l.suspensionSessions = true, 0, nil
+		l.restartPending.Store(true)
+		l.persistPending(ctx)
+	case intentWritten && !confApplied:
+		// The configuration write failed or a failed first installation took the configuration back: the intent
+		// owes nothing.
+		l.persistPending(ctx)
+	}
 	// A restart that failed after the suspension's configuration was written must be retried while the upgrade still
 	// fails: himmelblaud reads pam_allow_groups only at start, and the suspension no longer changes on later passes.
 	if (applyConf || l.packagesPresent()) && confErr == nil && l.restartPending.Load() {
 		confErr, confStage = l.restartAfterHolds(ctx), protocol.LoginStageRestart
+		if !l.restartPending.Load() {
+			l.persistPending(ctx)
+		}
 	}
 	noticeChanged, noticeErr := l.applyNotice(ctx, s.Notice)
 	if noticeChanged && noticeErr == nil {
@@ -366,11 +429,20 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 	if len(changed) > 0 {
 		l.Events.emit(protocol.EventLoginApplied, protocol.LoginApplied{Changed: changed})
 	}
-	// A suspension counts as applied only once himmelblau.conf denies everyone: while its write fails, every pass would
-	// otherwise terminate the sessions and report the suspension again.
-	suspended := s.Suspended && !wasSuspended && suspendedConf(l.read(HimmelblauConf))
-	if err := l.sessions(ctx, s, st.local, wasDenied, suspended); err != nil {
+	// Sessions end only once the suspension the server ordered is written to himmelblau.conf: before that the device
+	// does not carry it yet, and the pass that writes it starts the terminations.
+	pending := l.suspensionPending
+	err = l.sessions(ctx, s, st.local, wasDenied, pending && suspendedConf(l.read(HimmelblauConf)))
+	if pending {
+		l.persistPending(ctx)
+	}
+	if err != nil {
 		return l.fail(r.ID, protocol.LoginStageSessions, err)
+	}
+	// While the suspension waits for the restart, the admin must see why it is not reported, also behind a failing
+	// upgrade.
+	if l.suspensionPending && confErr != nil {
+		return l.fail(r.ID, confStage, confErr)
 	}
 	if aptErr != nil {
 		stage := protocol.LoginStageApt
@@ -791,8 +863,10 @@ func (l *Login) restart(ctx context.Context) error {
 	}
 }
 
-// sessions locks or terminates the sessions of newly locked users (not in wasDenied) and, when logins became
-// suspended, terminates the sessions of all directory users (plan M3b decision 10).
+// sessions locks or terminates the sessions of newly locked users (not in wasDenied) and, when suspended, terminates
+// the sessions of all directory users (plan M3b decision 10) and counts those not counted before. Once himmelblaud
+// restarted with the suspension (no restart pending), it reports logins.suspension_applied with the total and ends
+// the pending suspension. A failed session listing terminates and reports nothing: the suspension stays pending.
 func (l *Login) sessions(ctx context.Context, s bundle.LoginSpec, local map[string]int, wasDenied map[string]bool, suspended bool) error {
 	var locked []string
 	for _, u := range s.LockedUsers {
@@ -818,8 +892,8 @@ func (l *Login) sessions(ctx context.Context, s bundle.LoginSpec, local map[stri
 		}
 		ev := protocol.UserLockApplied{Username: u}
 		if s.SessionAction == bundle.SessionActionTerminate {
-			n, err := l.terminate(ctx, own)
-			ev.SessionsTerminated, errs = n, append(errs, err)
+			ended, err := l.terminate(ctx, own)
+			ev.SessionsTerminated, errs = len(ended), append(errs, err)
 		} else {
 			for _, ss := range own {
 				err := l.loginctl(ctx, "lock-session", ss.ID)
@@ -838,19 +912,82 @@ func (l *Login) sessions(ctx context.Context, s bundle.LoginSpec, local map[stri
 				dir = append(dir, ss)
 			}
 		}
-		n, err := l.terminate(ctx, dir)
+		ended, err := l.terminate(ctx, dir)
 		errs = append(errs, err)
-		l.Events.emit(protocol.EventLoginsSuspensionApplied, protocol.LoginsSuspensionApplied{SessionsTerminated: n})
+		for _, ss := range ended {
+			if slices.Contains(l.suspensionSessions, ss.ID) {
+				continue
+			}
+			l.suspensionTerminated++
+			if len(l.suspensionSessions) < maxTerminatedSessions {
+				l.suspensionSessions = append(l.suspensionSessions, ss.ID)
+			}
+		}
+		if !l.restartPending.Load() {
+			l.Events.emit(protocol.EventLoginsSuspensionApplied, protocol.LoginsSuspensionApplied{SessionsTerminated: l.suspensionTerminated})
+			l.suspensionPending, l.suspensionTerminated, l.suspensionSessions = false, 0, nil
+		}
 	}
 	return errors.Join(errs...)
 }
 
-// terminate ends the sessions' users (`loginctl terminate-user`, once per UID) and returns the number of sessions
-// ended.
-func (l *Login) terminate(ctx context.Context, list []sessions.Session) (int, error) {
+// loadPending takes over the LoginPendingRecord a previous agent process left. A record that cannot be read or
+// decoded costs one restart of himmelblaud, which is harmless; a forgotten one may leave an old allow list in effect.
+func (l *Login) loadPending(ctx context.Context) {
+	data, _, err := l.Sys.ReadFile(LoginPendingRecord)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	var p loginPending
+	if err == nil {
+		err = json.Unmarshal(data, &p)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "login pending record unreadable, restarting himmelblaud", "path", LoginPendingRecord, "err", err)
+		l.restartPending.Store(true)
+		return
+	}
+	if p.Restart {
+		l.restartPending.Store(true)
+	}
+	l.suspensionPending, l.suspensionTerminated = p.Suspension, p.SessionsTerminated
+	l.suspensionSessions = p.TerminatedSessions[:min(len(p.TerminatedSessions), maxTerminatedSessions)]
+}
+
+// persistPending writes the LoginPendingRecord while a restart or a suspension is pending and removes it otherwise.
+func (l *Login) persistPending(ctx context.Context) {
+	if l.restartPending.Load() || l.suspensionPending {
+		l.writePending(ctx, l.restartPending.Load())
+		return
+	}
+	if err := l.Sys.Remove(LoginPendingRecord); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.WarnContext(ctx, "login pending record not removed", "path", LoginPendingRecord, "err", err)
+	}
+}
+
+// writePending writes the LoginPendingRecord with the given restart and the pending suspension.
+func (l *Login) writePending(ctx context.Context, restart bool) {
+	l.writeRecord(ctx, loginPending{Restart: restart, Suspension: l.suspensionPending, SessionsTerminated: l.suspensionTerminated,
+		TerminatedSessions: l.suspensionSessions})
+}
+
+// writeRecord writes p to the LoginPendingRecord. A failure only costs the pending state across an agent restart: the
+// running process keeps it in memory, so the pass goes on.
+func (l *Login) writeRecord(ctx context.Context, p loginPending) {
+	data, err := json.Marshal(p)
+	if err == nil {
+		err = l.Sys.WriteFileAtomic(LoginPendingRecord, data, 0o600, 0, 0)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "login pending record not written", "path", LoginPendingRecord, "err", err)
+	}
+}
+
+// terminate ends the sessions' users (`loginctl terminate-user`, once per UID) and returns the sessions ended.
+func (l *Login) terminate(ctx context.Context, list []sessions.Session) ([]sessions.Session, error) {
 	var errs []error
 	done := map[int]bool{}
-	n := 0
+	var ended []sessions.Session
 	for _, ss := range list {
 		if !done[ss.UID] {
 			done[ss.UID] = true
@@ -859,9 +996,9 @@ func (l *Login) terminate(ctx context.Context, list []sessions.Session) (int, er
 				continue
 			}
 		}
-		n++
+		ended = append(ended, ss)
 	}
-	return n, errors.Join(errs...)
+	return ended, errors.Join(errs...)
 }
 
 func (l *Login) loginctl(ctx context.Context, args ...string) error {

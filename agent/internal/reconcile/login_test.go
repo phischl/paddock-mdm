@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -125,9 +126,10 @@ func TestLoginInstallsAndConfigures(t *testing.T) {
 		"write /etc/systemd/system/himmelblaud-broker.socket.d/90-paddock.conf", "systemctl daemon-reload",
 		"write /etc/apt/keyrings/himmelblau.gpg", "write /etc/apt/sources.list.d/paddock-himmelblau.list", "apt-get update",
 		"apt-get install himmelblau pam-himmelblau nss-himmelblau himmelblau-qr-greeter himmelblau-sshd-config",
-		"write /etc/paddock/login-deny", "write /etc/himmelblau/himmelblau.conf",
+		"write /etc/paddock/login-deny", "write /var/lib/paddock/state/login-pending.json", "write /etc/himmelblau/himmelblau.conf",
 		"systemctl reset-failed himmelblaud.service", "systemctl reset-failed himmelblaud-tasks.service",
 		"systemctl restart himmelblaud.service", "systemctl restart himmelblaud-tasks.service",
+		"remove /var/lib/paddock/state/login-pending.json",
 	}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("calls\n%q\nwant\n%q", calls, want)
@@ -616,7 +618,7 @@ func TestLoginSuspensionTerminatesDirectorySessions(t *testing.T) {
 	s.Suspended, s.Himmelblau.PamAllowGroups = true, []string{}
 	l.Apply(ctx, loginResource(t, s))
 	calls := sys.TakeCalls()
-	if !slices.Equal(calls[len(calls)-2:], []string{"loginctl terminate-user 811622788", "loginctl terminate-user 923001122"}) {
+	if got := terminations(calls); !slices.Equal(got, bothTerminations) {
 		t.Fatalf("calls %v", calls)
 	}
 	if slices.ContainsFunc(calls, func(c string) bool {
@@ -1191,5 +1193,576 @@ func TestLoginRefusesInvalidSpec(t *testing.T) {
 				t.Fatalf("%s: changed the system: %v", name, sys.Calls)
 			}
 		}
+	}
+}
+
+// bothTerminations are the terminations of the two directory users of deviceSessions (three sessions).
+var bothTerminations = []string{"loginctl terminate-user 811622788", "loginctl terminate-user 923001122"}
+
+// terminations are the terminate-user calls among calls, in order.
+func terminations(calls []string) []string {
+	var out []string
+	for _, c := range calls {
+		if strings.HasPrefix(c, "loginctl terminate-user") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// eventsOf are the events of type typ among evs.
+func eventsOf(evs []event, typ string) []event {
+	var out []event
+	for _, e := range evs {
+		if e.typ == typ {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// suspendedSpec is loginSpec with logins suspended.
+func suspendedSpec() bundle.LoginSpec {
+	s := loginSpec()
+	s.Suspended, s.Himmelblau.PamAllowGroups = true, []string{}
+	return s
+}
+
+// suspensionFixture is loginFixture with deviceSessions after one Apply of loginSpec, its calls and events taken.
+func suspensionFixture(t *testing.T) (*fakesys.System, *reconcile.Login, *[]event) {
+	t.Helper()
+	sys, l, events := loginFixture(t)
+	sys.Sessions = deviceSessions
+	if res := l.Apply(context.Background(), loginResource(t, loginSpec())); res.Status != reconcile.Changed {
+		t.Fatalf("installation %+v", res)
+	}
+	sys.TakeCalls()
+	takeEvents(events)
+	return sys, l, events
+}
+
+// agentRestart is the Login of a new agent process on the same system.
+func agentRestart(l *reconcile.Login) *reconcile.Login {
+	return &reconcile.Login{Sys: l.Sys, Events: l.Events}
+}
+
+// pendingRecord is the content of the LoginPendingRecord, "" when there is none.
+func pendingRecord(sys *fakesys.System) string {
+	if f, ok := sys.Files[reconcile.LoginPendingRecord]; ok {
+		return string(f.Data)
+	}
+	return ""
+}
+
+var suspendedConfText = strings.Replace(wantConf, "pam_allow_groups = paddock.acme", "pam_allow_groups =", 1)
+
+// TestLoginSuspensionIsReportedAfterTheRestart (PDK-1126g): a suspension whose himmelblaud restart fails terminates
+// the directory sessions at once but is not reported; the restart failure is. The pass that restarts himmelblaud
+// terminates again and reports the suspension once with the total.
+func TestLoginSuspensionIsReportedAfterTheRestart(t *testing.T) {
+	ctx := context.Background()
+	sys, l, events := suspensionFixture(t)
+	r := loginResource(t, suspendedSpec())
+	sys.FailCmd = "systemctl restart himmelblaud.service"
+	if res := l.Apply(ctx, r); res.Status != reconcile.Error || !strings.HasPrefix(res.Message, protocol.LoginStageRestart+": ") {
+		t.Fatalf("apply with the failing restart %+v", res)
+	}
+	if got := terminations(sys.TakeCalls()); !slices.Equal(got, bothTerminations) {
+		t.Fatalf("terminations %v", got)
+	}
+	evs := takeEvents(events)
+	if got := eventsOf(evs, protocol.EventLoginsSuspensionApplied); len(got) != 0 {
+		t.Fatalf("suspension reported before the restart: %v", got)
+	}
+	if got := eventsOf(evs, protocol.EventLoginApplyFailed); len(got) != 1 || !strings.Contains(got[0].data, `"stage":"restart"`) {
+		t.Fatalf("login.apply_failed %v", got)
+	}
+	if got := string(sys.Files[reconcile.HimmelblauConf].Data); got != suspendedConfText {
+		t.Fatalf("himmelblau.conf\n%s", got)
+	}
+	if got := pendingRecord(sys); got != `{"restart":true,"suspension":true,"sessions_terminated":3,"terminated_sessions":["7","9","11"]}` {
+		t.Fatalf("record %q", got)
+	}
+	if changes, err := l.Plan(ctx, r); err != nil || !slices.Contains(changes, "restart himmelblaud") {
+		t.Fatalf("plan %v %v", changes, err)
+	}
+
+	sys.FailCmd = ""
+	if res := l.Apply(ctx, r); res.Status == reconcile.Error {
+		t.Fatalf("apply with the restart %+v", res)
+	}
+	calls := sys.TakeCalls()
+	restart, first := slices.Index(calls, "systemctl restart himmelblaud.service"), slices.Index(calls, bothTerminations[0])
+	if restart < 0 || first < restart {
+		t.Fatalf("calls %v, want the restart before the terminations", calls)
+	}
+	if got := terminations(calls); !slices.Equal(got, bothTerminations) {
+		t.Fatalf("terminations %v", got)
+	}
+	if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); !slices.Equal(got,
+		[]event{{protocol.EventLoginsSuspensionApplied, `{"sessions_terminated":3}`}}) {
+		t.Fatalf("logins.suspension_applied %v", got)
+	}
+	if got := pendingRecord(sys); got != "" {
+		t.Fatalf("record left: %q", got)
+	}
+	l.Apply(ctx, r)
+	if calls, evs := sys.TakeCalls(), takeEvents(events); len(calls) != 0 || len(evs) != 0 {
+		t.Fatalf("a further pass: calls %v, events %v", calls, evs)
+	}
+}
+
+// TestLoginSuspensionKeepsTerminatingWhileTheRestartFails (PDK-1126g): every pass with a failing restart terminates
+// the directory sessions again without reporting the suspension, and the restart failure is reported once. Within an
+// upgrade's back-off the restart failure is reported instead of the upgrade, until the suspension is reported.
+func TestLoginSuspensionKeepsTerminatingWhileTheRestartFails(t *testing.T) {
+	ctx := context.Background()
+	t.Run("restart", func(t *testing.T) {
+		sys, l, events := suspensionFixture(t)
+		r := loginResource(t, suspendedSpec())
+		sys.FailCmd = "systemctl restart himmelblaud.service"
+		var failed int
+		for pass := range 3 {
+			if res := l.Apply(ctx, r); res.Status != reconcile.Error {
+				t.Fatalf("pass %d: apply %+v", pass, res)
+			}
+			if got := terminations(sys.TakeCalls()); !slices.Equal(got, bothTerminations) {
+				t.Fatalf("pass %d: terminations %v", pass, got)
+			}
+			evs := takeEvents(events)
+			if got := eventsOf(evs, protocol.EventLoginsSuspensionApplied); len(got) != 0 {
+				t.Fatalf("pass %d: suspension reported %v", pass, got)
+			}
+			for _, e := range eventsOf(evs, protocol.EventLoginApplyFailed) {
+				failed += btoi(strings.Contains(e.data, `"stage":"restart"`))
+			}
+		}
+		if failed != 1 {
+			t.Fatalf("%d login.apply_failed of stage restart, want 1", failed)
+		}
+	})
+	t.Run("backoff", func(t *testing.T) {
+		sys, l, events := suspensionFixture(t)
+		now := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+		l.Now = func() time.Time { return now }
+		s := loginSpec()
+		s.Himmelblau.PackageVersion = "4.0.5"
+		sys.AptVersion, sys.AptTimeout = "4.0.5-ubuntu24.04", true
+		if res := l.Apply(ctx, loginResource(t, s)); res.Status != reconcile.Error {
+			t.Fatalf("timed-out upgrade %+v", res)
+		}
+		sys.AptTimeout = false
+		sys.TakeCalls()
+		takeEvents(events)
+		now = now.Add(time.Minute)
+
+		suspended := suspendedSpec()
+		suspended.Himmelblau.PackageVersion = "4.0.5"
+		r := loginResource(t, suspended)
+		sys.FailCmd = "systemctl restart himmelblaud.service"
+		if res := l.Apply(ctx, r); res.Status != reconcile.Error || !strings.HasPrefix(res.Message, protocol.LoginStageRestart+": ") {
+			t.Fatalf("failing restart %+v, want the error of stage restart", res)
+		}
+		if terminated, _, applied := suspensionPass(sys, events); terminated != 2 || applied != 0 {
+			t.Fatalf("failing restart: %d terminated, %d logins.suspension_applied", terminated, applied)
+		}
+		sys.FailCmd = ""
+		if res := l.Apply(ctx, r); res.Status != reconcile.Error || !strings.HasPrefix(res.Message, protocol.LoginStageApt+": ") {
+			t.Fatalf("restart %+v, want the error of stage apt", res)
+		}
+		if terminated, restarts, applied := suspensionPass(sys, events); terminated != 2 || restarts != 1 || applied != 1 {
+			t.Fatalf("restart: %d terminated, %d restarts, %d logins.suspension_applied", terminated, restarts, applied)
+		}
+	})
+}
+
+// TestLoginSuspensionLiftedBeforeTheRestart (PDK-1126g): a suspension lifted while its restart is still outstanding
+// terminates nothing more and is never reported; the allow list comes back with one restart.
+func TestLoginSuspensionLiftedBeforeTheRestart(t *testing.T) {
+	ctx := context.Background()
+	sys, l, events := suspensionFixture(t)
+	sys.FailCmd = "systemctl restart himmelblaud.service"
+	l.Apply(ctx, loginResource(t, suspendedSpec()))
+	sys.TakeCalls()
+	takeEvents(events)
+
+	sys.FailCmd = ""
+	r := loginResource(t, loginSpec())
+	if res := l.Apply(ctx, r); res.Status == reconcile.Error {
+		t.Fatalf("lift %+v", res)
+	}
+	if got := string(sys.Files[reconcile.HimmelblauConf].Data); got != wantConf {
+		t.Fatalf("himmelblau.conf\n%s", got)
+	}
+	if terminated, restarts, applied := suspensionPass(sys, events); terminated != 0 || restarts != 1 || applied != 0 {
+		t.Fatalf("lift: %d terminated, %d restarts, %d logins.suspension_applied", terminated, restarts, applied)
+	}
+	if got := pendingRecord(sys); got != "" {
+		t.Fatalf("record left: %q", got)
+	}
+	l.Apply(ctx, r)
+	if calls := sys.TakeCalls(); len(calls) != 0 {
+		t.Fatalf("a further pass: %v", calls)
+	}
+}
+
+// TestLoginPendingSuspensionSurvivesAnAgentRestart (PDK-1126g): a new agent process finishes the suspension the
+// previous one could not: restart, terminations, one report with the total.
+func TestLoginPendingSuspensionSurvivesAnAgentRestart(t *testing.T) {
+	ctx := context.Background()
+	sys, l, events := suspensionFixture(t)
+	r := loginResource(t, suspendedSpec())
+	sys.FailCmd = "systemctl restart himmelblaud.service"
+	l.Apply(ctx, r)
+	sys.TakeCalls()
+	takeEvents(events)
+
+	sys.FailCmd = ""
+	l = agentRestart(l)
+	if res := l.Apply(ctx, r); res.Status == reconcile.Error {
+		t.Fatalf("apply after the agent restart %+v", res)
+	}
+	calls := sys.TakeCalls()
+	if !slices.Contains(calls, "systemctl restart himmelblaud.service") || !slices.Equal(terminations(calls), bothTerminations) {
+		t.Fatalf("calls %v", calls)
+	}
+	if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); !slices.Equal(got,
+		[]event{{protocol.EventLoginsSuspensionApplied, `{"sessions_terminated":3}`}}) {
+		t.Fatalf("logins.suspension_applied %v", got)
+	}
+	if got := pendingRecord(sys); got != "" {
+		t.Fatalf("record left: %q", got)
+	}
+}
+
+// TestLoginSuspensionRetriesAFailedSessionList (PDK-1126g): when the sessions cannot be listed on the suspension
+// pass, the suspension stays pending and the next pass terminates and reports it without another restart.
+func TestLoginSuspensionRetriesAFailedSessionList(t *testing.T) {
+	ctx := context.Background()
+	sys, l, events := suspensionFixture(t)
+	r := loginResource(t, suspendedSpec())
+	sys.FailCmd = "loginctl list-sessions"
+	if res := l.Apply(ctx, r); res.Status != reconcile.Error || !strings.HasPrefix(res.Message, protocol.LoginStageSessions+": ") {
+		t.Fatalf("apply with the failing list %+v", res)
+	}
+	if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); len(got) != 0 {
+		t.Fatalf("suspension reported %v", got)
+	}
+	if got := pendingRecord(sys); got != `{"restart":false,"suspension":true,"sessions_terminated":0}` {
+		t.Fatalf("record %q", got)
+	}
+	sys.TakeCalls()
+
+	sys.FailCmd = ""
+	l.Apply(ctx, r)
+	calls := sys.TakeCalls()
+	if slices.Contains(calls, "systemctl restart himmelblaud.service") || !slices.Equal(terminations(calls), bothTerminations) {
+		t.Fatalf("calls %v", calls)
+	}
+	if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); !slices.Equal(got,
+		[]event{{protocol.EventLoginsSuspensionApplied, `{"sessions_terminated":3}`}}) {
+		t.Fatalf("logins.suspension_applied %v", got)
+	}
+}
+
+// TestLoginPendingRestartSurvivesAnAgentRestart (PDK-1126h): a himmelblaud restart owed for a lifted suspension or a
+// changed allow list is done by the first pass of a new agent process, whether it failed or a hold deferred it.
+func TestLoginPendingRestartSurvivesAnAgentRestart(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []string{"lift", "allow list", "deferred"} {
+		t.Run(tc, func(t *testing.T) {
+			sys, l, events := suspensionFixture(t)
+			from, to := suspendedSpec(), loginSpec()
+			if tc == "allow list" {
+				from, to = loginSpec(), loginSpec()
+				to.Himmelblau.PamAllowGroups = []string{"paddock.acme.g.staff"}
+			}
+			l.Apply(ctx, loginResource(t, from))
+			sys.TakeCalls()
+			takeEvents(events)
+
+			var lock string
+			if tc == "deferred" {
+				lock = filepath.Join(t.TempDir(), "nss-shield.lock")
+				l.Shield = &reconcile.NSSShield{Sys: sys, Events: l.Events, LockFile: lock, LockWait: 10 * time.Millisecond}
+				release := holdLock(t, lock)
+				if res := l.Apply(ctx, loginResource(t, to)); res.Status == reconcile.Error {
+					t.Fatalf("apply behind the held lock %+v", res)
+				}
+				release()
+			} else {
+				sys.FailCmd = "systemctl restart himmelblaud.service"
+				if res := l.Apply(ctx, loginResource(t, to)); res.Status != reconcile.Error {
+					t.Fatalf("apply with the failing restart %+v", res)
+				}
+				sys.FailCmd = ""
+			}
+			if pendingRecord(sys) == "" {
+				t.Fatal("no record of the owed restart")
+			}
+			sys.TakeCalls()
+			takeEvents(events)
+
+			l = agentRestart(l)
+			if lock != "" {
+				l.Shield = &reconcile.NSSShield{Sys: sys, Events: l.Events, LockFile: lock, LockWait: 10 * time.Millisecond}
+			}
+			r := loginResource(t, to)
+			if res := l.Apply(ctx, r); res.Status == reconcile.Error {
+				t.Fatalf("apply after the agent restart %+v", res)
+			}
+			calls := sys.TakeCalls()
+			if !slices.Contains(calls, "systemctl restart himmelblaud.service") || len(terminations(calls)) != 0 {
+				t.Fatalf("calls %v, want the restart and no termination", calls)
+			}
+			if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); len(got) != 0 {
+				t.Fatalf("suspension reported %v", got)
+			}
+			if got := pendingRecord(sys); got != "" {
+				t.Fatalf("record left: %q", got)
+			}
+			if changes, err := l.Plan(ctx, r); err != nil || len(changes) != 0 {
+				t.Fatalf("plan %v %v", changes, err)
+			}
+		})
+	}
+}
+
+// TestLoginRestartIntentIsRecordedBeforeTheConfigurationWrite (PDK-1126h): the owed restart is on disk before
+// himmelblau.conf changes; a write that fails leaves nothing owed.
+func TestLoginRestartIntentIsRecordedBeforeTheConfigurationWrite(t *testing.T) {
+	ctx := context.Background()
+	sys, l, _ := suspensionFixture(t)
+	s := loginSpec()
+	s.Himmelblau.PamAllowGroups = []string{"paddock.acme.g.staff"}
+	l.Apply(ctx, loginResource(t, s))
+	calls := sys.TakeCalls()
+	record, conf := slices.Index(calls, "write "+reconcile.LoginPendingRecord), slices.Index(calls, "write "+reconcile.HimmelblauConf)
+	if record < 0 || conf < 0 || record > conf {
+		t.Fatalf("calls %v, want the record before the configuration", calls)
+	}
+
+	sys.FailWrite = reconcile.HimmelblauConf
+	s.Himmelblau.PamAllowGroups = []string{"paddock.acme.g.ops"}
+	r := loginResource(t, s)
+	if res := l.Apply(ctx, r); res.Status != reconcile.Error {
+		t.Fatalf("failing write %+v", res)
+	}
+	if got := pendingRecord(sys); got != "" {
+		t.Fatalf("record after the failed write: %q", got)
+	}
+	if changes, err := l.Plan(ctx, r); err != nil || slices.Contains(changes, "restart himmelblaud") {
+		t.Fatalf("plan %v %v", changes, err)
+	}
+}
+
+// TestLoginUnreadablePendingRecord (PDK-1126h): a record that does not decode costs one restart and is removed.
+func TestLoginUnreadablePendingRecord(t *testing.T) {
+	ctx := context.Background()
+	sys, l, events := suspensionFixture(t)
+	sys.Files[reconcile.LoginPendingRecord] = &fakesys.File{Data: []byte("{not json"), Mode: 0o600}
+	l = agentRestart(l)
+	r := loginResource(t, loginSpec())
+	if res := l.Apply(ctx, r); res.Status == reconcile.Error {
+		t.Fatalf("apply %+v", res)
+	}
+	if terminated, restarts, applied := suspensionPass(sys, events); terminated != 0 || restarts != 1 || applied != 0 {
+		t.Fatalf("%d terminated, %d restarts, %d logins.suspension_applied", terminated, restarts, applied)
+	}
+	if _, ok := sys.Files[reconcile.LoginPendingRecord]; ok {
+		t.Fatal("record not removed")
+	}
+	l.Apply(ctx, r)
+	if terminated, restarts, applied := suspensionPass(sys, events); terminated+restarts+applied != 0 {
+		t.Fatalf("a further pass: %d terminated, %d restarts, %d logins.suspension_applied", terminated, restarts, applied)
+	}
+}
+
+// TestLoginSuspensionIntentIsRecordedBeforeTheConfigurationWrite (PDK-1126g review 1): the record carries the
+// suspension before the suspended himmelblau.conf is written, by Apply and before a package installation; a failed
+// write leaves nothing owed.
+func TestLoginSuspensionIntentIsRecordedBeforeTheConfigurationWrite(t *testing.T) {
+	ctx := context.Background()
+	const intent = `{"restart":true,"suspension":true,"sessions_terminated":0}`
+	for _, tc := range []string{"apply", "upgrade", "write fails"} {
+		t.Run(tc, func(t *testing.T) {
+			sys, l, events := suspensionFixture(t)
+			var atWrite []string
+			sys.WriteHook = func(path string) {
+				if path == reconcile.HimmelblauConf {
+					var rec string
+					if f, ok := sys.Files[reconcile.LoginPendingRecord]; ok {
+						rec = string(f.Data)
+					}
+					atWrite = append(atWrite, rec)
+				}
+			}
+			s := suspendedSpec()
+			switch tc {
+			case "upgrade":
+				s.Himmelblau.PackageVersion, sys.AptVersion, sys.FailCmd = "4.0.5", "4.0.5-ubuntu24.04", "apt-get install"
+			case "write fails":
+				sys.FailWrite = reconcile.HimmelblauConf
+			}
+			l.Apply(ctx, loginResource(t, s))
+			calls := sys.TakeCalls()
+			if len(atWrite) == 0 || atWrite[0] != intent {
+				t.Fatalf("record at the configuration writes %q, want %s at the first", atWrite, intent)
+			}
+			conf := slices.Index(calls, "write "+reconcile.HimmelblauConf)
+			if n := slices.Index(calls, "write "+reconcile.LoginPendingRecord); n < 0 || n > conf ||
+				slices.Contains(calls[n+1:conf], "write "+reconcile.LoginPendingRecord) {
+				t.Fatalf("calls %v, want the record written once before the configuration", calls)
+			}
+			switch tc {
+			case "upgrade":
+				install := slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, "apt-get install") })
+				if install < 0 || conf > install {
+					t.Fatalf("calls %v, want the configuration before the installation", calls)
+				}
+			case "write fails":
+				if got := pendingRecord(sys); got != "" {
+					t.Fatalf("record after the failed write: %q", got)
+				}
+				if got := terminations(calls); len(got) != 0 {
+					t.Fatalf("terminations %v", got)
+				}
+				if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); len(got) != 0 {
+					t.Fatalf("suspension reported %v", got)
+				}
+			}
+		})
+	}
+}
+
+// TestLoginSuspensionSurvivesAnAgentRestartAfterTheConfigurationWrite (PDK-1126g review 1): a process that ended
+// after the suspension intent, with the suspended configuration written (the record as the pass left it at that
+// write) or not yet written, leaves a successor that restarts himmelblaud, terminates the directory sessions and
+// reports the suspension once.
+func TestLoginSuspensionSurvivesAnAgentRestartAfterTheConfigurationWrite(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []string{"died after the write", "died before the write"} {
+		t.Run(tc, func(t *testing.T) {
+			sys, l, events := suspensionFixture(t)
+			r := loginResource(t, suspendedSpec())
+			record := []byte(`{"restart":true,"suspension":true,"sessions_terminated":0}`)
+			if tc == "died after the write" {
+				// The state the pass leaves at its configuration write, whatever its record holds then.
+				var atWrite []byte
+				sys.WriteHook = func(path string) {
+					if f, ok := sys.Files[reconcile.LoginPendingRecord]; ok && path == reconcile.HimmelblauConf && atWrite == nil {
+						atWrite = append([]byte{}, f.Data...)
+					}
+				}
+				l.Apply(ctx, r)
+				sys.WriteHook = nil
+				sys.TakeCalls()
+				takeEvents(events)
+				record = atWrite
+			}
+			sys.Files[reconcile.LoginPendingRecord] = &fakesys.File{Data: record, Mode: 0o600}
+			l = agentRestart(l)
+			if res := l.Apply(ctx, r); res.Status == reconcile.Error {
+				t.Fatalf("apply %+v", res)
+			}
+			calls := sys.TakeCalls()
+			if tc == "died before the write" && !slices.Contains(calls, "write "+reconcile.HimmelblauConf) {
+				t.Fatalf("calls %v, want the suspended configuration written", calls)
+			}
+			restart, first := slices.Index(calls, "systemctl restart himmelblaud.service"), slices.Index(calls, bothTerminations[0])
+			if restart < 0 || first < restart || !slices.Equal(terminations(calls), bothTerminations) {
+				t.Fatalf("calls %v, want the restart, then both terminations", calls)
+			}
+			if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); !slices.Equal(got,
+				[]event{{protocol.EventLoginsSuspensionApplied, `{"sessions_terminated":3}`}}) {
+				t.Fatalf("logins.suspension_applied %v", got)
+			}
+			if got := pendingRecord(sys); got != "" {
+				t.Fatalf("record left: %q", got)
+			}
+			l.Apply(ctx, r)
+			if calls, evs := sys.TakeCalls(), takeEvents(events); len(calls) != 0 || len(evs) != 0 {
+				t.Fatalf("a further pass: calls %v, events %v", calls, evs)
+			}
+		})
+	}
+}
+
+// TestLoginPendingSuspensionWithoutASuspendedBundleEndsNothing (agent design contract 8): a record of a pending
+// suspension, stale or written by someone else, never ends or locks a session when the bundle is not suspended.
+func TestLoginPendingSuspensionWithoutASuspendedBundleEndsNothing(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []string{"allow list", "suspended configuration"} {
+		t.Run(tc, func(t *testing.T) {
+			sys, l, events := suspensionFixture(t)
+			if tc == "suspended configuration" {
+				sys.Files[reconcile.HimmelblauConf].Data = []byte(suspendedConfText)
+			}
+			sys.Files[reconcile.LoginPendingRecord] = &fakesys.File{
+				Data: []byte(`{"restart":false,"suspension":true,"sessions_terminated":0}`), Mode: 0o600,
+			}
+			l = agentRestart(l)
+			if res := l.Apply(ctx, loginResource(t, loginSpec())); res.Status == reconcile.Error {
+				t.Fatalf("apply %+v", res)
+			}
+			calls := sys.TakeCalls()
+			if slices.ContainsFunc(calls, func(c string) bool {
+				return strings.HasPrefix(c, "loginctl terminate-user") || strings.HasPrefix(c, "loginctl lock-session")
+			}) {
+				t.Fatalf("a session ended without a suspended bundle: %v", calls)
+			}
+			if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); len(got) != 0 {
+				t.Fatalf("suspension reported %v", got)
+			}
+			if got := pendingRecord(sys); got != "" {
+				t.Fatalf("record left: %q", got)
+			}
+			restarts := 0
+			for _, c := range calls {
+				restarts += btoi(c == "systemctl restart himmelblaud.service")
+			}
+			if tc == "suspended configuration" {
+				if got := string(sys.Files[reconcile.HimmelblauConf].Data); got != wantConf || restarts != 1 {
+					t.Fatalf("%d restarts, himmelblau.conf\n%s\nwant the allow list back and one restart", restarts, got)
+				}
+			}
+		})
+	}
+}
+
+// TestLoginSuspensionCountsEachSessionOnce (PDK-1126g review of the plan, L2): a session logind still lists on the
+// next pass of a pending suspension is terminated again but counted once, also across an agent restart; a session
+// that appears later is added.
+func TestLoginSuspensionCountsEachSessionOnce(t *testing.T) {
+	ctx := context.Background()
+	sys, l, events := suspensionFixture(t)
+	r := loginResource(t, suspendedSpec())
+	sys.FailCmd = "systemctl restart himmelblaud.service"
+	l.Apply(ctx, r)
+	if got := terminations(sys.TakeCalls()); !slices.Equal(got, bothTerminations) {
+		t.Fatalf("first pass: terminations %v", got)
+	}
+	sys.Sessions = append(slices.Clone(deviceSessions), fakesys.Session{ID: "12", UID: 923001122, User: "erin@acme.test", Class: "user"})
+	l.Apply(ctx, r)
+	if got := terminations(sys.TakeCalls()); !slices.Equal(got, bothTerminations) {
+		t.Fatalf("second pass: terminations %v", got)
+	}
+	if got := pendingRecord(sys); got != `{"restart":true,"suspension":true,"sessions_terminated":4,"terminated_sessions":["7","9","11","12"]}` {
+		t.Fatalf("record %q", got)
+	}
+	takeEvents(events)
+
+	sys.FailCmd = ""
+	l = agentRestart(l)
+	l.Apply(ctx, r)
+	if got := terminations(sys.TakeCalls()); !slices.Equal(got, bothTerminations) {
+		t.Fatalf("pass with the restart: terminations %v", got)
+	}
+	if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); !slices.Equal(got,
+		[]event{{protocol.EventLoginsSuspensionApplied, `{"sessions_terminated":4}`}}) {
+		t.Fatalf("logins.suspension_applied %v", got)
+	}
+	if got := pendingRecord(sys); got != "" {
+		t.Fatalf("record left: %q", got)
 	}
 }
