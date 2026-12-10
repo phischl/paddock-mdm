@@ -208,6 +208,46 @@ events survive it. After such a restore:
    data and Authentik objects again. Repeat the recovery export step only if the customer is still active.
 3. Record each repeated deletion in your ISMS together with the restore it follows.
 
+## An organization stuck in provisioning
+
+**Symptom.** A new organization stays in status `provisioning` for more than a few minutes. Requesting its deletion
+is refused with 409 `invalid_state`, and creating it again is refused because the slug is taken.
+
+**Cause.** The API stopped (restart, crash, host reboot) while it created the organization, after it had stored the
+organization and before it recorded the result. The organization is left in `provisioning` with no create running.
+The organization is typically in this state after an interrupted create (rarely, also when the final status write
+failed); one that failed normally shows `provisioning_failed` and can be created again or deleted. The original
+`organization.created` event ends with the outcome `unknown` (recorded up to 10 minutes later) or `failure`.
+
+A later release recovers such organizations automatically. Until then, mark the organization as failed by hand:
+
+1. Check that no create is running for the slug: the organization's `organization.created` event in the audit log has
+   the outcome `unknown` or `failure`, and no platform administrator is creating an organization right now. Wait until
+   the API has been running or healthy for longer than 5 minutes.
+2. Run the statement as the PostgreSQL superuser `postgres` (the organization table enforces row-level security, so
+   another role changes nothing), in one transaction, with the slug of the stuck organization:
+
+   ```bash
+   ./paddock compose exec -T postgres psql -U postgres -d paddock -v ON_ERROR_STOP=1 -v slug='<slug>' <<'SQL'
+   BEGIN;
+   UPDATE organization SET status = 'provisioning_failed', updated_at = now()
+   WHERE slug = :'slug' AND status = 'provisioning' AND updated_at < now() - interval '5 minutes';
+   COMMIT;
+   SQL
+   ```
+
+   It must report `UPDATE 1`. Any other result (`UPDATE 0`: the organization is not in `provisioning` or was touched
+   in the last 5 minutes): stop, nothing changed.
+3. The organization can now be created again with the same slug, which re-provisions it, or its deletion can be
+   requested. Both work from `provisioning_failed`.
+
+Paddock does not audit this step. Record it in your change log: who ran it, when, for which slug and why.
+
+**Residual risk.** An API process that was frozen for more than 5 minutes and resumes after the update can still
+finish its original create and overwrite the state of a newer create of the same slug. Run the statement only when no
+organization create is in progress and the API has been restarted or healthy for longer than the 5 minutes the
+statement guards.
+
 ## Evidence for auditors and customers
 
 - Deletion evidence: `organization.deletion_requested`, `organization.deletion_uninstalls_issued`,
