@@ -46,9 +46,21 @@ A check is only as honest as the device: a user with administrator rights on a d
 
 Every query is a single `SELECT 1 ...` that returns a row when the device passes. It reads only the osquery tables
 `augeas`, `apparmor_profiles`, `deb_packages`, `disk_encryption`, `file`, `kernel_modules`, `mounts`, `secureboot`,
-`shadow`, `system_controls` and `systemd_units`, and the fleetd table `fleetd_sshd_config`. A `file` or `augeas`
+`shadow`, `system_controls` and `systemd_units`, and the fleetd tables `fleetd_sshd_config` and `nftables`. A `file` or `augeas`
 constraint is a literal path outside `/home`, `/root`, `/var/lib/paddock` and `/etc/ssh/`. No query reads the process table, sockets or browser data. A unit test
 enforces these rules on the embedded SQL.
+
+## The firewall check recognizes ufw
+
+`bl_firewall_enabled` passes when the nftables ruleset loaded in the kernel has ufw's chain `ufw-user-input`, that
+is, when ufw is enabled and its rules are in force. It reads fleetd's `nftables` table (fleetd runs
+`nft -jat list ruleset` on the device; no rule leaves the device). It does not read `/etc/ufw/ufw.conf` or the state
+of `ufw.service`: a file that says `ENABLED=yes` while no rule is loaded fails the check, and the unit stays active
+after `ufw disable`. A changed `ufw.conf` takes effect when `ufw.service` is restarted; `ufw enable` does both.
+
+The check recognizes ufw on the nftables backend only, which is Ubuntu's default. It fails on a device that is
+protected by ufw on `iptables-legacy`, by firewalld or by nftables rules written without ufw, and on a device without
+the `nft` command (package `nftables`). Record an exception for the check in an organization with such devices.
 
 ## SSH checks follow later
 
