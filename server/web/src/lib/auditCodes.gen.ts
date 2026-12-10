@@ -191,6 +191,7 @@ export const auditCodes = [
   'organization.deletion_requested',
   'organization.deletion_step_completed',
   'organization.deletion_step_failed',
+  'organization.deletion_uninstalls_issued',
   'organization.domains_changed',
   'organization.four_eyes_disabled_by_platform',
   'organization.inactive_denied',

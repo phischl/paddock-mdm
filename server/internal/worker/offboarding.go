@@ -78,10 +78,24 @@ var (
 		Name: "paddock_offboarding_round_overruns_total",
 		Help: "Organization deletion rounds that took longer than twice the round interval.",
 	})
+	metricOffboardingIssuing = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "paddock_offboarding_uninstalls_issuing",
+		Help: "Organizations whose pending deletion is still issuing the uninstalls of its devices.",
+	})
+	metricOffboardingIssuingOldest = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "paddock_offboarding_uninstalls_issuing_oldest_seconds",
+		Help: "Age of the oldest deletion request still issuing the uninstalls of its devices, 0 when none.",
+	})
+	metricOffboardingIssueFailures = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "paddock_offboarding_issue_failures_total",
+		Help: "Organizations whose issue of a pending deletion's uninstalls failed in a round.",
+	})
 )
 
 // offboarder is the organization deletion (app.Offboarding).
 type offboarder interface {
+	IssueUninstalls(ctx context.Context, until time.Time) ([]uuid.UUID, error)
+	Issuing(ctx context.Context) ([]pgstore.ListIssuingOrganizationDeletionsRow, error)
 	StartDue(ctx context.Context) ([]uuid.UUID, error)
 	Pending(ctx context.Context) ([]pgstore.Organization, error)
 	AdvanceWithin(ctx context.Context, org uuid.UUID, deadline time.Time) (bool, error)
@@ -154,7 +168,8 @@ func (o *Offboarding) Run(ctx context.Context) error {
 	}
 }
 
-// Round starts the due deletions and advances the pending ones step by step, one step per organization in turn, until
+// Round first issues the uninstalls of the pending deletions in their issue phase (plan M17 amendment x), then starts
+// the due deletions and advances the pending ones step by step, one step per organization in turn, until
 // every organization is done, waits or fails, or OffboardingRoundBudget is used; a failing organization does not stop
 // the others, and a long deletion cannot starve them. An organization whose step polls for an acknowledgement
 // (audit_final) or waits for older transactions (devices, tombstone) is asked again every offboardingPollInterval; when
@@ -170,6 +185,8 @@ func (o *Offboarding) Round(ctx context.Context) error {
 				metricOffboardingRoundOverruns.Inc()
 			}
 		}()
+		deadline := o.now().Add(OffboardingRoundBudget)
+		o.issue(ctx, deadline)
 		started, err := o.job.StartDue(ctx)
 		if err != nil {
 			return err
@@ -189,7 +206,6 @@ func (o *Offboarding) Round(ctx context.Context) error {
 			active = append(active, org.ID)
 		}
 		sort.SliceStable(active, func(i, j int) bool { return o.advanced[active[i]].Before(o.advanced[active[j]]) })
-		deadline := o.now().Add(OffboardingRoundBudget)
 		polled := map[uuid.UUID]time.Time{}
 		busy := map[uuid.UUID]bool{}
 		for len(active) > 0 && ctx.Err() == nil && o.now().Before(deadline) {
@@ -238,10 +254,45 @@ func (o *Offboarding) Round(ctx context.Context) error {
 		// Another replica leads now and exports the deletions' state; this one's last values would keep the alert firing.
 		metricOffboardingRetryCapped.Set(0)
 		metricOffboardingStepFailing.Reset()
+		metricOffboardingIssuing.Set(0)
+		metricOffboardingIssuingOldest.Set(0)
 		clear(o.retries)
 		clear(o.advanced)
 	}
 	return err
+}
+
+// issue issues the uninstalls of the deletions in their issue phase within the round's deadline and sets the issuing
+// gauges from those still in it. A failed organization is counted and retried next round; it never stops the round.
+func (o *Offboarding) issue(ctx context.Context, deadline time.Time) {
+	completed, err := o.job.IssueUninstalls(ctx, deadline)
+	if err != nil && ctx.Err() == nil {
+		failed := 1
+		var joined interface{ Unwrap() []error }
+		if errors.As(err, &joined) {
+			failed = len(joined.Unwrap())
+		}
+		metricOffboardingIssueFailures.Add(float64(failed))
+		slog.WarnContext(ctx, "issuing the uninstalls of pending organization deletions failed; retried next round", "error", err)
+	}
+	for _, id := range completed {
+		slog.InfoContext(ctx, "organization deletion: uninstalls issued", "organization", id)
+	}
+	issuing, err := o.job.Issuing(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "listing the deletions issuing their uninstalls failed", "error", err)
+		}
+		return
+	}
+	oldest := 0.0
+	for _, row := range issuing {
+		if row.DeletionRequestedAt != nil {
+			oldest = max(oldest, o.now().Sub(*row.DeletionRequestedAt).Seconds())
+		}
+	}
+	metricOffboardingIssuing.Set(float64(len(issuing)))
+	metricOffboardingIssuingOldest.Set(oldest)
 }
 
 // observe sets the failing gauge from the stored error codes, the ongoing view of a failure whose audit event is
