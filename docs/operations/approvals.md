@@ -227,7 +227,8 @@ the portal; the events are the evidence.
 ## 9. Trying it once
 
 In a development stack with two organization administrators: switch four-eyes on (*Approval setting*), assign a
-permission profile of class *full* to a group (the save is refused and the dialog *Request approval* opens, saying that nothing has been
-saved yet), request it with a reason, switch to the other administrator, open
-*Approvals → Waiting for me*, approve, and read the three audit events. Then switch four-eyes off through a request and
-approval of the same kind.
+permission profile of class *full* to a group (confirm the full rights by typing the profile's name as usual; the save
+is then refused and the dialog *Request approval* opens, saying that nothing has been saved yet), request it with a
+reason, switch to the other administrator, open *Approvals → Waiting for me*, approve, and read the three audit events:
+`change_request.requested`, `change_request.approved` and the change's own event (`profile_assignment.created`, which
+names the request in `change_request_id`). Then switch four-eyes off through a request and approval of the same kind.
