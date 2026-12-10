@@ -338,6 +338,22 @@ fi
 rm "$work/w/prev/cp/.secrets/time_ticket_ladder_key" "$key"
 if out="$(lib ladder_key_generated 2>&1)"; then failed "a missing key passes: $out"; else pass "a missing key fails"; fi
 
+# --- compiler_acl_current -------------------------------------------------------------------------------------------
+# lib_acl <reply>: the three probes against a stubbed Valkey that answers <reply> to every command.
+lib_acl() {
+  REPLY_TEXT="$1" lib eval 'cp_paddock() { printf "%s" "$REPLY_TEXT"; [[ "$REPLY_TEXT" != *NOPERM* ]]; }; compiler_acl_current'
+}
+if out="$(lib_acl '' 2>&1)" && [[ "$out" == *"valkey ACL of the candidate in effect"* ]]; then
+  pass "empty replies to the compiler and worker probes pass"
+else failed "compiler_acl_current, empty: $out"; fi
+if out="$(lib_acl '(nil)' 2>&1)" && [[ "$out" == *"valkey ACL of the candidate in effect"* ]]; then
+  pass "a nil reply passes"
+else failed "compiler_acl_current, nil: $out"; fi
+if out="$(lib_acl "(error) NOPERM User compiler has no permissions to run the 'hget' command" 2>&1)"; then
+  failed "a NOPERM reply passes: $out"
+elif [[ "$out" == *"still enforces the previous release's ACL"* && "$out" == *NOPERM* ]]; then pass "a NOPERM reply fails"
+else failed "compiler_acl_current, NOPERM: $out"; fi
+
 # --- failure report ----------------------------------------------------------------------------------------------------
 : >"$STUB_LOG"
 set +e
