@@ -236,30 +236,36 @@ func (l *listener) Accept() (net.Conn, error) {
 // Pause makes the relay stop listening while the container and its alias stay, so the stack's connections are
 // refused, as they are on a resolvable host whose receiver is stopped. Pending Accept calls return net.ErrClosed.
 func (l *listener) Pause(ctx context.Context) error {
-	if err := l.control(ctx, "pause"); err != nil {
-		return err
-	}
+	// Accept must return even when the relay cannot be told, or the caller waits for it forever.
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	select {
 	case <-l.paused:
 	default:
 		close(l.paused)
 	}
-	return nil
+	l.mu.Unlock()
+	return l.control(ctx, "pause")
 }
 
 // Resume makes the relay listen on the same port again.
 func (l *listener) Resume(ctx context.Context) error {
-	if err := l.control(ctx, "resume"); err != nil {
-		return err
-	}
+	// The channel is replaced first: the relay accepts as soon as it listens, and that connection must not be dropped.
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	select {
 	case <-l.paused:
 		l.paused = make(chan struct{})
 	default:
+	}
+	l.mu.Unlock()
+	if err := l.control(ctx, "resume"); err != nil {
+		l.mu.Lock()
+		select {
+		case <-l.paused:
+		default:
+			close(l.paused)
+		}
+		l.mu.Unlock()
+		return err
 	}
 	return nil
 }

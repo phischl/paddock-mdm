@@ -218,9 +218,16 @@ func (s *Sink) accept(ln net.Listener) {
 			return
 		}
 		s.mu.Lock()
+		// Stop clears ln before it snapshots the connections, so a connection accepted later is not in the snapshot
+		// and would keep Stop waiting.
+		if s.ln != ln {
+			s.mu.Unlock()
+			_ = c.Close()
+			return
+		}
 		s.conns[c] = struct{}{}
-		s.mu.Unlock()
 		s.wg.Add(1)
+		s.mu.Unlock()
 		go s.serve(c)
 	}
 }
@@ -316,7 +323,13 @@ func (s *Sink) Stop() {
 	s.mu.Unlock()
 	switch {
 	case relay != nil && ln != nil:
-		_ = relay.Pause(context.Background())
+		if err := relay.Pause(context.Background()); err != nil {
+			// A relay that cannot be paused is removed; Restart then starts a new one on the same alias.
+			_ = relay.Close()
+			s.mu.Lock()
+			s.relay = nil
+			s.mu.Unlock()
+		}
 	case ln != nil:
 		_ = ln.Close()
 	}

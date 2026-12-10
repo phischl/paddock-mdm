@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -113,52 +115,85 @@ func TestSinkRecordsMalformedFraming(t *testing.T) {
 // served by the same object.
 type pausingListener struct {
 	net.Listener
+	pauseErr error
+
+	mu                      sync.Mutex
 	pauses, resumes, closes int
 	paused                  chan struct{}
 }
 
+func (p *pausingListener) state() (chan struct{}, net.Listener) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.paused, p.Listener
+}
+
 func (p *pausingListener) Accept() (net.Conn, error) {
 	for {
-		select {
-		case <-p.paused:
-			return nil, net.ErrClosed
-		default:
+		paused, ln := p.state()
+		if paused != nil {
+			select {
+			case <-paused:
+				return nil, net.ErrClosed
+			default:
+			}
 		}
-		c, err := p.Listener.Accept()
+		c, err := ln.Accept()
 		if err != nil {
+			if paused != nil {
+				select {
+				case <-paused:
+					return nil, net.ErrClosed
+				default:
+				}
+			}
 			return nil, err
 		}
-		select {
-		case <-p.paused:
-			_ = c.Close()
-			return nil, net.ErrClosed
-		default:
-			return c, nil
-		}
+		return c, nil
 	}
 }
 
 func (p *pausingListener) Pause(context.Context) error {
+	p.mu.Lock()
 	p.pauses++
-	p.paused = make(chan struct{})
-	close(p.paused)
-	// Wake a blocked Accept the way the relay's closed socket does.
-	if tl, ok := p.Listener.(*net.TCPListener); ok {
-		_ = tl.SetDeadline(time.Now())
+	err := p.pauseErr
+	if err == nil {
+		p.paused = make(chan struct{})
+		close(p.paused)
 	}
-	return nil
+	p.mu.Unlock()
+	if err == nil {
+		// Wake a blocked Accept the way the relay's closed socket does.
+		if tl, ok := p.Listener.(*net.TCPListener); ok {
+			_ = tl.SetDeadline(time.Now())
+		}
+	}
+	return err
 }
 
 func (p *pausingListener) Resume(context.Context) error {
+	p.mu.Lock()
 	p.resumes++
-	p.paused = make(chan struct{})
+	p.paused = nil
+	p.mu.Unlock()
 	if tl, ok := p.Listener.(*net.TCPListener); ok {
 		_ = tl.SetDeadline(time.Time{})
 	}
 	return nil
 }
 
-func (p *pausingListener) Close() error { p.closes++; return p.Listener.Close() }
+func (p *pausingListener) Close() error {
+	p.mu.Lock()
+	p.closes++
+	p.mu.Unlock()
+	return p.Listener.Close()
+}
+
+func (p *pausingListener) counts() (pauses, resumes, closes int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.pauses, p.resumes, p.closes
+}
 
 func TestStopKeepsAPausableListenerAndRestartResumesIt(t *testing.T) {
 	var pl *pausingListener
@@ -168,12 +203,12 @@ func TestStopKeepsAPausableListenerAndRestartResumesIt(t *testing.T) {
 		return pl, err
 	})
 	s.Stop()
-	if pl.pauses != 1 || pl.closes != 0 {
-		t.Fatalf("Stop paused %d times and closed %d times, want 1 and 0", pl.pauses, pl.closes)
+	if p, _, c := pl.counts(); p != 1 || c != 0 {
+		t.Fatalf("Stop paused %d times and closed %d times, want 1 and 0", p, c)
 	}
 	s.Restart(t)
-	if pl.resumes != 1 || pl.closes != 0 {
-		t.Fatalf("Restart resumed %d times and closed %d times, want 1 and 0", pl.resumes, pl.closes)
+	if _, r, c := pl.counts(); r != 1 || c != 0 {
+		t.Fatalf("Restart resumed %d times and closed %d times, want 1 and 0", r, c)
 	}
 	c, err := dial(t, s)
 	if err != nil {
@@ -181,7 +216,26 @@ func TestStopKeepsAPausableListenerAndRestartResumesIt(t *testing.T) {
 	}
 	_ = c.Close()
 	s.shutdown()
-	if pl.closes != 1 {
-		t.Fatalf("shutdown closed the listener %d times, want 1", pl.closes)
+	if _, _, c := pl.counts(); c != 1 {
+		t.Fatalf("shutdown closed the listener %d times, want 1", c)
+	}
+}
+
+func TestStopClosesARelayThatCannotBePaused(t *testing.T) {
+	var pl *pausingListener
+	s := newSink(t, func(_ string, port int) (net.Listener, error) {
+		ln, err := listenLocal("", port)
+		pl = &pausingListener{Listener: ln, pauseErr: errors.New("control port unreachable")}
+		return pl, err
+	})
+	done := make(chan struct{})
+	go func() { s.Stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop hangs when the relay cannot be paused")
+	}
+	if _, _, c := pl.counts(); c != 1 {
+		t.Fatalf("the relay was closed %d times, want 1", c)
 	}
 }
