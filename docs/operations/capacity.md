@@ -705,23 +705,27 @@ rebuilds the cache from the objects.
 
 ## Organization deletion
 
-The deletion request issues every active device's uninstall before it answers `202`, within a budget of 2 minutes
-(plan M17 amendment t point 4). Its duration grows with the organization's devices, faster than linearly:
+The deletion request answers `202` at once for any number of devices: it only records the pending deletion (plan M17
+amendment x). The worker then issues the uninstall `leave` to the organization's active devices in pages of 1 000,
+within each round's budget and alongside the other organizations' work; every page reads a bounded number of device
+rows however large the organization is (amendment aa). The grace period starts when the last page is done, so the
+organization is deleted no earlier than `grace_days` after its devices were told to leave.
 
-| Devices | Request duration (development stack) |
-| --- | --- |
-| 110 000 | 9.2 s |
-| 218 034 | 27.3 s |
-
-- The request is **supported up to about 250 000 devices per organization**.
-- Above that, or behind a proxy whose read timeout is below 60 s, raise the proxy's read timeout to at least 120 s for
-  `/api/platform/`. The server's own write timeout is 120 s. The bundled Caddy sets no response timeout, and
-  `deploy/compose/nginx/paddock.conf.example` sets 300 s.
-- A request that timed out at the client is either complete or withdrawn as a whole: when the request ends early,
-  the server cancels the issue and withdraws the deletion. Read the organization's status before you repeat the
-  request.
+- Cancelling a deletion withdraws the uninstalls the devices have not received in the request itself; its duration
+  grows with the organization's devices. If it exceeds 60 s behind a proxy, raise the proxy's read timeout for
+  `/api/platform/` to at least 120 s. The server's own write timeout is 120 s. The bundled Caddy sets no response
+  timeout, and `deploy/compose/nginx/paddock.conf.example` sets 300 s.
 - The deletion steps that run after the grace period have no such limit: every step whose work grows with the
   organization yields and continues in the next round.
+
+Measured on the development stack (22 cores, 2026-12-10) with an organization of **20 000** active devices: the
+request answered in 5 ms; the worker started issuing about 30 s later, at its next deletion round, and issued the
+20 000 uninstalls in 20 pages within about 4 s (about 0.2 s per page); the organization showed all 20 000 issued 34 s
+after the request. Cancelling after the issue withdrew 20 000 uninstalls and answered in 2.5 s.
+
+Extrapolated, not measured, for **218 034** devices: the per-page work is bounded and stayed flat, so the issue takes
+about ⌈218 034 / 1 000⌉ × 0.2 s ≈ 44 s of paging plus the wait for the next round; the cancel grows linearly with the
+devices, about 2.5 s × 218 034 / 20 000 ≈ 27 s, below the 60 s proxy threshold above.
 
 ## PostgreSQL connection budget
 

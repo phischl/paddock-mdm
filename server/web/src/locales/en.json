@@ -478,6 +478,7 @@
       "deletion_cancelled": "{actor} cancelled the deletion of the organization {slug}",
       "deletion_step_completed": "Deletion of {slug}: step {step} completed",
       "deletion_step_failed": "Deletion of {slug}: step {step} failed",
+      "deletion_uninstalls_issued": "Deletion of {slug}: uninstalls issued to {uninstalls_issued, plural, one {# device} other {# devices}}",
       "deleted": "The organization {slug} was deleted",
       "recovery_exported": "{actor} exported the recovery keys and local administrator passwords of {devices, plural, one {# device} other {# devices}}, encrypted to a {recipient, select, public_key {public key} other {passphrase}}",
       "audit_retirement_requested": "Deletion of {slug}: the final verification of the audit log was requested",
@@ -871,6 +872,7 @@
     },
     "deletion": {
       "pending": "Deletion on {date}",
+      "issuing": "Deletion requested; uninstalling devices ({count} so far)",
       "cancel": "Cancel deletion",
       "cancelTitle": "Cancel the deletion of {name}?",
       "cancelMessage": "The organization stays as it is. Devices that already received the order to remove Paddock still do so.",

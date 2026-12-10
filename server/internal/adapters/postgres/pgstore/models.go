@@ -1038,6 +1038,8 @@ type Organization struct {
 	OffboardingDbOrder          *int32
 	OffboardingCursor           *string
 	OffboardingFailuresRecorded []string
+	DeletionUninstallsIssuedAt  *time.Time
+	DeletionIssueCursor         uuid.NullUUID
 }
 
 type OrganizationApprovalSetting struct {
