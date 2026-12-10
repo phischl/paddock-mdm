@@ -481,8 +481,14 @@ func TestOrganizationDeletionRequestAndCancel(t *testing.T) {
 	if ev.Params["uninstalls_issued"] != float64(0) || ev.Params["delete_after"] == nil {
 		t.Fatalf("organization.deletion_uninstalls_issued params: %v, want no active device", ev.Params)
 	}
-	if o := readOrgDeletion(t, root, orgID); o.Status != "active" || o.Deletion == nil || !o.Deletion.DeleteAfter.Equal(requested.Deletion.DeleteAfter) {
-		t.Fatalf("pending deletion: %+v", o)
+	issuedDeleteAfter, err := time.Parse(time.RFC3339, fmt.Sprint(ev.Params["delete_after"]))
+	if err != nil {
+		t.Fatalf("organization.deletion_uninstalls_issued delete_after %v: %v", ev.Params["delete_after"], err)
+	}
+	// The grace period starts when the issue phase ends (amendment x-3.5), so the date moves on from the request's.
+	if o := readOrgDeletion(t, root, orgID); o.Status != "active" || o.Deletion == nil ||
+		o.Deletion.DeleteAfter.Before(requested.Deletion.DeleteAfter) || o.Deletion.DeleteAfter.Sub(issuedDeleteAfter).Abs() >= time.Second {
+		t.Fatalf("pending deletion: %+v, want delete_after %s from the issue and not before %s", o, issuedDeleteAfter, requested.Deletion.DeleteAfter)
 	}
 	expectOneIndexEvent(t, idx, platformOrg, "correlation_id = $1", duplicate.RequestID, "organization.deletion_requested", "failure", auditPollTimeout)
 
