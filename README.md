@@ -14,7 +14,7 @@ Open-source management for Linux workstations that keeps local administrator rig
 Paddock distributes signed configuration to Linux laptops and desktops, manages identity and device login
 (Authentik and Himmelblau), sudo rights from permission profiles, a managed local administrator, disk encryption
 with TPM2, boot PIN and escrowed recovery keys (also encrypting installed devices in place), updates and inventory (Fleet), and the device lifecycle up to
-removing Paddock from a device; it detects tampering and keeps a tamper-evident audit trail for ISO 27001 (WORM storage, signed daily hash chain, verified
+removing Paddock from a device or offboarding a whole organization; it detects tampering and keeps a tamper-evident audit trail for ISO 27001 (WORM storage, signed daily hash chain, verified
 every night, exported as signed evidence packages that verify offline). Security events reach signed webhooks, e-mail
 and a SIEM feed, and findings record how each one was handled. Retention and privacy settings per organization keep
 personal data only as long as the retention schedule says. Signed agent releases are imported from GitHub with one
@@ -28,8 +28,10 @@ stream audit events to syslog receivers. Administrators can let an AI assistant 
 policies they set. Devices only ever talk to the
 server on their own initiative, and keep working when it is unreachable. Users keep the administrator rights their
 organization grants them; Paddock makes those rights explicit, reviewable and audited. The portal speaks English
-and German, signs administrators in with a passkey, guides a new installation with a setup checklist, and one
-identity can switch between the platform administrator role and its organization's role.
+and German, signs administrators in with a passkey that they set up through a one-time sign-in setup link, guides a
+new installation with a setup checklist, and one identity can switch between the platform administrator role and its
+organization's role. Patch-compliance targets per severity and a compliance report show how quickly known
+vulnerabilities are fixed, and sizing guidance with optional ingest workers covers larger installations.
 
 <p align="center">
   <picture>
@@ -60,15 +62,16 @@ identity can switch between the platform administrator role and its organization
 </p>
 
 > [!WARNING]
-> **Alpha.** Paddock 0.1.0-alpha.10 is the current pre-release (milestones M0–M8a, the M8s hardening, the lab fixes
+> **Alpha.** Paddock 0.1.0-alpha.11 is the current pre-release (milestones M0–M8a, the M8s hardening, the lab fixes
 > M8x and M8f, the device lifecycle M8d, the device name M8h, the optional automatic unseal M8u, the in-place
 > encryption of installed devices M8e, the evidence integrity M8b, the notifications and findings M9, evidence
 > exports, privacy and retention M10, safe configuration changes M11, the operator toolbox M12, the control-plane
-> hardening M12h, the software catalog M13a, self-service M13b, software waves, approvals and repository M13c, AI
-> assistants through the MCP M14, backup and recovery M15 and the upgrade path M16), meant for evaluation, not for
-> production fleets. From 0.1.0-alpha.8 on, every release upgrades from the one before it with `./paddock upgrade`
-> and rolls back with `./paddock rollback` (ADR 0047); 0.1.0-alpha.10 upgrades from 0.1.0-alpha.9. Older releases
-> upgrade release by release, 0.1.0-alpha.7 to 0.1.0-alpha.8 first, and 0.1.0-alpha.6 and earlier are installed fresh
+> hardening M12h and administrator sign-in M12h-2, the software catalog M13a, self-service M13b, software waves,
+> approvals and repository M13c, AI assistants through the MCP M14, backup and recovery M15, the upgrade path M16,
+> organization offboarding M17 and larger installations M19), meant for evaluation, not for production fleets. From
+> 0.1.0-alpha.8 on, every release upgrades from the one before it with `./paddock upgrade` and rolls back with
+> `./paddock rollback` (ADR 0047); 0.1.0-alpha.11 upgrades from 0.1.0-alpha.10. Older releases upgrade release by
+> release, 0.1.0-alpha.7 to 0.1.0-alpha.8 first, and 0.1.0-alpha.6 and earlier are installed fresh
 > (`docs/operations/upgrade.md`). Revocation (Lock,
 > Destroy, dead man's switch) stays disabled behind `PADDOCK_REVOCATION_ENABLED` until its code has passed the
 > second-person review and an installation has passed its hardware acceptance (`docs/operations/revocation-acceptance.md`).

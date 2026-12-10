@@ -263,6 +263,17 @@ means one rebuild.
 
 ### 0.1.0-alpha.11, from 0.1.0-alpha.10
 
+The release notes of this release carry these lines (the lines of `CHANGELOG.md` are authoritative):
+
+```text
+Schema: migrations 00126–00164 (control-plane database; new tables, columns, constraints, functions, policies, grants and indexes, 00130 and 00163 fill their new tables, 00139–00158 build indexes concurrently) and audit migrations 00011–00012 (audit database; a new table, column and constraint).
+Upgrade: from 0.1.0-alpha.10: steps: three unseal custodians or automatic unseal for ./paddock up; on a host without registry access load AWS_CLI_IMAGE of versions.env first; roll the agent out in waves below about 1,500 updates per hour; afterwards check the administrators' second factors in Authentik; a rollback needs fresh Valkey volumes
+Agents: supports 0.1.0-alpha.9, 0.1.0-alpha.10, 0.1.0-alpha.11
+```
+
+**No OpenBao changes.** The release adds no Transit keys, policies or AppRoles: run `./paddock upgrade` without
+`BAO_TOKEN`. The step `openbao` is skipped.
+
 **Third-party images (2026-11-24).** Fleet moves to v4.96.0; because `FLEET_IMAGE` changed, a rollback restores the
 Fleet dump of the pre-upgrade backup of the step `backup`. OpenBao moves to 2.7.3: the step `up` recreates OpenBao and
 it starts **sealed**, so have three custodians ready (or automatic unseal on). Authentik moves to 2026.8.6, RabbitMQ to

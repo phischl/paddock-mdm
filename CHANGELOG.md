@@ -9,6 +9,492 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries of merged changes that are not released yet are in `changelog.d/`.
 
+## [0.1.0-alpha.11] - 2026-12-08
+
+An installation of 0.1.0-alpha.10 upgrades with `./paddock upgrade <old dir>` and goes back with
+`./paddock rollback <old dir>` (ADR 0047; `docs/operations/upgrade.md`, "0.1.0-alpha.11, from 0.1.0-alpha.10"). The
+release adds no OpenBao keys or policies, so the upgrade needs no `BAO_TOKEN`; OpenBao moves to 2.7.3 and starts
+sealed after the upgrade, so have the custodians ready or automatic unseal on. The upgrade imports the new RabbitMQ
+permissions in its step `broker` and creates the two object-store users of organization deletion in its step
+`buckets`; the audit host stops its audit writer while the audit migrations run. The first start builds indexes concurrently
+(migrations 00139–00158), which can take several minutes on a large installation; do not interrupt it. Valkey moves to 9.2.0,
+whose data files 9.1 cannot load, so a rollback to 0.1.0-alpha.10 needs fresh Valkey volumes (upgrade guide), and its
+default memory limit rises to 1g, so a control-plane host needs about 512 MiB more RAM. Fleet moves to v4.96.0 (a
+rollback restores the Fleet dump of the pre-upgrade backup), PostgreSQL to 18.7, RustFS to 1.0.6, Authentik to
+2026.8.6, RabbitMQ to 4.4.1 and the AWS CLI image of the bucket scripts to 2.42.2, which `./paddock pull` does not
+fetch. Upgrade the server first, then roll out this release's agent in waves below about 1,500 agent updates per hour:
+each device enrolls its fleetd once more and its inventory pauses for up to about 10 minutes (ADR 0057). Agents of
+0.1.0-alpha.9 and 0.1.0-alpha.10 keep working in the meantime; installations of 0.1.0-alpha.9 upgrade to
+0.1.0-alpha.10 first.
+
+Organization offboarding (plan M17, ADR 0052): a platform administrator requests the deletion of an organization with
+a grace period of 7 to 90 days and can cancel it during that time; the organization's devices remove Paddock, its
+administrators can download one encrypted recovery export of the disk recovery keys and local administrator
+passwords, and after the grace period the worker deletes the organization step by step, closes its audit log after a
+final verification and leaves a tombstone. Administrator sign-in (plan M12h-2, ADR 0053): administrators set up their
+second factor only through a one-time sign-in setup link, which organization administrators create in the portal and
+operators on the host; administrators without a passkey set one up at their next portal sign-in. After the upgrade,
+check in Authentik that every second factor registered for an administrator belongs to that administrator. Patch
+compliance: organizations set how many days a vulnerability with an available fix may stay open per severity, and a
+new report shows breaches per severity, device group and device. Larger installations (plan M19, ADR 0055): optional
+ingest workers, a configurable database connection limit that `./paddock check` budgets, per-organization query and
+compile planning, and sizing rules for Valkey and the object store in `docs/operations/capacity.md`. Device integrity
+(ADR 0056): Paddock reports more changes to its own components on a device, including a fleetd that stops reporting.
+
+Agents: the agent and the supervisor change in this release (component integrity, inventory host binding, the
+supervisor's handling of slow disks during updates and probations); `paddock-revoke` does not. Revocation (Lock,
+Destroy, dead man's switch) stays disabled behind `PADDOCK_REVOCATION_ENABLED`.
+
+Schema: migrations 00126–00164 (control-plane database; new tables, columns, constraints, functions, policies, grants and indexes, 00130 and 00163 fill their new tables, 00139–00158 build indexes concurrently) and audit migrations 00011–00012 (audit database; a new table, column and constraint).
+Upgrade: from 0.1.0-alpha.10: steps: three unseal custodians or automatic unseal for ./paddock up; on a host without registry access load AWS_CLI_IMAGE of versions.env first; roll the agent out in waves below about 1,500 updates per hour; afterwards check the administrators' second factors in Authentik; a rollback needs fresh Valkey volumes
+Agents: supports 0.1.0-alpha.9, 0.1.0-alpha.10, 0.1.0-alpha.11
+
+### Added
+
+- Patch SLA and patch compliance report (plan M13c decisions 17 and 18): organizations set how many days a vulnerability with an available fix may stay open per severity (`/settings/patch-sla`, `GET`/`PUT /api/v1/settings/patch-sla`, `paddock.yml` section `settings.patch_sla`; defaults 7/30/90 days, none for low). The new portal page *Patch compliance* (`GET /api/v1/patch-compliance`, export as JSON or CSV) shows the current state: breached findings per severity, device group and device and the devices behind a pinned required application, for administrators, operators and auditors. Devices beyond the SLA appear on the attention list (`patch_sla_breached`), and the worker records a daily `vulnerability.sla_breached` summary that notification destinations with `all` or a custom list receive. New audit codes: `settings.patch_sla_changed`, `patch_compliance.viewed`, `patch_compliance.exported`, `vulnerability.sla_breached`.
+- `paddockctl` and the declarative documentation now cover the software sources, catalog and assignments, including the step-up note for sources and an example file (`examples/software.yaml`).
+- A platform administrator can request the deletion of an organization with a step-up, its typed slug, a reason and a
+  grace period of 7 to 90 days (`POST /api/platform/v1/organizations/{id}/delete`) and cancel it during the grace
+  period (`.../cancel-deletion`). The request tells every active device of the organization to remove Paddock
+  (uninstall, mode `leave`); the cancel withdraws the uninstalls the devices have not received yet. The organization
+  shows the pending deletion, its administrators see its date in `GET /api/v1/me`, and the organization list hides
+  deleted organizations unless filtered by status. The data itself is not deleted yet in this step.
+- An uninstall issued by an organization's deletion shows the reason `organization_offboarding` on the device
+  (`uninstall.reason`); the organization administrator cannot cancel it per device (409 `invalid_state`), only
+  cancelling the deletion withdraws it.
+- When an organization's grace period ends, the worker deletes it within minutes, one step per minute: it ends the
+  administrators' portal and MCP sessions and revokes the API tokens, waits until the organization's audit events are
+  published, deletes its Authentik groups, users created by Paddock, device login application, provider, mapping and
+  access policy (users synced from upstream stay), its Fleet hosts unless another organization's device uses them, its
+  objects, its cached device keys and its database rows, and finally leaves the organization as a tombstone in status
+  `deleted`. Devices that have not reported their removal do not hold the deletion: they are handed over and remove
+  Paddock at their next contact. The audit evidence stays. The platform audit log records `organization.deletion_step_completed` per step
+  and `organization.deleted` with the counts per store.
+- A failing step is retried with a growing wait (up to 30 minutes) and continues by itself once its dependency is back;
+  the organization shows the step and its error code, `organization.deletion_step_failed` is recorded once per error
+  code, and the new alert `PaddockOrganizationDeletionStuck` fires while a step is retried at the longest wait. A
+  deletion that waits more than an hour for database transactions that were open when it started records
+  `finalize_waiting`. New worker metrics: `paddock_offboarding_step_failing`, `paddock_offboarding_retry_capped`,
+  `paddock_offboarding_retry_cap_reached_total`, `paddock_offboarding_finalize_busy_total`.
+- Deleting an organization now also removes its sign-in application objects in the identity provider: the Paddock
+  service account in the Authentik blueprint may now delete the organization's device login application, provider,
+  access policy, its bindings and the groups mapping.
+- Devices that were switched off during an organization's grace period still remove Paddock when they come back after
+  the organization was deleted: at their next contact they receive only two commands, first the disarm of the dead
+  man's switch and then the removal, and nothing else (no configuration, agent update or time ticket). Local data and
+  disk encryption stay, and the device is never locked or wiped, even when it cannot remove Paddock at once. An
+  administrator's own removal that would expire before the device returns is renewed with the same mode. The device's
+  report of the removal is recorded in the platform audit log as `platform.offboarded_device_uninstalled`. A device
+  that never comes back is forgotten after 365 days (`retention.purged`, store `offboarded_device`). Such devices never
+  hold up the deletion of their organization.
+- Before a deleted organization's records are removed, its audit log is verified one last time and then closed: the
+  log ends with `audit.chain_verified` (or `audit.chain_verification_failed`) with `final: true`, the last day is
+  sealed with the mark `retired`, the nightly verification no longer checks it, and an event that arrives later is
+  kept in the platform audit log as `audit.event_after_retirement` instead of being lost. The deletion waits for this
+  step and shows its outcome on the organization (`audit_final_outcome`) and in `organization.deleted`; a failed final
+  verification does not stop the deletion and raises the new alert `PaddockAuditFinalVerificationFailed`. The control
+  plane never connects to the audit database for this: the audit writer reports the outcome on a new message channel
+  that only it may publish to (RabbitMQ exchange `paddock.offboarding`, queue `worker.offboarding`).
+- `./paddock upgrade` imports a release's RabbitMQ users and permissions into the running broker in its new step
+  `broker`, before `up` and without restarting the broker (`./paddock bootstrap broker --import`), and compares them
+  exactly with the release's definitions after `up` in the step `broker-check`; `./paddock check --online` reports
+  missing or extra broker permissions.
+- The worker stays healthy when the broker refuses its consumer of `worker.offboarding`: the consumer reconnects in
+  the background, `paddock_worker_offboarding_consumer_connected` shows its state, and the new alert
+  `PaddockWorkerOffboardingConsumerDisconnected` warns after 15 minutes without it.
+- An event that arrives for an organization whose audit log is closed (`audit.event_after_retirement`) raises the new
+  alert `PaddockAuditEventAfterRetirement` (metric `paddock_audit_events_after_retirement_total`) and fires the new
+  Wazuh rule 100916 at level 10 and its Sigma twin, so that a log closed for an organization still in use is noticed.
+- Platform administrators can read the retained audit log of a deleted organization and produce its evidence export
+  for the organization's auditors (`/api/platform/v1/organizations/{id}/audit-events` and `.../audit-exports`, the
+  export with a step-up). The package verifies offline with `paddockctl audit verify-export`. Every read is recorded in
+  the platform audit log as `platform.deleted_organization_audit_read`; organizations that are not deleted, and every
+  caller who is not a platform administrator, get 404.
+- `paddock-server audit deletions --since <RFC3339>` lists every `organization.deleted` since that moment from the
+  audit bucket, so that the deletions can be repeated after restoring a backup taken before them.
+- The platform organization list shows a pending deletion with its date and the deletion steps with their last error,
+  filters by the statuses deletion running and deleted, and offers Delete (typed slug, reason, grace period of 7 to 90
+  days, step-up) and Cancel deletion. While a deletion is pending, the administrators of the organization see a banner
+  with its date and the advice to secure the recovery keys of the encrypted disks and the passwords of the local
+  administrators.
+- Deleted organizations offer their retained audit log and the signed evidence exports (request with a step-up,
+  download) to platform administrators, with the outcome and date of the final verification of the audit chain; a failed
+  verification is shown as an error. A device uninstall that an organization's deletion issued is labelled as such on
+  the device page and cannot be cancelled there.
+- Operators get a runbook for deleting an organization (`docs/operations/organization-offboarding.md`): request and
+  grace period, the encrypted recovery export to take before the deletion, what users and offline devices experience,
+  what to do for every failure of the deletion, and how to repeat a deletion after a restore to an earlier point. The
+  retention schedule, privacy notes, residual risks (RR-137, RR-138, RR-140, RR-142, RR-143) and the ISO 27001 mapping (A.8.10)
+  describe what an offboarding deletes and what it keeps.
+- Organization administrators create a one-time sign-in setup link for a user on the user's page in the portal
+  (*Create sign-in setup link*, with a step-up; `POST /api/v1/users/{id}/enrolment-link`). The link is valid for
+  24 hours and shown only once; with it the account sets its password if it has none and a passkey. Each link is
+  recorded in the audit log as `user.enrolment_link_created`, without the link itself. An account that is also a
+  platform administrator gets no link from the portal; its link comes from the operator on the host.
+- The operator creates the sign-in setup link of a platform administrator account on the control-plane host with
+  `paddock-server admin enrolment-link --username <name>`; accounts that are not platform administrators are
+  refused. Recorded as `platform.enrolment_link_created`.
+- For 30 days after the upgrade the portal shows every administrator a notice about the passkey requirement with the
+  number of administrators who still have to set one up (`mfa_enrolment_notice` in `GET /api/v1/me`). The notice can
+  be dismissed.
+- Additional ingest workers for high device-report volumes: the new Compose service `paddock-worker-ingest` (no replicas
+  by default, `PADDOCK_WORKER_INGEST_REPLICAS=N` in `.env`) runs a worker with `PADDOCK_WORKER_MODE=ingest` that only processes
+  device reports, enrollments, command results and escrow uploads, holds at most 11 instead of 30 database connections
+  without the Authentik, Fleet or bundle-bucket credentials, and reports `ready mode=ingest` on its readiness endpoint.
+  Two of them need a raised `PADDOCK_PG_MAX_CONNECTIONS` (docs/operations/capacity.md, "PostgreSQL connection budget").
+- The database connection limit is configurable with `PADDOCK_PG_MAX_CONNECTIONS` (default 100) and the number of
+  ingest workers with `PADDOCK_WORKER_INGEST_REPLICAS` (default 0), both kept across `./paddock up`, upgrades and
+  restores. A restore starts the database with at least the limit its backup was written with, a rollback to
+  0.1.0-alpha.10 is refused above 100 (set it back to 100 and run the rollback again), and `./paddock check` reports
+  the connection budget of the configured roles and replicas against the limit less the connections kept for the
+  superuser, pgBackRest, migrations and one operator command, failing when it exceeds it.
+- While an organization's deletion is pending, its administrator (`POST /api/v1/recovery-export`) or the platform
+  administrator (`POST /api/platform/v1/organizations/{id}/recovery-export`) can download every disk recovery key and
+  the newest local administrator password of the organization's devices as one OpenPGP file, encrypted to their own
+  public key (recommended) or a passphrase of at least 20 characters; `gpg --decrypt` opens it. The export needs a
+  step-up, is limited to five per grace period (409 `export_limit`), closes 20 minutes before the deletion starts
+  (`recovery_export_until` on the organization's deletion and in `GET /api/v1/me`), is recorded once as
+  `organization.recovery_exported` in the organization's audit log without any secret, and is never stored on the
+  server. The portal offers it on the overview of the organization administrator and in the platform organization
+  list. Database migration 00133 adds the export count.
+- Once an organization's deletion has started, Paddock refuses every read and write of its data: the portal and API
+  answer 403 `organization_inactive`, a device enrolling into it is refused with `identity_revoked`, and the worker
+  drops its device messages, counted in `paddock_worker_dropped_total{reason="organization_unavailable"}`. The
+  deletion finishes only after every request that was already running has ended, and only when no data is left.
+- Every Paddock service keeps track of organizations that are being deleted. If it cannot refresh that list, it
+  checks the organization on each request instead, logs a warning and counts the failure in
+  `paddock_org_gate_refresh_failures_total`.
+- Upgrade: the upgrade adds two object-store users for organization deletion, with no operator action:
+  `./paddock upgrade` generates their four secret files (`.secrets/rustfs_{bundles,escrow}_offboard_{access,secret}_key`)
+  and, after `up`, creates the users and their policies with `./paddock bootstrap buckets --add-missing`, which
+  changes no existing bucket, policy, user secret or escrowed object; it only removes the obsolete bucket-wide escrow
+  read policy `paddock-escrow-read` where an older installation still carries it, and stops when the api lacks its
+  narrower `paddock-escrow-api` grant (then run `./paddock bootstrap buckets`). A rollback leaves the two users in place; the
+  older release does not use them.
+- Organization deletion has its own object-store credentials, held only by the full worker (`paddock-worker`, not the
+  ingest workers): they list and delete an organization's objects below `org/` and `apt/` of the bundles bucket and
+  every version of its escrowed LUKS header copies and diagnostics bundles, and can read none of them. Without them,
+  deleting an organization's objects fails with `object_store_unavailable` while the rest of the worker runs; a version
+  kept by Object Lock fails it with `object_retained` instead of counting as deleted. `./paddock check` fails when the
+  worker lacks the credentials or another service holds them, and the bucket bootstrap verifies both users.
+- The worker's Valkey user may delete, but neither read nor write, bundle pointers (`bp:`) and the time ticket (`tt:`)
+  of an organization being deleted (a `DEL`-only ACL selector).
+- `./paddock bundles prune [--keep N] [--yes]` removes the superseded configuration bundle versions from the
+  control plane's file store, keeping the newest N (default 2, at least 2) per device and anything younger than 10
+  minutes. Without `--yes` it only prints how many it would remove. A run with `--yes` is recorded in the platform
+  audit log as `platform.bundle_versions_pruned`; if a run is interrupted, the event counts every key it did not
+  delete as failed. The sizing guidance in `docs/operations/capacity.md` now counts every stored bundle version.
+- Runbook for an object store that keeps being killed after a large deletion: after a bundle prune or the deletion of
+  a large organization, RustFS can load its stale per-bucket usage cache at every start and be OOM-killed in a loop
+  although few objects are left. `docs/operations/capacity.md` ("Object store after a large deletion") shows how to
+  recognise it, how to move the cache aside inside the volume without deleting anything, and when to do so
+  pre-emptively (more than 20 000 deleted objects per GiB of `PADDOCK_RUSTFS_MEM_LIMIT`); the residual risk is RR-147.
+- Paddock now reports a device whose fleetd stops talking to the inventory system while the device keeps checking in
+  (`device.tamper_fleetd_silent`), including an osquery that stops storing policy results. Outages of the inventory
+  system do not raise it; while most devices cannot reach it, the reports wait and the critical alert
+  `PaddockFleetSilenceWatchSuppressed` fires. A `paddock_agent_running` check that stops answering on a device now
+  counts as failing.
+- The agent's integrity check now also covers the login configuration Paddock writes: the Himmelblau configuration, the list of locked users and the socket drop-ins. A change made outside Paddock is reported as a protected-file change, and is still corrected as before. Removing the list of locked users is reported too.
+
+### Changed
+
+- The diagnostics list on a device page can now be searched by the requesting person and the reason, like the other
+  lists in the portal.
+- `./paddock up` (and so `./paddock upgrade`) now removes the `.bundle-seq.replaced.*` directories that an upgrade
+  again after a rollback leaves behind when it runs as root; without root `./paddock check` keeps warning. Nothing is
+  removed while `bundle-seq/` is missing, and the warning then tells to move the kept directory back instead.
+- The worker now checks an organization's identity provider objects (groups, device login application) in full only
+  after a change: when the organization is created, its domains change, a round reports an identity provider error,
+  or a new Paddock version changes those objects, and otherwise every 6 to 7 hours. The ten-minute reconcile round
+  in between only aligns the per-device login groups, which cuts the identity provider requests of that round by
+  about 90 % (more with many organizations). A group deleted by hand in the identity provider is recreated at the
+  latest after 7 hours, or at once after a domain change of its organization.
+- Upgrade: administrators (members of `paddock.platform.admins` or of an organization's `.admins`, `.operators` or
+  `.auditors` group) who have no passkey at the upgrade are asked to set one up at their next portal sign-in, before
+  they can continue; accounts that already sign in with an authenticator app keep it and add the passkey. An
+  administrator added after the upgrade sets up the passkey only through a one-time sign-in setup link. The portal
+  announces the change with a banner for 30 days after the upgrade.
+- A new administrator account can no longer set up its second factor in the portal sign-in itself. A sign-in without
+  a second factor is refused, and the new administrator sets up the
+  password and a passkey through a one-time sign-in setup link that expires after 24 hours. Device users still set
+  up their second factor at their first device sign-in.
+- The one-time links for new local users now also set up a passkey after the password. The link's page is titled
+  "Set up your sign-in". An authenticator app is added in the identity provider's user settings as before.
+- Setting and removing the sign-in setup marks is recorded in the audit log (`platform.mfa_enrol_marks_seeded`,
+  `platform.mfa_enrol_marks_cleared`).
+- A portal sign-in refused because the account has no passkey yet now says so, and explains that the passkey is set up
+  through a one-time sign-in setup link.
+- Administrators set up their second factor only through the one-time sign-in setup link, in every sign-in flow,
+  including the device sign-in. An administrator who already has a second factor proves it there as before. Device
+  users still set up their second factor at their first device sign-in.
+- A new sign-in setup link ends every older link of the account, including the password link of a new user: only
+  the link handed over last works. The audit events `user.enrolment_link_created`, `platform.enrolment_link_created`
+  and `user.created` record how many older links were ended (`previous_links_revoked`). When the older links cannot
+  be ended, no new link is issued and the request answers 502 `upstream_unavailable`.
+- Accounts from the organization's identity source set up only their passkey with a sign-in setup link; the link asks
+  for a password only for an account Paddock created that has none.
+- The host command `admin enrolment-link` also lets a platform administrator created by hand in the identity provider
+  set the password with the link, unless the account is connected to an upstream identity source; then the link sets
+  up only the passkey and the command says so. Its audit event records the decision (`passkey_only`).
+- A sign-in setup link that was already used, was replaced by a newer one or has expired now shows a clear message
+  that the link no longer works and to ask an administrator for a new one, instead of silently returning to the start
+  page.
+- The host command `admin enrolment-link` also creates the sign-in setup link of an organization's administrator,
+  operator or auditor, for example the first administrator of a new organization. For an account created by hand in
+  the identity provider the link sets the password and the passkey; an account from the identity source sets up only
+  its passkey, and the command says so. Accounts without a portal role are refused. The audit event
+  `platform.enrolment_link_created` names the account's organization (`organization_id`).
+- Accounts provisioned through SCIM count as accounts from the identity source: their sign-in setup link never sets a
+  local password. The Paddock service account may now read Authentik's SCIM source users (read only).
+- The installation guide and the getting-started guide describe where an organization's administrators come from and
+  how the first one gets their sign-in setup link.
+- Organization deletion no longer waits for devices that were never approved: they receive no uninstall and are
+  counted in the deletion audit event and in the administrators' banner.
+- Upgrade: the default `PADDOCK_VALKEY_MEM_LIMIT` rises from 512m to 1g, so a control-plane host needs about 512 MiB
+  more RAM. Valkey now sets its `maxmemory` to 60 % of its container limit with the policy `noeviction`: when full it
+  refuses writes instead of being killed and never evicts a key. The upgrade recreates the Valkey container. Size the
+  limit by `2 × (64 MiB + live devices × 2.0 KB + offboarded devices × 2.3 KB)` (`docs/operations/capacity.md`,
+  "Memory limits"), which also gives the RustFS rule of 1 GiB per 20 000 objects, at least 2 GiB.
+- `./paddock check --online` gains the item `valkey: memory headroom`: a warning when Valkey uses more than half of
+  its memory limit, with the sizing rule.
+- The worker's Valkey user may read device keys (`dk:`) and command lists (`cmd:`) with `HGETALL` only (a read-only
+  ACL selector), so the cache sync can compare before it writes.
+- PostgreSQL moves to 18.7 and RustFS to 1.0.6 (scanner memory and data-usage fixes); the images are exchanged on the next `./paddock upgrade`; the data layout is unchanged.
+- The AWS CLI image used by the bucket bootstrap and restore commands moves to 2.40.3. `./paddock pull` does not fetch it; on a host without registry access, load the new `AWS_CLI_IMAGE` of `versions.env` by hand (`docker save` on a connected host, `docker load` here) before those commands next run.
+- Third-party components move to their latest patch and minor releases: Fleet 4.96.0, Authentik 2026.8.6, OpenBao 2.7.3 (security fixes for forwarded requests and alias handling), RabbitMQ 4.4.1, Valkey 9.2.0 and Himmelblau 4.0.9 (device login). The images are exchanged on the next `./paddock upgrade`; OpenBao starts sealed after the exchange, so have the custodians ready or automatic unseal on. Devices receive Himmelblau 4.0.9 with their current agent at the next login drift check. The AWS CLI image used by the bucket bootstrap and restore commands moves to 2.42.2 and the RustFS admin CLI to 0.1.38; `./paddock pull` does not fetch the AWS CLI image, so on a host without registry access load the new `AWS_CLI_IMAGE` of `versions.env` by hand (`docker save` on a connected host, `docker load` here) before those commands next run. An RDB file written by Valkey 9.2 does not load in 9.1, so a rollback to the previous release needs a fresh Valkey volume.
+- Deleting an organization now finishes much faster: one round of the deletion job carries it through every step that
+  completes, stopping only at a step that waits, fails or when the round's 45 seconds are used. Each step is still
+  committed and audited on its own, and several deleting organizations take turns.
+
+### Fixed
+
+- A request body sent very slowly to a route that answers a POST, PUT, PATCH or DELETE successfully without reading
+  the body, such as `POST /api/auth/logout` without a session, no longer holds the connection for about 120 s: the
+  edge closes it at once, so the documented 60 s bound holds again (residual risk RR-131 is closed).
+- A restore whose database pauses its recovery because the server settings are too small now fails within seconds and
+  names the settings to raise (such as `max_connections`) instead of waiting thirty minutes without a reason.
+- A backup service that lost its exclusive role to another one no longer writes to the database: every write checks
+  a leadership counter the new service advances, so no misleading failure entry is recorded during the handover
+  (RR-134, now mitigated).
+- A platform administrator can no longer change the domains of an organization that is being deleted or was deleted.
+  The change is refused with 409 `invalid_state` and recorded once in the platform audit trail, so no audit or event
+  data of the deleted organization is left behind. Re-creating an organization whose earlier attempt failed no longer
+  brings it back while its deletion is starting.
+- A failed domain change of any organization is now recorded in the platform audit trail, with the organization's ID
+  in `target_organization_id`; a successful change is still recorded in the organization.
+- Deleting an organization now also deletes a Fleet host that several of its own devices share (for example a
+  re-enrolled machine); a host another organization's device still uses stays.
+- Deleting an organization also removes its cached enrollment tokens, enrollment requests and escrow upload statuses
+  from the cache, not only its device keys.
+- A change to an enrollment token or device key made while a worker was starting up or reconnecting to the database,
+  such as a token revocation, now reaches the device gateway immediately instead of up to a minute later.
+- Upgrade: the first start after the upgrade builds an index on `organization_id` for each of the 19 tables the
+  organization deletion works through that had none (migrations 00139–00157); tables that already had such an index
+  are left as they are. The indexes are built concurrently, so the database keeps serving writes, but on a large
+  installation the start can take several minutes longer, mostly for `outbox` and `action` (devstack with 7.3 million
+  `outbox` and 7 million `action` rows: 34 s in total, 20 s for `outbox` and 13 s for `action`). A concurrent build
+  also waits for every transaction open in the database when it starts, so `up` takes longer while long transactions
+  run. Do not interrupt the upgrade; if it is interrupted, running it again completes it.
+- Deleting an organization on a large installation now finishes within its time bound: every check for the
+  organization's remaining rows uses an index instead of reading whole tables, and the database step pauses after a
+  few seconds and continues where it stopped, so a large organization no longer holds up the deletion of the others.
+- An organization deletion no longer waits for minutes at its step `devices` while the worker refreshes the device
+  cache of a large organization. The refresh read every identity key of an organization in one database transaction
+  whose cached query plan could join every key with every device: more than 10 minutes and a busy CPU core at 70 000
+  devices, every minute. It now reads the keys in pages of 2 000 by device, each page in its own transaction of a few
+  milliseconds, with a query whose plan cannot degrade that way, and writes Valkey only after each page committed.
+- The compiler no longer holds one database transaction for a whole organization's compile. It reads the inputs in
+  one short consistent snapshot, renders the bundles outside it and writes the results in short batches, so a large
+  organization (70 000 devices) no longer blocks an organization deletion for minutes. A device another compile
+  changed in the meantime is compiled again; metric `paddock_compiler_bundles_total` counts these with
+  `result="conflict"`. A bundle upload to the object store that takes longer than 5 s is given up and retried by the
+  next compile instead of holding the database transaction open.
+- The step `broker` of `./paddock upgrade` (`./paddock bootstrap broker --import`) no longer fails on RabbitMQ 4.4,
+  whose command-line tool cannot read the definitions from standard input: the broker container now keeps them in a
+  private temporary file for the import and removes it right after. `./paddock bootstrap broker` repeats its
+  comparison for a few seconds while the broker still applies the import.
+- Queries of a small organization no longer slow down or time out those of a large one on the same server: the
+  attention list and count, the findings round, the outdated-schema and config rollout device lists and the event-gap
+  checks of an organization with tens of thousands of devices could run for seconds to minutes after the same
+  connection had served a small organization. Every role that serves organizations now plans their queries for the
+  organization it serves, at a cost of about 0.1 ms per query, and runs them without just-in-time compilation, which
+  cost about 2 s per attention query at 70 000 devices. Check-in and event processing still reuses the plans of its
+  inserts and of its device-keyed queries of seen and dropped events, which new device indexes on those tables keep
+  fast in organizations of every size; its device and status lookups and the closing of event gaps are planned for
+  the organization they serve.
+- The control plane no longer hangs at startup while Authentik sets up Paddock's sign-in: Paddock's Authentik
+  blueprints no longer apply each other, and `./paddock up` (and so `./paddock upgrade`) applies them one after another,
+  the portal first, as soon as Authentik is healthy. A blueprint that still fails after three tries stops `./paddock up`
+  and is named, and so does a missing sign-in provider, application or flow after the blueprints are applied.
+- After the first start of the control plane, Authentik no longer lists Paddock's sign-in setup as failed while it
+  works: `./paddock up` (and so `./paddock upgrade`) now has Authentik re-apply every Paddock blueprint that its own
+  startup could not apply yet, so Authentik shows them all as applied. If a blueprint still cannot be applied,
+  `./paddock up` fails and names it.
+- After `./paddock rollback`, upgrading again no longer stops at the check "secret files readable by the Paddock
+  services": the rollback now keeps the organization deletion keys it hands back to the earlier release readable for
+  the Paddock services. A host rolled back with an earlier release fixes the four key files with the `chmod 644` the
+  check prints.
+- A restore that includes the databases no longer stops with "the step postgres failed" when PostgreSQL is still
+  starting up after the restore: the restore keeps waiting until both databases have finished their recovery, and still
+  stops early when a recovery pauses on settings that are too small.
+- Deleting a large organization no longer holds up the deletion of other organizations. Every step whose work grows
+  with the organization (handing over devices, Fleet hosts, stored objects, cached keys, database rows) now works in
+  short slices and lets the other deletions continue in between; stored objects are removed up to 1 000 per request
+  instead of one by one. A small organization next to one with tens of thousands of devices is again deleted within
+  minutes. A failed step is retried only after its backoff counted from the end of the failed attempt, a deletion that
+  waits for the audit writer no longer spins the worker, and the same failure code is recorded in the audit log once
+  per deletion. The new alert `PaddockOrganizationDeletionRoundOverrun` warns when a deletion round runs longer than
+  2 minutes.
+- The cache sync no longer rewrites unchanged entries every minute. Before, after a large organization was deleted,
+  rewriting the keys and uninstall commands its devices keep for a year grew Valkey's append-only file by hundreds of
+  MB a minute until Valkey was killed at its memory limit, which interrupted check-ins and background work of every
+  other organization. The devices of deleted organizations are now restored at most every 15 minutes, in pages of
+  1 000, and `paddock_device_cache_reconcile_writes_total{kind}` counts what the reconcile still writes (flat when
+  nothing changes).
+- Deleting an organization no longer floods the worker's log with one warning per open attention finding and per
+  device change notification: the findings round stops at the organization's first refused write, and the cache sync
+  logs one line per deleting organization.
+- After a large enrolment or identity import, PostgreSQL's statistics for devices, users and groups now catch up within
+  about a minute, so writes of the grown organization no longer stay slow until the next routine analyze.
+- Deleting a large organization no longer holds a device's old and new cache entries at the same time: each device's
+  live entries are freed right before its offboarded entries are written, so Valkey's memory does not peak during the
+  deletion. `docs/operations/capacity.md` now documents the supported size of a deletion request (about 250 000
+  devices per organization) and the proxy read timeout it needs.
+- An organization deletion no longer waits two minutes in the step that hands the devices over: the step is asked again
+  every two seconds instead of once a minute.
+- Deleting an organization now ends the pending sign-in setup links of every member of its groups, including accounts
+  synced from an upstream directory or created by hand in the identity provider, and removes their mark that lets a
+  setup link set a password; such accounts stay in the identity provider but no longer hold a usable link into the
+  deleted organization.
+- `paddock-server admin enrolment-link` refuses an account of an organization that is being deleted (`invalid_state`)
+  instead of issuing a link that would outlive the organization.
+- An action refused in an organization that is being deleted or was deleted — for example for a missing step-up
+  authentication or a missing role — is now always recorded in the audit trail, once, as
+  `organization.inactive_denied` in the platform pseudo-organization. Before, such a refusal could be lost. The
+  request is answered with `organization_inactive`, matching the event.
+- The edge now serves only exact package paths below `/packages/` (`/packages/<version>/<name>.deb`) and refuses every
+  other request in the public agent package area, such as directory listings, with 403 itself, instead of relying on
+  how the object store answers them. Package downloads are unchanged.
+- A slow disk on a device can no longer let an agent release that is not newer than the running agent past the
+  downgrade check. If the running agent does not report its version within 10 seconds, the supervisor now defers the
+  update instead of treating the agent as failed. It keeps the request, reports no result and retries after
+  10 seconds, then with a doubling wait up to every 5 minutes. Each deferred attempt logs the warning `update request
+  deferred: the active agent did not report its version in time` in the supervisor's journal and the diagnostics
+  bundle. The portal shows such a device only as outdated, not why. If an agent binary that hangs keeps an update
+  waiting, `docs/operations/agent-releases.md` (*An update that waits for the active agent*) describes how to recover
+  on the device.
+- A slow disk can no longer postpone the rollback of a failed agent release again and again. A supervisor restarted
+  by its watchdog during a probation now keeps the original probation window. It waits at most another fifth of the
+  window (2 minutes) so that a healthy agent can check in again. After a reboot of the device the window starts anew,
+  as before.
+- A rollback interrupted by a supervisor restart now still reports `rolled_back`. The supervisor records the rollback
+  before it switches back. A restart therefore finishes it instead of reporting nothing and letting the device install
+  the failed release again.
+- After a reboot during a probation, the new window is recorded, so later restarts in the same boot keep it. If a
+  damaged probation log cannot be rebuilt because the agent does not report its version in time, the supervisor now
+  tries again on the same back-off, instead of waiting for the next restart. Meanwhile it processes no update request.
+- The recovery steps for an update that waits for a hanging agent now remove the waiting request first, so that it
+  cannot pass the downgrade check against the replacement agent.
+- Commands that only check an account or open a session without a password, such as `sudo -u` or `sudo -n`
+  without a password prompt, no longer print the directory login service's connection errors while the agent installs
+  packages. The agent now has systemd remove the login service's socket files whenever the service stops. A password
+  authentication during that pause (`sudo` with a password, `su`, a console login, the GDM password prompt) still
+  waits about 1 second, shows two Himmelblau messages at the login prompt and prints one "timed out waiting for
+  himmelblaud socket" line, also for local users; the local password check then decides as before.
+- A `reset` removal now also takes the `himmelblau` entries out of `/etc/nsswitch.conf`, together with the login
+  service's leftover socket files. A line in `/etc/nsswitch.conf` that was edited beyond the package's own addition is
+  left as it is and logged in the removal's journal.
+- The audit log shows a readable sentence for a denied or failed event that carries no details (for example a
+  refused sign-in setup link) and for an event code the portal has no text for yet, instead of the bare event
+  code. The stored audit events are unchanged.
+- A user's withdrawal of a software request now takes effect whatever order the server processes the device's reports
+  in: a request withdrawn before the server processed it no longer opens and can no longer be approved, and a request
+  the user sent again after a withdrawal stays open. `device.software_request_withdrawn` gains the param `closed`
+  (whether the withdrawal closed an open request).
+- `./paddock upgrade` no longer claims that nothing changed on the running stack when the step `buckets` fails: like the
+  other steps after `up`, it now says the new release runs on the migrated data, how to continue at that step, and
+  that `./paddock rollback` is only for a release that cannot be fixed.
+- Alerts that read a gauge only one role sets no longer fire permanently or stay silent through the default value of
+  the other roles. Every role served the metrics of the worker and the audit writer at their default (for example
+  `paddock_openbao_reachable` at 0), so `PaddockOpenBaoUnreachable`, `PaddockAuditVerifyStale` and
+  `PaddockAuditIndexPurgeStale` fired with one instance per role. The worker and the audit writer now register their
+  metrics only in their own role, and the alerts select the owning role (`role="paddock-worker"`,
+  `role="paddock-audit-writer"`), as do `PaddockAutoUnsealWithdrawn`, `PaddockAutoUnsealerDown` and
+  `PaddockOpenBaoHealthMissing`. Metric names and meanings are unchanged.
+- An upgrade after a rollback no longer leaves unused organization-deletion users in the bundled object store: the
+  rollback keeps the deletion's key files, the bucket bootstrap keeps exactly one user per deletion policy (the one
+  whose key is in the key file) and removes every other holder after the current user is verified, and
+  `./paddock check --online` fails when a deletion policy is held by more than one user or by an unknown key.
+- One device's unusual inventory data no longer stops inventory updates and Fleet-based reports for other devices: the
+  inventory round skips only that device, logs a warning with its device ID and counts it in the new metric
+  `paddock_inventory_hosts_skipped_total`. The organization's audit log and findings show the skipped device with the
+  new event `device.tamper_inventory_rejected`, once until its inventory is stored again. Software, vulnerability and
+  policy names are limited to the lengths Fleet itself stores.
+- A device that had stored its dead man's switch self-lock token in the previous 24 hours no longer refuses an
+  uninstall or a disk encryption request, and an in-place disk encryption running at that time continues. Devices of a
+  deleted organization are now removed as intended. Lock and Destroy tokens handed to the device keep blocking both for
+  24 hours, as before.
+- Uninstalling Paddock now removes a stored dead man's switch self-lock token before removing any package. If the
+  token cannot be removed, nothing is removed and the device stays managed.
+- A device that could not remove Paddock after its organization was deleted keeps receiving the removal.
+- Re-running `./paddock bootstrap openbao` or `./paddock upgrade` no longer fails intermittently with "path is already in use" on an
+  already-configured OpenBao: the checks for existing mounts and for the OpenBao state no longer depend on timing.
+
+### Security
+
+- Agent release packages are checked against their own control file: the upload, the host command
+  (`paddock-server admin agent-release`) and the GitHub import refuse a package whose `Package`, `Version` or
+  `Architecture` differs from what it is stored as (422 `package_name_mismatch`, `package_version_mismatch`,
+  `package_arch_mismatch`), so a validly signed package can no longer be stored under another package's name or, for
+  `fleet-osquery`, under another fleetd version. `Version` is the release version with `~` for the pre-release
+  separator (`0.1.0~alpha.11`). A control archive in another compression than gzip or zstd is refused with 415
+  `unsupported_control_compression`. Releases already stored are not verified again. Closes residual risk RR-136.
+- Up to and including 0.1.0-alpha.10, an administrator without a second factor could set one up at sign-in, in the
+  portal and in the device sign-in. From this release, administrators set up a second factor only through the one-time
+  sign-in setup link. After the upgrade, check in Authentik that every second factor registered for an administrator
+  belongs to that administrator, and remove any you do not recognise.
+- The recovery export download is always delivered as a file: browsers save it and never try to display or interpret
+  its content.
+- The portal's translation library is updated to fix two published sanitizer weaknesses. Paddock's portal does not use
+  the affected feature, so no installation was exposed.
+- The agent now reports changes to Paddock's own components on the device as tampering: a replaced agent binary in
+  either slot, a manual switch of the active agent slot, changed files of the `paddock-agent`, `paddock-supervisor`,
+  `paddock-revoke`, `paddock-self-service` and `fleet-osquery` packages (checked against dpkg's checksums), a re-pointed
+  `/usr/bin/paddockd`, an edited `agent.yml`, `trust.json`, `revoke-trust.json` or `disk-setup.json`, and foreign
+  overrides or drop-ins of Paddock's units. Each change is reported once as `device.tamper_protected_file_changed`
+  with the changed path; the check runs in every drift pass in both enforcement modes, never changes anything on the
+  device, and Paddock's own updates, rollbacks and configuration writes raise no report. The residual limits are
+  listed as RR-148.
+  If the check cannot run for longer than a fixed bound, for example because a state file blocks it, the device
+  reports that with the same code and `reason` `check_suspended`, naming the blocking file. A corrupt or deleted
+  baseline is reported with `reason` `baseline_reset`.
+  The check runs at every agent start and at least hourly, even with a longer drift interval, and its bound holds per
+  blocked object across agent restarts.
+- fleetd now reports an agent whose running program file matches none of the published agent releases: it was
+  replaced or modified on the device. This includes an agent started from another location or under another name.
+  The new inventory policy `paddock_agent_binary_known` accepts the SHA-256 of
+  every published agent artifact and is updated every inventory round, so a newly published release is accepted
+  within one round. A failure records the new audit event `device.tamper_agent_binary_changed` (syslog MSGID
+  `device.tamper_agent_bin_changed`) once per failure and opens a tamper finding on the device; only an evaluation of
+  the current policy counts, so a regular update raises no event. A genuine older published release passes the
+  policy (residual risk RR-149). The worker's new metric `paddock_inventory_policy_unanswered_hosts{policy}` counts
+  hosts on which a Paddock policy query did not run. SIEM rules that match on the closed set of audit codes gain one code.
+- The mutual watch now reports a stopped Paddock agent also when the device keeps checking in, which happens when
+  another program uses the device's credentials. The event `device.tamper_agent_not_running` gains the optional
+  parameters `failing_since` and `evaluated_at`; its code and syslog MSGID are unchanged. After the upgrade, every
+  active device whose `paddock_agent_running` policy has been failing for a while although it checks in is reported
+  once, about 25 minutes after the first inventory sync; expect this one-time wave of events and tamper findings.
+- The agent slot check keeps reporting changes made around update attempts: each release the agent staged settles
+  once, its result takes only the slot that holds that release, and moves the active slot only when the release was
+  installed. Any other update result keeps the recorded state and is reported as
+  `device.tamper_protected_file_changed` with `reason` `update_result_unstaged`.
+- Each device's inventory host is now bound to the identity the device reports over its signed device connection, and
+  only that host's data is stored for the device. Another inventory host that claims a device, and a re-enrollment of
+  a device's host, are reported as tamper findings (`device.tamper_fleet_host_claimed`). Update the server first, then
+  the agents: until a device's agent is updated, the inventory host Paddock already stores for it keeps speaking for
+  it, and a change of that host is reported. Each device enrolls its fleetd once more after the agent update. A
+  device's previous inventory host is removed from Fleet.
+
 ## [0.1.0-alpha.10] - 2026-11-13
 
 An installation of 0.1.0-alpha.9 upgrades with `./paddock upgrade <old dir>` and goes back with

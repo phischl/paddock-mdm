@@ -380,9 +380,10 @@ func TestSoftwareSelfService(t *testing.T) {
 // TestSoftwareSelfServiceFlatpak holds gate SS4 of plan M13b §9 and the Flatpak amendments (PDK-806): a Flatpak source
 // change needs a fresh step-up and is refused for API tokens; an available or required Flatpak application brings its
 // remote and the flatpak runtime package with the nil entry ID (Q12); a user-scope required application names the
-// targeted owners (A10-11); an agent before alpha.10 gets neither available packages nor Flatpak content but keeps its
-// required APT packages (A10-6); a forbid of the flatpak package drops every Flatpak application with its remote and
-// the runtime and records flatpak_forbidden compile warnings that another organization cannot read (A10-9, A10-10).
+// targeted owners (A10-11); an agent before alpha.10 is outside the window of the release under development and gets no
+// bundle (A10-6, gated in TestSoftwareOlderAgentGated); a forbid of the flatpak package drops every Flatpak
+// application with its remote and the runtime and records flatpak_forbidden compile warnings that another
+// organization cannot read (A10-9, A10-10).
 func TestSoftwareSelfServiceFlatpak(t *testing.T) {
 	alice, carol := login(t, env.Alice), login(t, env.Carol)
 	admin := adminUser(t, "ss-flatpak")
@@ -450,27 +451,29 @@ func TestSoftwareSelfServiceFlatpak(t *testing.T) {
 		}
 	})
 
-	t.Run("A10-6 an agent before alpha.10", func(t *testing.T) {
+	// The window moved at the 0.1.0-alpha.11 prep: a server of the release under development supports agents from
+	// alpha.10 on, so an agent before alpha.10 is outside the window and gets no bundle at all, and the A10-6 gate (no
+	// available packages and no Flatpak content for it) can no longer be reached here. The gate itself stays covered by
+	// TestSoftwareOlderAgentGated (server/internal/compiler).
+	t.Run("A10-6 an agent before alpha.10 is outside the window", func(t *testing.T) {
 		requiredAPT, availableAPT := "paddock-gate-ss-old-required", "paddock-gate-ss-old-available"
 		assign(t, alice, map[string]any{"catalog_entry_id": gateEntry(t, alice, "", packageRef("ubuntu", "*", requiredAPT)),
 			"device_group_id": group, "intent": "required"})
 		assign(t, alice, map[string]any{"catalog_entry_id": gateEntry(t, alice, "", packageRef("ubuntu", "*", availableAPT)),
 			"device_group_id": group, "intent": "available"})
 		latestBundle(t, d, 2*time.Minute, func(b *bundle.Bundle) bool { return hasPackage(requiredAPT)(b) && hasPackage(availableAPT)(b) })
-		// Joins the group after every assignment exists and reports alpha.9 from its first check-in on, which comes
-		// after the owner is set: a bundle with the required package but without the available one is a gated compile.
+		// Inside the window the device is pointed to its first bundle; the same device reporting alpha.9 is not (the
+		// signal of TestUpgradeCheckEndpoint).
 		old := activeDevice(t, alice, group, "ss-old-agent-"+uniqueSuffix())
 		old.SchemaVersions = []int{bundle.SchemaVersion, bundle.SchemaVersion2}
+		checkinUntil(t, old, 2*time.Minute, func(r protocol.CheckinResponse) bool { return r.Bundle != nil })
 		old.AgentVersion = "0.1.0-alpha.9"
-		setOwners(t, alice, old.DeviceID, member)
-		b := latestBundle(t, old, 2*time.Minute, func(b *bundle.Bundle) bool { return hasPackage(requiredAPT)(b) && !hasPackage(availableAPT)(b) })
-		if p, _ := softwarePackage(b, requiredAPT); p.Intent != bundle.SoftwareRequired {
-			t.Fatalf("required APT package of an alpha.9 agent %s", asJSON(t, p))
+		out, res, err := old.Checkin(testContext(t, time.Minute))
+		if err != nil || res.Status != http.StatusOK {
+			t.Fatalf("checkin of an alpha.9 agent: %v HTTP %d %s", err, res.Status, res.Body)
 		}
-		if hasPackage(availableRef)(b) || hasPackage(requiredRef)(b) || hasPackage("flatpak")(b) ||
-			slices.ContainsFunc(b.Software.Sources, func(x bundle.SoftwareSource) bool { return x.Kind == bundle.SoftwareSourceFlatpak }) ||
-			slices.ContainsFunc(b.Software.Packages, func(p bundle.SoftwarePackage) bool { return p.Intent == bundle.SoftwareAvailable || p.FlatpakRef != "" }) {
-			t.Fatalf("an alpha.9 agent got self-service or Flatpak content: %s", asJSON(t, b.Software))
+		if out.Bundle != nil || out.Commands == nil || len(out.Commands) != 0 {
+			t.Fatalf("an alpha.9 agent outside the window: bundle %+v commands %s", out.Bundle, out.Commands)
 		}
 	})
 

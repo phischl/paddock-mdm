@@ -7,7 +7,7 @@
       "signatures": [
         {
           "keyid": "command-signing:fixture",
-          "sig": "3QzBzLFf/ZlhaH+YLql8j8DAV4FieYiACG5bWo7TFUZ5hnGZ8SD41EmbeZMCkgFv0sC2kl2pIzquSzLUL5WiCg=="
+          "sig": "F0xkvjZTCQAz9yTR1Uz3TR/84Kz8qMWgnoiZxj4+tgvJNJowH2dLaGkwlmGvE7D6r1EaTr5uoVEMnMkMEjcmCQ=="
         }
       ]
     }
@@ -20,7 +20,7 @@
       "signatures": [
         {
           "keyid": "command-signing:fixture",
-          "sig": "CNQZxdcA69rgpw+aAhvJbQDwiwdqohr/6e9pWB/iRrN9glP0Anm2VWXnoEpqG4YFu0NrpQu5pA1vTs662K54BQ=="
+          "sig": "Cn3tlUtOTJ3YhLf8UdnYBsdXz6DoPKqoXYEUzysMbUgAxaCxct1QIX84gOgwxBOEecU/U22EDgxZMynjWa7OAg=="
         }
       ]
     }
@@ -33,7 +33,7 @@
       "signatures": [
         {
           "keyid": "command-signing:fixture",
-          "sig": "SkXsHARq77kTjKpAuIgRQhZ811jwRenFjpREcWdnEyPkxStCbYDyVFnKeS8Lv9iNnMJiSsU9p+5ILPQghZ6tDw=="
+          "sig": "FdwTPMDJ9t+9Mi9yFeeulr+XLZsGoDebL9jo3rRhn44bkvEp73Z+7WxHAbYPijTSvRp9FXaIzql2q+OQndOoBw=="
         }
       ]
     }
@@ -46,7 +46,7 @@
       "signatures": [
         {
           "keyid": "command-signing:fixture",
-          "sig": "CtfG/6myKBl2QsIDEox7fZ5zw9nwF7C8SPM+R2GZx5+yNaKrL9ntm15mfoK2P+xOrPpzWtrj3MtXCswN8oikDg=="
+          "sig": "KYwDTlJkBpzAqRJBg7gRMJGQdCwZVINxZbQiSXuSg/nvFGjcJ+cqOZU74eKp38DYvLBZFlH8SL3zvSOXcBKvBg=="
         }
       ]
     }
@@ -59,7 +59,7 @@
       "signatures": [
         {
           "keyid": "command-signing:fixture",
-          "sig": "POwwqB3zj5rr2dgVL4K6+fxAqKzuw3pM0YVuQ/9S6tTzcZJSwutG2wuEpGORqFMjdbAMlVhuwN62gug32pIxDQ=="
+          "sig": "MzEGUBshR37P4zdSwWcoTuz5dOz8b4QqRAAD4tAsA0dTeuCwt8SuyLoMxhlL7HzvKWE51H5/zU/V+lLZTN1aBA=="
         }
       ]
     }
@@ -72,7 +72,7 @@
       "signatures": [
         {
           "keyid": "command-signing:fixture",
-          "sig": "SAoX6Rj05tKbD4dYB2v31h3Nw7AxnktPrxnPFOPrLOcV2DoKAV6zcOosHxjzUCgo2qA2f1Qkz+QGtC+Wc7gGAw=="
+          "sig": "waUActjE39up6SGZbsh8w06i6F59GEgEZXalbZfuXhxhSzIZoVO3YM89rvjFjGHbMteIe+B+A1CWqGnKYO3uAg=="
         }
       ]
     }
@@ -85,7 +85,7 @@
       "signatures": [
         {
           "keyid": "command-signing:fixture",
-          "sig": "DDzWXa1RjCsiQXg/EOmufJd+R8/CnVFPy3jx6vYJ/XNY/5UEUSgL211xn3J0aNETOYeN4v79bhpprw3E1SVrDw=="
+          "sig": "u4s1znx5xfMi07vSgy13tRQxfLqQ7rk5z/jieQenfZvNUq0F3Y7NrkmA7Ln9/we8Z8FGl6PTolKOLfdWsDC9BQ=="
         }
       ]
     }
