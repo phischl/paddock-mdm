@@ -71,7 +71,7 @@ func (q *Queries) CountAttentionDevices(ctx context.Context, arg CountAttentionD
 const listAttention = `-- name: ListAttention :many
 
 WITH page AS (
-  SELECT kind, device_id, hostname, since, detail, id FROM attention_condition
+  SELECT kind, device_id, hostname, since, detail, id, device_state, os_release, last_contact_at FROM attention_condition
   WHERE ($2::text IS NULL OR hostname ILIKE $2::text ESCAPE '\')
     AND ($3::text[] IS NULL OR kind = ANY($3::text[]))
   ORDER BY
@@ -164,7 +164,7 @@ func (q *Queries) ListAttention(ctx context.Context, arg ListAttentionParams) ([
 const listAttentionDevices = `-- name: ListAttentionDevices :many
 
 WITH ranked AS MATERIALIZED (
-  SELECT c.device_id, c.hostname, c.kind, c.since, c.detail,
+  SELECT c.device_id, c.hostname, c.kind, c.since, c.detail, c.device_state, c.os_release, c.last_contact_at,
          CASE WHEN c.kind IN ('presumed_lost', 'stale_critical', 'quarantined', 'revocation_expired') THEN 2
               WHEN c.kind = 'revocation_pending' THEN 0
               ELSE 1 END AS rank,
@@ -174,16 +174,17 @@ WITH ranked AS MATERIALIZED (
   LEFT JOIN finding f ON f.kind = 'attention' AND f.key = 'attention:' || c.id AND f.cleared_at IS NULL
   LEFT JOIN admin_account a ON a.id = f.assignee_account_id
 ), grouped AS (
-  SELECT r.device_id, r.hostname, max(r.rank)::int AS severity, max(r.since)::timestamptz AS since,
+  SELECT r.device_id, r.hostname, r.device_state, r.os_release, r.last_contact_at, max(r.rank)::int AS severity, max(r.since)::timestamptz AS since,
          json_agg(json_build_object('kind', r.kind, 'since', r.since, 'detail', r.detail, 'finding', r.finding) ORDER BY r.rank DESC, r.since DESC, r.kind) AS conditions
   FROM ranked r
   WHERE ($2::text IS NULL OR r.hostname ILIKE $2::text ESCAPE '\')
     AND ($3::uuid IS NULL OR r.device_id = $3::uuid)
-  GROUP BY r.device_id, r.hostname
+  GROUP BY r.device_id, r.hostname, r.device_state, r.os_release, r.last_contact_at
   HAVING $4::text[] IS NULL OR bool_or(r.kind = ANY($4::text[]))
 ), page AS (
-  -- The page is cut before the join, so device and device_status are read for its rows only.
-  SELECT device_id, hostname, severity, since, conditions
+  -- The device columns come with the condition rows: a read of device or device_status here would be planned on the
+  -- estimate of one row (ADR 0055 amendment 2026-12-10 (8b)).
+  SELECT device_id, hostname, severity, since, conditions, device_state, os_release, last_contact_at
   FROM grouped
   ORDER BY
     CASE WHEN $1::text = 'severity' THEN severity END ASC,
@@ -195,8 +196,8 @@ WITH ranked AS MATERIALIZED (
     hostname, device_id
   LIMIT $6 OFFSET $5
 )
-SELECT p.device_id, p.hostname, p.severity, p.since, p.conditions, d.state, d.os_release, s.last_contact_at
-FROM page p JOIN device d ON d.id = p.device_id LEFT JOIN device_status s ON s.device_id = d.id
+SELECT p.device_id, p.hostname, p.severity, p.since, p.conditions, p.device_state AS state, p.os_release, p.last_contact_at
+FROM page p
 ORDER BY
   CASE WHEN $1::text = 'severity' THEN p.severity END ASC,
   CASE WHEN $1::text = '-severity' THEN p.severity END DESC,

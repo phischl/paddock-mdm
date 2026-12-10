@@ -2,8 +2,7 @@ package app_test
 
 import (
 	"context"
-	"encoding/json"
-	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -147,13 +146,16 @@ func TestAttentionCurrentKeyOnce(t *testing.T) {
 	}
 }
 
-// TestAttentionDevicesGenericPlan (PDK-094): the device view of the attention list and its count read the view
-// attention_condition once and keep their optional filters (q, kinds, device_id) out of it. pgx reuses prepared
-// statements, so after five executions PostgreSQL may run a generic plan; with a filter such as
-// "$1 IS NULL OR hostname ILIKE $1" pushed into the view's branches, that plan expects almost no rows and probes the
-// view's tables once per device (list and count about 300 ms at 10 000 stale devices, capacity.md). The test pins
-// the plan property, not timings: in the generic plan, device_alert (the view's alert branch) is scanned by exactly
-// one node, and no node that scans a table refers to a query parameter.
+// TestAttentionDevicesGenericPlan (PDK-094, restated by PDK-1283 as ADR 0055 amendment 2026-12-09 (8) condition 6
+// requires): the device view of the attention list and its count read the view attention_condition once and keep
+// their optional filters (q, kinds, device_id) out of it. pgx reuses prepared statements, so after five executions
+// PostgreSQL may run a generic plan; with a filter such as "$1 IS NULL OR hostname ILIKE $1" pushed into the view's
+// branches, that plan expects almost no rows and probes the view's tables once per device (list and count about
+// 300 ms at 10 000 stale devices, capacity.md). Behind the function paddock_attention_conditions no table node of the
+// view is visible, so the test pins what the property guarded: each of the two queries, run seven times (the sixth
+// and seventh with pgx's generic plan eligible) for a small organization next to one with many more devices, reads a
+// number of tuples that depends on the small organization only (it never reads the large one's rows) and returns only
+// the small organization's devices.
 func TestAttentionDevicesGenericPlan(t *testing.T) {
 	env := pgtest.SharedPaddock(t)
 	ctx := context.Background()
@@ -167,63 +169,94 @@ func TestAttentionDevicesGenericPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	org := uuid.Must(uuid.NewV7())
-	if _, err := tx.Exec(ctx, "INSERT INTO organization (id, slug, name, status) VALUES ($1, $2, 'O', 'active')", org, "o"+org.String()[24:]); err != nil {
+	const ownDevices, foreignDevices = 30, 3000
+	orgs := [2]uuid.UUID{uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())}
+	for _, org := range orgs {
+		if _, err := tx.Exec(ctx, "INSERT INTO organization (id, slug, name, status) VALUES ($1, $2, 'O', 'active')", org, "o"+org.String()[24:]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, org := range orgs {
+		n := ownDevices
+		if i == 1 {
+			n = foreignDevices
+		}
+		for _, stmt := range []string{
+			"INSERT INTO device (id, organization_id, hostname, state) SELECT gen_random_uuid(), $1, 'h' || g, 'active' FROM generate_series(1, $2::int) g",
+			"INSERT INTO device_status (device_id, organization_id, agent_version) SELECT id, organization_id, '1.0.0' FROM device WHERE organization_id = $1",
+			"INSERT INTO device_alert (id, organization_id, device_id, kind, raised_at) SELECT gen_random_uuid(), organization_id, id, 'stale_warning', now() FROM device WHERE organization_id = $1",
+		} {
+			args := []any{org}
+			if strings.Contains(stmt, "$2") {
+				args = append(args, n)
+			}
+			if _, err := tx.Exec(ctx, stmt, args...); err != nil {
+				t.Fatalf("%s: %v", stmt, err)
+			}
+		}
+	}
+	// Without statistics the planner prefers a sequential scan of a table this small, which passes the other
+	// organization's rows before the row-level security filter drops them.
+	for _, table := range []string{"device", "device_status", "device_alert"} {
+		if _, err := tx.Exec(ctx, "ANALYZE "+table); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ownIDs := map[string]bool{}
+	rows, err := tx.Query(ctx, "SELECT id::text FROM device WHERE organization_id = $1", orgs[0])
+	if err != nil {
 		t.Fatal(err)
 	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ownIDs[id] = true
+	}
+	rows.Close()
 	if _, err := tx.Exec(ctx, "SET LOCAL ROLE paddock_api"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, "SELECT set_config('paddock.org_id', $1, true)", org.String()); err != nil {
+	if _, err := tx.Exec(ctx, "SELECT set_config('paddock.org_id', $1, true)", orgs[0].String()); err != nil {
 		t.Fatal(err)
 	}
-	rec := &sqlRecorder{Tx: tx}
-	q := pgstore.New(rec)
-	if _, err := q.ListAttentionDevices(ctx, pgstore.ListAttentionDevicesParams{Kinds: []string{"agent_outdated"}, Sort: "-severity", MaxRows: 25}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := q.CountAttentionDevices(ctx, pgstore.CountAttentionDevicesParams{CountLimit: 10001}); err != nil {
-		t.Fatal(err)
-	}
-	if len(rec.sql) != 2 {
-		t.Fatalf("recorded %d statements, want 2", len(rec.sql))
-	}
-	param := regexp.MustCompile(`\$\d`)
-	for i, name := range []string{"ListAttentionDevices", "CountAttentionDevices"} {
-		var plan []struct {
-			Plan map[string]any `json:"Plan"`
-		}
-		// The simple query protocol, because the extended one would bind the statement's parameters.
-		res, err := tx.Conn().PgConn().Exec(ctx, "EXPLAIN (GENERIC_PLAN, FORMAT JSON) "+rec.sql[i]).ReadAll()
+	read := func() int64 {
+		t.Helper()
+		var n int64
+		err := tx.QueryRow(ctx, `SELECT
+		  (SELECT coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0) FROM pg_stat_xact_user_tables) +
+		  (SELECT coalesce(sum(pg_stat_get_xact_tuples_returned(indexrelid)), 0) FROM pg_stat_user_indexes)`).Scan(&n)
 		if err != nil {
-			t.Fatalf("%s: explain: %v", name, err)
+			t.Fatal(err)
 		}
-		if err := json.Unmarshal(res[0].Rows[0][0], &plan); err != nil {
-			t.Fatalf("%s: explain: %v", name, err)
+		return n
+	}
+	q := pgstore.New(tx)
+	// A device row is read a handful of times (conditions, joins), so the budget is linear in the small organization
+	// and far below the foreign organization's rows, which one sequential scan would already exceed.
+	const budget = 20 * ownDevices
+	for run := 1; run <= 7; run++ {
+		before := read()
+		list, err := q.ListAttentionDevices(ctx, pgstore.ListAttentionDevicesParams{Kinds: []string{"stale_warning"}, Sort: "-severity", MaxRows: 25})
+		if err != nil {
+			t.Fatal(err)
 		}
-		alertScans := 0
-		var walk func(node map[string]any)
-		walk = func(node map[string]any) {
-			if rel, ok := node["Relation Name"].(string); ok {
-				if rel == "device_alert" {
-					alertScans++
-				}
-				for key, v := range node {
-					if s, ok := v.(string); ok && param.MatchString(s) {
-						t.Errorf("%s: %s on %s has a parameter in %s: %s", name, node["Node Type"], rel, key, s)
-					}
-				}
+		count, err := q.CountAttentionDevices(ctx, pgstore.CountAttentionDevicesParams{CountLimit: 10001})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if used := read() - before; used > budget {
+			t.Errorf("run %d: the two queries read %d tuples in an organization of %d devices next to one of %d, want at most %d",
+				run, used, ownDevices, foreignDevices, budget)
+		}
+		if count != ownDevices || len(list) != 25 {
+			t.Errorf("run %d: count %d and %d listed devices, want %d and 25", run, count, len(list), ownDevices)
+		}
+		for _, d := range list {
+			if !ownIDs[d.DeviceID.String()] {
+				t.Errorf("run %d: the list holds the device %s of another organization", run, d.DeviceID)
 			}
-			children, _ := node["Plans"].([]any)
-			for _, c := range children {
-				if child, ok := c.(map[string]any); ok {
-					walk(child)
-				}
-			}
-		}
-		walk(plan[0].Plan)
-		if alertScans != 1 {
-			t.Errorf("%s: device_alert scanned by %d plan nodes, want 1 (attention_condition read once)", name, alertScans)
 		}
 	}
 }

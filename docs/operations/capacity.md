@@ -261,6 +261,16 @@ transaction" still holds. `TestOrganizationPoolPlansPerExecution` seeds 70 000 d
 the former catastrophic queries reads in the large organization after six runs in a small one on the same connection
 (ADR 0055 amendment 2026-12-09 (7); a wall-clock bound measured the host's load, not the plan).
 
+The attention view `attention_condition` is computed by the function `paddock_attention_conditions()` (PDK-1283, ADR 0055
+amendment 2026-12-09 (8) and 2026-12-10 (8b)): `SECURITY INVOKER`, so row-level security applies, with the function-local
+settings `search_path = pg_catalog, public, pg_temp` and `enable_nestloop = off`, and with a body that reads `device` and
+`device_status` once as materialized CTEs. While PostgreSQL has no statistics of an organization it estimates one device
+and plans nested loops over every device pair; with nested loops off every join is a hash join in every statistics
+state. `TestAttentionPlansBoundedInEveryStatisticsState` seeds 70 000 devices, takes the states stale (an organization
+loaded after the last `ANALYZE`), none (no statistics) and current, and holds the six attention queries to 10 tuples per
+device; measured, they read 420 041 (stale), 420 039 (none) and 210 055 (current) tuples and answer in 0.3 to 0.5 s,
+where the view alone ran for minutes in the first two states.
+
 Ingest CPU per event with and without per-execution planning (N2 method, ADR 0055 decision 3): +28 % CPU seconds per
 1 000 events (median, postgres +36 %; two pairs, +32 % and +24 %), far above the 5 % budget. This led to the
 statement-cache view below.
