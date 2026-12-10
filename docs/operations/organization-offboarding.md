@@ -215,16 +215,17 @@ is refused with 409 `invalid_state`, and creating it again is refused because th
 
 **Cause.** The API stopped (restart, crash, host reboot) while it created the organization, after it had stored the
 organization and before it recorded the result. The organization is left in `provisioning` with no create running.
-The organization is in this state only after an interrupted create; one that failed normally shows
-`provisioning_failed` and can be created again or deleted. The original `organization.created` event keeps the outcome
-`unknown`.
+The organization is typically in this state after an interrupted create (rarely, also when the final status write
+failed); one that failed normally shows `provisioning_failed` and can be created again or deleted. The original
+`organization.created` event ends with the outcome `unknown` (recorded up to 10 minutes later) or `failure`.
 
 A later release recovers such organizations automatically. Until then, mark the organization as failed by hand:
 
-1. Check that no create is running for the slug: the `organization.created` action of the organization in the platform
-   audit log has the outcome `unknown`, or the `paddock-api` logs show no provisioning for the slug. Wait until the API
-   has been running or healthy for longer than 5 minutes.
-2. Run the statement as the database owner, in one transaction, with the slug of the stuck organization:
+1. Check that no create is running for the slug: the organization's `organization.created` event in the audit log has
+   the outcome `unknown` or `failure`, and no platform administrator is creating an organization right now. Wait until
+   the API has been running or healthy for longer than 5 minutes.
+2. Run the statement as the PostgreSQL superuser `postgres` (the organization table enforces row-level security, so
+   another role changes nothing), in one transaction, with the slug of the stuck organization:
 
    ```bash
    ./paddock compose exec -T postgres psql -U postgres -d paddock -v ON_ERROR_STOP=1 -v slug='<slug>' <<'SQL'
