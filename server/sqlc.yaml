@@ -25,6 +25,12 @@ sql:
             go_type:
               type: time.Time
               pointer: true
+          # The attention view casts the function's columns for sqlc, which types a cast as NOT NULL and loses a column
+          # override through a CTE, hence by name; a device without a status row has no last contact (ADR 0055 amendment 2026-12-10 (8b), decision 33).
+          - column: "*.last_contact_at"
+            go_type:
+              type: time.Time
+              pointer: true
           - db_type: date
             go_type: time.Time
           - db_type: jsonb

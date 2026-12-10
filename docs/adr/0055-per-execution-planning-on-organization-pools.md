@@ -950,3 +950,255 @@ per branch, above the budget in every state.
    covers them on every run, not only in a one-time measurement.
 8. A branch added to the view before PDK-1283 is implemented (for example `reboot_overdue`, PDK-1168) moves into the
    function body and is covered by the same equality test.
+
+## Amendment 2026-12-10 (8a) — The page of `ListAttentionDevices` reads `device` and `device_status` by key lookup; the rare-branch wording of decision 26 (PDK-1283 stop)
+
+Status of this amendment: Accepted (architect, 2026-12-10). It adds decisions 30 and 31 and corrects the wording of
+decision 26. Decisions 1 to 29 stay; no function privilege, `search_path`, setting or row-level-security rule changes.
+Implementation: PDK-1283.
+
+### Finding
+
+PDK-1283's implementation measured the function of decisions 25 to 27 with the seed of decision 28 (12 attention
+devices in the organization of 70 000). Five of the six queries read 420 041 tuples (stale), 420 039 (none) and 210 055
+(current), all inside the budget. `ListAttentionDevices` read 1 301 406 tuples in the stale state (none 420 090,
+current 210 107). Cause: the function is bounded, but the final statement of that query runs outside it, where
+`enable_nestloop` is on. It joins the `page` CTE (12 devices) to `device d` and `device_status s`. For an
+organization the statistics do not know, the planner estimates one page row and takes a Nested Loop Left Join that
+materializes the 70 000 devices of the organization per page row (`device_org_state_idx`, loops=12) and scans
+`device_status_disk_state_idx` by organization alone (loops=12). Cost: page rows × organization devices, quadratic in
+the page size (at most 50). The measurement of amendment (8) (490 039) had 6 attention devices and large analyzed
+neighbours; it did not expose this.
+
+### Options
+
+- **A — Scalar subqueries by key in the select list** (`(SELECT d.state FROM device d WHERE d.id = p.device_id)`).
+  + A subplan is executed per page row by primary-key lookup; the planner has no join order or join method to
+  choose, so no estimate can turn it into a scan of the organization. At most `page_size` (50) rows × 3 lookups.
+  Row-level security applies to the subselects as to any read. No new setting. − The query text of one query changes.
+  **Chosen.**
+- **B — Return `state`, `os_release`, `last_contact_at` from the function and the view.** + The final join
+  disappears. − Changes the view's column contract and the function's signature that decision 25 and the test of
+  decision 28 fix; the other five queries and the worker would carry three more columns through every branch.
+  Rejected.
+- **C — A second function-local setting or `SET LOCAL enable_nestloop = off` in the query.** − The query would need
+  a setting at statement level that no other pool query uses, or a second PL/pgSQL wrapper around the final join; both
+  add surface for a problem a key lookup does not have. Rejected.
+- **D — `LEFT JOIN LATERAL (… WHERE d.id = p.device_id)`.** − The planner flattens a simple lateral subquery back
+  into the join; the shape is not guaranteed. Rejected.
+
+### Decision
+
+30. **`ListAttentionDevices` final statement.** In `server/internal/adapters/postgres/queries/attention.sql` only the
+    last `SELECT` of `ListAttentionDevices` changes (the `WITH` chain `ranked`, `grouped`, `page` stays verbatim):
+
+    ```sql
+    SELECT p.device_id, p.hostname, p.severity, p.since, p.conditions,
+           (SELECT d.state FROM device d WHERE d.id = p.device_id) AS state,
+           (SELECT d.os_release FROM device d WHERE d.id = p.device_id) AS os_release,
+           (SELECT s.last_contact_at FROM device_status s WHERE s.device_id = p.device_id) AS last_contact_at
+    FROM page p
+    ORDER BY <the existing ORDER BY, unchanged>;
+    ```
+
+    - The result is unchanged: every page device exists in `device` (the conditions are computed from it; the
+      revocation branch lists requests of retired devices, which are still rows of `device`), and a missing status row
+      stays NULL as with the former `LEFT JOIN`.
+    - The Go row type and the response of the admin API DO NOT change. If sqlc generates a different Go type for
+      `state` (a scalar subquery is nullable to sqlc), the type is restored in the query by sqlc's own mechanism or
+      by the adapter's mapping; the handler, the use case and `api/openapi/admin.yaml` stay untouched.
+    - The statement that "the six queries' SQL is unchanged" in PDK-1283 is lifted for this one statement and for
+      nothing else (decision 29 applies to the other five).
+31. **Wording of decision 26 corrected.** The sentences "contains no `LATERAL` and no subquery that refers to an outer
+    column" and "contains no `LATERAL` or correlated subquery" are replaced by: the two rewrites of decision 26
+    (`config_behind`, `disk_conversion_failed`) are the only ones required; the existing correlated or lateral forms of
+    `reboot_overdue` (correlated deadline lookup), `patch_sla_breached` (`LATERAL` on a constant `CASE`) and
+    `agent_rollback_pending` (`NOT EXISTS`) stay verbatim because they probe tables whose rows are rare and the
+    decision 28 test seeds those rows and holds them to the budget. A NEW branch SHOULD follow the shape rules of
+    decision 26; one that needs a correlated form is allowed only when its table is rare, it is seeded in the decision
+    28 test and the budget holds; otherwise it goes to the architect. The stop condition "a branch cannot be expressed
+    without `LATERAL` or a correlated subquery" of PDK-1283 applies only to `config_behind` and
+    `disk_conversion_failed`.
+
+### Consequences
+
+- + `ListAttentionDevices` reads a constant number of rows beyond the function: at most 150 key lookups per call,
+  independent of statistics and of the organization's size. The expected total is the function's cost plus the page,
+  in the range of the other five queries (420 000 stale), inside the budget.
+- + The budget of decision 28 (10 × `planLargeDevices`) is not raised; the seed is not reduced (12 attention
+  devices stay).
+- − Three subplans instead of one join in one query; at 50 rows this is negligible.
+- Test: `TestAttentionPlansBoundedInEveryStatisticsState` stays as specified, in particular `ListAttentionDevices` in
+  state stale with `-severity`, 50; it MUST pass at the unchanged bound. Result equality with state (c) covers the
+  unchanged output.
+
+## Amendment 2026-12-10 (8b) — The function also returns the device columns of the attention page; decision 30 of (8a) is replaced (PDK-1283 second stop)
+
+Status of this amendment: Accepted (architect, 2026-12-10). It REPLACES decision 30 of amendment (8a); decision 31 of
+(8a) stays. Decisions 1 to 29 stay, except where decision 32 below extends the column list of decision 25. No change to
+privileges, `SECURITY INVOKER`, `search_path`, the settings of the function or row-level security.
+
+### Finding
+
+Implementation measured (8a) decision 30 and it failed: `ListAttentionDevices` read 5 460 113 tuples in state stale.
+The scalar subqueries are not primary-key lookups. For an organization the statistics do not know, the planner
+estimates one row, and `device_org_state_idx` / `device_status_disk_state_idx` (index condition: the row-level-security
+qualification `organization_id = current_setting('paddock.org_id')::uuid`) cost 0.30 against 0.42 for `device_pkey`;
+`id = p.device_id` then runs as a filter over the organization's 70 000 rows, once per page row. The architect
+re-measured two more candidates in the implementer's worktree (state stale, tuples = heap + index entries):
+- the same subqueries with `organization_id = current_setting('paddock.org_id')::uuid` added so both columns of the
+  unique index are bound: 5 460 113 became 2 730 113 (stale), still over the budget; the planner still takes the
+  organization-only index;
+- a second function `paddock_attention_device_rows(uuid[])` with `enable_nestloop = off`, called from the query:
+  700 048 in state stale — 48 over the budget (it reads `device` and `device_status` a second time, 140 000 tuples
+  each by the organization index), and a new function with its own grant.
+The cause is structural: any read of `device` or `device_status` outside the attention function is planned on the
+estimate "one row" and costs a second pass over the organization.
+
+### Options
+
+- **A — The function returns the device columns itself.** The body wraps its `UNION ALL` in a CTE `u` and ends with `SELECT
+  u.kind, u.device_id, u.hostname, u.since, u.detail, u.id, d.state, d.os_release, s.last_contact_at FROM u JOIN d ON
+  d.id = u.device_id LEFT JOIN s ON s.device_id = u.device_id`. `d` and `s` are the materialized CTEs the body
+  already has, so the join reads no table again (only CTE scans) and, with `enable_nestloop = off`, is a hash join.
+  + No extra tuples in any state; no new function, grant, setting or pool change; the query's final statement has no
+  join to `device`. − The function's and the view's column list grows by three columns; the other five queries carry
+  them through one more hash join over the condition rows. **Chosen.**
+- **B — A second function for the page lookup.** Measured: 700 048, over the budget; a second grant surface. Rejected.
+- **C — Scalar subqueries, with or without the organization bound.** Measured above, 5 460 113 and 2 730 113. Rejected.
+- **D — A statement-level `SET LOCAL enable_nestloop = off` in the adapter.** − A planner setting set from Go on one
+  statement; decision 25's point is that no such setting exists outside the function. Rejected.
+
+### Decision
+
+32. **Columns of the function and the view.** `paddock_attention_conditions()` returns
+    `TABLE (kind text, device_id uuid, hostname text, since timestamptz, detail text, id text, device_state text,
+    os_release jsonb, last_contact_at timestamptz)`; the three new columns are `device.state`, `device.os_release` and
+    `device_status.last_contact_at` of the condition's device (`NULL` without a status row). The body is decision 26's
+    body with its `UNION ALL` moved into `u AS (...)` after `s`, the CTE `d` additionally selecting `os_release`, and the
+    final `SELECT` above. The inner join to `d` loses no row: every condition's device is a row of `d` (that holds for
+    the revocation branch too: requests of retired devices are rows of `device`). The view `attention_condition` lists
+    nine columns: the six existing ones as before and `device_state`, `os_release`, `last_contact_at`, each with a
+    cast and the column alias list of the implementation (`::text`, `::jsonb`, `::timestamptz`).
+33. **`ListAttentionDevices`.** `ranked` selects `c.device_state, c.os_release, c.last_contact_at`; `grouped` selects them
+    and groups by them (`GROUP BY r.device_id, r.hostname, r.device_state, r.os_release, r.last_contact_at`; they are
+    one value per device); `page` selects them; the final statement is `SELECT p.device_id, p.hostname, p.severity,
+    p.since, p.conditions, p.device_state AS state, p.os_release, p.last_contact_at FROM page p ORDER BY <unchanged>`.
+    There is no join to `device` or `device_status` in the query. The result is the same rows and values as before. The
+    Go row type of `ListAttentionDevicesRow` MUST keep `LastContactAt *time.Time`: the cast in the view makes sqlc
+    generate `time.Time`, so the implementer restores the pointer type with sqlc's own mechanism (a column override
+    for that field or `sqlc.narg`-style nullability) and the handler, use case and API stay untouched; if that needs
+    an edit outside `server/internal/adapters/postgres/`, stop.
+    The other five queries are unchanged.
+
+### Measurement (architect, implementer's worktree, then reverted)
+
+`TestAttentionPlansBoundedInEveryStatisticsState` unchanged (bound 700 000, seed unchanged), decisions 32 and 33
+applied, heap + index entries per query:
+
+| query | stale | none | current |
+| --- | --- | --- | --- |
+| ListAttention | 420 042 | 420 039 | 210 055 |
+| CountAttention | 420 041 | 420 039 | 210 055 |
+| ListAttentionDevices | 420 041 | 420 039 | 210 055 |
+| CountAttentionDevices | 420 041 | 420 039 | 210 055 |
+| ListAttentionConditionKeys | 420 041 | 420 039 | 210 055 |
+| OverviewAttention | 420 041 | 420 039 | 210 055 |
+
+The test passed (results in states stale and none equal state current, 51 s). The rise of the five other queries in state
+none to 560 036 that the implementer saw with the earlier view was not reproduced: all six are at 420 039 here.
+
+### Consequences
+
+- + All six queries read the same number of tuples in a state, at half the budget or less; the cost no longer depends
+  on the page size or on the estimate for the page.
+- − The function carries three more columns through the other queries' condition rows (width, not tuples).
+- Tests: `TestAttentionPlansBoundedInEveryStatisticsState` stays as specified; `TestAttentionFunctionMatchesBranches`
+  (AC4) also asserts the three new columns for each kind. The (8a) "Test" paragraph for decision 30 lapses. Decision 29
+  applies to the new column list.
+
+## Amendment 2026-12-10 (8c) — The JIT test plans the function's statement; the sqlc override by column name is accepted (PDK-1283 third stop)
+
+Status of this amendment: Accepted (architect, 2026-12-10). It adds decisions 34 and 35 and restates one existing test
+as condition 6 of amendment (8) allows. No change to privileges, settings or row-level security.
+
+### Decision
+
+34. **`TestOrganizationPoolPlansPerExecution/attention view not JIT-compiled` is restated, not dropped.** The view is
+    now a Function Scan with the default estimate of 1000 rows; JIT acts on the statement the function executes, so the
+    old check ("with `jit = on` the view is JIT-compiled because the seed exceeds the thresholds") cannot hold: with the
+    bounded plan the seed's estimated cost is below `jit_above_cost` (the property that the plans are cheap is the
+    point of amendment 8). The restated test (1) reads the constant statement from `pg_proc.prosrc` of the function
+    (between `EXECUTE $q$` and the last `$q$`), (2) plans it with `EXPLAIN (FORMAT JSON)` in the large organization on
+    the organization pool, with `enable_nestloop = off` (the function's setting) and `jit_above_cost = 0` so every plan
+    qualifies for JIT, and asserts no `JIT` key under the pool's settings, and (3) asserts that after `SET LOCAL jit =
+    on` the same plan has a `JIT` key, so the check can see JIT at all. It is stricter than before: the pool's `jit =
+    off` alone must prevent JIT on a plan for which every threshold is 0, independent of the seed's size. Proven by
+    running the `db` package test against the implementation: PASS. Exact subtest, replacing the old one in
+    `server/internal/platform/db/planning_test.go` (the file already imports `strings`):
+
+    ```go
+    t.Run("attention view not JIT-compiled", func(t *testing.T) {
+    	const open, closing = "EXECUTE $q$", "$q$"
+    	statement := func(tx pgx.Tx) string {
+    		var source string
+    		if err := tx.QueryRow(ctx, "SELECT prosrc FROM pg_proc WHERE proname = 'paddock_attention_conditions'").Scan(&source); err != nil {
+    			t.Fatalf("read the attention function: %v", err)
+    		}
+    		start := strings.Index(source, open)
+    		end := strings.LastIndex(source, closing)
+    		if start < 0 || end <= start+len(open) {
+    			t.Fatalf("the attention function has no constant EXECUTE $q$ ... $q$ statement:\n%s", source)
+    		}
+    		return source[start+len(open) : end]
+    	}
+    	jitted := func(tx pgx.Tx) bool {
+    		for _, setting := range []string{"enable_nestloop = off", "jit_above_cost = 0"} {
+    			if _, err := tx.Exec(ctx, "SET LOCAL "+setting); err != nil {
+    				t.Fatalf("set %s: %v", setting, err)
+    			}
+    		}
+    		var raw []byte
+    		if err := tx.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+statement(tx)).Scan(&raw); err != nil {
+    			t.Fatalf("EXPLAIN the attention function's statement: %v", err)
+    		}
+    		var plan []map[string]json.RawMessage
+    		if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 {
+    			t.Fatalf("EXPLAIN the attention function's statement: %s %v", raw, err)
+    		}
+    		_, ok := plan[0]["JIT"]
+    		return ok
+    	}
+    	err := db.InOrgTx(pool, orgCtx(large), func(tx pgx.Tx) error {
+    		if jitted(tx) {
+    			t.Errorf("the organization pool JIT-compiles the attention function's statement in the large organization")
+    		}
+    		// The thresholds are 0 above, so every plan qualifies; without this the check would also pass if the plan
+    		// could not be JIT-compiled at all, which proves nothing.
+    		if _, err := tx.Exec(ctx, "SET LOCAL jit = on"); err != nil {
+    			return err
+    		}
+    		if !jitted(tx) {
+    			t.Errorf("with jit = on and jit_above_cost = 0 the attention function's statement is not JIT-compiled: the check cannot see JIT")
+    		}
+    		return nil
+    	})
+    	if err != nil {
+    		t.Fatal(err)
+    	}
+    })
+    ```
+
+    Rejected: `auto_explain` (needs superuser and writes to the server log, which a test cannot read) and `pg_stat_database`
+    JIT counters (flushed with delay, flaky).
+    `ROWS n` on the function is NOT set: it changes only the outer plans' estimate, which the six queries' plans
+    already handle, and any fixed n is wrong for some organization size (a small organization would get hash joins
+    sized for n; a large one still not for its real size); the bound comes from the function-local setting, not from
+    an estimate.
+35. **sqlc override by column name accepted.** `server/sqlc.yaml` gets `column: "*.last_contact_at"` with `go_type:
+    time.Time, pointer: true`. `last_contact_at` exists in one table (`device_status`, nullable) and as an output
+    column of the attention function; a cast in the view types it NOT NULL for sqlc and a column-specific override is
+    lost through the CTEs of `ListAttentionDevices`. The override is correct for every current use. A future NOT
+    NULL column with that name would generate a pointer type and fail to compile where used, which is a visible
+    failure, and `make gen` without diff is a gate. Alternatives (a `NULLIF` trick to make sqlc infer nullability, or
+    mapping in the adapter) are less direct and equally global in effect. The yaml comment of the implementation stays.

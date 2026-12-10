@@ -161,12 +161,15 @@ type AppUserOrgKey struct {
 }
 
 type AttentionCondition struct {
-	Kind     string
-	DeviceID uuid.UUID
-	Hostname string
-	Since    time.Time
-	Detail   string
-	ID       string
+	Kind          string
+	DeviceID      uuid.UUID
+	Hostname      string
+	Since         time.Time
+	Detail        string
+	ID            string
+	DeviceState   string
+	OsRelease     json.RawMessage
+	LastContactAt *time.Time
 }
 
 type BackupKey struct {
