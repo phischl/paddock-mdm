@@ -244,17 +244,28 @@ func gateF2(t *testing.T, d *Device) {
 // agentBinaryCode is the audit code of the agent binary policy paddock_agent_binary_known.
 const agentBinaryCode = "device.tamper_agent_binary_changed"
 
-// osqueryRows runs query in osquery's shell on the guest (osqueryd -S, the osqueryi of fleet-osquery) and returns
-// the number of rows. The real osquery decides the policy: it depends on the constraint pushdown of path into the
-// hash table, so it is not simulated.
+// osqueryRows runs query in osquery's shell on the guest and returns the number of rows. The real osquery decides the
+// policy: it depends on the constraint pushdown of path into the hash table, so it is not simulated.
 func osqueryRows(t *testing.T, d *Device, query string) int {
 	t.Helper()
-	out := d.MustRootIn([]byte(query), `q=$(cat) && /opt/orbit/bin/osqueryd/linux/stable/osqueryd -S --json "$q"`)
+	return len(osqueryShell(t, d, query))
+}
+
+// osqueryShell runs query in osquery's shell on the guest (osqueryd -S, the osqueryi of fleet-osquery) and returns its
+// rows. The shell gets the augeas lenses of the running osqueryd, if it names any, so that an augeas query reads the
+// files as the policy does; without a running osqueryd (orbit stopped) the shell's default applies.
+func osqueryShell(t *testing.T, d *Device, query string) []map[string]any {
+	t.Helper()
+	out := d.MustRootIn([]byte(query), `pid=$(pgrep -xo osqueryd || true)
+lenses=
+if [ -n "$pid" ]; then lenses=$(tr '\0' '\n' < "/proc/$pid/cmdline" | sed -n 's/^--augeas_lenses=//p' | head -n 1); fi
+q=$(cat)
+exec /opt/orbit/bin/osqueryd/linux/stable/osqueryd -S --json ${lenses:+"--augeas_lenses=$lenses"} "$q"`)
 	var rows []map[string]any
 	if err := json.Unmarshal([]byte(out), &rows); err != nil {
 		t.Fatalf("%s: osquery answered %q: %v", d.Name, out, err)
 	}
-	return len(rows)
+	return rows
 }
 
 // agentBinaryQuery returns the agent binary policy as the worker applied it to Fleet (inventory.AgentBinaryPolicy
