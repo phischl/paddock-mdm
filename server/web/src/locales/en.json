@@ -2914,6 +2914,8 @@
       "software_requests_open": "Software requests waiting",
       "patch_sla_breached": "Patch SLA breached",
       "baseline_failed": "Baseline check failing",
+      "fleetd_silent": "fleetd silent",
+      "agent_binary_changed": "Agent binary unknown",
       "reboot_overdue": "Restart overdue"
     },
     "action": {
@@ -2938,6 +2940,8 @@
       "software_requests_open": "Open device",
       "patch_sla_breached": "Open device",
       "baseline_failed": "Open device",
+      "fleetd_silent": "Open device",
+      "agent_binary_changed": "Open device",
       "reboot_overdue": "Open device"
     },
     "more": "+{count}",
