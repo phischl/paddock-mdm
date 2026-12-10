@@ -108,7 +108,8 @@ host's configuration and secrets, the backup key, the set and the custodians' sh
    `PADDOCK_AUTO_UNSEAL`), from your configuration store.
 3. **`.secrets/`** of the lost host, from your secret store. The restored databases, OpenBao and the TLS chain were
    created with them, so freshly generated files would not match. Run `./paddock secrets` afterwards only to fill in
-   files that are missing: it never overwrites one.
+   files that are missing: it never overwrites one. Exception: `time_ticket_ladder_key` need not come from the store;
+   `./paddock secrets` creates a new one and the compiler rebuilds the time-ticket ladder over the next rounds.
 4. **The backup key**, from the copy you kept outside the server (password manager, safe, the custodians). The host
    file `.secrets/backup_encryption_key` is the key of the set only when the installation confirmed the imported
    key `legacy`; the fingerprint check tells.

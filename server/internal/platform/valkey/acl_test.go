@@ -339,6 +339,19 @@ func TestACLRoleMatrix(t *testing.T) {
 			{"DEL bp: and tt: (organization deletion)", func(ctx context.Context) error {
 				return worker.Do(ctx, worker.B().Del().Key("bp:x", "tt:x").Build()).Error()
 			}},
+			// The stall probe reads the ladder's slot fields and the metadata, never a ticket (ADR 0051 amendment
+			// 2026-12-09, plan M4c.2 decision 9).
+			{"time-ticket status and keys (HGETALL tts:, HKEYS tt::ladder)", func(ctx context.Context) error {
+				_, err1 := wkCache.TimeTicketStatus(ctx, dev)
+				_, _, err2 := wkCache.TimeTicketKeys(ctx)
+				return errors.Join(err1, err2)
+			}},
+			{"HKEYS tt:x:ladder, HGETALL tts:x and tts:current, DEL tts:x", func(ctx context.Context) error {
+				return errors.Join(worker.Do(ctx, worker.B().Hkeys().Key("tt:x:ladder").Build()).Error(),
+					worker.Do(ctx, worker.B().Hgetall().Key("tts:x").Build()).Error(),
+					worker.Do(ctx, worker.B().Hgetall().Key("tts:current").Build()).Error(),
+					worker.Do(ctx, worker.B().Del().Key("tts:x").Build()).Error())
+			}},
 			// The delete-only selector leaves the worker's own key families as they were.
 			{"HSET, HEXISTS, PEXPIREAT and DEL on dk: (unaffected by the selector)", func(ctx context.Context) error {
 				return errors.Join(worker.Do(ctx, worker.B().Hset().Key("dk:probe").FieldValue().FieldValue("f", "v").Build()).Error(),
@@ -366,7 +379,7 @@ func TestACLRoleMatrix(t *testing.T) {
 		{"api", []string{"HGETALL", "dk:x"}},
 		{"api", []string{"GET", "revocation-jti:x"}},
 		{"worker", []string{"GET", "stepup:x"}},
-		// Delete-only for the worker (selector (%W~bp:* %W~tt:* -@all +del), plan M17 amendment k): it neither reads
+		// Delete-only for the worker (selector (%W~bp:* %W~tt:* %W~tts:* -@all +del), plan M17 amendment k): it neither reads
 		// nor writes them; the gateway still cannot write them (ADR 0051 AZ-4).
 		{"worker", []string{"GET", "bp:x"}},
 		{"worker", []string{"GET", "tt:x"}},
@@ -378,6 +391,12 @@ func TestACLRoleMatrix(t *testing.T) {
 		{"worker", []string{"HSET", "tt:x", "f", "v"}},
 		{"worker", []string{"PEXPIREAT", "bp:x", "1"}},
 		{"worker", []string{"PEXPIREAT", "tt:x", "1"}},
+		// The worker reads the ladder's field names only, and the metadata only through HGETALL.
+		{"worker", []string{"HGET", "tt:x:ladder", "f"}},
+		{"worker", []string{"HGETALL", "tt:x:ladder"}},
+		{"worker", []string{"HSET", "tt:x:ladder", "f", "v"}},
+		{"worker", []string{"HSET", "tts:x", "f", "v"}},
+		{"worker", []string{"GET", "tts:x"}},
 		{"gateway", []string{"DEL", "bp:x"}},
 		{"gateway", []string{"SET", "tt:x", "v"}},
 		{"compiler", []string{"HGETALL", "cmd:x"}},

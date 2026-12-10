@@ -1137,3 +1137,295 @@ tests:
       - eval_time: 3h
         alertname: PaddockBundlePruneFailing
         exp_alerts: []
+
+  - name: time tickets not issued for just over 30 minutes warn, 24 hours are critical
+    interval: 1m
+    input_series:
+      - series: 'paddock_time_ticket_oldest_age_seconds{role="paddock-worker"}'
+        values: "1801x20"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PaddockTimeTicketIssuanceStalled
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PaddockTimeTicketIssuanceStalled
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "Time tickets of the dead man's switch have not been issued for 30 minutes"
+              description: "Devices that check in keep receiving pre-signed time tickets for 3 to 14 days after the stall began, depending on the organization's settings, and do not lock before the last of them plus the switch's period. Check OpenBao and the compiler. See docs/operations/revocation.md, \"Time-ticket issuance stalled\"."
+      - eval_time: 10m
+        alertname: PaddockTimeTicketIssuanceStalledLong
+        exp_alerts: []
+
+  - name: an age of exactly 30 minutes stays silent
+    interval: 1m
+    input_series:
+      - series: 'paddock_time_ticket_oldest_age_seconds{role="paddock-worker"}'
+        values: "1800x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PaddockTimeTicketIssuanceStalled
+        exp_alerts: []
+
+  - name: an age above 24 hours is critical after 5 minutes
+    interval: 1m
+    input_series:
+      - series: 'paddock_time_ticket_oldest_age_seconds{role="paddock-worker"}'
+        values: "86401x20"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PaddockTimeTicketIssuanceStalled
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "Time tickets of the dead man's switch have not been issued for 30 minutes"
+              description: "Devices that check in keep receiving pre-signed time tickets for 3 to 14 days after the stall began, depending on the organization's settings, and do not lock before the last of them plus the switch's period. Check OpenBao and the compiler. See docs/operations/revocation.md, \"Time-ticket issuance stalled\"."
+      - eval_time: 4m
+        alertname: PaddockTimeTicketIssuanceStalledLong
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PaddockTimeTicketIssuanceStalledLong
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "Time tickets of the dead man's switch have not been issued for 24 hours"
+              description: "Devices that check in stay unlocked on pre-signed time tickets until the ladder ends, 3 to 14 days after the stall began depending on the organization's settings, plus the switch's period. See docs/operations/revocation.md, \"Time-ticket issuance stalled\"."
+
+  - name: an age of exactly 24 hours is not critical
+    interval: 1m
+    input_series:
+      - series: 'paddock_time_ticket_oldest_age_seconds{role="paddock-worker"}'
+        values: "86400x20"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PaddockTimeTicketIssuanceStalled
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "Time tickets of the dead man's switch have not been issued for 30 minutes"
+              description: "Devices that check in keep receiving pre-signed time tickets for 3 to 14 days after the stall began, depending on the organization's settings, and do not lock before the last of them plus the switch's period. Check OpenBao and the compiler. See docs/operations/revocation.md, \"Time-ticket issuance stalled\"."
+      - eval_time: 10m
+        alertname: PaddockTimeTicketIssuanceStalledLong
+        exp_alerts: []
+
+  - name: a laddered organization below half its horizon for an hour is critical
+    interval: 1m
+    input_series:
+      - series: 'paddock_time_ticket_laddered_organizations{role="paddock-worker"}'
+        values: "1x80"
+      - series: 'paddock_time_ticket_ladder_min_remaining_ratio{role="paddock-worker"}'
+        values: "0.49x80"
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: PaddockTimeTicketLadderShort
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: PaddockTimeTicketLadderShort
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "Less than half of an organization's pre-signed time tickets are left"
+              description: "An organization's pre-signed time tickets reach less than half as far ahead as they should (seven rung spacings, at most 14 days, so 3.5 to 14 days depending on its settings). When they run out, devices that check in count the time as silence and lock after the dead man's switch period. See docs/operations/revocation.md, \"Time-ticket issuance stalled\"."
+
+  - name: a ratio of exactly one half stays silent
+    interval: 1m
+    input_series:
+      - series: 'paddock_time_ticket_laddered_organizations{role="paddock-worker"}'
+        values: "1x80"
+      - series: 'paddock_time_ticket_ladder_min_remaining_ratio{role="paddock-worker"}'
+        values: "0.5x80"
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: PaddockTimeTicketLadderShort
+        exp_alerts: []
+
+  - name: a ratio below half for 59 minutes and then recovered stays silent
+    interval: 1m
+    input_series:
+      - series: 'paddock_time_ticket_laddered_organizations{role="paddock-worker"}'
+        values: "1x80"
+      - series: 'paddock_time_ticket_ladder_min_remaining_ratio{role="paddock-worker"}'
+        values: "0.49x58 0.95x30"
+    alert_rule_test:
+      - eval_time: 61m
+        alertname: PaddockTimeTicketLadderShort
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: PaddockTimeTicketLadderShort
+        exp_alerts: []
+
+  - name: organizations without a ladder never fire the ladder alert
+    interval: 1m
+    input_series:
+      - series: 'paddock_time_ticket_armed_organizations{role="paddock-worker"}'
+        values: "2x80"
+      - series: 'paddock_time_ticket_laddered_organizations{role="paddock-worker"}'
+        values: "0x80"
+      - series: 'paddock_time_ticket_ladder_min_remaining_ratio{role="paddock-worker"}'
+        values: "0x80"
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: PaddockTimeTicketLadderShort
+        exp_alerts: []
+
+  - name: no armed organization never fires the ladder alert
+    interval: 1m
+    input_series:
+      - series: 'paddock_time_ticket_armed_organizations{role="paddock-worker"}'
+        values: "0x80"
+      - series: 'paddock_time_ticket_laddered_organizations{role="paddock-worker"}'
+        values: "0x80"
+      - series: 'paddock_time_ticket_ladder_min_remaining_ratio{role="paddock-worker"}'
+        values: "0x80"
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: PaddockTimeTicketLadderShort
+        exp_alerts: []
+
+  - name: an organization without a time ticket is critical after 30 minutes
+    interval: 1m
+    input_series:
+      - series: 'paddock_time_ticket_missing_organizations{role="paddock-worker"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: PaddockTimeTicketMissing
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: PaddockTimeTicketMissing
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "An organization with the dead man's switch on has no time ticket"
+              description: "Its devices receive no time ticket at check-in. See docs/operations/revocation.md, \"Time-ticket issuance stalled\"."
+
+  - name: a missing ticket that appears within 30 minutes stays silent
+    interval: 1m
+    input_series:
+      - series: 'paddock_time_ticket_missing_organizations{role="paddock-worker"}'
+        values: "1x28 0x20"
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: PaddockTimeTicketMissing
+        exp_alerts: []
+
+  - name: the gateway failing with open errors for 30 minutes warns
+    interval: 1m
+    input_series:
+      - series: 'paddock_gateway_time_ticket_ladder_errors_total{reason="open", role="paddock-gateway"}'
+        values: "0+1x80"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PaddockTimeTicketLadderUnreadable
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: PaddockTimeTicketLadderUnreadable
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The gateway cannot read or open the pre-signed time tickets"
+              description: "Devices receive regular time tickets only, so an issuance stall would not be bridged. After a key change the compiler rebuilds the ladders within a few rounds; if this persists, check the gateway's log for \"time-ticket ladder\" (read errors point to Valkey or its ACL) and .secrets/time_ticket_ladder_key on the gateway and the compiler. See docs/operations/revocation.md, \"Rotating the time-ticket keys\"."
+
+  - name: open errors for 10 minutes only do not warn
+    interval: 1m
+    input_series:
+      - series: 'paddock_gateway_time_ticket_ladder_errors_total{reason="open", role="paddock-gateway"}'
+        values: "0+1x10 10x70"
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: PaddockTimeTicketLadderUnreadable
+        exp_alerts: []
+
+  - name: the gateway failing with read errors for 30 minutes warns
+    interval: 1m
+    input_series:
+      - series: 'paddock_gateway_time_ticket_ladder_errors_total{reason="read", role="paddock-gateway"}'
+        values: "0+1x80"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PaddockTimeTicketLadderUnreadable
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: PaddockTimeTicketLadderUnreadable
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The gateway cannot read or open the pre-signed time tickets"
+              description: "Devices receive regular time tickets only, so an issuance stall would not be bridged. After a key change the compiler rebuilds the ladders within a few rounds; if this persists, check the gateway's log for \"time-ticket ladder\" (read errors point to Valkey or its ACL) and .secrets/time_ticket_ladder_key on the gateway and the compiler. See docs/operations/revocation.md, \"Rotating the time-ticket keys\"."
+
+  - name: read errors for 10 minutes only do not warn
+    interval: 1m
+    input_series:
+      - series: 'paddock_gateway_time_ticket_ladder_errors_total{reason="read", role="paddock-gateway"}'
+        values: "0+1x10 10x70"
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: PaddockTimeTicketLadderUnreadable
+        exp_alerts: []
+
+  - name: a running worker without probe series warns after 15 minutes
+    interval: 1m
+    input_series:
+      - series: 'up{job="paddock", role="paddock-worker", instance="paddock-worker:9090"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PaddockTimeTicketProbeStale
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PaddockTimeTicketProbeStale
+        exp_alerts:
+          - exp_labels: { severity: warning, role: paddock-worker }
+            exp_annotations:
+              summary: "The worker does not report on time-ticket issuance"
+              description: "The stall alerts of the dead man's switch cannot fire. Check the worker's log for \"time-ticket probe\"."
+
+  - name: a worker that reports a fresh probe stays silent
+    interval: 1m
+    input_series:
+      - series: 'up{job="paddock", role="paddock-worker", instance="paddock-worker:9090"}'
+        values: "1x40"
+      - series: 'paddock_time_ticket_probe_last_success_timestamp_seconds{role="paddock-worker"}'
+        values: "0+60x40"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PaddockTimeTicketProbeStale
+        exp_alerts: []
+
+  - name: a gateway and a compiler without the ladder key warn per role after 10 minutes
+    interval: 1m
+    input_series:
+      - series: 'paddock_time_ticket_ladder_enabled{role="paddock-gateway"}'
+        values: "0x30"
+      - series: 'paddock_time_ticket_ladder_enabled{role="paddock-compiler"}'
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PaddockTimeTicketLadderDisabled
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: PaddockTimeTicketLadderDisabled
+        exp_alerts:
+          - exp_labels: { severity: warning, role: paddock-gateway }
+            exp_annotations:
+              summary: "paddock-gateway runs without the time-ticket ladder key"
+              description: "Pre-signed time tickets are not written or not served, so an issuance stall would not be bridged. Check .secrets/time_ticket_ladder_key (./paddock secrets creates a missing one), recreate the role, and read its log line \"time-ticket ladder key unavailable\" for the reason. See docs/operations/revocation.md, \"Rotating the time-ticket keys\"."
+          - exp_labels: { severity: warning, role: paddock-compiler }
+            exp_annotations:
+              summary: "paddock-compiler runs without the time-ticket ladder key"
+              description: "Pre-signed time tickets are not written or not served, so an issuance stall would not be bridged. Check .secrets/time_ticket_ladder_key (./paddock secrets creates a missing one), recreate the role, and read its log line \"time-ticket ladder key unavailable\" for the reason. See docs/operations/revocation.md, \"Rotating the time-ticket keys\"."
+
+  - name: a missing ladder key for one or nine minutes and another role's series stay silent
+    interval: 1m
+    input_series:
+      - series: 'paddock_time_ticket_ladder_enabled{role="paddock-gateway"}'
+        values: "0 1x40"
+      - series: 'paddock_time_ticket_ladder_enabled{role="paddock-compiler"}'
+        values: "0x8 1x40"
+      - series: 'paddock_time_ticket_ladder_enabled{role="paddock-worker"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PaddockTimeTicketLadderDisabled
+        exp_alerts: []

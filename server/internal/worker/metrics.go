@@ -22,6 +22,8 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 		metricOSVLastSuccess, metricOSVStale, metricOSVEntries,
 		metricOpenBaoSealed, metricOpenBaoReachable, metricTLSExpiry, metricTLSProbeSuccess, metricTLSProbeHosts,
 		metricReconcileWrites,
+		metricTicketArmed, metricTicketLaddered, metricTicketOldest, metricTicketMissing, metricTicketRatio, metricTicketOutdated,
+		metricTicketProbeSuccess,
 	} {
 		if err := reg.Register(c); err != nil {
 			return fmt.Errorf("worker: register metrics: %w", err)
