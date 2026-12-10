@@ -135,6 +135,9 @@ func TestAttentionPlansBoundedInEveryStatisticsState(t *testing.T) {
 					query.name, state, read.Heap, read.Index, budget)
 			}
 			t.Logf("%s in state %s: %d heap tuples, %d index entries, %s", query.name, state, read.Heap, read.Index, time.Since(start))
+			if v := reflect.ValueOf(got); (v.Kind() == reflect.Slice && v.Len() == 0) || (v.Kind() != reflect.Slice && v.IsZero()) {
+				t.Errorf("%s in state %s returned an empty result in an organization with attention conditions", query.name, state)
+			}
 			results[state][query.name] = got
 		}
 	}

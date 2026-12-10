@@ -321,12 +321,20 @@ func TestAttentionFunctionIsolation(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	orgs := [2]uuid.UUID{uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())}
 	var quarantined [2]uuid.UUID
+	var osRelease [2]string
+	var contact [2]time.Time
+	base := time.Now().UTC().Truncate(time.Microsecond)
 	for i, org := range orgs {
 		if _, err := tx.Exec(ctx, "INSERT INTO organization (id, slug, name, status) VALUES ($1, $2, 'O', 'active')", org, "o"+org.String()[24:]); err != nil {
 			t.Fatal(err)
 		}
 		quarantined[i] = uuid.Must(uuid.NewV7())
-		if _, err := tx.Exec(ctx, "INSERT INTO device (id, organization_id, hostname, state) VALUES ($1, $2, 'q', 'quarantined')", quarantined[i], org); err != nil {
+		osRelease[i] = fmt.Sprintf(`{"org": "%d"}`, i)
+		contact[i] = base.Add(time.Duration(i) * time.Hour)
+		if _, err := tx.Exec(ctx, "INSERT INTO device (id, organization_id, hostname, state, os_release) VALUES ($1, $2, 'q', 'quarantined', $3::jsonb)", quarantined[i], org, osRelease[i]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO device_status (device_id, organization_id, last_contact_at) VALUES ($1, $2, $3)", quarantined[i], org, contact[i]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -338,6 +346,10 @@ func TestAttentionFunctionIsolation(t *testing.T) {
 			}
 			if len(got) != 1 || got[0].Device != quarantined[i].String() {
 				t.Errorf("%s in organization %d returned %v, want only the device %s", from, i, got, quarantined[i])
+				continue
+			}
+			if got[0].State != "quarantined" || got[0].OSRelease != osRelease[i] || got[0].LastContact == nil || !got[0].LastContact.Equal(contact[i]) {
+				t.Errorf("%s in organization %d returned %s, want state quarantined, os_release %s, last contact %s", from, i, got[0], osRelease[i], contact[i])
 			}
 		}
 	}

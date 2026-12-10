@@ -268,7 +268,7 @@ settings `search_path = pg_catalog, public, pg_temp` and `enable_nestloop = off`
 and plans nested loops over every device pair; with nested loops off every join is a hash join in every statistics
 state. `TestAttentionPlansBoundedInEveryStatisticsState` seeds 70 000 devices, takes the states stale (an organization
 loaded after the last `ANALYZE`), none (no statistics) and current, and holds the six attention queries to 10 tuples per
-device; measured, they read 420 041 (stale), 420 039 (none) and 210 055 (current) tuples and answer in 0.3 to 0.5 s,
+device; measured, they read 420 041 (stale), 420 039 (none) and 210 057 (current) tuples and answer in 0.3 to 0.5 s,
 where the view alone ran for minutes in the first two states.
 
 Ingest CPU per event with and without per-execution planning (N2 method, ADR 0055 decision 3): +28 % CPU seconds per

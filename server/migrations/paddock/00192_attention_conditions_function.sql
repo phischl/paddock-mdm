@@ -7,8 +7,9 @@
 -- column, condition and comment is as it was. The function is SECURITY INVOKER: the caller's role and row-level security
 -- apply as with the view, so the caller sees only its own organization's rows and, without organization context, the
 -- policies fail closed. RETURN QUERY EXECUTE plans the constant statement at every call, in the caller's organization
--- (ADR 0055 decision 1). The view keeps its name, columns, security_invoker and grants; the only roles that read it
--- may execute the function. Forward-only: there is no Down migration.
+-- (ADR 0055 decision 1). The view keeps its name, security_invoker and grants and lists the six columns it had plus
+-- device_state, os_release and last_contact_at (amendment 2026-12-10 (8b)); the only roles that read it may execute
+-- the function. Forward-only: there is no Down migration.
 -- +goose Up
 -- +goose StatementBegin
 CREATE FUNCTION paddock_attention_conditions()
