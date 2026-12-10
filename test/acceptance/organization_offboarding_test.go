@@ -469,8 +469,17 @@ func TestOrganizationDeletionRequestAndCancel(t *testing.T) {
 	}
 	ev := expectOneIndexEvent(t, idx, platformOrg, "correlation_id = $1", res.RequestID, "organization.deletion_requested", "success", auditPollTimeout)
 	if ev.Params["slug"] != slug || ev.Params["reason"] != "of1 gate" || ev.Params["grace_days"] != float64(30) ||
-		ev.Params["uninstalls_issued"] != float64(0) || ev.Params["delete_after"] == nil {
+		ev.Params["delete_after"] == nil {
 		t.Fatalf("organization.deletion_requested params: %v", ev.Params)
+	}
+	if _, ok := ev.Params["uninstalls_issued"]; ok {
+		t.Fatalf("organization.deletion_requested params: %v, want no uninstalls_issued (the worker issues them later)", ev.Params)
+	}
+	// The worker's issue phase runs on its own round and correlation, so the event is found by its organization.
+	ev = expectOneIndexEvent(t, idx, platformOrg, "code = 'organization.deletion_uninstalls_issued' AND params->>'slug' = $1", slug,
+		"organization.deletion_uninstalls_issued", "success", 3*time.Minute)
+	if ev.Params["uninstalls_issued"] != float64(0) || ev.Params["delete_after"] == nil {
+		t.Fatalf("organization.deletion_uninstalls_issued params: %v, want no active device", ev.Params)
 	}
 	if o := readOrgDeletion(t, root, orgID); o.Status != "active" || o.Deletion == nil || !o.Deletion.DeleteAfter.Equal(requested.Deletion.DeleteAfter) {
 		t.Fatalf("pending deletion: %+v", o)
@@ -511,13 +520,18 @@ func TestOrganizationDeletionUninstallsDevices(t *testing.T) {
 	// Registered after the organization's own cleanup, so it runs first and leaves an active organization to delete.
 	t.Cleanup(func() { call(t, root, http.MethodPost, path+"/cancel-deletion", nil) })
 	var o orgDeletionView
-	if err := res.JSON(&o); err != nil || o.Deletion == nil || o.Deletion.UninstallsIssued != 1 || o.Deletion.UninstallsSkipped != 0 {
-		t.Fatalf("requested deletion: %v %s, want one uninstall issued", err, res.Body)
+	if err := res.JSON(&o); err != nil || o.Deletion == nil || o.Deletion.UninstallsIssued != 0 {
+		t.Fatalf("requested deletion: %v %s, want a deletion that has issued no uninstall yet", err, res.Body)
 	}
 
-	s := uninstallOf(t, admin.portal, d.DeviceID)
-	if s.Uninstall == nil || s.Uninstall.Mode != "leave" || s.Uninstall.CommandStatus != "pending" {
-		t.Fatalf("device after the request: %+v, want a pending uninstall (leave)", s.Uninstall)
+	// The worker issues the uninstalls in its own round after the request (amendment x), not in the response.
+	var s uninstallState
+	eventually(t, "the issued uninstall", 2*time.Minute, func() bool {
+		s = uninstallOf(t, admin.portal, d.DeviceID)
+		return s.Uninstall != nil
+	})
+	if s.Uninstall.Mode != "leave" || s.Uninstall.CommandStatus != "pending" {
+		t.Fatalf("device after the issue phase: %+v, want a pending uninstall (leave)", s.Uninstall)
 	}
 	issued := s.Uninstall.CommandID
 
@@ -532,8 +546,9 @@ func TestOrganizationDeletionUninstallsDevices(t *testing.T) {
 		cmd.OrganizationID != orgID.String() || params.Mode != command.UninstallLeave {
 		t.Fatalf("uninstall at the device: %+v (%v), want command %s with mode leave", cmd, err, issued)
 	}
-	if !cmd.ExpiresAt.After(o.Deletion.DeleteAfter) {
-		t.Fatalf("uninstall expires %s, want after the deletion date %s", cmd.ExpiresAt, o.Deletion.DeleteAfter)
+	// The grace period starts at the issue, so the deletion date moved after the request's provisional one.
+	if after := readOrgDeletion(t, root, orgID).Deletion.DeleteAfter; !cmd.ExpiresAt.After(after) {
+		t.Fatalf("uninstall expires %s, want after the deletion date %s", cmd.ExpiresAt, after)
 	}
 	eventually(t, "the delivery of the uninstall", time.Minute, func() bool {
 		u := uninstallOf(t, admin.portal, d.DeviceID).Uninstall
