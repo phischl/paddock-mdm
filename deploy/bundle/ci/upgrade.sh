@@ -231,6 +231,7 @@ compiler_acl_current() {
   valkey_probe() {
     local user="$1"
     shift
+    # shellcheck disable=SC2016 # the command runs in the container's shell, where the variables expand
     out="$(cp_paddock compose exec -T valkey sh -c \
       'u="$1"; shift; REDISCLI_AUTH="$(cat "/run/secrets/valkey_${u}_password")" valkey-cli --no-auth-warning --user "$u" "$@"' \
       sh "$user" "$@" 2>&1 </dev/null)" || fail "the candidate's Valkey still enforces the previous release's ACL: $user $1 failed: $out"
