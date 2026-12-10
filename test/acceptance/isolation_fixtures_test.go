@@ -35,6 +35,8 @@ type isolationWorld struct {
 	globexToken, globexDevice, globexFile, globexUnit, globexDeviceGroup string
 	// globexSim is the simulated agent of globexDevice.
 	globexSim *devicesim.Device
+	// globexSnapshotHash is the metrics hash of a compliance snapshot of globex (seedGlobexSnapshotHash).
+	globexSnapshotHash string
 	// globexLogin is the user name of the session start globexSim reported (seedGlobexLogin).
 	globexLogin string
 	// globexEnrollment is the enrollment configuration of globexToken.
@@ -1243,9 +1245,9 @@ var listIsolationQueries = map[string][]url.Values{
 		{"q": {"globex isolation"}},
 		{"q": {"isolation"}, "sort": {"-created_at"}, "page_size": {"100"}},
 	},
-	// The worker takes globex's snapshot of the day like acme's; a hash search and a day range must show alice her own.
+	// The worker takes globex's snapshot of the day like acme's; a day range must show alice her own. The hash search
+	// is in listIsolationDynamicQueries: a hash is known only once the snapshot exists.
 	"/api/v1/compliance/snapshots": {
-		{"q": {"0a"}, "page_size": {"100"}},
 		{"from": {isolationVerifyDay}, "sort": {"day"}, "page_size": {"100"}},
 	},
 	"/api/v1/audit-events": {
@@ -1444,6 +1446,28 @@ var listSeeds = map[string]func(t *testing.T, w *isolationWorld){
 	"/api/v1/devices/{id}/diagnostics": seedGlobexDiagnostics,
 	"/api/v1/users/{id}/software":      seedGlobexUserSoftware,
 	"/api/v1/compile-warnings":         seedGlobexCompileWarning,
+	"/api/v1/compliance/snapshots":     seedGlobexSnapshotHash,
+}
+
+// seedGlobexSnapshotHash reads the hash of a snapshot of globex, which the worker takes on its own round (at start and
+// every 15 minutes), so that the hash search runs on a value of globex's data instead of a guess.
+func seedGlobexSnapshotHash(t *testing.T, w *isolationWorld) {
+	t.Helper()
+	waitOSV(t, "a compliance snapshot of globex", 17*time.Minute, 15*time.Second, func() bool {
+		res := call(t, w.carol, http.MethodGet, "/api/v1/compliance/snapshots?page_size=10", nil)
+		expectStatus(t, res, http.StatusOK, "")
+		var page struct {
+			Items []complianceSnapshotRow `json:"items"`
+		}
+		if err := res.JSON(&page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Items) == 0 {
+			return false
+		}
+		w.globexSnapshotHash = page.Items[0].MetricsSHA256
+		return w.globexSnapshotHash != ""
+	})
 }
 
 // seedGlobexUserSoftware offers globexEntry to a new globex user who owns no device, so no globex bundle changes (plan
@@ -1689,6 +1713,11 @@ var listIsolationDynamicQueries = map[string][]func(w *isolationWorld) url.Value
 	},
 	"/api/v1/attention/devices": {
 		func(w *isolationWorld) url.Values { return url.Values{"device_id": {w.globexDevice}} },
+	},
+	"/api/v1/compliance/snapshots": {
+		func(w *isolationWorld) url.Values {
+			return url.Values{"q": {w.globexSnapshotHash}, "page_size": {"100"}}
+		},
 	},
 	"/api/v1/audit-events": {
 		// Successes only: acme's own failed attempts on the globex device (the item checks above) are acme events that
