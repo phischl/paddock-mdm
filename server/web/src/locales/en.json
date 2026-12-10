@@ -4294,7 +4294,7 @@
     "hash": "SHA-256 of the numbers",
     "sealLink": "Open the sealing audit events",
     "sealEvent": "Sealing event",
-    "cves": "Vulnerabilities, counted as CVEs and not as devices: {critical, number} critical and {high, number} high. A count of more than 10000 shows as 10000.",
+    "cves": "Vulnerabilities, counted as CVEs and not as devices: {critical} critical and {high} high. A count of more than 10000 shows as >10000.",
     "kpi": {
       "devicesActive": "Active devices",
       "devicesActiveNote": "Devices in state active",

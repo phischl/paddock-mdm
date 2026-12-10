@@ -165,6 +165,20 @@ describe('Compliance page (plan M21 §3.5)', () => {
     expect(getDay).not.toHaveBeenCalled()
   })
 
+  it('shows a capped CVE count as >10000, as the other capped numbers', async () => {
+    getCurrent.mockResolvedValueOnce(metrics(10, { vulnerabilities: { cves_critical: 10001, cves_high: 5, devices_past_sla: 1 } }))
+    const w = await mountPage('/compliance')
+    expect(w.find('[data-testid="compliance-cves"]').text()).toContain('>10,000 critical and 5 high')
+    expect(w.find('[data-testid="compliance-cves"]').text()).toContain('shows as >10000')
+  })
+
+  it('shows the date hint as a plain hint, not as an alert', async () => {
+    const w = await mountPage('/compliance')
+    expect(w.find('[data-testid="compliance-day-hint"]').text()).toBe('Empty shows today, live')
+    expect(w.find('.day-field [role="alert"]').exists()).toBe(false)
+    expect(w.find('[data-testid="compliance-day-hint"]').attributes('role')).toBeUndefined()
+  })
+
   it('shows the stored numbers, the hash and the link to the audit event of a past day', async () => {
     const w = await mountPage('/compliance?day=' + yesterday)
     expect(getDay).toHaveBeenCalledWith(yesterday)
