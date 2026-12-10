@@ -80,9 +80,40 @@ device and are never stored:
 | `paddock_agent_binary_known` | no process that is named `paddockd`, runs a file named `paddockd` or below `/opt/paddock/agent/`, or was started by `paddock-supervisor` runs an executable whose SHA-256 is outside the published agent releases (ADR 0056). The query hashes those executables on the device to answer one yes/no question; no hash, path or process data is collected. |
 
 The CIS- and BSI-oriented baseline checks (`bl_*`, [baseline.md](baseline.md)) are policies of the same kind: a single
-yes/no query per check over the osquery tables listed there, never below `/home` and never the process table.
+yes/no query per check (`SELECT 1 …`, which returns a row when the host passes) over the osquery and fleetd tables listed in
+baseline.md, never below `/home`, never the process table, sockets or browser data. They add these policies; the row
+for `disk_encrypted` above is the seventeenth check of the baseline. **No row of any of these queries leaves the
+device**; Fleet receives pass or fail:
 
-There is no time synchronization policy: osquery has no table for it on Linux; Paddock measures drift from the check-in instead (*Paddock agent* table).
+| Policy | Passes when |
+| --- | --- |
+| `bl_apparmor_enforcing` | at least one AppArmor profile is in enforce mode |
+| `bl_aslr_enabled` | the kernel setting `kernel.randomize_va_space` is `2` |
+| `bl_auto_updates_active` | `apt-daily-upgrade.timer` is active and the package `unattended-upgrades` is installed |
+| `bl_core_dumps_restricted` | the kernel setting `fs.suid_dumpable` is `0` |
+| `bl_dmesg_restricted` | the kernel setting `kernel.dmesg_restrict` is `1` |
+| `bl_firewall_enabled` | the nftables ruleset loaded on the device has ufw's chain `ufw-user-input` (ufw is enabled and its rules are in force). fleetd reads the ruleset on the device to answer one yes/no question; no rule is collected. Only ufw on the nftables backend is recognized ([baseline.md](baseline.md)). |
+| `bl_ip_forwarding_disabled` | the kernel setting `net.ipv4.ip_forward` is `0` |
+| `bl_legacy_services_absent` | none of the packages `telnetd`, `rsh-server`, `nis` and `tftpd-hpa` is installed |
+| `bl_no_empty_passwords` | a `root` entry exists in the shadow file and no local account has an empty password (the query reads the password status only, never a hash) |
+| `bl_no_reboot_pending` | the file `/var/run/reboot-required` does not exist |
+| `bl_ptrace_restricted` | the kernel setting `kernel.yama.ptrace_scope` is at least `1` |
+| `bl_root_account_locked` | the root account has no usable password (the query reads the password status only, never a hash) |
+| `bl_secure_boot_enabled` | Secure Boot is on |
+| `bl_shadow_permissions` | `/etc/shadow` is owned by root (uid 0) and has no permission for others |
+| `bl_sudoers_permissions` | `/etc/sudoers` is owned by root (uid 0) with mode `0440` |
+| `bl_time_sync_active` | `systemd-timesyncd.service` or `chrony.service` is active |
+
+`bl_time_sync_active` is a time synchronization policy: it passes while the time synchronization service is active. It
+reads the state of two systemd units and nothing else. Paddock still measures the clock *drift* from the check-in
+(*Paddock agent* table), which no policy can see.
+
+**Fleet evaluates and keeps the `bl_*` results of every host, also of organizations that did not switch the baseline
+on**, because Fleet policies are global (Fleet free has no per-organization policies). Paddock stores a `bl_*` result
+only for an organization that has the baseline on, and only for the checks it did not except
+(`docs/operations/compliance.md`); the worker deletes the stored results of an organization that switches the baseline
+off or excepts a check in its next inventory round. The pass or fail answers in Fleet's own database follow Fleet's
+retention for a host (below and [retention.md](retention.md)).
 
 ### What Paddock stores of it
 
@@ -95,7 +126,7 @@ device's organization (row-level security, `docs/operations/fleet.md`):
 | `device_inventory_ref` (hardware facts, ADR 0037 decision 7) | manufacturer, model, serial number, processor and its physical cores, memory size, total disk size; kept and purged with the inventory reference of the device (ADR 0032 amendment 2026-10-17) |
 | `installed_software` | name, version and source of each installed package |
 | `vulnerability_finding` | CVE, package name and version, first seen; CVSS score where the inventory system knows it (Fleet free does not); severity, fixed version and CVSS vector from Ubuntu's data for the device's release |
-| `inventory_policy_result` | pass or fail per policy, when it last changed |
+| `inventory_policy_result` | pass or fail per policy, when it last changed; the `bl_*` baseline results only of organizations that switched the baseline on, and without the checks they excepted |
 
 Hosts that map to no device or to several are never stored. Free disk space, uptime and network addresses stay in
 Fleet; free disk space and uptime are, on request, also in a diagnostics bundle (below). The serial number identifies a person's laptop indirectly; it is shown to and searchable by every member of the

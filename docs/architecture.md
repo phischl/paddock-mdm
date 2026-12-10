@@ -1291,6 +1291,16 @@ action "end all sessions" end them immediately. The step-up flow validates with 
 > executed change names the request in its audit event. Off by default; Lock and Destroy keep their own two-person
 > path (§12.3).
 
+> **Amendment 2026-12-09 (M21, ADR 0061, PDK-1182):** the four-eyes gate sits behind the role and step-up checks.
+> `PUT /api/v1/settings/approvals` needs `org_admin` with a step-up; switching on needs two active members of the
+> organization's administrators group in the identity provider, counted at the request (409 `second_admin_required`,
+> 502 `upstream_unavailable` when the group cannot be listed); switching off while on is itself a gated change.
+> Requesting and approving need `org_admin` with a step-up of their own, so an API token can do neither; the requester
+> gets 403 `self_approval` on approve. Reject and cancel need no step-up. A request expires after 7 days. A platform
+> operator who must remove the control because the organization lost its second administrator runs
+> `paddock-server admin four-eyes disable --org <slug> --reason <text>` on the host, audited in the organization's log
+> as `organization.four_eyes_disabled_by_platform`. Runbook: `docs/operations/approvals.md`.
+
 ## 10. Permission profiles and sudo
 
 ### 10.1 Ownership (A13)
@@ -2250,11 +2260,16 @@ type Inventory interface {
 - Replacing Fleet means implementing the port with another adapter; no Fleet IDs appear outside the adapter
   except in `device_inventory_ref.external_id`.
 
-> **Amendment 2026-12-08 (planned for 0.1.0-alpha.12: plan M21, ADR 0060 — Accepted):** a catalog of 20 CIS- and BSI-oriented baseline checks
-> (`server/internal/inventory/policies/baseline/`, keys `bl_*`) joins the policies. They stay pass/fail and global in
-> Fleet; Paddock stores a result only for an organization that switched the baseline on and did not except the check.
-> The worker writes one `compliance_snapshot` per organization and UTC day (aggregates only) and seals its SHA-256 in
-> the audit chain as `compliance.snapshot_recorded`.
+> **Amendment 2026-12-08 (planned for 0.1.0-alpha.12: plan M21, ADR 0060 — Accepted):** a catalog of CIS- and BSI-oriented baseline checks
+> (`server/internal/inventory/policies/baseline/`, keys `bl_*`) joins the policies. The catalog ships 17 checks: 16
+> `bl_*` checks and `disk_encrypted`, which is a member of the baseline without a second policy. The three SSH checks
+> follow with the first released fleetd that carries `fleetd_sshd_config` (PDK-1196, ADR 0060 amendment 2026-12-09).
+> They stay pass/fail and global in Fleet, so Fleet evaluates and keeps the `bl_*` results of every host, also of
+> organizations that did not switch the baseline on (RR-161); Paddock stores a result only for an organization that
+> switched the baseline on and did not except the check, and the worker deletes the results that no longer qualify in
+> its next inventory round. The worker writes one `compliance_snapshot` per organization and UTC day (aggregates only)
+> and seals its SHA-256 in the audit chain as `compliance.snapshot_recorded`. Catalog with references:
+> `docs/compliance/baseline.md`.
 
 ---
 
@@ -2499,6 +2514,19 @@ reason), `outbox`, `action`, `alert`, `device_status`, `tamper_finding`, `instal
 > uninstall command with `delivery: release_file`, one row per command). `device_status` gains `reboot_pending_since`,
 > `reboot_due_at` and `reboot_deferrals_used`. Retention: ADR 0032 amendment 2026-12-09.
 
+> **Amendment 2026-12-09 (M21, ADR 0060, ADR 0061, PDK-1182):** new organization-scoped tables, each with the tenant
+> policy and registered in `offboarding_table`: `organization_baseline` (one row per organization: `enabled`; migration
+> `00169`), `organization_baseline_exception` (a `check_key` with a reason of 2 to 500 characters; `00169`),
+> `compliance_snapshot` (one row per organization and UTC `day`: `schema`, the aggregate `metrics` and the
+> `sealed_event_id` of `compliance.snapshot_recorded`; written once by the worker, never updated, read-only for the api;
+> `00180`), `organization_approval_settings` (one row per organization: `four_eyes_enabled`; `00183`) and
+> `change_request` (operation, path parameters, body, fingerprint, reason, `change_ref`, state `requested`, `executed`,
+> `failed`, `rejected`, `cancelled` or `expired`, requester, expiry, decision and result; `00183`). Baseline results
+> live in the existing `inventory_policy_result`, with `failing_since`. The function
+> `paddock_compliance_active_api_tokens` counts an organization's active API tokens for the snapshot of the worker,
+> which never reads token rows, and for the live view of the api (`00180`, `00186`). The attention view gains the kind `baseline_failed`. Retention:
+> ADR 0032 amendment 2026-12-09, `docs/compliance/retention.md`.
+
 ### 16.2 Conventions
 
 - Primary keys UUIDv7 (time-ordered) generated in Go; timestamps `timestamptz` in UTC.
@@ -2656,6 +2684,20 @@ reason), `outbox`, `action`, `alert`, `device_status`, `tamper_finding`, `instal
 > /api/v1/devices/{id}/uninstall` gains `delivery`; `GET /api/v1/devices` gains the filter `reboot_pending`, the sort
 > `reboot_pending_since` and the fields `reboot_pending_since`, `reboot_due_at` and `reboot_deferrals_used`. The attention
 > kind `reboot_overdue` and the audit codes of these actions are in `docs/compliance/audit-codes.md`.
+
+> **Amendment 2026-12-09 (M21, ADR 0060, ADR 0061, PDK-1182):** new endpoints, every role of the organization reading
+> unless named. Baseline: `GET`/`PUT /api/v1/settings/baseline` (`PUT` `org_admin`; `settings.baseline_changed`),
+> `GET /api/v1/baseline`, `GET /api/v1/baseline/{key}/devices` (list contract: sort `hostname`, `failing_since`; filter
+> `result`) and `GET /api/v1/devices/{id}/baseline` (list contract: sort `key`, `severity`, `failing_since`). Compliance:
+> `GET /api/v1/compliance/current`, `GET /api/v1/compliance/snapshots` (list contract: sort `day`; filters `from`,
+> `to`), `GET /api/v1/compliance/snapshots/{day}` and `GET /api/v1/compliance/snapshots/export` (at most 400 days;
+> `compliance.exported`). Four-eyes: `GET`/`PUT /api/v1/settings/approvals` (`PUT` `org_admin` with a step-up;
+> `settings.approvals_changed`), `GET`/`POST /api/v1/change-requests` (reading `org_admin` and `org_auditor`; list
+> contract: sort `requested_at`; filters `state`, `operation`, `requested_by_id`, `waiting_for_me`; `POST` `org_admin`
+> with a step-up), `GET /api/v1/change-requests/{id}`, `POST …/{id}/approve` (another `org_admin` with a step-up),
+> `…/{id}/reject` (another `org_admin`, a reason) and `…/{id}/cancel` (the requester), audited as
+> `change_request.requested`, `_approved`, `_rejected` and `_cancelled`. A gated operation answers 409
+> `approval_required` while four-eyes is on. Guides: `docs/operations/compliance.md`, `docs/operations/approvals.md`.
 
 ### 17.2 Device API
 
