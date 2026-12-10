@@ -7063,10 +7063,12 @@ paths:
       x-paddock-step-up: true
       description: |
         Roles: platform_admin. Starts the deletion of the organization (ADR 0052): it stays active and usable until
-        deletion.delete_after = now + grace_days, then the worker deletes its data and leaves a tombstone in status
-        deleted. Every active device receives the command uninstall (mode leave, reason organization_offboarding),
-        valid until delete_after plus 365 days; a device with an open uninstall or an open Lock or Destroy is skipped
-        and counted. confirm_slug must be the organization's slug and reason 2 to 500 characters; grace_days is 7 to
+        deletion.delete_after, then the worker deletes its data and leaves a tombstone in status deleted. Answered 202
+        before the uninstalls are issued: the worker issues the command uninstall (mode leave, reason
+        organization_offboarding) to every active device, normally within a minute, valid until delete_after plus 365
+        days; a device with an open uninstall or an open Lock or Destroy is skipped and counted. Until
+        deletion.uninstalls_issued_at is set, delete_after (now + grace_days) is provisional; then it becomes
+        uninstalls_issued_at plus grace_days. confirm_slug must be the organization's slug and reason 2 to 500 characters; grace_days is 7 to
         90 (0 to 90 on a development stack) (400 invalid_request otherwise). 409 invalid_state when a deletion is
         already requested or the organization is not active or provisioning_failed. Needs a step-up within the last
         5 minutes (403 step_up_required).
@@ -10243,7 +10245,7 @@ components:
     OrganizationDeletion:
       type: object
       required: [requested_at, requested_by, reason, delete_after, recovery_export_until, step, last_error_code,
-        deleted_at, uninstalls_issued, uninstalls_skipped, audit_final_verified_at, audit_final_outcome]
+        deleted_at, uninstalls_issued, uninstalls_skipped, uninstalls_issued_at, audit_final_verified_at, audit_final_outcome]
       properties:
         requested_at: { type: string, format: date-time }
         requested_by: { type: string, description: The platform administrator who requested the deletion. }
@@ -10262,10 +10264,23 @@ components:
           enum: [sessions, devices, outbox, authentik, fleet, objects, valkey, audit_final, database, tombstone]
         last_error_code: { type: string, nullable: true, description: The error of the step's last failed attempt. }
         deleted_at: { type: string, format: date-time, nullable: true }
-        uninstalls_issued: { type: integer, description: Active devices that received the offboarding uninstall. }
+        uninstalls_issued:
+          type: integer
+          description: |
+            Active devices that received the offboarding uninstall; a running total while the worker issues them
+            (0 at the request).
         uninstalls_skipped:
           type: integer
-          description: Active devices skipped because of an open uninstall or an open Lock or Destroy.
+          description: |
+            Active devices skipped because of an open uninstall or an open Lock or Destroy; a running total while the
+            worker issues the uninstalls (0 at the request).
+        uninstalls_issued_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: |
+            When the worker had issued the uninstall to every active device and the grace period started; null while
+            it is still issuing them, when delete_after is provisional (plan M17 amendment x).
         audit_final_verified_at:
           type: string
           format: date-time

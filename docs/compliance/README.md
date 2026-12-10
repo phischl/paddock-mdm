@@ -17,4 +17,5 @@ Operational evidence lives in the runbooks: audit bucket and verification (`docs
 nightly chain verification (`docs/operations/audit-bucket.md` section 3),
 production checks (`docs/operations/install.md`, `./paddock check`), backups and the restore drill
 (`docs/operations/restore.md`), monitoring (`docs/operations/monitoring.md`), revocation acceptance
-(`docs/operations/revocation-acceptance.md`) and capacity (`docs/operations/capacity.md`).
+(`docs/operations/revocation-acceptance.md`), capacity (`docs/operations/capacity.md`), the compliance baseline and daily
+snapshots (`docs/operations/compliance.md`) and four-eyes approval (`docs/operations/approvals.md`).

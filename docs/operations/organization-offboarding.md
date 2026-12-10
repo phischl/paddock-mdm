@@ -26,13 +26,18 @@ the platform portal. Body: `confirm_slug`, `reason` (2 to 500 characters), `grac
   90; with 0 there is no recovery export window.
 - Only an `active` or `provisioning_failed` organization can be deleted. A second request, or one for an organization
   that is `deleting` or `deleted`, is refused with 409 `invalid_state`.
-- The request records `organization.deletion_requested` in the platform audit log (slug, reason, `grace_days`,
-  `delete_after`, `uninstalls_issued`, `uninstalls_skipped`). In the same action it issues the signed uninstall
-  `leave` to every active device. A device with an open uninstall or an open Lock or Destroy is skipped and counted.
-- **A request that failed after the uninstalls went out.** If the failure event carries `uninstalls_issued` and the
-  organization shows a deletion pending without counts, the uninstalls are live but the deletion never started. Wait
-  10 minutes, cancel the deletion (this withdraws the uninstalls that were not delivered), then request it again. A
-  cancel within the 10 minutes is refused.
+- The request records `organization.deletion_requested` in the platform audit log (slug, reason, `grace_days`, and
+  `delete_after`, a provisional date) and answers at once, for any number of devices.
+- **Issue phase.** The worker then issues the signed uninstall `leave` to every active device, page by page. A device
+  with an open uninstall or an open Lock or Destroy is skipped and counted. The organization shows the deletion as
+  requested with the number of devices told so far. When the last page is done, the worker records
+  `organization.deletion_uninstalls_issued` (slug, `uninstalls_issued`, `uninstalls_skipped`, `delete_after`) and the
+  grace period starts: `delete_after` moves to the end of the issue phase plus `grace_days`, never earlier than the
+  provisional date. A page that fails is retried in the next round and recorded once per error code as
+  `organization.deletion_step_failed` with `step` `uninstalls`; an issue phase that lasts more than 30 minutes raises
+  `PaddockOrganizationDeletionIssueStuck`. A cancel during the issue phase stops it and withdraws what was issued.
+- Events of `organization.deletion_requested` before 0.1.0-alpha.12 also carry `uninstalls_issued` and
+  `uninstalls_skipped`, because that release issued the uninstalls in the request itself.
 
 ## Grace period
 
@@ -205,7 +210,8 @@ events survive it. After such a restore:
 
 ## Evidence for auditors and customers
 
-- Deletion evidence: `organization.deletion_requested`, `organization.deletion_step_completed` per step,
+- Deletion evidence: `organization.deletion_requested`, `organization.deletion_uninstalls_issued`,
+  `organization.deletion_step_completed` per step,
   `organization.deleted` (slug, `devices_offboarded`, `rows_deleted`, `objects_deleted`, `authentik_objects_deleted`,
   `fleet_hosts_deleted`) in the platform audit log.
 - Kept evidence: the organization's audit log and export (above).

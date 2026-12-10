@@ -478,6 +478,7 @@
       "deletion_cancelled": "{actor} hat die Löschung der Organisation {slug} abgebrochen",
       "deletion_step_completed": "Löschung von {slug}: Schritt {step} abgeschlossen",
       "deletion_step_failed": "Löschung von {slug}: Schritt {step} fehlgeschlagen",
+      "deletion_uninstalls_issued": "Löschung von {slug}: Deinstallation an {uninstalls_issued, plural, one {# Gerät} other {# Geräte}} ausgegeben",
       "deleted": "Die Organisation {slug} wurde gelöscht",
       "recovery_exported": "{actor} hat die Wiederherstellungsschlüssel und lokalen Administratorpasswörter von {devices, plural, one {# Gerät} other {# Geräten}} exportiert, verschlüsselt mit {recipient, select, public_key {einem öffentlichen Schlüssel} other {einer Passphrase}}",
       "audit_retirement_requested": "Löschung von {slug}: die abschließende Prüfung des Audit-Protokolls wurde angefordert",
@@ -871,6 +872,7 @@
     },
     "deletion": {
       "pending": "Löschung am {date}",
+      "issuing": "Löschung beantragt; Geräte werden deinstalliert ({count} bisher)",
       "cancel": "Löschung abbrechen",
       "cancelTitle": "Löschung von {name} abbrechen?",
       "cancelMessage": "Die Organisation bleibt, wie sie ist. Geräte, die den Auftrag zum Entfernen von Paddock schon erhalten haben, führen ihn trotzdem aus.",
@@ -3530,7 +3532,7 @@
     },
     "bl_firewall_enabled": {
       "title": "Host-Firewall ist aktiv",
-      "help": "ufw ist nicht aktiv oder seine Konfiguration aktiviert es nicht. ufw installieren, ENABLED=yes in /etc/ufw/ufw.conf setzen und ufw.service starten; Paddock kann Datei und Unit als verwaltete Konfiguration pflegen."
+      "help": "Die Regeln von ufw sind nicht geladen: ufw ist nicht installiert, deaktiviert oder seine Regeln wurden entfernt. ufw installieren und ufw enable ausführen, oder ENABLED=yes in /etc/ufw/ufw.conf setzen und ufw.service neu starten; Paddock kann Datei und Unit als verwaltete Konfiguration pflegen. Die Prüfung erkennt nur ufw auf nftables: firewalld, nftables-Regeln ohne ufw und ufw auf iptables-legacy bestehen sie nicht."
     },
     "bl_ip_forwarding_disabled": {
       "title": "IPv4-Weiterleitung ist deaktiviert",

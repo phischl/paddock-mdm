@@ -446,3 +446,26 @@ answers who had a device at which time, and a retired device stays as the anchor
 (`organization_reboot_settings`, `device_group_reboot_policy`, ADR 0058) is configuration without personal data and
 follows the lifetime of the organization. `docs/compliance/retention.md` carries the rows; `docs/compliance/privacy.md`
 describes the data.
+
+## Amendment 2026-12-09 (plan M21, PDK-1182) — compliance snapshots and change requests
+
+Plan M21 (ADR 0060, ADR 0061; migrations `00180` and `00183`) adds two organization stores with a retention period. The
+rows state what the code does; column meanings as in decision 1. Both are purged by the retention round (every 6 hours,
+per organization, batches of 1 000) and record `retention.purged` only when rows were deleted; both are registered in
+`offboarding_table`, so an organization's deletion removes them (ADR 0052).
+
+| Store | Data class | Content (personal data) | Retention | Legal basis (GDPR) | Purge (role, event) | Configurable |
+| --- | --- | --- | --- | --- | --- | --- |
+| `compliance_snapshot` | Evidence (aggregates) | Counts per UTC day (devices, checks, findings, role members, API tokens), the SHA-256 of their canonical JSON and the ID of the sealing audit event; no device, hostname, user name or serial number | **1095 days** after the snapshot's day (`app.ComplianceSnapshotRetentionDays`); the row is never updated | Art. 6(1)(f) (A.5.35, A.5.36: the state on a past day); no personal data | Worker, `retention.purged` (store `compliance_snapshot`) | No |
+| `change_request` | Operational history | Operation, path parameters, the stored request body (a managed file's full content included; never a secret), reason and change reference (free text), requester and decider (account reference, display name), decision reason, state, result code, executed event ID | **400 days** after the decision (`changerequest.RetentionDays`); a request that is still `requested` is never deleted | Art. 6(1)(f) (A.8.32, A.5.3) | Worker, `retention.purged` (store `change_request`) | No |
+
+The 1095 days of the snapshot are not tied to the audit index or the WORM retention: the snapshot is the organization's
+own history of its numbers, and the audit event that seals it (`compliance.snapshot_recorded`) stays for the WORM
+retention, so a snapshot older than 1095 days is gone from the portal while its hash is still provable from the audit
+chain. A change request is kept 400 days, the least a WORM retention can be, because the audit events (`change_request.*` and the
+executed change's own event, which name the request and its requester) are the evidence; the row is a convenience for the
+portal. The stored body is the one thing the row holds that the events do not (they carry its SHA-256 only), which is why
+no operation whose body carries a secret is requestable (ADR 0061 decision 5).
+
+**Deletion lag.** As for every row in decision 1: a deleted row survives in the backup set until the backups that hold it
+have expired, and a restore brings it back until the next purge run (residual risk RR-94).

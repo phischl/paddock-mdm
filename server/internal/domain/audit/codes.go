@@ -408,6 +408,7 @@ const (
 	CodeOrganizationDeletionCancelled        Code = "organization.deletion_cancelled"
 	CodeOrganizationDeletionStepCompleted    Code = "organization.deletion_step_completed"
 	CodeOrganizationDeletionStepFailed       Code = "organization.deletion_step_failed"
+	CodeOrganizationDeletionUninstallsIssued Code = "organization.deletion_uninstalls_issued"
 	CodeOrganizationDeleted                  Code = "organization.deleted"
 	CodePlatformOffboardedDeviceUninstalled  Code = "platform.offboarded_device_uninstalled"
 	CodePlatformDeletedOrganizationAuditRead Code = "platform.deleted_organization_audit_read"
@@ -1105,7 +1106,7 @@ var registry = map[Code]Definition{
 	},
 	CodeRetentionPurged: {
 		Code: CodeRetentionPurged, Emitted: true,
-		Description: "A retention job deleted expired rows of one store (actor: system). store is device_login_event (recorded in the organization, only when rows were deleted), device_user_seen, read_audit_window (recorded in the organization, only when rows were deleted), device_command (finished commands no disk conversion or uninstall still references), device_alert (cleared alerts), device_event_gap (filled event gaps), device_diagnostics (with cutoff the round's time: stored diagnostics bundles whose 7-day retention ended, their objects deleted and their key material cleared, counted in deleted; with index_days: the rows of ended bundles), change_request (decided change requests 400 days after their decision, recorded in the organization only when rows were deleted), offboarded_device (platform pseudo-organization, once per round with expired records: the records of devices of deleted organizations older than 365 days, with the keys they kept in Valkey) or action (finished actions), each recorded in the organization only when rows were deleted (action also once per round in the platform pseudo-organization), with index_days the audit index retention their cutoff follows, audit_index (one event per dropped partition, platform pseudo-organization), audit_exports (one event per expired export, in its organization) or retired_inventory (only as failure, once per organization and round: upstream_unavailable when the round skipped the organization's retired devices because the Fleet step failed three times in a row with upstream_unavailable, or the error of loading the privacy settings or listing the first page of retired devices; their evidence is otherwise device.inventory_purged).",
+		Description: "A retention job deleted expired rows of one store (actor: system). store is device_login_event (recorded in the organization, only when rows were deleted), device_user_seen, read_audit_window (recorded in the organization, only when rows were deleted), device_command (finished commands no disk conversion or uninstall still references), device_alert (cleared alerts), device_event_gap (filled event gaps), device_diagnostics (with cutoff the round's time: stored diagnostics bundles whose 7-day retention ended, their objects deleted and their key material cleared, counted in deleted; with index_days: the rows of ended bundles), change_set_before (managed file contents before a change, cleared 90 days after the change was applied, except while its rollout is running or halted), change_request (decided change requests 400 days after their decision, recorded in the organization only when rows were deleted), user_offboarding (finished user offboarding records 400 days after they finished, recorded in the organization only when rows were deleted), compliance_snapshot (daily compliance snapshots 1095 days after their day, recorded in the organization only when rows were deleted), offboarded_device (platform pseudo-organization, once per round with expired records: the records of devices of deleted organizations older than 365 days, with the keys they kept in Valkey) or action (finished actions), each recorded in the organization only when rows were deleted (action also once per round in the platform pseudo-organization), with index_days the audit index retention their cutoff follows, audit_index (one event per dropped partition, platform pseudo-organization), audit_exports (one event per expired export, in its organization) or retired_inventory (only as failure, once per organization and round: upstream_unavailable when the round skipped the organization's retired devices because the Fleet step failed three times in a row with upstream_unavailable, or the error of loading the privacy settings or listing the first page of retired devices; their evidence is otherwise device.inventory_purged).",
 		Params:      []string{"store", "deleted", "cutoff", "index_days", "partition", "export_id", "organization_id"},
 		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure},
 		Note:        "Deletion evidence (ISO/IEC 27001 A.8.10); ADR 0032. store audit_exports of an organization whose log was closed for its deletion is recorded in the platform pseudo-organization with organization_id (plan M17 decision 16).",
@@ -2439,10 +2440,10 @@ var registry = map[Code]Definition{
 	},
 	CodeOrganizationDeletionRequested: {
 		Code: CodeOrganizationDeletionRequested, Emitted: true,
-		Description: "A platform administrator requested the deletion of an organization after a step-up and the typed slug; every active device received the command uninstall (mode leave) and the organization is deleted after the grace period unless the deletion is cancelled (ADR 0052).",
+		Description: "A platform administrator requested the deletion of an organization after a step-up and the typed slug. The worker then issues the command uninstall (mode leave) to every active device (organization.deletion_uninstalls_issued); the grace period starts when that is done, and the organization is deleted after it unless the deletion is cancelled (ADR 0052).",
 		Params:      []string{"slug", "reason", "grace_days", "delete_after", "uninstalls_issued", "uninstalls_skipped"},
 		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure, OutcomeDenied, OutcomeUnknown},
-		Note:        "Platform pseudo-organization; the devices' uninstalls record no device.uninstall_requested. grace_days is 7 to 90 (0 to 90 on a development stack); uninstalls_skipped counts active devices with an open uninstall or an open Lock or Destroy. Failure with invalid_request for a wrong confirm_slug, a reason outside 2 to 500 characters or grace_days outside the bounds, not_found, or invalid_state when a deletion is already requested or the organization is not active or provisioning_failed.",
+		Note:        "Platform pseudo-organization; the devices' uninstalls record no device.uninstall_requested. grace_days is 7 to 90 (0 to 90 on a development stack); delete_after is the provisional date; it moves later when the uninstalls are issued. Events before 0.1.0-alpha.12 also carry uninstalls_issued and uninstalls_skipped. Failure with invalid_request for a wrong confirm_slug, a reason outside 2 to 500 characters or grace_days outside the bounds, not_found, or invalid_state when a deletion is already requested or the organization is not active or provisioning_failed.",
 	},
 	CodeOrganizationRecoveryExported: {
 		Code: CodeOrganizationRecoveryExported, Emitted: true,
@@ -2456,7 +2457,7 @@ var registry = map[Code]Definition{
 		Description: "A platform administrator cancelled the pending deletion of an organization; every offboarding uninstall the devices had not received was withdrawn, received ones run to completion.",
 		Params:      []string{"slug", "uninstalls_cancelled"},
 		Outcomes:    adminOutcomes,
-		Note:        "Platform pseudo-organization. Failure with not_found, or invalid_state when no deletion is pending or the request is still issuing its uninstalls.",
+		Note:        "Platform pseudo-organization. Failure with not_found, or invalid_state when no deletion is pending.",
 	},
 	CodeOrganizationDeletionStepCompleted: {
 		Code: CodeOrganizationDeletionStepCompleted, Emitted: true,
@@ -2470,7 +2471,14 @@ var registry = map[Code]Definition{
 		Description: "A step of an organization's deletion failed and is retried in the next round (actor: system).",
 		Params:      []string{"slug", "step", "error_code"},
 		Outcomes:    []Outcome{OutcomeFailure},
-		Note:        "Platform pseudo-organization; recorded once per step and error code until the step succeeds (the worker metric paddock_offboarding_step_failing shows a failure for as long as it lasts). error_code is authentik_unavailable, fleet_unavailable, object_store_unavailable, object_retained (Object Lock keeps objects of the organization), valkey_unavailable, outbox_pending (unpublished outbox rows of the organization), audit_writer_pending (step audit_final: the audit writer has not acknowledged the final verification more than one hour after the request), database_error, signing_unavailable (step devices: the uninstall commands could not be signed) or finalize_waiting (step devices or tombstone, after more than one hour waiting for organization transactions that were open when the deletion started).",
+		Note:        "Platform pseudo-organization; recorded once per step and error code until the step succeeds (the worker metric paddock_offboarding_step_failing shows a failure for as long as it lasts). error_code is authentik_unavailable, fleet_unavailable, object_store_unavailable, object_retained (Object Lock keeps objects of the organization), valkey_unavailable, outbox_pending (unpublished outbox rows of the organization), audit_writer_pending (step audit_final: the audit writer has not acknowledged the final verification more than one hour after the request), database_error, signing_unavailable (step devices: the uninstall commands could not be signed) or finalize_waiting (step devices or tombstone, after more than one hour waiting for organization transactions that were open when the deletion started). step uninstalls: the worker's issue of the deletion's uninstalls while the deletion is pending (plan M17 amendment x).",
+	},
+	CodeOrganizationDeletionUninstallsIssued: {
+		Code: CodeOrganizationDeletionUninstallsIssued, Emitted: true,
+		Description: "The worker issued the command uninstall (mode leave) to every active device of an organization whose deletion is pending (actor: system); the grace period starts now.",
+		Params:      []string{"slug", "uninstalls_issued", "uninstalls_skipped", "delete_after"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Platform pseudo-organization; recorded once per deletion request; the devices' uninstalls record no device.uninstall_requested. uninstalls_skipped counts active devices with an open uninstall or an open Lock or Destroy.",
 	},
 	CodeOrganizationDeleted: {
 		Code: CodeOrganizationDeleted, Emitted: true,

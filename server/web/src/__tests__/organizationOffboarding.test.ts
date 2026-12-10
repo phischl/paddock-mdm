@@ -16,7 +16,7 @@ import { pendingConfirm, settleConfirm } from '../composables/useConfirm'
 const deletion = {
   requested_at: '2026-11-01T00:00:00Z', requested_by: 'pat', reason: 'contract ended', delete_after: '2026-12-01T00:00:00Z',
   recovery_export_until: '2026-11-30T23:40:00Z',
-  step: null, last_error_code: null, deleted_at: null, uninstalls_issued: 3, uninstalls_skipped: 0,
+  step: null, last_error_code: null, deleted_at: null, uninstalls_issued: 3, uninstalls_skipped: 0, uninstalls_issued_at: '2026-11-01T00:00:30Z',
   audit_final_verified_at: null, audit_final_outcome: null,
 }
 const active: Organization = {

@@ -259,9 +259,12 @@ class Handler(BaseHTTPRequestHandler):
 HTTPServer(("0.0.0.0", 8099), Handler).serve_forever()
 ```
 
-The notifier container reaches the host as `acceptance-host` (`extra_hosts: acceptance-host:host-gateway` in
-`compose.dev.yaml`). Create the destination with the URL `http://acceptance-host:8099/`, copy the shown secret, start
-`receiver.py` with it, and press *Send test*: the receiver prints `signature OK` within a poll interval (5 s on the
+The development stack no longer maps a host name for the notifier (the acceptance gates start their receivers as relay
+containers on the network `data` instead, which does not depend on the host firewall). Run the receiver where the
+notifier can reach it: on the host, the notifier reaches the gateway address of the Compose network `data` (see
+`docker network inspect <project>_data`), provided the host firewall accepts container-to-host traffic on the port;
+otherwise run the script in a container that joins the network `data` under an alias. Create the destination with the
+URL of the receiver (for example `http://<gateway address>:8099/`), copy the shown secret, start `receiver.py` with it, and press *Send test*: the receiver prints `signature OK` within a poll interval (5 s on the
 development stack).
 
 ## Syslog

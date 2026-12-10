@@ -28,7 +28,9 @@ import (
 type operation struct {
 	// Decode refuses unknown path parameters, unknown body fields and malformed values.
 	Decode func(pathParams map[string]string, body json.RawMessage) (any, error)
-	// Fingerprint is the target's updated_at, "" for a create.
+	// Fingerprint is the state of the operation's target only ("" for a create): its updated_at or, without one, the
+	// state the operation replaces. Profiles and groups the request refers to are not part of it; the root-grant guards
+	// judge them when the request is executed (plan M21 amendment 2026-12-09 c).
 	Fingerprint func(h *handlers, ctx context.Context, input any) (string, error)
 	Execute     func(h *handlers, ctx context.Context, input any) error
 }

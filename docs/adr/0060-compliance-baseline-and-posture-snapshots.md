@@ -88,3 +88,16 @@ Facts that bound the design (checked 2026-12-08, `main` at `3466f843`):
   release needs a pass over every query (system gate per check on both test VMs).
 Follow-ups: plan M21 tickets PDK-1174 to PDK-1178 and PDK-1182; `docs/compliance/baseline.md`; `privacy.md` policy
 table; `iso27001-mapping.md` rows A.8.9 and 9.1; retention matrix entry.
+
+## Amendment 2026-12-09 (architect, PDK-1182) — the first catalog ships 17 checks
+
+Decision 1 says the first catalog has 20 checks. It ships with 17: 16 `bl_*` checks and `disk_encrypted`. The three
+SSH checks of plan M21 §6.1 (`bl_ssh_root_login_disabled`, `bl_ssh_password_auth_disabled`,
+`bl_ssh_empty_passwords_disabled`) must read the effective sshd configuration from fleetd's table
+`fleetd_sshd_config`, and no released fleetd carries that table yet. Plan M21 §11 therefore let the catalog ship
+without them; osquery's `sshd_config` and `augeas` on `/etc/ssh/` stay refused, because both report a pass while a
+drop-in overrides the main file.
+
+The three checks follow with PDK-1196 once a released fleetd has `fleetd_sshd_config`; that release is their minimum
+fleetd version. Plan M21 amendment 2026-12-09 e binds the system gate to the shipped catalog: it fails when a check
+has no gate case, so the SSH checks cannot be added without their drop-in case. Nothing else of this ADR changes.

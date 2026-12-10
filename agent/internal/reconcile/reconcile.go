@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"strings"
+	"sync/atomic"
 
 	"github.com/phischl/paddock-mdm/agent/internal/fsutil"
 	"github.com/phischl/paddock-mdm/pkg/bundle"
@@ -105,12 +107,29 @@ type System interface {
 // dropped.
 type Events struct {
 	Emit func(typ string, data any)
+	// loginReports counts the login.* events emitted: the server keeps only the latest of them per device, so a
+	// reconciler can tell whether its own report was replaced since.
+	loginReports atomic.Uint64
 }
 
 func (e *Events) emit(typ string, data any) {
-	if e != nil && e.Emit != nil {
+	if e == nil {
+		return
+	}
+	if strings.HasPrefix(typ, "login.") {
+		e.loginReports.Add(1)
+	}
+	if e.Emit != nil {
 		e.Emit(typ, data)
 	}
+}
+
+// loginCount is the number of login.* events emitted so far; 0 without Events.
+func (e *Events) loginCount() uint64 {
+	if e == nil {
+		return 0
+	}
+	return e.loginReports.Load()
 }
 
 // ErrParentNotTrusted refuses a write or delete below a parent directory that is a symlink or that someone other

@@ -596,7 +596,12 @@ func TestChangeRequestSettingsSerialized(t *testing.T) {
 			deadline := time.Now().Add(30 * time.Second)
 			for {
 				var waiting int
-				if err := holder.QueryRow(ctx, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted").Scan(&waiting); err != nil {
+				// The test database is shared with concurrent tests, so only waiters on this organization's settings key
+				// count; pg_locks splits the 64-bit key into classid (high) and objid (low).
+				if err := holder.QueryRow(ctx, `SELECT count(*) FROM pg_locks
+WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+  AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('settings:' || $1::text || ':' || $2::text, 0)`,
+					setting, o.id.String()).Scan(&waiting); err != nil {
 					t.Fatal(err)
 				}
 				if waiting == len(ids) {
