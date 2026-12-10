@@ -80,7 +80,7 @@ device and are never stored:
 | `paddock_agent_binary_known` | no process that is named `paddockd`, runs a file named `paddockd` or below `/opt/paddock/agent/`, or was started by `paddock-supervisor` runs an executable whose SHA-256 is outside the published agent releases (ADR 0056). The query hashes those executables on the device to answer one yes/no question; no hash, path or process data is collected. |
 
 The CIS- and BSI-oriented baseline checks (`bl_*`, [baseline.md](baseline.md)) are policies of the same kind: a single
-yes/no query per check (`SELECT 1 …`, which returns a row when the host passes) over the osquery tables listed in
+yes/no query per check (`SELECT 1 …`, which returns a row when the host passes) over the osquery and fleetd tables listed in
 baseline.md, never below `/home`, never the process table, sockets or browser data. They add these policies; the row
 for `disk_encrypted` above is the seventeenth check of the baseline. **No row of any of these queries leaves the
 device**; Fleet receives pass or fail:

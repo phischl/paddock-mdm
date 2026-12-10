@@ -1291,3 +1291,129 @@ and §11 stand).
 
 - A check of the shipped catalog other than the two consistency cases cannot be toggled on a VM.
 - `listDeviceBaseline` returns a `bl_ssh_*` key before PDK-1196 is done.
+
+## Amendment 2026-12-10 a (architect, PDK-1334) — firewall check reads the loaded ruleset
+
+Status: Accepted (architect, 2026-12-10; source chosen by the coordinator, §F16). Binding; where it contradicts
+decision 2, the `bl_firewall_enabled` row of §6.1 or the firewall part of §8, it wins.
+
+### Trigger
+
+The system gate `TestBaselineGates` (PDK-1182) found on both test VMs (Ubuntu 24.04 and 26.04) that
+`bl_firewall_enabled` never passes: osquery's `augeas` table returns no row for `/etc/ufw/ufw.conf`, also with the
+lens directory given, so the second half of the query of PDK-1174 is never true. Every device showed the check as
+failing.
+
+### Findings (probes on both VMs, 2026-12-09, identical on both)
+
+- ufw runs on the nftables backend (`iptables v1.8.10 (nf_tables)`); `iptables-legacy` holds no ufw rule.
+- `systemd_units` carries no signal: `ufw.service` is a one-shot unit and stays `active`/`exited` after
+  `ufw disable`. osquery's `iptables` and `kernel_modules` tables do not separate the states either.
+- `parse_ini` on `/etc/ufw/ufw.conf` follows the file only: it answers "enabled" for `ENABLED=yes` while no rule is
+  loaded.
+- fleetd's table `nftables` separates the real state. fleetd runs `nft -jat list ruleset` (it looks for `nft` in
+  `/usr/bin` and `/usr/sbin`) and flattens the JSON to one row per value with the columns `fullkey`, `parent`, `key`,
+  `value`, `query`. With ufw enabled there is exactly one row `key = 'name'`, `value = 'ufw-user-input'`,
+  `parent = 'nftables/29/chain'` (the number is the position in the ruleset and not stable); with ufw disabled, and
+  with `ENABLED=yes` in the file but no rules loaded, there is none. Two more rows carry the value
+  `ufw-user-input` (a jump target and a rule's chain reference); the query does not match them.
+- The table exists only in the running fleetd (orbit extension), which is where Fleet evaluates policies. A
+  stand-alone `osqueryd -S` does not have it.
+
+### Options weighed
+
+1. **Keep `augeas`, ship a lens.** − No lens of fleetd's osquery maps the file; shipping one is a new artifact on
+   every device, and the result would still follow the file, not the packet filter.
+2. **`parse_ini` on `ufw.conf`.** + A core osquery table. − Passes with `ENABLED=yes` and no rule loaded: the check
+   would report a firewall that filters nothing.
+3. **Remove the check, or report it as not evaluated.** − The catalog loses its only A.8.20 firewall check; needs a
+   migration for stored results and exceptions.
+4. **fleetd's `nftables` table, match ufw's chain.** + Reads what the kernel enforces; the key, stored results and
+   exceptions stay. − Recognizes ufw on nftables only; needs the `nft` command on the device. **Chosen.**
+
+### Decisions
+
+1. `server/internal/inventory/policies/baseline/bl_firewall_enabled.sql` keeps its six header lines unchanged; its
+   query is exactly:
+
+   ```sql
+   SELECT 1 WHERE EXISTS (SELECT 1 FROM nftables WHERE key = 'name' AND value = 'ufw-user-input' AND parent LIKE '%/chain');
+   ```
+
+   The check passes when the loaded nftables ruleset has a chain named `ufw-user-input`. It matches the chain's name
+   row only, never any row with that value.
+2. The `systemd_units` condition on `ufw.service` is dropped. Reason: the unit's state does not follow the firewall
+   (it stays active after `ufw disable`), so it never turns a wrong pass into a fail, while a unit that is inactive
+   although the rules are loaded (`ufw enable` on a device whose unit did not start at boot) would turn a right pass
+   into a fail. The file `/etc/ufw/ufw.conf` is not read any more. The query reads one table.
+3. Decision 2's table list gains the fleetd table `nftables`. `augeas` and `systemd_units` stay in the list
+   (`systemd_units` is used by other checks; no shipped query uses `augeas` after this change, and removing it from
+   the list is not part of this amendment). The unit test of decision 2 allows `nftables` and pins the query of
+   decision 1.
+4. §6.1, row `bl_firewall_enabled`: *Passes when* = "the loaded nftables ruleset has ufw's chain `ufw-user-input`
+   (ufw is enabled and its rules are loaded)"; *Table* = `nftables` (fleetd). Severity, `iso` and the key are
+   unchanged.
+5. The `sets` line stays `managed file + unit`: `ENABLED=yes` in the managed file `/etc/ufw/ufw.conf` together with
+   a (re)start of the managed unit `ufw.service` loads the ruleset, which is what the check now reads. The file alone
+   no longer makes the check pass; the documents say so.
+6. Limitation, to be stated in `docs/compliance/baseline.md`, the portal help text of the check and
+   `privacy.md`'s "passes when" row: the check recognizes **ufw on the nftables backend** only (Ubuntu's default).
+   It fails on a device that is protected by ufw on `iptables-legacy`, by firewalld, or by nftables rules written
+   without ufw, and on a device without the `nft` command (package `nftables`). An organization with such devices
+   records an exception for the check. Recognizing other firewalls is PDK-1336 (0.1.0-alpha.13).
+7. Stored data: none changes. The key is unchanged, so `inventory_policy_result` rows, exceptions
+   (`organization_baseline_exception`), snapshots and audit events stay valid; there is no migration. The worker's
+   existing policy push updates the query of the Fleet policy of the same name; results turn to the real state with
+   the next inventory cycle. No released version carries the check.
+8. ADR 0060 needs no amendment. Its decision 1 binds a query to "the tables the plan lists", which this amendment
+   extends; a fleetd table is already part of that list (`fleetd_sshd_config`); the query returns at most a constant
+   row and reads nothing below `/home`, no process table, no sockets and no browser data. fleetd reads the whole
+   ruleset on the device to answer one yes/no question; no rule leaves the device.
+
+### System gate (`test/system/baseline_test.go`, case `bl_firewall_enabled`; adjusted on the PDK-1182 branch)
+
+The toggle stays; no assertion is dropped. The case MUST be:
+
+- **save:** fail when `ufw` or `nft` is missing; record whether `ufw status` says `Status: active`, whether
+  `ufw show added` lists `ufw allow 22/tcp`, a copy of `/etc/ufw/ufw.conf`, and whether the package `ufw` is held;
+  hold the package; then run `ufw allow 22/tcp`. The rule is added before the first state so that no state of the
+  case, and no restart of `ufw.service` during it, can cut the gate's SSH connection.
+- **fail:** `ufw disable`, then set `ENABLED=yes` in `/etc/ufw/ufw.conf` by `sed`. This is the file-only state: the
+  file claims a firewall and no rule is loaded. The check MUST answer failing; this is what separates the new source
+  from the old one.
+- **pass:** `ufw --force enable` (the `22/tcp` rule of *save* is loaded with it). The check MUST answer passing.
+- **restore:** delete the `22/tcp` rule unless it was there before; `ufw --force enable` or `ufw disable` according
+  to the saved status; copy the saved `ufw.conf` back last (`ufw enable` and `ufw disable` rewrite `ENABLED`);
+  release the hold unless the package was held before.
+- **verify:** in both states, read
+  `SELECT value AS v FROM nftables WHERE key = 'name' AND value = 'ufw-user-input' AND parent LIKE '%/chain';`
+  and expect exactly one row while passing and none while failing. The query MUST go through the running fleetd:
+  `osqueryd -S --json --connect <socket>`, the socket taken from `--extensions_socket=` of the running `osqueryd`
+  (the helper `osqueryShell` starts a stand-alone shell, which has no `nftables` table). The assertion on the
+  `augeas` mapping is replaced by this one.
+
+The gate still fails when the check stays unanswered. Decision 2 of amendment 2026-12-09 e (every shipped check has
+a gate case) is unaffected.
+
+### Acceptance criterion
+
+**AUD-12-5** Given a device of an organization with the baseline on, when ufw is enabled on it (nftables backend),
+then an organization administrator, operator or auditor sees *Host firewall is enabled* as passing for that device
+in the portal after the next inventory cycle; when ufw is disabled, also while `/etc/ufw/ufw.conf` says
+`ENABLED=yes`, they see it as failing.
+
+### Stop conditions (join §11)
+
+- The query of decision 1 errors or stays unanswered on a test VM whose fleetd is running.
+- The query passes on a test VM in the file-only state, or fails with ufw enabled.
+- A change outside the files of the PDK-1334 brief, a migration or a new dependency turns out to be needed.
+
+### Risks and open points
+
+- A fleetd release may change the flattening or drop the table: the system gate on both VMs catches it (ADR 0060,
+  consequences: every query is re-checked per Ubuntu release).
+- The check tests that ufw's chain is loaded, not what the rules allow; an enabled ufw with an `allow` default
+  passes. That is the scope of "firewall is enabled" and unchanged from PDK-1174.
+- Only the IPv4 chain is matched (`ufw6-user-input` is ufw's IPv6 chain); ufw loads both together.
+- Open (default chosen): whether `nft` is present on every supported installation was verified on the two test VMs
+  only. Default: documented as a requirement of the check; PDK-1336 covers a fallback.

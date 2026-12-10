@@ -8,7 +8,7 @@ import (
 )
 
 var (
-	baselineTables   = []string{"augeas", "apparmor_profiles", "deb_packages", "disk_encryption", "file", "kernel_modules", "mounts", "secureboot", "shadow", "system_controls", "systemd_units", "fleetd_sshd_config"}
+	baselineTables   = []string{"augeas", "apparmor_profiles", "deb_packages", "disk_encryption", "file", "kernel_modules", "mounts", "secureboot", "shadow", "system_controls", "systemd_units", "fleetd_sshd_config", "nftables"}
 	tableRef         = regexp.MustCompile(`(?i)\b(?:from|join)\s+([a-z_]+)`)
 	pathLiteral      = regexp.MustCompile(`'(/[^']*)'`)
 	forbiddenRoots   = []string{"/home", "/root", "/var/lib/paddock", "/etc/ssh"}
@@ -76,6 +76,32 @@ func TestCheckQueryRulesRejects(t *testing.T) {
 	if got := checkQueryRules("SELECT 1 FROM file WHERE path = '/etc/shadow'"); got != "" {
 		t.Errorf("valid query rejected: %s", got)
 	}
+	if got := checkQueryRules("SELECT 1 FROM nftables WHERE key = 'name'"); got != "" {
+		t.Errorf("valid query rejected: %s", got)
+	}
+}
+
+// TestFirewallCheckReadsLoadedRuleset (plan M21 amendment 2026-12-10 a): the check matches the name row of ufw's
+// chain in fleetd's nftables table and reads neither ufw.conf nor the unit state.
+func TestFirewallCheckReadsLoadedRuleset(t *testing.T) {
+	checks, err := Baseline()
+	if err != nil {
+		t.Fatalf("Baseline: %v", err)
+	}
+	for _, c := range checks {
+		if c.Key != "bl_firewall_enabled" {
+			continue
+		}
+		const want = "SELECT 1 WHERE EXISTS (SELECT 1 FROM nftables WHERE key = 'name' AND value = 'ufw-user-input' AND parent LIKE '%/chain');"
+		if c.Query != want {
+			t.Errorf("query = %q, want %q", c.Query, want)
+		}
+		if c.Sets != "managed file + unit" {
+			t.Errorf("sets = %q, want %q", c.Sets, "managed file + unit")
+		}
+		return
+	}
+	t.Fatal("check bl_firewall_enabled is missing from the catalog")
 }
 
 func checkQueryRules(query string) string {
