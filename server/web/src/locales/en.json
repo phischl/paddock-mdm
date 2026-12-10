@@ -1512,7 +1512,7 @@
       "encryption": "Disk encryption",
       "agent": "Agent version",
       "security": "Security updates",
-      "reboot": "Reboot",
+      "reboot": "Restart",
       "login": "Login configuration",
       "sudo": "Sudo configuration",
       "notReported": "Not reported",
@@ -1522,8 +1522,8 @@
       "configFailed": "Failed",
       "agentCurrent": "Current",
       "agentOutdated": "Outdated",
-      "rebootRequired": "Reboot required",
-      "rebootNone": "Not required"
+      "rebootRequired": "Restart required",
+      "rebootNone": "No restart required"
     },
     "copyId": "Copy device ID",
     "copied": "Copied.",
@@ -2881,7 +2881,7 @@
       "heldBack": "Kept back",
       "holds": "Held packages",
       "noHolds": "None",
-      "rebootRequired": "The device needs a reboot to finish its updates. Paddock restarts it only when a restart policy in enforce mode applies.",
+      "rebootRequired": "The device needs a restart to finish its updates. Paddock restarts it only when a restart policy in enforce mode applies.",
       "conflict": "{package} is held with different versions ({versions}); the device keeps {chosen}."
     }
   },
@@ -3222,7 +3222,7 @@
       "notEncrypted": "Not encrypted",
       "criticalHigh": "Critical / high CVEs",
       "securityOverdue": "Security updates overdue",
-      "rebootRequired": "Reboot required",
+      "rebootRequired": "Restart required",
       "ofActive": "of {count} active",
       "silentNote": "{count, number} without contact for more than 15 minutes, {critical, number} critical",
       "presumedLostNote": "retire, lock or keep",
@@ -3258,7 +3258,7 @@
     "updates": {
       "title": "Updates and agent rollout",
       "securityOverdue": "Security updates overdue (> 48 h)",
-      "rebootRequired": "Reboot required",
+      "rebootRequired": "Restart required",
       "agent": "Agent {version}",
       "agentOnCurrent": "{on} / {active} on the current release",
       "agentNone": "No agent rollout completed yet",
@@ -3541,8 +3541,8 @@
       "help": "At least one local account has an empty password, or the shadow file could not be read. Set a password or lock the account (passwd -l)."
     },
     "bl_no_reboot_pending": {
-      "title": "No reboot is pending",
-      "help": "The device has installed updates that need a restart (/var/run/reboot-required exists). Restart the device; the reboot policy of Paddock can schedule restarts outside working hours."
+      "title": "No restart is pending",
+      "help": "The device has installed updates that need a restart (/var/run/reboot-required exists). Restart the device; the restart policy of Paddock can schedule restarts outside working hours."
     },
     "bl_ptrace_restricted": {
       "title": "ptrace is restricted",
