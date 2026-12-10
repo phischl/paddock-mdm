@@ -214,61 +214,6 @@ func (q *Queries) GetDeviceUninstall(ctx context.Context, id uuid.UUID) (GetDevi
 	return i, err
 }
 
-const insertOffboardingUninstalls = `-- name: InsertOffboardingUninstalls :many
-INSERT INTO device_command (id, organization_id, device_id, type, params, status, issued_at, expires_at)
-SELECT uuidv7(), d.organization_id, d.id, 'uninstall', $1::jsonb, 'pending', $2::timestamptz,
-       $3::timestamptz
-FROM device d
-WHERE d.id = ANY($4::uuid[]) AND d.state = 'active'
-  AND NOT (d.uninstall_requested_at IS NOT NULL AND d.uninstalled_at IS NULL)
-  AND NOT EXISTS (
-    SELECT 1 FROM revocation_request r
-    WHERE r.device_id = d.id AND r.action IN ('lock','destroy') AND r.status IN ('requested','approved','issued','delivered')
-  )
-ORDER BY d.id
-RETURNING id, device_id
-`
-
-type InsertOffboardingUninstallsParams struct {
-	Params    json.RawMessage
-	IssuedAt  time.Time
-	ExpiresAt time.Time
-	LockedIds []uuid.UUID
-}
-
-type InsertOffboardingUninstallsRow struct {
-	ID       uuid.UUID
-	DeviceID uuid.UUID
-}
-
-// Every locked active device without an open uninstall and without an open Lock or Destroy (the condition of
-// DeviceHasOpenRevocation). Only the devices LockActiveDevicesForOffboarding locked, so a device that becomes active
-// in between is neither issued nor counted.
-func (q *Queries) InsertOffboardingUninstalls(ctx context.Context, arg InsertOffboardingUninstallsParams) ([]InsertOffboardingUninstallsRow, error) {
-	rows, err := q.db.Query(ctx, insertOffboardingUninstalls,
-		arg.Params,
-		arg.IssuedAt,
-		arg.ExpiresAt,
-		arg.LockedIds,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []InsertOffboardingUninstallsRow{}
-	for rows.Next() {
-		var i InsertOffboardingUninstallsRow
-		if err := rows.Scan(&i.ID, &i.DeviceID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listCancelledDeviceCommands = `-- name: ListCancelledDeviceCommands :many
 SELECT id, device_id FROM device_command WHERE status = 'cancelled' AND finished_at >= $1::timestamptz
 `
@@ -299,37 +244,8 @@ func (q *Queries) ListCancelledDeviceCommands(ctx context.Context, since time.Ti
 	return items, nil
 }
 
-const lockActiveDevicesForOffboarding = `-- name: LockActiveDevicesForOffboarding :many
-
-SELECT id FROM device WHERE state = 'active' ORDER BY id FOR NO KEY UPDATE
-`
-
-// Organization offboarding (plan M17 decisions 3 and 4, amendment e points 1, 4–6): the deletion request issues
-// uninstall leave to every active device as the system and marks it with its reason; cancelling the deletion withdraws
-// exactly the marked ones. Both work set-based with a constant number of statements. The locks are FOR NO KEY UPDATE:
-// they serialize with LockDevice and the other uninstall writers but not with the FOR KEY SHARE of foreign-key checks,
-// so the organization's devices keep reporting meanwhile.
-func (q *Queries) LockActiveDevicesForOffboarding(ctx context.Context) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, lockActiveDevicesForOffboarding)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []uuid.UUID{}
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const lockOffboardingUninstalls = `-- name: LockOffboardingUninstalls :many
+
 SELECT d.id AS device_id, c.id AS command_id, c.status
 FROM device d JOIN device_command c ON c.id = d.uninstall_command_id
 WHERE d.uninstall_reason = 'organization_offboarding' AND d.uninstalled_at IS NULL
@@ -343,6 +259,11 @@ type LockOffboardingUninstallsRow struct {
 	Status    string
 }
 
+// Organization offboarding (plan M17 decisions 3 and 4, amendment e points 1, 4–6, amendment x): the worker issues
+// uninstall leave to every active device as the system and marks it with its reason (paddock_offboard_issue_uninstalls,
+// migration 00188); cancelling the deletion withdraws exactly the marked ones, set-based with a constant number of
+// statements. The locks are FOR NO KEY UPDATE: they serialize with LockDevice and the other uninstall writers but not
+// with the FOR KEY SHARE of foreign-key checks, so the organization's devices keep reporting meanwhile.
 func (q *Queries) LockOffboardingUninstalls(ctx context.Context) ([]LockOffboardingUninstallsRow, error) {
 	rows, err := q.db.Query(ctx, lockOffboardingUninstalls)
 	if err != nil {
@@ -469,26 +390,6 @@ func (q *Queries) SetDeviceUninstall(ctx context.Context, arg SetDeviceUninstall
 		&i.HardwareUuidSharedReportedAt,
 	)
 	return i, err
-}
-
-const setOffboardingUninstalls = `-- name: SetOffboardingUninstalls :execrows
-UPDATE device d SET uninstall_requested_at = $1::timestamptz, uninstall_mode = 'leave',
-  uninstall_command_id = c.id, uninstalled_at = NULL, uninstall_reason = 'organization_offboarding'
-FROM device_command c
-WHERE c.id = ANY($2::uuid[]) AND c.device_id = d.id
-`
-
-type SetOffboardingUninstallsParams struct {
-	RequestedAt time.Time
-	CommandIds  []uuid.UUID
-}
-
-func (q *Queries) SetOffboardingUninstalls(ctx context.Context, arg SetOffboardingUninstallsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setOffboardingUninstalls, arg.RequestedAt, arg.CommandIds)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const uninstallResultPending = `-- name: UninstallResultPending :one

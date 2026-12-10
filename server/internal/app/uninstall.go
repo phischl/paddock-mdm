@@ -311,52 +311,6 @@ func (u *Uninstalls) Cancel(ctx context.Context, deviceID uuid.UUID) (pgstore.De
 	return out, err
 }
 
-// requestForOffboarding issues the command uninstall (mode leave) to every active device of the context's
-// organization for its deletion and marks each request with the reason organization_offboarding (plan M17 decision 3,
-// amendment e points 1, 2 and 5). It runs in one transaction with a constant number of statements, so a failed
-// request leaves no device with an uninstall. It records no audit event: the platform administrator's
-// organization.deletion_requested stands for every device. A device with an open uninstall or an open Lock or Destroy
-// is skipped and counted. The commands expire at expiresAt instead of after the uninstall's default lifetime, and no
-// command.issued message is queued (the action is a platform action whose outbox rows belong to the platform
-// pseudo-organization): the worker's command round publishes them within one interval. Only
-// Organizations.RequestDeletion calls it.
-func (u *Uninstalls) requestForOffboarding(ctx context.Context, expiresAt time.Time) (issued, skipped int, err error) {
-	params, err := json.Marshal(command.UninstallParams{Mode: command.UninstallLeave})
-	if err != nil {
-		return 0, 0, err
-	}
-	err = u.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
-		locked, err := q.LockActiveDevicesForOffboarding(ctx)
-		if err != nil {
-			return fmt.Errorf("lock active devices: %w", err)
-		}
-		now := u.now().UTC()
-		cmds, err := q.InsertOffboardingUninstalls(ctx, pgstore.InsertOffboardingUninstallsParams{
-			Params: params, IssuedAt: now.Truncate(time.Second), ExpiresAt: expiresAt, LockedIds: locked,
-		})
-		if err != nil {
-			return fmt.Errorf("insert commands: %w", err)
-		}
-		ids := make([]uuid.UUID, len(cmds))
-		for i, c := range cmds {
-			ids[i] = c.ID
-		}
-		n, err := q.SetOffboardingUninstalls(ctx, pgstore.SetOffboardingUninstallsParams{RequestedAt: now, CommandIds: ids})
-		if err != nil {
-			return fmt.Errorf("set uninstall requests: %w", err)
-		}
-		if n != int64(len(cmds)) {
-			return fmt.Errorf("app: %d uninstall requests set for %d commands", n, len(cmds))
-		}
-		issued, skipped = len(cmds), len(locked)-len(cmds)
-		return nil
-	})
-	if err != nil {
-		return 0, 0, err
-	}
-	return issued, skipped, nil
-}
-
 // cancelForOffboarding withdraws the offboarding uninstalls of the context's organization that its devices have not
 // received, in one transaction with a constant number of statements and without audit events (plan M17 amendment e
 // points 3 and 6: the platform administrator's organization.deletion_cancelled stands for every device). A pending

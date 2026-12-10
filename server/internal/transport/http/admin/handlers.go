@@ -591,6 +591,10 @@ func toOrganizationDeletion(o pgstore.Organization) *adminapi.OrganizationDeleti
 	if o.DeletionUninstallsSkipped != nil {
 		d.UninstallsSkipped = int(*o.DeletionUninstallsSkipped)
 	}
+	if o.DeletionUninstallsIssuedAt != nil {
+		at := o.DeletionUninstallsIssuedAt.UTC()
+		d.UninstallsIssuedAt = &at
+	}
 	if o.AuditFinalVerifiedAt != nil && o.AuditFinalOutcome != nil {
 		at := o.AuditFinalVerifiedAt.UTC()
 		outcome := adminapi.OrganizationDeletionAuditFinalOutcome(*o.AuditFinalOutcome)

@@ -162,6 +162,17 @@ groups:
         annotations:
           summary: "An organization deletion round overran"
           description: "An organization deletion round took longer than 2 minutes in the last 30 minutes; a deletion step stopped yielding to the other organizations. See paddock_offboarding_step_yields_total and the worker's log."
+      # A deletion request whose uninstalls the worker has not finished issuing after 30 minutes (plan M17 amendment
+      # x-3.7, PDK-1101): a failing page is retried every round and recorded once per error code, so a lasting failure
+      # shows here instead of as a flood of failure events; the grace period does not start until the issue is done.
+      - alert: PaddockOrganizationDeletionIssueStuck
+        expr: max(paddock_offboarding_uninstalls_issuing_oldest_seconds) > 1800
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "An organization deletion has not finished issuing its uninstalls"
+          description: "The oldest pending organization deletion still issues the uninstalls of its devices after {{ $value | humanizeDuration }}; its grace period has not started. See organization.deletion_step_failed with step uninstalls, paddock_offboarding_issue_failures_total and the worker's log."
       # The worker's readiness does not wait for its consumer of worker.offboarding (PDK-1017, main §45), so a broker
       # that refuses it (the upgrade's step broker did not run) or a lost session shows only here. 15 min cover the
       # consumer's reconnects (backoff up to 30 s) and a broker restart; while it lasts, step audit_final of an

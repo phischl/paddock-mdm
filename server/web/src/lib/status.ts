@@ -104,6 +104,8 @@ export function attentionStatus(kind: AttentionKind): StatusView {
     case 'sudo_apply_failed':
     case 'patch_sla_breached':
     case 'baseline_failed':
+    case 'fleetd_silent':
+    case 'agent_binary_changed':
     case 'reboot_overdue':
       return { status: 'warn', label }
     case 'revocation_pending':
