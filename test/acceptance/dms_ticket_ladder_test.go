@@ -54,7 +54,7 @@ func turnDMSOff(t *testing.T, alice *env.Portal) {
 // ticketKeys returns the time-ticket keys of the device's bundle, the keys its agent verifies tickets with.
 func ticketKeys(t *testing.T, d *devicesim.Device) map[string]ed25519.PublicKey {
 	t.Helper()
-	// A new device's first bundle is schema v1 without keys until it has reported the schema versions it reads.
+	// The bundle offered before the device has reported the schema versions it reads is schema v1 without keys.
 	b := latestBundle(t, d, time.Minute, func(b *bundle.Bundle) bool { return b.Keys != nil && len(b.Keys.TimeTicket) > 0 })
 	keys := map[string]ed25519.PublicKey{}
 	for _, k := range b.Keys.TimeTicket {
@@ -175,6 +175,8 @@ func ladderStallSetup(t *testing.T, name string) (*devicesim.Device, map[string]
 	t.Helper()
 	alice := setLadderDMS(t, ladderPeriod, []int{ladderWarn})
 	d := activeDevice(t, alice, "", name)
+	// Only a schema v2 bundle carries the time-ticket keys the device verifies its tickets with.
+	d.SchemaVersions = []int{1, 2}
 	org := d.Config.OrganizationID
 	keys := ticketKeys(t, d)
 	waitCompleteLadder(t, org)
