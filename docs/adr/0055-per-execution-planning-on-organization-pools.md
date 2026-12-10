@@ -1116,3 +1116,89 @@ none to 560 036 that the implementer saw with the earlier view was not reproduce
 - Tests: `TestAttentionPlansBoundedInEveryStatisticsState` stays as specified; `TestAttentionFunctionMatchesBranches`
   (AC4) also asserts the three new columns for each kind. The (8a) "Test" paragraph for decision 30 lapses. Decision 29
   applies to the new column list.
+
+## Amendment 2026-12-10 (8c) — The JIT test plans the function's statement; the sqlc override by column name is accepted (PDK-1283 third stop)
+
+Status of this amendment: Accepted (architect, 2026-12-10). It adds decisions 34 and 35 and restates one existing test
+as condition 6 of amendment (8) allows. No change to privileges, settings or row-level security.
+
+### Decision
+
+34. **`TestOrganizationPoolPlansPerExecution/attention view not JIT-compiled` is restated, not dropped.** The view is
+    now a Function Scan with the default estimate of 1000 rows; JIT acts on the statement the function executes, so the
+    old check ("with `jit = on` the view is JIT-compiled because the seed exceeds the thresholds") cannot hold: with the
+    bounded plan the seed's estimated cost is below `jit_above_cost` (the property that the plans are cheap is the
+    point of amendment 8). The restated test (1) reads the constant statement from `pg_proc.prosrc` of the function
+    (between `EXECUTE $q$` and the last `$q$`), (2) plans it with `EXPLAIN (FORMAT JSON)` in the large organization on
+    the organization pool, with `enable_nestloop = off` (the function's setting) and `jit_above_cost = 0` so every plan
+    qualifies for JIT, and asserts no `JIT` key under the pool's settings, and (3) asserts that after `SET LOCAL jit =
+    on` the same plan has a `JIT` key, so the check can see JIT at all. It is stricter than before: the pool's `jit =
+    off` alone must prevent JIT on a plan for which every threshold is 0, independent of the seed's size. Proven by
+    running the `db` package test against the implementation: PASS. Exact subtest, replacing the old one in
+    `server/internal/platform/db/planning_test.go` (the file already imports `strings`):
+
+    ```go
+    t.Run("attention view not JIT-compiled", func(t *testing.T) {
+    	const open, closing = "EXECUTE $q$", "$q$"
+    	statement := func(tx pgx.Tx) string {
+    		var source string
+    		if err := tx.QueryRow(ctx, "SELECT prosrc FROM pg_proc WHERE proname = 'paddock_attention_conditions'").Scan(&source); err != nil {
+    			t.Fatalf("read the attention function: %v", err)
+    		}
+    		start := strings.Index(source, open)
+    		end := strings.LastIndex(source, closing)
+    		if start < 0 || end <= start+len(open) {
+    			t.Fatalf("the attention function has no constant EXECUTE $q$ ... $q$ statement:\n%s", source)
+    		}
+    		return source[start+len(open) : end]
+    	}
+    	jitted := func(tx pgx.Tx) bool {
+    		for _, setting := range []string{"enable_nestloop = off", "jit_above_cost = 0"} {
+    			if _, err := tx.Exec(ctx, "SET LOCAL "+setting); err != nil {
+    				t.Fatalf("set %s: %v", setting, err)
+    			}
+    		}
+    		var raw []byte
+    		if err := tx.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+statement(tx)).Scan(&raw); err != nil {
+    			t.Fatalf("EXPLAIN the attention function's statement: %v", err)
+    		}
+    		var plan []map[string]json.RawMessage
+    		if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 {
+    			t.Fatalf("EXPLAIN the attention function's statement: %s %v", raw, err)
+    		}
+    		_, ok := plan[0]["JIT"]
+    		return ok
+    	}
+    	err := db.InOrgTx(pool, orgCtx(large), func(tx pgx.Tx) error {
+    		if jitted(tx) {
+    			t.Errorf("the organization pool JIT-compiles the attention function's statement in the large organization")
+    		}
+    		// The thresholds are 0 above, so every plan qualifies; without this the check would also pass if the plan
+    		// could not be JIT-compiled at all, which proves nothing.
+    		if _, err := tx.Exec(ctx, "SET LOCAL jit = on"); err != nil {
+    			return err
+    		}
+    		if !jitted(tx) {
+    			t.Errorf("with jit = on and jit_above_cost = 0 the attention function's statement is not JIT-compiled: the check cannot see JIT")
+    		}
+    		return nil
+    	})
+    	if err != nil {
+    		t.Fatal(err)
+    	}
+    })
+    ```
+
+    Rejected: `auto_explain` (needs superuser and writes to the server log, which a test cannot read) and `pg_stat_database`
+    JIT counters (flushed with delay, flaky).
+    `ROWS n` on the function is NOT set: it changes only the outer plans' estimate, which the six queries' plans
+    already handle, and any fixed n is wrong for some organization size (a small organization would get hash joins
+    sized for n; a large one still not for its real size); the bound comes from the function-local setting, not from
+    an estimate.
+35. **sqlc override by column name accepted.** `server/sqlc.yaml` gets `column: "*.last_contact_at"` with `go_type:
+    time.Time, pointer: true`. `last_contact_at` exists in one table (`device_status`, nullable) and as an output
+    column of the attention function; a cast in the view types it NOT NULL for sqlc and a column-specific override is
+    lost through the CTEs of `ListAttentionDevices`. The override is correct for every current use. A future NOT
+    NULL column with that name would generate a pointer type and fail to compile where used, which is a visible
+    failure, and `make gen` without diff is a gate. Alternatives (a `NULLIF` trick to make sqlc infer nullability, or
+    mapping in the adapter) are less direct and equally global in effect. The yaml comment of the implementation stays.
