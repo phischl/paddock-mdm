@@ -97,8 +97,11 @@ Every purge leaves an audit event in the same WORM chain as every other event, r
 
 - **`retention.purged`**: one event per run, organization and store when at least one row was deleted (or when the
   purge failed). Parameters: `store` (`device_login_event`, `device_user_seen`, `read_audit_window`, `audit_index`,
-  `audit_exports`, `device_command`, `device_alert`, `device_event_gap`, `action` (ADR 0032 amendments 2026-10-18 and
-  2026-10-31; the platform pseudo-organization's actions in that pseudo-organization), `change_set_before`, `compliance_snapshot`, `change_request`), `deleted` (number of rows), `cutoff` (RFC 3339;
+  `audit_exports`, `device_command`, `device_alert`, `device_event_gap`, `device_diagnostics`, `action` (ADR 0032
+  amendments 2026-10-18 and 2026-10-31; the platform pseudo-organization's actions in that pseudo-organization),
+  `change_set_before`, `change_request`, `user_offboarding`, `compliance_snapshot`, `offboarded_device` (platform
+  pseudo-organization), `retired_inventory` (only as a failure; the evidence of a purged retired device is
+  `device.inventory_purged`)), `deleted` (number of rows), `cutoff` (RFC 3339;
   rows older than it were deleted) and, for the audit index, `partition` (one event per dropped partition, recorded in the
   platform pseudo-organization); an expired export carries `export_id` and is recorded in its organization.
 - **`device.inventory_purged`**: one event per retired device whose inventory was deleted, in Paddock and in Fleet
