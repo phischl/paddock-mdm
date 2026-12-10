@@ -341,6 +341,8 @@ func serveWorker(ctx context.Context, l *config.Loader, common config.Common) er
 			Signer: signer}), platformPool)
 		return []func(context.Context) error{
 			named("ops-probe", worker.NewOpsProbe(signer, worker.DialCertExpiry(s.tlsAddr, nil), s.tlsHosts).Run),
+			named("time-ticket-probe", worker.NewTimeTicketProbe(app.NewDMS(runner, pool, cache, false, false), pool, cache,
+				devicecache.LadderFor(common.Development(), nil)).Run),
 			named("auto-unseal", worker.NewAutoUnsealObserver(platformPool, runner).Run),
 			named("commands", commands.Run),
 			named("escrow", escrowStore.Run),

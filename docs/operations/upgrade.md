@@ -253,6 +253,14 @@ superseded; the portal's bundle history stays.
   column nor deletes anything. After upgrading again, run `./paddock bundles prune --yes` once: it removes the versions
   that were superseded while 0.1.0-alpha.11 was running, because the migration does not mark them a second time.
 
+**Time tickets of the dead man's switch (ADR 0065).** The step `secrets` creates `.secrets/time_ticket_ladder_key`
+(listed as INFO by the check); there is no operator action. After `up` the compiler fills the ladder of every
+organization with the switch on at up to 10 000 pre-signed tickets per round (10 minutes; 3 per organization at the
+default settings, at most 8), so `PaddockTimeTicketLadderShort` can fire until the fill completes when an installation
+needs more than about 60 000 of them (about 20 000 organizations at the default settings, about 7 500 at 8 each). A
+rollback to 0.1.0-alpha.11 ignores the ladder, `tts:*` and the file, and an upgrade again creates a new file, which only
+means one rebuild.
+
 ### 0.1.0-alpha.11, from 0.1.0-alpha.10
 
 **Third-party images (2026-11-24).** Fleet moves to v4.96.0; because `FLEET_IMAGE` changed, a rollback restores the
