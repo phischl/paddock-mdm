@@ -131,7 +131,9 @@ type Login struct {
 	// lastFailure is the login.apply_failed reported last; the same failure is not reported again by every drift
 	// pass.
 	lastFailure string
-	pamBroken   bool
+	// failureReports is the count of login.* events right after lastFailure was reported.
+	failureReports uint64
+	pamBroken      bool
 	// Now is the clock of the installation back-off (nil: time.Now). After a package installation timed out,
 	// aptRetryAt is the earliest next attempt and aptTimeoutErr its error, reported meanwhile.
 	Now           func() time.Time
@@ -372,6 +374,15 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 	wasDenied := denied(l.read(DenyList))
 	if !l.fileIs(DenyList, st.wantDeny) {
 		if err := l.writeManaged(DenyList, st.wantDeny); err != nil {
+			// installPackages may have written a suspension or its lifting already: memory and record must carry it to
+			// the next pass of this process (plan M3b amendment 2026-12-09 b, rule 13).
+			flipped := suspendedConf(l.read(HimmelblauConf)) != wasSuspended
+			if flipped {
+				l.restartPending.Store(true)
+			}
+			if !l.settleSuspension(ctx, s, wasSuspended, intentWritten, false) && flipped {
+				l.persistPending(ctx)
+			}
 			return l.fail(r.ID, protocol.LoginStageDenyList, err)
 		}
 		changed = append(changed, "deny_list")
@@ -401,19 +412,7 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 		}
 		confErr = err
 	}
-	switch {
-	case !s.Suspended && l.suspensionPending:
-		l.suspensionPending, l.suspensionTerminated, l.suspensionSessions = false, 0, nil
-		l.persistPending(ctx)
-	case s.Suspended && !wasSuspended && suspendedConf(l.read(HimmelblauConf)):
-		l.suspensionPending, l.suspensionTerminated, l.suspensionSessions = true, 0, nil
-		l.restartPending.Store(true)
-		l.persistPending(ctx)
-	case intentWritten && !confApplied:
-		// The configuration write failed or a failed first installation took the configuration back: the intent
-		// owes nothing.
-		l.persistPending(ctx)
-	}
+	l.settleSuspension(ctx, s, wasSuspended, intentWritten, confApplied)
 	// A restart that failed after the suspension's configuration was written must be retried while the upgrade still
 	// fails: himmelblaud reads pam_allow_groups only at start, and the suspension no longer changes on later passes.
 	if (applyConf || l.packagesPresent()) && confErr == nil && l.restartPending.Load() {
@@ -469,6 +468,26 @@ func (l *Login) Apply(ctx context.Context, r bundle.Resource) Result {
 	return Result{ID: r.ID, Status: Changed}
 }
 
+// settleSuspension sets or clears the pending suspension from the configuration on disk, or takes back an intent that
+// owes nothing, and reports whether it persisted the record. Rules 5 and 13 of plan M3b amendment 2026-12-09 share it,
+// so that the normal path and an early return cannot diverge.
+func (l *Login) settleSuspension(ctx context.Context, s bundle.LoginSpec, wasSuspended, intentWritten, confApplied bool) bool {
+	switch {
+	case !s.Suspended && l.suspensionPending:
+		l.suspensionPending, l.suspensionTerminated, l.suspensionSessions = false, 0, nil
+	case s.Suspended && !wasSuspended && suspendedConf(l.read(HimmelblauConf)):
+		l.suspensionPending, l.suspensionTerminated, l.suspensionSessions = true, 0, nil
+		l.restartPending.Store(true)
+	case intentWritten && !confApplied:
+		// The configuration write failed or a failed first installation took the configuration back: the intent
+		// owes nothing.
+	default:
+		return false
+	}
+	l.persistPending(ctx)
+	return true
+}
+
 // failureCause is the stable part of an error: the errno when there is one, else the text. A file write puts a random
 // temporary name into its message, so on a read-only or full disk the text differs on every pass.
 func failureCause(err error) string {
@@ -479,15 +498,21 @@ func failureCause(err error) string {
 }
 
 // fail reports login.apply_failed once per distinct failure and returns the error result. A package operation
-// killed at its timeout has reason timeout.
+// killed at its timeout has reason timeout. A lasting deny-list failure is reported again once another login.* event
+// replaced it on the server.
 func (l *Login) fail(id, stage string, err error) Result {
-	if key := stage + ": " + failureCause(err); key != l.lastFailure {
+	key := stage + ": " + failureCause(err)
+	// A failing deny list holds back a lock's session action and a suspension; the admin must see it for as long as
+	// it lasts, not only until the next login.* event (for example login.nss_shield) replaces it.
+	replaced := stage == protocol.LoginStageDenyList && l.Events.loginCount() != l.failureReports
+	if key != l.lastFailure || replaced {
 		l.lastFailure = key
 		ev := protocol.LoginApplyFailed{Stage: stage, Message: err.Error()}
 		if errors.Is(err, context.DeadlineExceeded) {
 			ev.Reason = protocol.LoginFailureTimeout
 		}
 		l.Events.emit(protocol.EventLoginApplyFailed, ev)
+		l.failureReports = l.Events.loginCount()
 	}
 	return errorResult(id, fmt.Errorf("%s: %w", stage, err))
 }

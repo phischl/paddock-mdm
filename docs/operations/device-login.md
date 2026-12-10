@@ -232,10 +232,8 @@ agent itself restarts at the moment of the report, the report can appear twice.
 
 If the device cannot write its login deny list (`device.login_apply_failed` with stage `deny_list`), a pending
 suspension waits: the device neither restarts its login service nor ends sessions until the deny list can be written
-again. The device reports the failure once, and the attention page shows it as *Login configuration failed* until the
-device reports its next login event. Fix the cause on the device (usually a full or read-only file system), then
-restart the agent (`systemctl restart paddock-supervisor`), so that the suspension proceeds even when the failure
-happened during a Himmelblau upgrade.
+again. The attention page shows the failure as *Login configuration failed* for as long as it lasts. Fix the cause
+on the device (usually a full or read-only file system); the suspension then proceeds at the next pass.
 
 ## Break-glass accounts and sudo
 
