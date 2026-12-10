@@ -1031,3 +1031,88 @@ neighbours; it did not expose this.
 - Test: `TestAttentionPlansBoundedInEveryStatisticsState` stays as specified, in particular `ListAttentionDevices` in
   state stale with `-severity`, 50; it MUST pass at the unchanged bound. Result equality with state (c) covers the
   unchanged output.
+
+## Amendment 2026-12-10 (8b) — The function also returns the device columns of the attention page; decision 30 of (8a) is replaced (PDK-1283 second stop)
+
+Status of this amendment: Accepted (architect, 2026-12-10). It REPLACES decision 30 of amendment (8a); decision 31 of
+(8a) stays. Decisions 1 to 29 stay, except where decision 32 below extends the column list of decision 25. No change to
+privileges, `SECURITY INVOKER`, `search_path`, the settings of the function or row-level security.
+
+### Finding
+
+Implementation measured (8a) decision 30 and it failed: `ListAttentionDevices` read 5 460 113 tuples in state stale.
+The scalar subqueries are not primary-key lookups. For an organization the statistics do not know, the planner
+estimates one row, and `device_org_state_idx` / `device_status_disk_state_idx` (index condition: the row-level-security
+qualification `organization_id = current_setting('paddock.org_id')::uuid`) cost 0.30 against 0.42 for `device_pkey`;
+`id = p.device_id` then runs as a filter over the organization's 70 000 rows, once per page row. The architect
+re-measured two more candidates in the implementer's worktree (state stale, tuples = heap + index entries):
+- the same subqueries with `organization_id = current_setting('paddock.org_id')::uuid` added so both columns of the
+  unique index are bound: 5 460 113 became 2 730 113 (stale), still over the budget; the planner still takes the
+  organization-only index;
+- a second function `paddock_attention_device_rows(uuid[])` with `enable_nestloop = off`, called from the query:
+  700 048 in state stale — 48 over the budget (it reads `device` and `device_status` a second time, 140 000 tuples
+  each by the organization index), and a new function with its own grant.
+The cause is structural: any read of `device` or `device_status` outside the attention function is planned on the
+estimate "one row" and costs a second pass over the organization.
+
+### Options
+
+- **A — The function returns the device columns itself.** The body wraps its `UNION ALL` in a CTE `u` and ends with `SELECT
+  u.kind, u.device_id, u.hostname, u.since, u.detail, u.id, d.state, d.os_release, s.last_contact_at FROM u JOIN d ON
+  d.id = u.device_id LEFT JOIN s ON s.device_id = u.device_id`. `d` and `s` are the materialized CTEs the body
+  already has, so the join reads no table again (only CTE scans) and, with `enable_nestloop = off`, is a hash join.
+  + No extra tuples in any state; no new function, grant, setting or pool change; the query's final statement has no
+  join to `device`. − The function's and the view's column list grows by three columns; the other five queries carry
+  them through one more hash join over the condition rows. **Chosen.**
+- **B — A second function for the page lookup.** Measured: 700 048, over the budget; a second grant surface. Rejected.
+- **C — Scalar subqueries, with or without the organization bound.** Measured above, 5 460 113 and 2 730 113. Rejected.
+- **D — A statement-level `SET LOCAL enable_nestloop = off` in the adapter.** − A planner setting set from Go on one
+  statement; decision 25's point is that no such setting exists outside the function. Rejected.
+
+### Decision
+
+32. **Columns of the function and the view.** `paddock_attention_conditions()` returns
+    `TABLE (kind text, device_id uuid, hostname text, since timestamptz, detail text, id text, device_state text,
+    os_release jsonb, last_contact_at timestamptz)`; the three new columns are `device.state`, `device.os_release` and
+    `device_status.last_contact_at` of the condition's device (`NULL` without a status row). The body is decision 26's
+    body with its `UNION ALL` moved into `u AS (...)` after `s`, the CTE `d` additionally selecting `os_release`, and the
+    final `SELECT` above. The inner join to `d` loses no row: every condition's device is a row of `d` (that holds for
+    the revocation branch too: requests of retired devices are rows of `device`). The view `attention_condition` lists
+    nine columns: the six existing ones as before and `device_state`, `os_release`, `last_contact_at`, each with a
+    cast and the column alias list of the implementation (`::text`, `::jsonb`, `::timestamptz`).
+33. **`ListAttentionDevices`.** `ranked` selects `c.device_state, c.os_release, c.last_contact_at`; `grouped` selects them
+    and groups by them (`GROUP BY r.device_id, r.hostname, r.device_state, r.os_release, r.last_contact_at`; they are
+    one value per device); `page` selects them; the final statement is `SELECT p.device_id, p.hostname, p.severity,
+    p.since, p.conditions, p.device_state AS state, p.os_release, p.last_contact_at FROM page p ORDER BY <unchanged>`.
+    There is no join to `device` or `device_status` in the query. The result is the same rows and values as before. The
+    Go row type of `ListAttentionDevicesRow` MUST keep `LastContactAt *time.Time`: the cast in the view makes sqlc
+    generate `time.Time`, so the implementer restores the pointer type with sqlc's own mechanism (a column override
+    for that field or `sqlc.narg`-style nullability) and the handler, use case and API stay untouched; if that needs
+    an edit outside `server/internal/adapters/postgres/`, stop.
+    The other five queries are unchanged.
+
+### Measurement (architect, implementer's worktree, then reverted)
+
+`TestAttentionPlansBoundedInEveryStatisticsState` unchanged (bound 700 000, seed unchanged), decisions 32 and 33
+applied, heap + index entries per query:
+
+| query | stale | none | current |
+| --- | --- | --- | --- |
+| ListAttention | 420 042 | 420 039 | 210 055 |
+| CountAttention | 420 041 | 420 039 | 210 055 |
+| ListAttentionDevices | 420 041 | 420 039 | 210 055 |
+| CountAttentionDevices | 420 041 | 420 039 | 210 055 |
+| ListAttentionConditionKeys | 420 041 | 420 039 | 210 055 |
+| OverviewAttention | 420 041 | 420 039 | 210 055 |
+
+The test passed (results in states stale and none equal state current, 51 s). The rise of the five other queries in state
+none to 560 036 that the implementer saw with the earlier view was not reproduced: all six are at 420 039 here.
+
+### Consequences
+
+- + All six queries read the same number of tuples in a state, at half the budget or less; the cost no longer depends
+  on the page size or on the estimate for the page.
+- − The function carries three more columns through the other queries' condition rows (width, not tuples).
+- Tests: `TestAttentionPlansBoundedInEveryStatisticsState` stays as specified; `TestAttentionFunctionMatchesBranches`
+  (AC4) also asserts the three new columns for each kind. The (8a) "Test" paragraph for decision 30 lapses. Decision 29
+  applies to the new column list.
