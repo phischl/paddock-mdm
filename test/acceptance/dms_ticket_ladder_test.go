@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/phischl/paddock-mdm/pkg/bundle"
 	"github.com/phischl/paddock-mdm/pkg/dsse"
-	"github.com/phischl/paddock-mdm/pkg/protocol"
 	"github.com/phischl/paddock-mdm/pkg/timeticket"
 	"github.com/phischl/paddock-mdm/test/acceptance/devicesim"
 	"github.com/phischl/paddock-mdm/test/acceptance/internal/env"
@@ -54,11 +54,8 @@ func turnDMSOff(t *testing.T, alice *env.Portal) {
 // ticketKeys returns the time-ticket keys of the device's bundle, the keys its agent verifies tickets with.
 func ticketKeys(t *testing.T, d *devicesim.Device) map[string]ed25519.PublicKey {
 	t.Helper()
-	out := checkinUntil(t, d, 60*time.Second, func(out protocol.CheckinResponse) bool { return out.Bundle != nil })
-	b, err := d.Fetch(testContext(t, time.Minute), out.Bundle)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A new device's first bundle is schema v1 without keys until it has reported the schema versions it reads.
+	b := latestBundle(t, d, time.Minute, func(b *bundle.Bundle) bool { return b.Keys != nil && len(b.Keys.TimeTicket) > 0 })
 	keys := map[string]ed25519.PublicKey{}
 	for _, k := range b.Keys.TimeTicket {
 		pub, err := base64.StdEncoding.DecodeString(k.PublicKey)
