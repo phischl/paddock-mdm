@@ -105,9 +105,15 @@ case $state in "SecureBoot enabled"*) echo "passing mokutil: $state" ;; *) echo 
 		},
 		{
 			// Profiles of running processes are unloaded, too; the processes run on unconfined until the reload.
-			key:     "bl_apparmor_enforcing",
-			save:    `command -v aa-teardown >/dev/null`,
-			fail:    `if grep -q . /sys/kernel/security/apparmor/profiles; then aa-teardown >/dev/null; fi`,
+			key:  "bl_apparmor_enforcing",
+			save: `command -v aa-teardown >/dev/null`,
+			// aa-teardown on Ubuntu 24.04 can print "printf: I/O error" and exit non-zero while
+			// no profile stays in enforce mode (seen on paddock-u2404, 2026-12-10); the step therefore judges by the
+			// result, which is the failing condition of the check itself.
+			fail: `if grep -q . /sys/kernel/security/apparmor/profiles; then teardown=$(aa-teardown 2>&1) || true; fi
+if grep -q '(enforce)' /sys/kernel/security/apparmor/profiles; then
+echo "profiles still in enforce mode after aa-teardown: ${teardown:-}" >&2; exit 1
+fi`,
 			pass:    `grep -q '(enforce)' /sys/kernel/security/apparmor/profiles || systemctl restart apparmor.service`,
 			restore: `systemctl restart apparmor.service; systemctl try-restart snapd.apparmor.service || true`,
 		},
