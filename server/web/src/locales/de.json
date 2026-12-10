@@ -1525,7 +1525,7 @@
       "agentCurrent": "Aktuell",
       "agentOutdated": "Veraltet",
       "rebootRequired": "Neustart erforderlich",
-      "rebootNone": "Nicht erforderlich"
+      "rebootNone": "Kein Neustart erforderlich"
     },
     "copyId": "Geräte-ID kopieren",
     "copied": "Kopiert.",

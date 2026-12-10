@@ -1,4 +1,4 @@
--- title: No reboot is pending
+-- title: No restart is pending
 -- severity: medium
 -- iso: A.8.8
 -- cis: -
