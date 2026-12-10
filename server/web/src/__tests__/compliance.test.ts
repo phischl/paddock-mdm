@@ -175,7 +175,8 @@ describe('Compliance page (plan M21 §3.5)', () => {
   it('shows the date hint as a plain hint, not as an alert', async () => {
     const w = await mountPage('/compliance')
     expect(w.find('[data-testid="compliance-day-hint"]').text()).toBe('Empty shows today, live')
-    expect(w.find('.day-field [role="alert"]').exists()).toBe(false)
+    expect(w.findAll('[role="alert"]').some((a) => a.text().includes('Empty shows today, live'))).toBe(false)
+    expect(w.find('input[type="date"]').attributes('aria-describedby')).toBe('compliance-day-hint')
     expect(w.find('[data-testid="compliance-day-hint"]').attributes('role')).toBeUndefined()
   })
 
