@@ -2,6 +2,7 @@ package devicecache
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -11,6 +12,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/phischl/paddock-mdm/pkg/dsse"
+	"github.com/phischl/paddock-mdm/pkg/timeticket"
 )
 
 func newLadderToken(t *testing.T) string {
@@ -137,5 +141,44 @@ func TestLadderSealKeyring(t *testing.T) {
 	}
 	if !bytes.Equal(byBoth[1:9], fresh.ids[0][:]) {
 		t.Fatal("[k2, k1] sealed under another kid than kid(k2)")
+	}
+}
+
+// TestLadderSealEnvelopeBound: a rung seals an envelope up to ladderMaxEnvelope and refuses a larger one with an error
+// before anything is allocated for it; a real signed ticket stays far below the bound.
+func TestLadderSealEnvelopeBound(t *testing.T) {
+	k := mustKeyring(t, newLadderToken(t))
+	org := uuid.New()
+	slot := time.Unix(1_800_000_000/21600*21600, 0)
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := timeticket.Encode(timeticket.Ticket{OrganizationID: org.String(), IssuedAt: slot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := dsse.New(timeticket.PayloadType, payload, dsse.SignEd25519(priv, "time-ticket:v1", timeticket.PayloadType, payload)).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if 4*len(signed) > ladderMaxEnvelope {
+		t.Fatalf("a signed ticket has %d bytes; the bound %d leaves less than a factor of 4", len(signed), ladderMaxEnvelope)
+	}
+
+	for name, env := range map[string][]byte{"signed ticket": signed, "at the bound": bytes.Repeat([]byte{'x'}, ladderMaxEnvelope)} {
+		sealed, err := k.seal(org, slot, env)
+		if err != nil {
+			t.Fatalf("%s: seal: %v", name, err)
+		}
+		if got, err := k.Open(org, slot, sealed); err != nil || !bytes.Equal(got, env) {
+			t.Fatalf("%s: open = %d bytes, %v", name, len(got), err)
+		}
+	}
+
+	sealed, err := k.seal(org, slot, bytes.Repeat([]byte{'x'}, ladderMaxEnvelope+1))
+	if !errors.Is(err, errLadderEnvelope) || sealed != nil {
+		t.Fatalf("one byte over the bound: %d bytes, %v; want nil and errLadderEnvelope", len(sealed), err)
 	}
 }
