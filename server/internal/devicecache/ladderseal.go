@@ -15,10 +15,19 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/phischl/paddock-mdm/pkg/timeticket"
 )
 
 // ErrLadderKey reports a malformed ladder key file; the message never contains key material.
 var ErrLadderKey = errors.New("devicecache: malformed time-ticket ladder key")
+
+// errLadderEnvelope refuses to seal an envelope larger than ladderMaxEnvelope.
+var errLadderEnvelope = errors.New("devicecache: time-ticket envelope too large to seal")
+
+// ladderMaxEnvelope bounds the envelope a rung seals. The agent refuses a time ticket above timeticket.MaxEnvelopeSize,
+// so a larger rung could never be used; a signed ticket is a few hundred bytes, far below it.
+const ladderMaxEnvelope = timeticket.MaxEnvelopeSize
 
 // errLadderOpen is every failure to open a sealed rung: unknown key, wrong binding or tampering look the same.
 var errLadderOpen = errors.New("devicecache: cannot open a time-ticket ladder rung")
@@ -102,6 +111,9 @@ func ladderAAD(org uuid.UUID, slot time.Time, kid [ladderKIDLen]byte) []byte {
 }
 
 func (k *LadderKeyring) seal(org uuid.UUID, slot time.Time, envelope []byte) ([]byte, error) {
+	if len(envelope) > ladderMaxEnvelope {
+		return nil, fmt.Errorf("%w: %d bytes, at most %d", errLadderEnvelope, len(envelope), ladderMaxEnvelope)
+	}
 	kid := k.ids[0]
 	out := make([]byte, ladderHeaderLen, ladderHeaderLen+len(envelope)+k.aeads[0].Overhead())
 	out[0] = ladderSealVersion
