@@ -524,6 +524,9 @@ services:
       # The volume is mounted on the fleet user's home, so it belongs to that user (Fleet does not run as root).
       FLEET_VULNERABILITIES_DATABASES_PATH: /home/fleet
       FLEET_VULNERABILITIES_PERIODICITY: ${FLEET_VULNERABILITIES_PERIODICITY:-1h}
+      # Offline mode: Fleet skips its data downloads (api.github.com) and analyses the files already in the volume; the operator
+      # fills it by hand (ADR 0009 amendment 2026-12-08 (d)). Off by default.
+      FLEET_VULNERABILITIES_DISABLE_DATA_SYNC: ${FLEET_VULNERABILITIES_DISABLE_DATA_SYNC:-false}
       FLEET_LOGGING_JSON: "true"
       # Exported from files by /paddock/entrypoint.sh so that no secret is visible in `docker inspect`.
       FLEET_REDIS_PASSWORD_FROMFILE: /run/secrets/fleet_redis_password
@@ -810,11 +813,14 @@ services:
       PADDOCK_ESCROW_S3_BUCKET: paddock-escrow
       PADDOCK_BUNDLES_S3_ACCESS_KEY_FILE: /run/secrets/rustfs_bundles_gateway_access_key
       PADDOCK_BUNDLES_S3_SECRET_KEY_FILE: /run/secrets/rustfs_bundles_gateway_secret_key
+      # Seals and opens the pre-signed time tickets at rest (ADR 0065 decision 7); not needed for a restore.
+      PADDOCK_TIME_TICKET_LADDER_KEY_FILE: /run/secrets/time_ticket_ladder_key
     secrets:
       - rabbitmq_gateway_password
       - valkey_gateway_password
       - rustfs_bundles_gateway_access_key
       - rustfs_bundles_gateway_secret_key
+      - time_ticket_ladder_key
     networks: [edge, data]
     depends_on:
       paddock-migrate:
@@ -851,6 +857,7 @@ services:
       PADDOCK_BUNDLES_S3_BUCKET: paddock-bundles
       PADDOCK_BUNDLES_S3_ACCESS_KEY_FILE: /run/secrets/rustfs_bundles_compiler_access_key
       PADDOCK_BUNDLES_S3_SECRET_KEY_FILE: /run/secrets/rustfs_bundles_compiler_secret_key
+      PADDOCK_TIME_TICKET_LADDER_KEY_FILE: /run/secrets/time_ticket_ladder_key
     secrets:
       - db_paddock_compiler_url
       - fleet_enroll_secret
@@ -860,6 +867,7 @@ services:
       - approle_compiler_secret_id
       - rustfs_bundles_compiler_access_key
       - rustfs_bundles_compiler_secret_key
+      - time_ticket_ladder_key
     networks: [data]
     depends_on:
       paddock-migrate:
@@ -1193,6 +1201,7 @@ secrets:
   # The SMTP relay's password; empty for a relay without a username (plan M9 decision 41).
   smtp_password: { file: ./.secrets/smtp_password }
   escrow_reader_token: { file: ./.secrets/escrow_reader_token }
+  time_ticket_ladder_key: { file: ./.secrets/time_ticket_ladder_key }
   caddy_root_crt: { file: ./.secrets/caddy-root.crt }
   fleet_mysql_root_password: { file: ./.secrets/fleet_mysql_root_password }
   fleet_mysql_password: { file: ./.secrets/fleet_mysql_password }

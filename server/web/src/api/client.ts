@@ -1,6 +1,7 @@
 import createClient, { type Middleware } from 'openapi-fetch'
 import type { components, paths } from './schema'
 import { ListError, type Page } from '../lib/listQuery'
+import { approvalMiddleware } from './approvals'
 
 export type Me = components['schemas']['Me']
 export type RootEquivalence = components['schemas']['RootEquivalence']
@@ -36,6 +37,9 @@ export type DeviceState = components['schemas']['DeviceState']
 export type EnrollmentMethod = components['schemas']['EnrollmentMethod']
 export type ConfigMode = components['schemas']['ConfigMode']
 export type DeviceSort = components['parameters']['DeviceSort']
+export type RebootSettings = components['schemas']['RebootSettings']
+export type RebootSettingsInput = components['schemas']['RebootSettingsInput']
+export type GroupRebootPolicy = components['schemas']['GroupRebootPolicy']
 export type OwnedDeviceSort = components['parameters']['OwnedDeviceSort']
 export type DeviceLoginSort = components['parameters']['DeviceLoginSort']
 export type DeviceLoginEvent = components['schemas']['DeviceLoginEvent']
@@ -60,6 +64,12 @@ export type User = components['schemas']['User']
 export type UserDetail = components['schemas']['UserDetail']
 export type UserCreated = components['schemas']['UserCreated']
 export type UserEnrolmentLink = components['schemas']['UserEnrolmentLink']
+export type OffboardingPlan = components['schemas']['OffboardingPlan']
+export type OffboardingStep = components['schemas']['OffboardingStep']
+export type UserOffboarding = components['schemas']['UserOffboarding']
+export type UserOffboardingStepResult = components['schemas']['UserOffboardingStepResult']
+export type UserOffboardingState = components['schemas']['UserOffboardingState']
+export type UserOffboardingSort = components['parameters']['UserOffboardingSort']
 export type UserSort = components['parameters']['UserSort']
 export type IdentitySource = components['schemas']['IdentitySource']
 export type UserGroup = components['schemas']['UserGroup']
@@ -80,6 +90,8 @@ export type UserEffectiveProfile = components['schemas']['UserEffectiveProfile']
 export type EffectiveSudo = components['schemas']['EffectiveSudo']
 export type DeviceCommand = components['schemas']['DeviceCommand']
 export type DeviceCommandSort = components['parameters']['DeviceCommandSort']
+export type DeviceHandover = components['schemas']['DeviceHandover']
+export type DeviceHandoverSort = components['parameters']['DeviceHandoverSort']
 export type DeviceCommandStatus = components['schemas']['DeviceCommandStatus']
 export type Diagnostics = components['schemas']['Diagnostics']
 export type DiagnosticsState = components['schemas']['DiagnosticsState']
@@ -198,6 +210,11 @@ export type ConfigApplyResult = components['schemas']['ConfigApplyResult']
 export type IpAllowlistEntry = components['schemas']['IpAllowlistEntry']
 export type IpAllowlistSort = components['parameters']['IpAllowlistSort']
 export type IpAllowlistConfirm = components['parameters']['Confirm']
+export type ChangeRequest = components['schemas']['ChangeRequest']
+export type ChangeRequestState = components['schemas']['ChangeRequestState']
+export type ChangeRequestCreate = components['schemas']['ChangeRequestCreate']
+export type ChangeRequestSort = components['parameters']['ChangeRequestSort']
+export type ApprovalSettings = components['schemas']['ApprovalSettings']
 
 /** Sends the CSRF header on mutating requests and sends the browser to the login on 401. */
 const middleware: Middleware = {
@@ -222,6 +239,7 @@ export function redirectToLogin(): void {
 
 export const api = createClient<paths>({ baseUrl: window.location.origin, credentials: 'same-origin' })
 api.use(middleware)
+api.use(approvalMiddleware)
 
 /** Problem code of an error body, or "internal". */
 export function problemCode(error: unknown): string {

@@ -62,7 +62,9 @@ SELECT count(*) FROM (
          OR (cardinality(device_status.components_outdated) > 0) = $8::boolean)
     AND ($9::text[] IS NULL OR enrollment_method = ANY($9::text[]))
     AND ($10::text[] IS NULL OR config_mode = ANY($10::text[]))
-  LIMIT $11
+    AND ($11::boolean IS NULL
+         OR (device_status.reboot_pending_since IS NOT NULL) = $11::boolean)
+  LIMIT $12
 ) matching
 `
 
@@ -77,6 +79,7 @@ type CountDevicesParams struct {
 	ComponentOutdated     *bool
 	EnrollmentMethods     []string
 	ConfigModes           []string
+	RebootPending         *bool
 	CountLimit            int32
 }
 
@@ -92,6 +95,7 @@ func (q *Queries) CountDevices(ctx context.Context, arg CountDevicesParams) (int
 		arg.ComponentOutdated,
 		arg.EnrollmentMethods,
 		arg.ConfigModes,
+		arg.RebootPending,
 		arg.CountLimit,
 	)
 	var count int64
@@ -129,7 +133,7 @@ func (q *Queries) DeviceContact(ctx context.Context, id uuid.UUID) (string, erro
 
 const enforceDevice = `-- name: EnforceDevice :one
 UPDATE device SET config_mode = 'enforce', config_mode_changed_at = now()
-WHERE id = $1 AND config_mode = 'report_only' RETURNING id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason
+WHERE id = $1 AND config_mode = 'report_only' RETURNING id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason, hardware_uuid_shared_since, hardware_uuid_shared_reported_at
 `
 
 // Ends report-only mode (plan M11 decision 42): the device's next bundle is enforced.
@@ -166,6 +170,8 @@ func (q *Queries) EnforceDevice(ctx context.Context, id uuid.UUID) (Device, erro
 		&i.CompiledAgentVersion,
 		&i.DenialLockCheckedAt,
 		&i.UninstallReason,
+		&i.HardwareUuidSharedSince,
+		&i.HardwareUuidSharedReportedAt,
 	)
 	return i, err
 }
@@ -184,7 +190,7 @@ func (q *Queries) ExpireAgentUpdateRequests(ctx context.Context, before time.Tim
 }
 
 const getDevice = `-- name: GetDevice :one
-SELECT id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason FROM device WHERE id = $1
+SELECT id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason, hardware_uuid_shared_since, hardware_uuid_shared_reported_at FROM device WHERE id = $1
 `
 
 func (q *Queries) GetDevice(ctx context.Context, id uuid.UUID) (Device, error) {
@@ -220,6 +226,8 @@ func (q *Queries) GetDevice(ctx context.Context, id uuid.UUID) (Device, error) {
 		&i.CompiledAgentVersion,
 		&i.DenialLockCheckedAt,
 		&i.UninstallReason,
+		&i.HardwareUuidSharedSince,
+		&i.HardwareUuidSharedReportedAt,
 	)
 	return i, err
 }
@@ -244,7 +252,7 @@ func (q *Queries) GetDeviceIdentityKey(ctx context.Context, keyID string) (Devic
 }
 
 const getDeviceStatus = `-- name: GetDeviceStatus :one
-SELECT device_id, organization_id, last_contact_at, applied_bundle_version, agent_version, last_seq, health, schema_versions, login_state, presumed_self_locked_at, presumed_lost_at, agent_version_key, arch, components_outdated, clock_offset_s, clock_drift_since, event_seq_high, event_seq_contiguous, event_seq_scanned, software_digest, software_truncated FROM device_status WHERE device_id = $1
+SELECT device_id, organization_id, last_contact_at, applied_bundle_version, agent_version, last_seq, health, schema_versions, login_state, presumed_self_locked_at, presumed_lost_at, agent_version_key, arch, components_outdated, clock_offset_s, clock_drift_since, event_seq_high, event_seq_contiguous, event_seq_scanned, software_digest, software_truncated, reboot_pending_since, reboot_due_at, reboot_deferrals_used FROM device_status WHERE device_id = $1
 `
 
 func (q *Queries) GetDeviceStatus(ctx context.Context, deviceID uuid.UUID) (DeviceStatus, error) {
@@ -272,12 +280,15 @@ func (q *Queries) GetDeviceStatus(ctx context.Context, deviceID uuid.UUID) (Devi
 		&i.EventSeqScanned,
 		&i.SoftwareDigest,
 		&i.SoftwareTruncated,
+		&i.RebootPendingSince,
+		&i.RebootDueAt,
+		&i.RebootDeferralsUsed,
 	)
 	return i, err
 }
 
 const getLatestBundle = `-- name: GetLatestBundle :one
-SELECT device_id, version, organization_id, content_sha256, envelope_sha256, object_key, created_at, schema_version, config_rollout_id, icons FROM bundle WHERE device_id = $1 ORDER BY version DESC LIMIT 1
+SELECT device_id, version, organization_id, content_sha256, envelope_sha256, object_key, created_at, schema_version, config_rollout_id, icons, object_prune_due_at FROM bundle WHERE device_id = $1 ORDER BY version DESC LIMIT 1
 `
 
 func (q *Queries) GetLatestBundle(ctx context.Context, deviceID uuid.UUID) (Bundle, error) {
@@ -294,6 +305,7 @@ func (q *Queries) GetLatestBundle(ctx context.Context, deviceID uuid.UUID) (Bund
 		&i.SchemaVersion,
 		&i.ConfigRolloutID,
 		&i.Icons,
+		&i.ObjectPruneDueAt,
 	)
 	return i, err
 }
@@ -303,7 +315,7 @@ INSERT INTO device (id, organization_id, hostname, state, hardware_uuid, machine
                     enrollment_method, config_mode)
 VALUES ($1, $2, $3, $4, $5, $6, $7,
         $8, $9, $10)
-RETURNING id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason
+RETURNING id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason, hardware_uuid_shared_since, hardware_uuid_shared_reported_at
 `
 
 type InsertDeviceParams struct {
@@ -363,6 +375,8 @@ func (q *Queries) InsertDevice(ctx context.Context, arg InsertDeviceParams) (Dev
 		&i.CompiledAgentVersion,
 		&i.DenialLockCheckedAt,
 		&i.UninstallReason,
+		&i.HardwareUuidSharedSince,
+		&i.HardwareUuidSharedReportedAt,
 	)
 	return i, err
 }
@@ -662,7 +676,7 @@ func (q *Queries) ListDeviceIdentityKeys(ctx context.Context, deviceID uuid.UUID
 
 const listDevices = `-- name: ListDevices :many
 
-SELECT device.id, device.organization_id, device.hostname, device.state, device.bundle_seq, device.hardware_uuid, device.machine_id, device.os_release, device.enrollment_token_id, device.enrolled_at, device.state_changed_at, device.logins_suspended, device.agent_update_requested_version, device.agent_update_requested_at, device.uninstall_requested_at, device.uninstall_mode, device.uninstall_command_id, device.uninstalled_at, device.retired_reason, device.name, device.enrollment_method, device.config_mode, device.config_mode_changed_at, device.compiled_arch, device.compiled_os_id, device.compiled_os_version_id, device.compiled_agent_version, device.denial_lock_checked_at, device.uninstall_reason, device_status.last_contact_at, device_status.applied_bundle_version,
+SELECT device.id, device.organization_id, device.hostname, device.state, device.bundle_seq, device.hardware_uuid, device.machine_id, device.os_release, device.enrollment_token_id, device.enrolled_at, device.state_changed_at, device.logins_suspended, device.agent_update_requested_version, device.agent_update_requested_at, device.uninstall_requested_at, device.uninstall_mode, device.uninstall_command_id, device.uninstalled_at, device.retired_reason, device.name, device.enrollment_method, device.config_mode, device.config_mode_changed_at, device.compiled_arch, device.compiled_os_id, device.compiled_os_version_id, device.compiled_agent_version, device.denial_lock_checked_at, device.uninstall_reason, device.hardware_uuid_shared_since, device.hardware_uuid_shared_reported_at, device_status.last_contact_at, device_status.applied_bundle_version,
        device_status.agent_version, coalesce(device_status.health -> 'disk' ->> 'state', '')::text AS disk_state, -- '' = none
        paddock_device_contact(device.state, device_status.last_contact_at, device_status.presumed_lost_at, open_alert.kind, now())::text AS contact,
        -- The owners as UserRef objects for the list column (plan M8d decision 3).
@@ -673,7 +687,8 @@ SELECT device.id, device.organization_id, device.hostname, device.state, device.
        inv.hardware_vendor, inv.hardware_model, inv.hardware_serial, inv.cpu_brand, inv.cpu_cores, inv.memory_bytes,
        inv.disk_total_bytes,
        -- The components older than their targets at the last heartbeat (plan M8d decision 54).
-       coalesce(device_status.components_outdated, '{}')::text[] AS components_outdated
+       coalesce(device_status.components_outdated, '{}')::text[] AS components_outdated,
+       device_status.reboot_pending_since, device_status.reboot_due_at, device_status.reboot_deferrals_used
 FROM device LEFT JOIN device_status ON device_status.device_id = device.id
 LEFT JOIN device_alert open_alert ON open_alert.device_id = device.id AND open_alert.cleared_at IS NULL
 LEFT JOIN device_inventory_ref inv ON inv.device_id = device.id
@@ -702,17 +717,22 @@ WHERE ($1::text IS NULL
        OR (cardinality(device_status.components_outdated) > 0) = $8::boolean)
   AND ($9::text[] IS NULL OR enrollment_method = ANY($9::text[]))
   AND ($10::text[] IS NULL OR config_mode = ANY($10::text[]))
+  AND ($11::boolean IS NULL
+       OR (device_status.reboot_pending_since IS NOT NULL) = $11::boolean)
 ORDER BY
-  CASE WHEN $11::text = 'hostname' THEN hostname END ASC,
-  CASE WHEN $11::text = '-hostname' THEN hostname END DESC,
-  CASE WHEN $11::text = 'last_contact_at' THEN last_contact_at END ASC,
-  CASE WHEN $11::text = '-last_contact_at' THEN last_contact_at END DESC,
-  CASE WHEN $11::text = 'enrolled_at' THEN enrolled_at END ASC,
-  CASE WHEN $11::text = '-enrolled_at' THEN enrolled_at END DESC,
-  CASE WHEN $11::text = 'state' THEN state END ASC,
-  CASE WHEN $11::text = '-state' THEN state END DESC,
+  CASE WHEN $12::text = 'hostname' THEN hostname END ASC,
+  CASE WHEN $12::text = '-hostname' THEN hostname END DESC,
+  CASE WHEN $12::text = 'last_contact_at' THEN last_contact_at END ASC,
+  CASE WHEN $12::text = '-last_contact_at' THEN last_contact_at END DESC,
+  CASE WHEN $12::text = 'enrolled_at' THEN enrolled_at END ASC,
+  CASE WHEN $12::text = '-enrolled_at' THEN enrolled_at END DESC,
+  CASE WHEN $12::text = 'state' THEN state END ASC,
+  CASE WHEN $12::text = '-state' THEN state END DESC,
+  -- Devices without a pending restart sort last in both directions.
+  CASE WHEN $12::text = 'reboot_pending_since' THEN reboot_pending_since END ASC NULLS LAST,
+  CASE WHEN $12::text = '-reboot_pending_since' THEN reboot_pending_since END DESC NULLS LAST,
   device.id
-LIMIT $13 OFFSET $12
+LIMIT $14 OFFSET $13
 `
 
 type ListDevicesParams struct {
@@ -726,6 +746,7 @@ type ListDevicesParams struct {
 	ComponentOutdated     *bool
 	EnrollmentMethods     []string
 	ConfigModes           []string
+	RebootPending         *bool
 	Sort                  string
 	SkipRows              int32
 	MaxRows               int32
@@ -747,6 +768,9 @@ type ListDevicesRow struct {
 	MemoryBytes          *int64
 	DiskTotalBytes       *int64
 	ComponentsOutdated   []string
+	RebootPendingSince   *time.Time
+	RebootDueAt          *time.Time
+	RebootDeferralsUsed  *int32
 }
 
 // List queries (ADR 0018): see device_group.sql. Sort and search columns are unambiguous across the join.
@@ -762,6 +786,7 @@ func (q *Queries) ListDevices(ctx context.Context, arg ListDevicesParams) ([]Lis
 		arg.ComponentOutdated,
 		arg.EnrollmentMethods,
 		arg.ConfigModes,
+		arg.RebootPending,
 		arg.Sort,
 		arg.SkipRows,
 		arg.MaxRows,
@@ -803,6 +828,8 @@ func (q *Queries) ListDevices(ctx context.Context, arg ListDevicesParams) ([]Lis
 			&i.Device.CompiledAgentVersion,
 			&i.Device.DenialLockCheckedAt,
 			&i.Device.UninstallReason,
+			&i.Device.HardwareUuidSharedSince,
+			&i.Device.HardwareUuidSharedReportedAt,
 			&i.LastContactAt,
 			&i.AppliedBundleVersion,
 			&i.AgentVersion,
@@ -817,6 +844,9 @@ func (q *Queries) ListDevices(ctx context.Context, arg ListDevicesParams) ([]Lis
 			&i.MemoryBytes,
 			&i.DiskTotalBytes,
 			&i.ComponentsOutdated,
+			&i.RebootPendingSince,
+			&i.RebootDueAt,
+			&i.RebootDeferralsUsed,
 		); err != nil {
 			return nil, err
 		}
@@ -829,7 +859,7 @@ func (q *Queries) ListDevices(ctx context.Context, arg ListDevicesParams) ([]Lis
 }
 
 const lockDevice = `-- name: LockDevice :one
-SELECT id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason FROM device WHERE id = $1 FOR UPDATE
+SELECT id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason, hardware_uuid_shared_since, hardware_uuid_shared_reported_at FROM device WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockDevice(ctx context.Context, id uuid.UUID) (Device, error) {
@@ -865,6 +895,8 @@ func (q *Queries) LockDevice(ctx context.Context, id uuid.UUID) (Device, error) 
 		&i.CompiledAgentVersion,
 		&i.DenialLockCheckedAt,
 		&i.UninstallReason,
+		&i.HardwareUuidSharedSince,
+		&i.HardwareUuidSharedReportedAt,
 	)
 	return i, err
 }
@@ -936,7 +968,7 @@ func (q *Queries) SetAgentUpdateRequest(ctx context.Context, arg SetAgentUpdateR
 }
 
 const setDeviceName = `-- name: SetDeviceName :one
-UPDATE device SET name = $1 WHERE id = $2 RETURNING id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason
+UPDATE device SET name = $1 WHERE id = $2 RETURNING id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason, hardware_uuid_shared_since, hardware_uuid_shared_reported_at
 `
 
 type SetDeviceNameParams struct {
@@ -978,6 +1010,8 @@ func (q *Queries) SetDeviceName(ctx context.Context, arg SetDeviceNameParams) (D
 		&i.CompiledAgentVersion,
 		&i.DenialLockCheckedAt,
 		&i.UninstallReason,
+		&i.HardwareUuidSharedSince,
+		&i.HardwareUuidSharedReportedAt,
 	)
 	return i, err
 }
@@ -985,7 +1019,7 @@ func (q *Queries) SetDeviceName(ctx context.Context, arg SetDeviceNameParams) (D
 const setDeviceState = `-- name: SetDeviceState :one
 UPDATE device SET state = $1, state_changed_at = now()
 WHERE id = $2 AND state = $3
-RETURNING id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason
+RETURNING id, organization_id, hostname, state, bundle_seq, hardware_uuid, machine_id, os_release, enrollment_token_id, enrolled_at, state_changed_at, logins_suspended, agent_update_requested_version, agent_update_requested_at, uninstall_requested_at, uninstall_mode, uninstall_command_id, uninstalled_at, retired_reason, name, enrollment_method, config_mode, config_mode_changed_at, compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version, denial_lock_checked_at, uninstall_reason, hardware_uuid_shared_since, hardware_uuid_shared_reported_at
 `
 
 type SetDeviceStateParams struct {
@@ -1027,6 +1061,8 @@ func (q *Queries) SetDeviceState(ctx context.Context, arg SetDeviceStateParams) 
 		&i.CompiledAgentVersion,
 		&i.DenialLockCheckedAt,
 		&i.UninstallReason,
+		&i.HardwareUuidSharedSince,
+		&i.HardwareUuidSharedReportedAt,
 	)
 	return i, err
 }

@@ -155,13 +155,21 @@ type AppUser struct {
 	LockReactivate *bool
 }
 
+type AppUserOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
+}
+
 type AttentionCondition struct {
-	Kind     string
-	DeviceID uuid.UUID
-	Hostname string
-	Since    time.Time
-	Detail   string
-	ID       string
+	Kind          string
+	DeviceID      uuid.UUID
+	Hostname      string
+	Since         time.Time
+	Detail        string
+	ID            string
+	DeviceState   string
+	OsRelease     json.RawMessage
+	LastContactAt *time.Time
 }
 
 type BackupKey struct {
@@ -261,16 +269,39 @@ type BackupTargetStatus struct {
 }
 
 type Bundle struct {
-	DeviceID        uuid.UUID
-	Version         int64
+	DeviceID         uuid.UUID
+	Version          int64
+	OrganizationID   uuid.UUID
+	ContentSha256    []byte
+	EnvelopeSha256   []byte
+	ObjectKey        string
+	CreatedAt        time.Time
+	SchemaVersion    int32
+	ConfigRolloutID  uuid.NullUUID
+	Icons            json.RawMessage
+	ObjectPruneDueAt *time.Time
+}
+
+type ChangeRequest struct {
+	ID              uuid.UUID
 	OrganizationID  uuid.UUID
-	ContentSha256   []byte
-	EnvelopeSha256  []byte
-	ObjectKey       string
-	CreatedAt       time.Time
-	SchemaVersion   int32
-	ConfigRolloutID uuid.NullUUID
-	Icons           json.RawMessage
+	Operation       string
+	PathParams      json.RawMessage
+	Body            json.RawMessage
+	Fingerprint     string
+	Reason          string
+	ChangeRef       *string
+	State           string
+	RequestedBy     uuid.UUID
+	RequestedByName string
+	RequestedAt     time.Time
+	ExpiresAt       time.Time
+	DecidedBy       uuid.NullUUID
+	DecidedByName   *string
+	DecidedAt       *time.Time
+	DecisionReason  *string
+	ResultCode      *string
+	ExecutedEventID uuid.NullUUID
 }
 
 type ChangeSet struct {
@@ -301,6 +332,16 @@ type CompileWarning struct {
 	Code           string
 	Params         json.RawMessage
 	CreatedAt      time.Time
+}
+
+type ComplianceSnapshot struct {
+	OrganizationID uuid.UUID
+	Day            time.Time
+	TakenAt        time.Time
+	Schema         string
+	Metrics        json.RawMessage
+	MetricsSha256  string
+	SealedEventID  uuid.UUID
 }
 
 type ComponentTarget struct {
@@ -339,36 +380,43 @@ type ConfigRollout struct {
 	StallWarnedAt               *time.Time
 }
 
+type ConfigRolloutOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
+}
+
 type Device struct {
-	ID                          uuid.UUID
-	OrganizationID              uuid.UUID
-	Hostname                    string
-	State                       string
-	BundleSeq                   int64
-	HardwareUuid                *string
-	MachineID                   *string
-	OsRelease                   json.RawMessage
-	EnrollmentTokenID           uuid.NullUUID
-	EnrolledAt                  time.Time
-	StateChangedAt              time.Time
-	LoginsSuspended             bool
-	AgentUpdateRequestedVersion *string
-	AgentUpdateRequestedAt      *time.Time
-	UninstallRequestedAt        *time.Time
-	UninstallMode               *string
-	UninstallCommandID          uuid.NullUUID
-	UninstalledAt               *time.Time
-	RetiredReason               *string
-	Name                        *string
-	EnrollmentMethod            string
-	ConfigMode                  string
-	ConfigModeChangedAt         *time.Time
-	CompiledArch                string
-	CompiledOsID                string
-	CompiledOsVersionID         string
-	CompiledAgentVersion        string
-	DenialLockCheckedAt         *time.Time
-	UninstallReason             *string
+	ID                           uuid.UUID
+	OrganizationID               uuid.UUID
+	Hostname                     string
+	State                        string
+	BundleSeq                    int64
+	HardwareUuid                 *string
+	MachineID                    *string
+	OsRelease                    json.RawMessage
+	EnrollmentTokenID            uuid.NullUUID
+	EnrolledAt                   time.Time
+	StateChangedAt               time.Time
+	LoginsSuspended              bool
+	AgentUpdateRequestedVersion  *string
+	AgentUpdateRequestedAt       *time.Time
+	UninstallRequestedAt         *time.Time
+	UninstallMode                *string
+	UninstallCommandID           uuid.NullUUID
+	UninstalledAt                *time.Time
+	RetiredReason                *string
+	Name                         *string
+	EnrollmentMethod             string
+	ConfigMode                   string
+	ConfigModeChangedAt          *time.Time
+	CompiledArch                 string
+	CompiledOsID                 string
+	CompiledOsVersionID          string
+	CompiledAgentVersion         string
+	DenialLockCheckedAt          *time.Time
+	UninstallReason              *string
+	HardwareUuidSharedSince      *time.Time
+	HardwareUuidSharedReportedAt *time.Time
 }
 
 type DeviceAlert struct {
@@ -522,6 +570,39 @@ type DeviceGroupMember struct {
 	DeviceID       uuid.UUID
 }
 
+type DeviceGroupOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
+}
+
+type DeviceGroupRebootPolicy struct {
+	DeviceGroupID   uuid.UUID
+	OrganizationID  uuid.UUID
+	Mode            string
+	NotifyAfterDays int32
+	DeadlineDays    int32
+	MaxDeferrals    int32
+	DeferralHours   int32
+	UpdatedAt       time.Time
+	UpdatedBy       uuid.NullUUID
+}
+
+type DeviceHandover struct {
+	ID                      uuid.UUID
+	OrganizationID          uuid.UUID
+	DeviceID                uuid.UUID
+	PreviousOwners          json.RawMessage
+	NewOwners               json.RawMessage
+	Reason                  string
+	MovedLoginAssignments   bool
+	RotatedLocalAdmin       bool
+	BootPinChanged          bool
+	PreviousUserDataHandled bool
+	CreatedBy               uuid.UUID
+	CreatedByName           string
+	CreatedAt               time.Time
+}
+
 type DeviceIdentityKey struct {
 	KeyID          string
 	OrganizationID uuid.UUID
@@ -583,12 +664,27 @@ type DeviceLoginEvent struct {
 	At             time.Time
 }
 
+type DeviceOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
+}
+
 type DeviceOwner struct {
 	OrganizationID uuid.UUID
 	DeviceID       uuid.UUID
 	UserID         uuid.UUID
 	AssignedAt     time.Time
 	AssignedBy     uuid.NullUUID
+}
+
+type DeviceReleaseFile struct {
+	CommandID        uuid.UUID
+	OrganizationID   uuid.UUID
+	DeviceID         uuid.UUID
+	Envelope         []byte
+	CreatedAt        time.Time
+	Downloads        int32
+	LastDownloadedAt *time.Time
 }
 
 type DeviceResourceStatus struct {
@@ -639,6 +735,9 @@ type DeviceStatus struct {
 	EventSeqScanned      int64
 	SoftwareDigest       string
 	SoftwareTruncated    bool
+	RebootPendingSince   *time.Time
+	RebootDueAt          *time.Time
+	RebootDeferralsUsed  *int32
 }
 
 type DeviceUserSeen struct {
@@ -801,6 +900,11 @@ type NotificationDeliveryEvent struct {
 	DeliveryID     uuid.UUID
 }
 
+type NotificationDeliveryOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
+}
+
 type NotificationDestination struct {
 	ID                 uuid.UUID
 	OrganizationID     uuid.UUID
@@ -825,6 +929,11 @@ type NotificationDestination struct {
 	SyslogCaPem        *string
 	SyslogServerName   *string
 	Checkpoints        bool
+}
+
+type NotificationDestinationOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
 }
 
 type NotificationDestinationState struct {
@@ -932,6 +1041,30 @@ type Organization struct {
 	OffboardingDbOrder          *int32
 	OffboardingCursor           *string
 	OffboardingFailuresRecorded []string
+	DeletionUninstallsIssuedAt  *time.Time
+	DeletionIssueCursor         uuid.NullUUID
+}
+
+type OrganizationApprovalSetting struct {
+	OrganizationID  uuid.UUID
+	FourEyesEnabled bool
+	UpdatedAt       time.Time
+	UpdatedBy       uuid.NullUUID
+}
+
+type OrganizationBaseline struct {
+	OrganizationID uuid.UUID
+	Enabled        bool
+	UpdatedAt      time.Time
+	UpdatedBy      uuid.NullUUID
+}
+
+type OrganizationBaselineException struct {
+	OrganizationID uuid.UUID
+	CheckKey       string
+	Reason         string
+	CreatedAt      time.Time
+	CreatedBy      uuid.NullUUID
 }
 
 type OrganizationDmsSetting struct {
@@ -997,6 +1130,17 @@ type OrganizationPrivacySetting struct {
 	InventoryViewRecorded bool
 	UpdatedAt             time.Time
 	UpdatedBy             uuid.NullUUID
+}
+
+type OrganizationRebootSetting struct {
+	OrganizationID  uuid.UUID
+	Mode            string
+	NotifyAfterDays int32
+	DeadlineDays    int32
+	MaxDeferrals    int32
+	DeferralHours   int32
+	UpdatedAt       time.Time
+	UpdatedBy       uuid.NullUUID
 }
 
 type OrganizationRoleMember struct {
@@ -1104,6 +1248,11 @@ type PermissionProfile struct {
 	UpdatedAt            time.Time
 	RootGrantConfirmedAt *time.Time
 	RootGrantConfirmedBy uuid.NullUUID
+}
+
+type PermissionProfileOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
 }
 
 type PlatformAdmin struct {
@@ -1247,6 +1396,11 @@ type SoftwareCatalogEntry struct {
 	ApprovalEpoch  int32
 }
 
+type SoftwareCatalogEntryOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
+}
+
 type SoftwarePackage struct {
 	ID             uuid.UUID
 	OrganizationID uuid.UUID
@@ -1329,6 +1483,11 @@ type SoftwareSource struct {
 	Kind           string
 }
 
+type SoftwareSourceOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
+}
+
 type UserGroup struct {
 	ID                  uuid.UUID
 	OrganizationID      uuid.UUID
@@ -1345,6 +1504,27 @@ type UserGroupMember struct {
 	OrganizationID uuid.UUID
 	GroupID        uuid.UUID
 	UserID         uuid.UUID
+}
+
+type UserGroupOrgKey struct {
+	OrganizationID uuid.UUID
+	ID             uuid.UUID
+}
+
+type UserOffboarding struct {
+	ID              uuid.UUID
+	OrganizationID  uuid.UUID
+	UserID          uuid.UUID
+	Username        string
+	Reason          string
+	State           string
+	Steps           json.RawMessage
+	RequestedBy     uuid.UUID
+	RequestedByName string
+	CorrelationID   string
+	CreatedAt       time.Time
+	RunStartedAt    time.Time
+	FinishedAt      *time.Time
 }
 
 type VulnerabilityFinding struct {

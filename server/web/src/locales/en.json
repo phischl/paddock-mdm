@@ -15,6 +15,47 @@
     "readOnly": "Only organization administrators can change the privacy settings.",
     "saved": "The privacy settings were saved."
   },
+  "reboot": {
+    "title": "Restarts",
+    "intro": "What devices do once a restart is pending after updates. A device group can override this.",
+    "legend": "Pending restart",
+    "mode": "Mode",
+    "modes": { "off": "Off", "notify": "Notify", "enforce": "Enforce" },
+    "modeHint": {
+      "off": "Devices only report that a restart is pending.",
+      "notify": "Users are told once a restart has been pending longer than the notice period.",
+      "enforce": "Devices restart on their own after the deadline; users can postpone."
+    },
+    "fields": {
+      "notify_after_days": "Tell users after",
+      "deadline_days": "Restart after",
+      "max_deferrals": "Postponements allowed",
+      "deferral_hours": "Each postponement adds"
+    },
+    "units": { "notify_after_days": "days", "deadline_days": "days", "max_deferrals": "times", "deferral_hours": "hours" },
+    "hints": {
+      "notify_after_days": "Days after the restart became pending until the user is told (0 to 30).",
+      "deadline_days": "Days after which an enforcing device restarts; greater than the notice period (1 to 60).",
+      "max_deferrals": "How often users may postpone one pending restart (0 to 10).",
+      "deferral_hours": "Hours each postponement adds (1 to 72)."
+    },
+    "range": "Enter a whole number from {min} to {max}.",
+    "deadlineAfterNotify": "The deadline must be later than the notice period.",
+    "notice": "With \"Enforce\", a device restarts on its own after the deadline, also while it cannot reach the server. A device with a boot PIN then waits at the PIN prompt until its user enters it. Unsaved work in programs that do not block a shutdown can be lost; users are warned 24 hours, 1 hour and 15 minutes before.",
+    "groupsHint": "A device in several groups with an override takes the least intrusive mode and the largest value of each number.",
+    "readOnly": "Only administrators and operators change the restart policy.",
+    "saved": "Restart policy saved.",
+    "enforceConfirm": {
+      "title": "Restart devices automatically?",
+      "waiting": "{count, plural, =0 {No device waits for a restart right now.} one {# device waits for a restart and restarts after the deadline.} other {# devices wait for a restart and restart after the deadline.}}",
+      "confirm": "Enforce restarts"
+    },
+    "group": {
+      "title": "Restart policy",
+      "override": "Override the organization's restart policy",
+      "hint": "Without an override the group's devices follow the organization's restart policy."
+    }
+  },
   "patchSla": {
     "title": "Patch SLA",
     "intro": "How many days a vulnerability with an available fix may stay open on a device, per severity. The patch compliance report and the attention list count a finding as breached once it is open longer; a daily summary event names the breaches.",
@@ -142,6 +183,7 @@
     "platformMcp": "MCP policy",
     "users": "Users",
     "userGroups": "Groups",
+    "userOffboardings": "User offboardings",
     "permissionProfiles": "Permission profiles",
     "loginSettings": "Login & privileges",
     "revocations": "Revocations",
@@ -156,6 +198,7 @@
     "updateSettings": "Updates",
     "privacySettings": "Privacy",
     "patchSlaSettings": "Patch SLA",
+    "rebootSettings": "Restarts",
     "rolloutSettings": "Rollouts",
     "apiTokens": "API tokens",
     "changeSets": "Change sets",
@@ -184,7 +227,11 @@
     "softwareCatalog": "Software catalog",
     "accessReview": "Access review",
     "platformAccessReview": "Platform access review",
-    "softwareRequests": "Software requests"
+    "softwareRequests": "Software requests",
+    "baseline": "Baseline",
+    "compliance": "Compliance",
+    "approvals": "Approvals",
+    "approvalSettings": "Approval setting"
   },
   "roles": {
     "org_admin": "Organization administrator",
@@ -314,6 +361,7 @@
     "invalid_command": "A command is not allowed: use an absolute path with optional arguments, without ALL, !, # and the characters , : = \\ ^ $ * ? [ ].",
     "setting_locked": "This setting cannot change any more: devices already use it.",
     "step_up_required": "Confirm your identity to continue.",
+    "approval_unavailable": "Four-eyes approval is on: an enrollment token cannot put devices into a group that grants administrator rights. Create the token without that group and add the device to the group afterwards – that change can be requested for approval.",
     "step_up_failed": "The identity confirmation failed. Try again with your own account. If you confirmed your identity less than 20 seconds ago, wait 20 seconds first.",
     "revocation_disabled": "Revocation is not enabled on this installation (pending acceptance).",
     "revocation_frozen": "You cannot request or approve revocations for 24 hours because you exceeded a revocation limit.",
@@ -354,7 +402,12 @@
     "backup_key_mismatch": "The characters do not match the key.",
     "backup_target_state_unchanged": "The target is already in this state.",
     "backup_key_discarded_after_mismatches": "The key was discarded after three wrong confirmations. Generate a new key.",
-    "export_limit": "The recovery export was taken five times during this grace period already."
+    "export_limit": "The recovery export was taken five times during this grace period already.",
+    "approval_required": "This change needs a second administrator's approval. Nothing was saved.",
+    "approval_requested": "Nothing was saved. The change was sent for approval and takes effect once a second administrator approves it.",
+    "second_admin_required": "Four-eyes approval needs at least two active organization administrators.",
+    "self_approval": "You cannot approve your own request.",
+    "stale_request": "The target changed after the request was made. Request the change again."
   },
   "audit": {
     "vulnerability": {
@@ -364,6 +417,10 @@
     },
     "retention": {
       "purged": "{deleted, plural, one {# expired entry} other {# expired entries}} of {store} were deleted"
+    },
+    "compliance": {
+      "snapshot_recorded": "Compliance snapshot of {day} recorded: {devices_active, plural, one {# active device} other {# active devices}}, {encryption_compliant, number} encrypted, {findings_tamper_open, number} open tamper findings",
+      "exported": "{actor} exported the compliance snapshots of {from} to {to} as {format}"
     },
     "title": "Audit log",
     "from": "From",
@@ -421,17 +478,21 @@
       "deletion_cancelled": "{actor} cancelled the deletion of the organization {slug}",
       "deletion_step_completed": "Deletion of {slug}: step {step} completed",
       "deletion_step_failed": "Deletion of {slug}: step {step} failed",
+      "deletion_uninstalls_issued": "Deletion of {slug}: uninstalls issued to {uninstalls_issued, plural, one {# device} other {# devices}}",
       "deleted": "The organization {slug} was deleted",
       "recovery_exported": "{actor} exported the recovery keys and local administrator passwords of {devices, plural, one {# device} other {# devices}}, encrypted to a {recipient, select, public_key {public key} other {passphrase}}",
       "audit_retirement_requested": "Deletion of {slug}: the final verification of the audit log was requested",
-      "inactive_denied": "{actor} was refused: organization {organization_id} is {status, select, deleted {deleted} other {being deleted}} ({attempted_code})"
+      "inactive_denied": "{actor} was refused: organization {organization_id} is {status, select, deleted {deleted} other {being deleted}} ({attempted_code})",
+      "four_eyes_disabled_by_platform": "The platform operator switched four-eyes approval off: {reason}"
     },
     "device_group": {
       "created": "{actor} created the device group {name}",
       "updated": "{actor} updated the device group {name}",
       "deleted": "{actor} deleted the device group {name}",
       "maintenance_window_changed": "{actor} set the maintenance window of the device group {name}",
-      "maintenance_window_removed": "{actor} removed the maintenance window of the device group {name}"
+      "maintenance_window_removed": "{actor} removed the maintenance window of the device group {name}",
+      "reboot_policy_changed": "{actor} set the restart policy of the device group {name}: {mode, select, off {nothing happens} notify {users are told} other {devices restart after {deadline_days, number} days}}",
+      "reboot_policy_removed": "{actor} removed the restart policy of the device group {name}"
     },
     "enrollment_token": {
       "created": "{actor} created the enrollment token {name}",
@@ -449,6 +510,8 @@
     "device": {
       "agent_update_requested": "{actor} asked {hostname} to install agent {version} now",
       "owners_changed": "{actor} changed the owners of {hostname}",
+      "handed_over": "{actor} handed {hostname} over to new owners",
+      "handover_checklist_changed": "{actor} changed the hand-over checklist of {hostname}",
       "enrolled": "The device {hostname} enrolled",
       "approved": "{actor} approved the device {hostname}",
       "rejected": "{actor} rejected the device {hostname}",
@@ -496,6 +559,7 @@
       "tamper_agent_binary_changed": "fleetd reports an agent binary on {target} that matches no published release",
       "tamper_fleet_host_claimed": "Another inventory enrollment claims {target}",
       "tamper_fleetd_silent": "fleetd on {target} no longer works with the inventory system while the device keeps checking in",
+      "tamper_hardware_uuid_shared": "{target} shares its hardware identity with another enrolled device; its inventory is paused",
       "tamper_inventory_rejected": "Paddock could not store the inventory of {target}",
       "revocation_trust_pinned_tofu": "The device {target} pinned the revocation keys of its first bundle that carried them (trust on first use)",
       "escrow_destroyed": "The escrowed disk keys of {hostname} were destroyed and its Destroy was issued",
@@ -516,6 +580,9 @@
       "software_self_service": "{outcome, select, succeeded {{user} {action, select, install {installed} update {updated} remove {removed} other {changed}} an application on the device {target} through self-service} refused {The device {target} refused the self-service {action} of {user} ({reason})} other {The self-service {action} of {user} failed on the device {target} ({reason})}}",
       "software_requested": "{user} asked on the device {target} for an application that needs approval",
       "software_request_withdrawn": "{user} withdrew a request on the device {target} for an application that needs approval",
+      "reboot_deferred": "The device {target} postponed its restart ({deferrals_used, number} of {max_deferrals, number} postponements used)",
+      "reboot_performed": "The device {target} restarted to finish installing updates (pending since {pending_since}, {deferrals_used, number} postponements used)",
+      "reboot_failed": "The device {target} did not restart at its deadline ({reason, select, inhibited {a session or a running operation held it back} command_failed {the restart command failed} other {{reason}}})",
       "stale_warning": "The device {target} has not contacted Paddock for {threshold_h, number} hours (warning)",
       "stale_critical": "The device {target} has not contacted Paddock for {threshold_h, number} hours and is presumed lost",
       "stale_cleared": "The device {target} contacted Paddock again",
@@ -524,6 +591,7 @@
       "uninstall_cancelled": "{actor} cancelled the removal of Paddock from {hostname}",
       "uninstalled": "The device {target} removed Paddock ({mode}, {outcome})",
       "uninstall_failed": "The device {target} refused the removal of Paddock ({reason}); the request ended",
+      "release_file_downloaded": "{actor} downloaded the release file of {hostname}",
       "encrypt_requested": "{actor} asked to encrypt the disk of {hostname} in place",
       "encrypt_cancelled": "{actor} cancelled the in-place encryption of {hostname} ({mode})",
       "disk_conversion_prepared": "The device {target} prepared the in-place encryption of its disk and waits for a restart",
@@ -635,6 +703,9 @@
       "locked": "{actor} locked the user {username}",
       "unlocked": "{actor} unlocked the user {username}",
       "enrolment_link_created": "{actor} created a sign-in setup link for the user {username}",
+      "offboarding_started": "{actor} started the offboarding of the user {username}",
+      "offboarding_completed": "The offboarding of the user {username} finished ({state})",
+      "offboarding_retried": "{actor} retried the failed offboarding steps of the user {username}",
       "synced_added": "The synced user {username} was added",
       "synced_removed": "The synced user {username} was removed"
     },
@@ -648,12 +719,15 @@
     "settings": {
       "login_changed": "{actor} changed the login settings",
       "dms_changed": "{actor} {enabled, select, true {turned on the dead man's switch with a period of {period_days, number} days} other {turned off the dead man's switch}}",
+      "reboot_changed": "{actor} changed the restart policy: {mode, select, off {nothing happens} notify {users are told} other {devices restart after {deadline_days, number} days}} when a restart is pending",
       "updates_changed": "{actor} changed the update settings",
       "managed_files_changed": "{actor} changed the operator roots of the managed files",
       "watched_units_changed": "{actor} changed the watched units of the presence policy",
       "privacy_changed": "{actor} changed the privacy settings: inventory of retired devices kept {retired_inventory_days, number} days, audit searches {audit_search_recorded, select, true {recorded} other {not recorded}}, inventory views {inventory_view_recorded, select, true {recorded} other {not recorded}}",
       "rollout_changed": "{actor} changed the rollout settings: staged rollouts {enabled, select, true {on} other {off}}",
-      "patch_sla_changed": "{actor} changed the patch SLA: critical {critical_days, number} days, high {high_days, number} days, medium {medium_days, number} days, low {low_days, number} days (0 = no SLA)"
+      "patch_sla_changed": "{actor} changed the patch SLA: critical {critical_days, number} days, high {high_days, number} days, medium {medium_days, number} days, low {low_days, number} days (0 = no SLA)",
+      "baseline_changed": "{actor} changed the compliance baseline: {enabled, select, true {on} other {off}}",
+      "approvals_changed": "{actor} switched four-eyes approval {four_eyes_enabled, select, true {on} other {off}}"
     },
     "package_hold": {
       "created": "{actor} held the package {package}",
@@ -752,6 +826,13 @@
     "patch_compliance": {
       "viewed": "{actor} opened the patch compliance report",
       "exported": "{actor} exported the patch compliance report of {from} to {to} as {format}"
+    },
+    "change_request": {
+      "requested": "{actor} requested approval of {operation}: {reason}",
+      "approved": "{actor} approved the change request of {requested_by} for {operation}",
+      "rejected": "{actor} rejected the change request of {requested_by} for {operation}: {decision_reason}",
+      "cancelled": "{actor} cancelled the change request for {operation}",
+      "expired": "{interrupted, select, true {The approved change request of {requested_by} for {operation} was interrupted before its change was executed} other {The change request of {requested_by} for {operation} expired without a decision}}"
     }
   },
   "organizations": {
@@ -791,6 +872,7 @@
     },
     "deletion": {
       "pending": "Deletion on {date}",
+      "issuing": "Deletion requested; uninstalling devices ({count} so far)",
       "cancel": "Cancel deletion",
       "cancelTitle": "Cancel the deletion of {name}?",
       "cancelMessage": "The organization stays as it is. Devices that already received the order to remove Paddock still do so.",
@@ -966,6 +1048,29 @@
       "hint": "Who is responsible for this device. Owners have no login or sudo rights through this setting.",
       "saved": "Owners saved.",
       "none": "No owner assigned."
+    },
+    "handover": {
+      "title": "Hand-overs",
+      "action": "Hand over",
+      "notice": "Paddock changes who owns this device and who may sign in. It does not delete anything on the device: the previous user's files stay on the disk, and the previous user still knows the boot PIN. If the new user must not be able to reach the previous user's data, reinstall the device instead.",
+      "dialog": {
+        "title": "Hand over {hostname}"
+      },
+      "newOwners": "New owners",
+      "moveLogins": "Move the direct login assignments from the previous owners to the new owners",
+      "rotateAdmin": "Request a new local administrator password",
+      "reason": "Reason",
+      "when": "Handed over",
+      "from": "Previous owners",
+      "to": "New owners",
+      "checklist": "Still to do by hand",
+      "bootPin": "The boot PIN was changed",
+      "userData": "The previous user's data was handled",
+      "nobody": "nobody",
+      "empty": {
+        "title": "No hand-overs yet",
+        "description": "A hand-over changes the owners, the login assignment and the local administrator password in one step."
+      }
     },
     "ownerFilter": "Owner",
     "title": "Devices",
@@ -1400,7 +1505,8 @@
       "diagnostics": "Diagnostics",
       "commands": "Commands",
       "audit": "Audit",
-      "managedSoftware": "Managed software"
+      "managedSoftware": "Managed software",
+      "baseline": "Baseline"
     },
     "health": {
       "title": "Health and compliance",
@@ -1408,7 +1514,7 @@
       "encryption": "Disk encryption",
       "agent": "Agent version",
       "security": "Security updates",
-      "reboot": "Reboot",
+      "reboot": "Restart",
       "login": "Login configuration",
       "sudo": "Sudo configuration",
       "notReported": "Not reported",
@@ -1418,8 +1524,8 @@
       "configFailed": "Failed",
       "agentCurrent": "Current",
       "agentOutdated": "Outdated",
-      "rebootRequired": "Reboot required",
-      "rebootNone": "Not required"
+      "rebootRequired": "Restart required",
+      "rebootNone": "No restart required"
     },
     "copyId": "Copy device ID",
     "copied": "Copied.",
@@ -1454,6 +1560,17 @@
       "keepLocalAdmin": {
         "label": "Keep the managed local administrator account"
       },
+      "delivery": {
+        "label": "Delivery",
+        "online": {
+          "label": "At the device's next check-in",
+          "explanation": "The device receives the command when it contacts the server and removes Paddock."
+        },
+        "release_file": {
+          "label": "Also as a release file for a device without a connection",
+          "explanation": "After the request you can download a signed release file once you have confirmed your identity again. On the device, root runs: sudo paddockd unenroll --release followed by the path of the file. The file works only on this device, only once and until the command expires after 7 days. A downloaded file cannot be recalled: keep it like a key. If the device reaches the server first, it removes Paddock online as usual."
+        }
+      },
       "confirmLabel": "Remove Paddock",
       "typed": "Type the hostname to confirm. The device is retired once it reports the removal.",
       "pending": "Removal requested ({mode}) — {status}.",
@@ -1486,7 +1603,14 @@
         "not_requested": "not requested",
         "failed": "clearing failed"
       },
-      "offboarding": "Removal for the organization's deletion: the device removes Paddock because its organization is being deleted. Only cancelling the deletion of the organization withdraws it."
+      "offboarding": "Removal for the organization's deletion: the device removes Paddock because its organization is being deleted. Only cancelling the deletion of the organization withdraws it.",
+      "releaseFile": {
+        "pending": "A release file is offered for this removal: copy it to the device and, as root, run sudo paddockd unenroll --release with the path of the file.",
+        "download": "Download release file",
+        "downloaded": "Release file downloaded. It removes Paddock only from {hostname} and expires on {at}.",
+        "title": "Download the release file of {hostname}",
+        "confirm": "The release file removes Paddock from {hostname} when root runs it on that device. Once downloaded it cannot be recalled: it stays valid until the removal command expires. Store and pass it on like a key."
+      }
     },
     "components": {
       "title": "Components",
@@ -1511,6 +1635,13 @@
       "targetHint": "Target = last completed release. A running rollout does not move it; a component newer than its target counts as up to date."
     },
     "componentFilter": "Component outdated",
+    "reboot": {
+      "filter": "Restart",
+      "pending": "Restart pending",
+      "pendingSince": "Restart pending since",
+      "dueAt": "Restarts on {at}",
+      "deferralsUsed": "{count, plural, one {# postponement used} other {# postponements used}}"
+    },
     "reportOnly": {
       "banner": "This device is in report-only mode: it reports what it would change and changes nothing. Pending rows list the planned changes.",
       "chip": "Report-only",
@@ -2270,6 +2401,82 @@
       }
     }
   },
+  "userOffboarding": {
+    "action": "Offboard user",
+    "close": "Close",
+    "title": "Offboard {username}",
+    "message": "Runs the chosen steps in a fixed order and records each one in the audit log. Devices are not locked, retired or wiped; nothing on a device is deleted.",
+    "confirm": "Offboard user",
+    "reason": "Reason",
+    "reasonHint": "Why the user is leaving; kept in the audit log.",
+    "planSteps": "Steps to run",
+    "steps": {
+      "lock_user": "Lock the user",
+      "remove_group_memberships": "Remove group memberships",
+      "remove_login_assignments": "Remove device login assignments",
+      "remove_profile_assignments": "Remove profile assignments",
+      "remove_device_ownership": "Remove device ownership",
+      "rotate_local_admin": "Rotate the local administrator password on the user's devices",
+      "revoke_api_tokens": "Revoke the user's API tokens",
+      "delete_user": "Delete the user"
+    },
+    "stepHints": {
+      "lock_user": "The user can no longer sign in on devices.",
+      "remove_group_memberships": "{groups, plural, one {# group} other {# groups}}",
+      "remove_login_assignments": "{logins, plural, one {# device} other {# devices}} with a direct login assignment",
+      "remove_profile_assignments": "{profiles, plural, one {# direct assignment} other {# direct assignments}}",
+      "remove_device_ownership": "{owned, plural, one {# owned device} other {# owned devices}}",
+      "rotate_local_admin": "{owned, plural, one {# owned device} other {# owned devices}} and {seen, plural, one {# device} other {# devices}} the user signed in on",
+      "revoke_api_tokens": "{tokens, plural, one {# live token} other {# live tokens}} of administrator accounts named like the user",
+      "delete_user": "Cannot be undone. Only possible when nothing is attached to the user any more."
+    },
+    "ownedDevices": "Devices the user owns",
+    "noOwnedDevices": "The user owns no device.",
+    "moreDevices": "{count, plural, one {# more device} other {# more devices}} not listed.",
+    "devicesUntouched": "Open a device to hand it over to another owner before you offboard the user.",
+    "portalRoles": "The user holds the portal role {roles}. Portal roles are removed in the identity provider; Paddock does not change them.",
+    "noSteps": "Choose at least one step.",
+    "running": "Running the steps",
+    "resultTitle": "Offboarding of {username}",
+    "retry": "Retry failed steps",
+    "state": "State",
+    "states": {
+      "running": "Running",
+      "completed": "Completed",
+      "completed_with_errors": "Completed with errors"
+    },
+    "status": {
+      "pending": "Pending",
+      "done": "Done",
+      "failed": "Failed",
+      "skipped": "Skipped"
+    },
+    "step": "Step",
+    "result": "Result",
+    "changed": "Changed",
+    "skippedDevices": " ({count} left out)",
+    "requestedBy": "Requested by",
+    "listTitle": "User offboardings",
+    "listSummary": "Offboardings of leaving users and the result of each step. Records are kept for 400 days after they finish.",
+    "detailTitle": "Offboarding of {username}",
+    "back": "Back to the user offboardings",
+    "empty": {
+      "title": "No offboardings yet",
+      "description": "An administrator starts one from the page of a user."
+    },
+    "detail": {
+      "nothing_attached": "nothing attached",
+      "already_locked": "already locked",
+      "owned_upstream": "managed in the upstream directory",
+      "still_attached": "the user still owns a device or has a login assignment",
+      "previous_step_failed": "a previous step failed",
+      "no_admin_account": "no administrator account of this user",
+      "unconfirmed_admin_account": "an administrator account with this name could not be confirmed; its API tokens were left alone",
+      "limit_reached": "limit reached",
+      "already_deleted": "already deleted",
+      "interrupted": "interrupted; retry the step"
+    }
+  },
   "userGroups": {
     "title": "Groups",
     "create": "Create group",
@@ -2676,7 +2883,7 @@
       "heldBack": "Kept back",
       "holds": "Held packages",
       "noHolds": "None",
-      "rebootRequired": "The device needs a reboot to finish its updates. Paddock never reboots devices for updates.",
+      "rebootRequired": "The device needs a restart to finish its updates. Paddock restarts it only when a restart policy in enforce mode applies.",
       "conflict": "{package} is held with different versions ({versions}); the device keeps {chosen}."
     }
   },
@@ -2705,7 +2912,11 @@
       "event_gap": "Event gap",
       "report_only": "Report-only, waiting for enforcement",
       "software_requests_open": "Software requests waiting",
-      "patch_sla_breached": "Patch SLA breached"
+      "patch_sla_breached": "Patch SLA breached",
+      "baseline_failed": "Baseline check failing",
+      "fleetd_silent": "fleetd silent",
+      "agent_binary_changed": "Agent binary unknown",
+      "reboot_overdue": "Restart overdue"
     },
     "action": {
       "stale_warning": "Open device",
@@ -2727,7 +2938,11 @@
       "event_gap": "Open device",
       "report_only": "Open device",
       "software_requests_open": "Open device",
-      "patch_sla_breached": "Open device"
+      "patch_sla_breached": "Open device",
+      "baseline_failed": "Open device",
+      "fleetd_silent": "Open device",
+      "agent_binary_changed": "Open device",
+      "reboot_overdue": "Open device"
     },
     "more": "+{count}",
     "empty": {
@@ -3013,7 +3228,7 @@
       "notEncrypted": "Not encrypted",
       "criticalHigh": "Critical / high CVEs",
       "securityOverdue": "Security updates overdue",
-      "rebootRequired": "Reboot required",
+      "rebootRequired": "Restart required",
       "ofActive": "of {count} active",
       "silentNote": "{count, number} without contact for more than 15 minutes, {critical, number} critical",
       "presumedLostNote": "retire, lock or keep",
@@ -3049,7 +3264,7 @@
     "updates": {
       "title": "Updates and agent rollout",
       "securityOverdue": "Security updates overdue (> 48 h)",
-      "rebootRequired": "Reboot required",
+      "rebootRequired": "Restart required",
       "agent": "Agent {version}",
       "agentOnCurrent": "{on} / {active} on the current release",
       "agentNone": "No agent rollout completed yet",
@@ -3230,6 +3445,150 @@
     "emptySection": {
       "title": "Nothing to show",
       "description": "No rows match the device group or the search."
+    }
+  },
+  "baseline": {
+    "title": "Baseline",
+    "disclaimer": "CIS- and BSI-oriented baseline checks. This is not a CIS benchmark assessment and not a BSI certification.",
+    "switch": "Use the compliance baseline",
+    "stateOn": "The baseline is on.",
+    "stateOff": "The baseline is off.",
+    "offHint": "The baseline is off, so no results are kept and the counts are zero. An administrator can switch it on.",
+    "off": {
+      "title": "Switch the baseline off?",
+      "confirm": "The stored results of all devices are deleted in the next inventory round and the counts drop to zero.",
+      "label": "Switch off"
+    },
+    "severity": "Severity",
+    "result": "Result",
+    "failingSince": "Failing since",
+    "help": "What it checks and how to fix it",
+    "excepted": "Exception",
+    "exceptionReason": "Reason for the exception: {reason}",
+    "references": "ISO {iso} · CIS {cis} · BSI {bsi}",
+    "backToBaseline": "Back to the baseline",
+    "results": {
+      "failing": "Failing",
+      "passing": "Passing",
+      "unanswered": "No answer"
+    },
+    "columns": {
+      "check": "Check",
+      "severity": "Severity",
+      "references": "References",
+      "sets": "Set by",
+      "failing": "Failing",
+      "passing": "Passing",
+      "unanswered": "No answer",
+      "actions": "Actions"
+    },
+    "exception": {
+      "reason": "Reason",
+      "reasonHint": "Why the check does not apply to your organization; an auditor can read it.",
+      "add": {
+        "action": "Add exception",
+        "title": "Exclude “{check}” from the baseline?",
+        "confirm": "The check is no longer evaluated, its results are deleted and it stays out of the counts until the exception is removed.",
+        "label": "Add exception"
+      },
+      "remove": {
+        "action": "Remove exception",
+        "title": "Evaluate “{check}” again?",
+        "confirm": "The check is evaluated on every device again.",
+        "label": "Remove exception"
+      }
+    },
+    "empty": {
+      "title": "No checks",
+      "description": "No check matches the search or the filters.",
+      "devices": {
+        "title": "No devices",
+        "description": "No device has this result for the check."
+      },
+      "device": {
+        "title": "No results",
+        "description": "The baseline is off or no check applies to this device."
+      }
+    },
+    "bl_apparmor_enforcing": {
+      "title": "AppArmor enforces at least one profile",
+      "help": "AppArmor is not enforcing any profile. Install and enable AppArmor, put the profiles of the installed services in enforce mode (aa-enforce) and reboot if the kernel module was missing."
+    },
+    "bl_aslr_enabled": {
+      "title": "Address space layout randomization is enabled",
+      "help": "The kernel does not fully randomize the address space (kernel.randomize_va_space is not 2). Set kernel.randomize_va_space=2 in a file under /etc/sysctl.d/ and apply it with sysctl --system."
+    },
+    "bl_auto_updates_active": {
+      "title": "Automatic security updates are active",
+      "help": "The timer apt-daily-upgrade.timer is not active or unattended-upgrades is not installed. Install unattended-upgrades and enable apt-daily-upgrade.timer, or let Paddock manage the updates in the update settings."
+    },
+    "bl_core_dumps_restricted": {
+      "title": "Core dumps of privileged programs are restricted",
+      "help": "Privileged programs may write core dumps (fs.suid_dumpable is not 0). Set fs.suid_dumpable=0 in a file under /etc/sysctl.d/ and apply it with sysctl --system."
+    },
+    "bl_dmesg_restricted": {
+      "title": "Kernel log is restricted to privileged users",
+      "help": "Unprivileged users can read the kernel log (kernel.dmesg_restrict is not 1). Set kernel.dmesg_restrict=1 in a file under /etc/sysctl.d/ and apply it with sysctl --system."
+    },
+    "bl_firewall_enabled": {
+      "title": "Host firewall is enabled",
+      "help": "ufw's rules are not loaded: ufw is not installed, is disabled or its rules were removed. Install ufw and run ufw enable, or set ENABLED=yes in /etc/ufw/ufw.conf and restart ufw.service; Paddock can manage the file and the unit as managed configuration. The check recognizes ufw on nftables only: firewalld, nftables rules without ufw and ufw on iptables-legacy fail it."
+    },
+    "bl_ip_forwarding_disabled": {
+      "title": "IPv4 forwarding is disabled",
+      "help": "The device forwards IPv4 packets (net.ipv4.ip_forward is not 0). Set net.ipv4.ip_forward=0 in a file under /etc/sysctl.d/ and apply it with sysctl --system, unless the device is meant to be a router."
+    },
+    "bl_legacy_services_absent": {
+      "title": "No legacy network services are installed",
+      "help": "One of telnetd, rsh-server, nis or tftpd-hpa is installed. Remove the package, or forbid it in the software catalog so Paddock removes it."
+    },
+    "bl_no_empty_passwords": {
+      "title": "No local account has an empty password",
+      "help": "At least one local account has an empty password, or the shadow file could not be read. Set a password or lock the account (passwd -l)."
+    },
+    "bl_no_reboot_pending": {
+      "title": "No restart is pending",
+      "help": "The device has installed updates that need a restart (/var/run/reboot-required exists). Restart the device; the restart policy of Paddock can schedule restarts outside working hours."
+    },
+    "bl_ptrace_restricted": {
+      "title": "ptrace is restricted",
+      "help": "Any process may trace its siblings (kernel.yama.ptrace_scope is 0). Set kernel.yama.ptrace_scope=1 in a file under /etc/sysctl.d/ and apply it with sysctl --system."
+    },
+    "bl_root_account_locked": {
+      "title": "The root account has no usable password",
+      "help": "The root account has a usable password. Lock the root password with passwd -l root and use sudo."
+    },
+    "bl_secure_boot_enabled": {
+      "title": "Secure Boot is enabled",
+      "help": "Secure Boot is off or the firmware does not report it. Enable Secure Boot in the firmware setup. Virtual machines and some hardware cannot; record an exception for those."
+    },
+    "bl_shadow_permissions": {
+      "title": "/etc/shadow is protected",
+      "help": "/etc/shadow is not owned by root or is accessible to others. Run chown root /etc/shadow and chmod o-rwx /etc/shadow (the usual mode is 0640 root:shadow)."
+    },
+    "bl_ssh_empty_passwords_disabled": {
+      "title": "SSH does not accept empty passwords",
+      "help": "The SSH server accepts accounts with an empty password. Set PermitEmptyPasswords no in the SSH server configuration, for example as a managed file."
+    },
+    "bl_ssh_password_auth_disabled": {
+      "title": "SSH password login is disabled",
+      "help": "The SSH server accepts passwords. Set PasswordAuthentication no in the SSH server configuration, for example as a managed file, and use keys."
+    },
+    "bl_ssh_root_login_disabled": {
+      "title": "SSH root login is disabled",
+      "help": "The SSH server allows logging in as root. Set PermitRootLogin no in the SSH server configuration, for example as a managed file."
+    },
+    "bl_sudoers_permissions": {
+      "title": "/etc/sudoers is owned by root with mode 0440",
+      "help": "/etc/sudoers has another owner or mode. Run chown root:root /etc/sudoers and chmod 0440 /etc/sudoers; Paddock's sudo configuration keeps the file in this state."
+    },
+    "bl_time_sync_active": {
+      "title": "Time synchronization is active",
+      "help": "Neither systemd-timesyncd nor chrony is running. Enable systemd-timesyncd or chrony, or let Paddock manage the time source."
+    },
+    "disk_encrypted": {
+      "title": "The root file system is encrypted",
+      "help": "The root file system is not on an encrypted volume. Encrypt the disk; the device page offers in-place encryption for supported devices."
     }
   },
   "mcp": {
@@ -3921,5 +4280,179 @@
     "passphraseNote": "Use a generated passphrase of at least 20 characters, for example from a password manager. A public key is safer.",
     "until": "Recovery export available until {time}.",
     "closed": "The recovery export closed 20 minutes before the deletion."
+  },
+  "compliance": {
+    "title": "Compliance",
+    "statement": "These numbers describe what the devices and Paddock reported on that day. A check on a device can be falsified by someone with administrator rights on that device. Each day's numbers are sealed in the audit log; the hash shown here must equal the hash in the linked audit event.",
+    "day": "Day",
+    "dayHint": "Empty shows today, live",
+    "backToLive": "Today (live)",
+    "forbidden": {
+      "title": "No access to the compliance numbers",
+      "description": "Only administrators, operators and auditors of the organization can see them."
+    },
+    "noSnapshot": {
+      "title": "No snapshot for this day",
+      "description": "Paddock stored no numbers for {day}. Snapshots are taken once per UTC day and kept for 1095 days."
+    },
+    "liveNote": "Live numbers, computed now. They are not stored and not sealed; the daily snapshot of today is taken after midnight UTC.",
+    "storedNote": "Stored numbers of {day}, taken",
+    "hash": "SHA-256 of the numbers",
+    "sealLink": "Open the sealing audit events",
+    "sealEvent": "Sealing event",
+    "cves": "Vulnerabilities, counted as CVEs and not as devices: {critical} critical and {high} high. A count of more than 10000 shows as >10000.",
+    "kpi": {
+      "devicesActive": "Active devices",
+      "devicesActiveNote": "Devices in state active",
+      "encryption": "Disks compliant",
+      "encryptionNote": "Active devices with a compliant disk",
+      "agent": "Agent current",
+      "agentNote": "Active devices on the current agent release",
+      "staleCritical": "Contact lost (critical)",
+      "staleCriticalNote": "Active devices silent beyond the critical limit",
+      "securityOverdue": "Security updates overdue",
+      "securityOverdueNote": "Active devices",
+      "pastSla": "Past the patch SLA",
+      "pastSlaNote": "Devices with a finding open longer than the SLA",
+      "baseline": "Baseline all passing",
+      "baselineNote": "Active devices passing every applicable check",
+      "tamper": "Open tamper findings",
+      "tamperNote": "Findings on devices of any state"
+    },
+    "trends": {
+      "title": "Trends",
+      "range": "Trend range",
+      "days": "{days, plural, one {# day} other {# days}}",
+      "stored": "{count, plural, =0 {No stored day in this range} one {# stored day in this range} other {# stored days in this range}}",
+      "notEnough": "At least two stored days are needed for a trend.",
+      "series": "{label}: from {first, number} to {last, number}, lowest {min, number}, highest {max, number}",
+      "summary": "{first, number} to {last, number} (lowest {min, number}, highest {max, number})"
+    },
+    "checks": {
+      "title": "Baseline checks",
+      "off": "The baseline was off on this day: no check result was counted.",
+      "check": "Check",
+      "failing": "Failing",
+      "passing": "Passing",
+      "unanswered": "Unanswered",
+      "empty": {
+        "title": "No checks",
+        "description": "No baseline check matches your search."
+      },
+      "excepted": "Excepted"
+    },
+    "export": {
+      "title": "Export",
+      "description": "The stored days from {from} to {to} as a file for a management review or an audit: one line per day with the headline numbers and the hash."
+    }
+  },
+  "approvals": {
+    "title": "Approvals",
+    "back": "Back to approvals",
+    "hint": "Changes that grant administrator rights on devices or write a sensitive file wait here for a second organization administrator.",
+    "tabs": {
+      "waiting": "Waiting for me",
+      "mine": "My requests",
+      "all": "All"
+    },
+    "state": "State",
+    "operation": "Change",
+    "requestedBy": "Requested by",
+    "requestedAt": "Requested",
+    "expiresAt": "Expires",
+    "reason": "Reason",
+    "reference": "Reference",
+    "decidedBy": "Decided by",
+    "decisionReason": "Reason of the decision",
+    "summary": "What the change contains",
+    "states": {
+      "requested": "Waiting",
+      "executed": "Executed",
+      "failed": "Failed",
+      "rejected": "Rejected",
+      "cancelled": "Cancelled",
+      "expired": "Expired"
+    },
+    "operations": {
+      "createPermissionProfile": "Create a permission profile",
+      "updatePermissionProfile": "Change a permission profile",
+      "createProfileAssignment": "Assign a permission profile",
+      "updateProfileAssignment": "Change a profile assignment",
+      "createUser": "Create a user",
+      "createUserGroup": "Create a user group",
+      "addUserGroupMember": "Add a user to a group",
+      "setDeviceGroups": "Change a device's groups",
+      "approveDevice": "Approve a device",
+      "releaseDeviceQuarantine": "Release a device from quarantine",
+      "createManagedFile": "Create a managed file",
+      "updateManagedFile": "Change a managed file",
+      "updateDMSSettings": "Change the dead man's switch",
+      "createSoftwareSource": "Create a software source",
+      "updateSoftwareSource": "Change a software source",
+      "updateManagedFileSettings": "Change the operator root settings",
+      "updateApprovalSettings": "Change the approval setting"
+    },
+    "empty": {
+      "waiting": {
+        "title": "Nothing waits for you",
+        "description": "Requests of other administrators that you can approve appear here."
+      },
+      "mine": {
+        "title": "You have made no requests",
+        "description": "A change that needs a second administrator is requested when you save it."
+      },
+      "all": {
+        "title": "No requests yet",
+        "description": "Requests appear once four-eyes approval is on and a change is held back."
+      }
+    },
+    "request": {
+      "title": "Request approval",
+      "message": "Four-eyes approval is on. \"{operation}\" takes effect only after a second administrator approved it. Nothing has been saved yet.",
+      "label": "Request approval",
+      "reason": "Reason",
+      "reasonHint": "Explain the change, including any administrator rights it grants. At least 2 characters.",
+      "reference": "Reference (optional)",
+      "referenceHint": "For example the ticket number of your organization's change record.",
+      "created": "Approval requested.",
+      "open": "Open the request"
+    },
+    "approveNotice": "Approving carries out this change now, with the profiles, assignments and groups as they are at this moment – not as they were when it was requested. Open the profiles and groups it names before you approve.",
+    "selfApproval": "You made this request. A second organization administrator must approve or reject it; you can cancel it.",
+    "userSetupLinkHint": "The user was created without a setup link being shown. Issue one on the user's page.",
+    "review": {
+      "approve": {
+        "title": "Approve this change?",
+        "message": "\"{operation}\" is carried out now.",
+        "label": "Approve"
+      },
+      "reject": {
+        "title": "Reject this change?",
+        "message": "\"{operation}\" is not carried out.",
+        "label": "Reject",
+        "reason": "Reason"
+      },
+      "cancel": {
+        "title": "Cancel this request?",
+        "message": "\"{operation}\" is not carried out. You can request it again.",
+        "label": "Cancel request"
+      }
+    },
+    "done": {
+      "approve": "The request was approved.",
+      "reject": "The request was rejected.",
+      "cancel": "The request was cancelled."
+    },
+    "result": {
+      "executed": "The change was carried out.",
+      "failed": "The change was approved but not carried out ({code})."
+    }
+  },
+  "approvalSettings": {
+    "title": "Approvals",
+    "enabled": "Require approval by a second administrator (four-eyes)",
+    "notice": "With four-eyes approval, a change that grants administrator rights on devices or writes a sensitive file takes effect only after a second organization administrator approved it. Requests expire after 7 days. If your organization loses its second administrator, the platform operator can switch this off.",
+    "readOnly": "Only organization administrators can change this setting.",
+    "saved": "Saved."
   }
 }

@@ -428,3 +428,44 @@ The host in Fleet of a retired device is removed by the next inventory round (`d
 `retired`), not at the end of `retired_inventory_days`. Paddock's copy of the inventory keeps the retention period
 above. The inventory purge then finds the host deleted. Retirement is final: a retired device cannot become active
 again, and a machine that enrolls again becomes a new device with a new host.
+
+## Amendment 2026-12-09 (plan M20, ADR 0058 and ADR 0059, PDK-1173) — device lifecycle stores
+
+Authorised by the plan M20 §6.6 for the architect role (decision 34, decision 36, §3.5 decision 28). Plan M20 adds three
+organization-scoped stores. The rows state what the code does. Column meanings as in decision 1.
+
+| Store | Data class | Content (personal data) | Retention | Legal basis (GDPR) | Purge (role, event) | Configurable |
+| --- | --- | --- | --- | --- | --- | --- |
+| `user_offboarding` (M20, the record of an offboarded user) | Operational evidence | User name, the reason an administrator typed (may name people), who requested it, per step the outcome, detail and count | **400 days** after `finished_at` (`app.UserOffboardingDays`); a running record is never purged, and one still running 60 minutes after its start is closed first as `completed_with_errors` | Art. 6(1)(f) (A.5.18, A.6.5) | Worker (retention round, every 6 h), per organization, batches of 1 000; `retention.purged` (store `user_offboarding`, only when rows were deleted); an interrupted run is closed with `user.offboarding_completed` (actor: the system) | Fixed by code |
+| `device_handover` (M20, the record of a hand-over with its checklist) | Operational evidence | User names of the previous and the new owners, the reason, who handed over, the checklist | As the device record: the row follows its device (`ON DELETE CASCADE`); no code deletes a device, so it stays for the lifetime of the organization and goes with it | Art. 6(1)(f) (A.5.9, A.7.14) | None | — |
+| `device_release_file` (M20, the signed uninstall command of a release file) | Operational record | The signed command of one device, the number of downloads and the last download; no personal data | Until its command is no longer open (finished, expired, cancelled or withdrawn); it also goes with the command row | Art. 6(1)(f) | Worker command round, every 60 s (logged, not audited as retention) | Fixed by code |
+
+The 400 days of `user_offboarding` are plan M20 decision 28; the audit events the record is built from outlive it in
+the WORM store. The hand-over record is not purged because it
+answers who had a device at which time, and a retired device stays as the anchor of its audit trail. The reboot policy
+(`organization_reboot_settings`, `device_group_reboot_policy`, ADR 0058) is configuration without personal data and
+follows the lifetime of the organization. `docs/compliance/retention.md` carries the rows; `docs/compliance/privacy.md`
+describes the data.
+
+## Amendment 2026-12-09 (plan M21, PDK-1182) — compliance snapshots and change requests
+
+Plan M21 (ADR 0060, ADR 0061; migrations `00180` and `00183`) adds two organization stores with a retention period. The
+rows state what the code does; column meanings as in decision 1. Both are purged by the retention round (every 6 hours,
+per organization, batches of 1 000) and record `retention.purged` only when rows were deleted; both are registered in
+`offboarding_table`, so an organization's deletion removes them (ADR 0052).
+
+| Store | Data class | Content (personal data) | Retention | Legal basis (GDPR) | Purge (role, event) | Configurable |
+| --- | --- | --- | --- | --- | --- | --- |
+| `compliance_snapshot` | Evidence (aggregates) | Counts per UTC day (devices, checks, findings, role members, API tokens), the SHA-256 of their canonical JSON and the ID of the sealing audit event; no device, hostname, user name or serial number | **1095 days** after the snapshot's day (`app.ComplianceSnapshotRetentionDays`); the row is never updated | Art. 6(1)(f) (A.5.35, A.5.36: the state on a past day); no personal data | Worker, `retention.purged` (store `compliance_snapshot`) | No |
+| `change_request` | Operational history | Operation, path parameters, the stored request body (a managed file's full content included; never a secret), reason and change reference (free text), requester and decider (account reference, display name), decision reason, state, result code, executed event ID | **400 days** after the decision (`changerequest.RetentionDays`); a request that is still `requested` is never deleted | Art. 6(1)(f) (A.8.32, A.5.3) | Worker, `retention.purged` (store `change_request`) | No |
+
+The 1095 days of the snapshot are not tied to the audit index or the WORM retention: the snapshot is the organization's
+own history of its numbers, and the audit event that seals it (`compliance.snapshot_recorded`) stays for the WORM
+retention, so a snapshot older than 1095 days is gone from the portal while its hash is still provable from the audit
+chain. A change request is kept 400 days, the least a WORM retention can be, because the audit events (`change_request.*` and the
+executed change's own event, which name the request and its requester) are the evidence; the row is a convenience for the
+portal. The stored body is the one thing the row holds that the events do not (they carry its SHA-256 only), which is why
+no operation whose body carries a secret is requestable (ADR 0061 decision 5).
+
+**Deletion lag.** As for every row in decision 1: a deleted row survives in the backup set until the backups that hold it
+have expired, and a restore brings it back until the next purge run (residual risk RR-94).

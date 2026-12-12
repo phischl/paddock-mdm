@@ -17,6 +17,7 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/app"
 	"github.com/phischl/paddock-mdm/server/internal/config"
 	"github.com/phischl/paddock-mdm/server/internal/devicecache"
+	"github.com/phischl/paddock-mdm/server/internal/inventory"
 	"github.com/phischl/paddock-mdm/server/internal/platform/bao"
 	"github.com/phischl/paddock-mdm/server/internal/platform/db"
 	"github.com/phischl/paddock-mdm/server/internal/platform/httpx"
@@ -245,6 +246,10 @@ func serveWorker(ctx context.Context, l *config.Loader, common config.Common) er
 	if err := l.Err(); err != nil {
 		return err
 	}
+	// A malformed baseline file is a build defect; failing here keeps it from reaching a round (plan M21 decision 1).
+	if _, err := inventory.Baseline(); err != nil {
+		return fmt.Errorf("load the baseline catalog: %w", err)
+	}
 	pool, platformPool, err := openWorkerPools(ctx, mode, dsn, platformDSN)
 	if err != nil {
 		return err
@@ -315,7 +320,9 @@ func serveWorker(ctx context.Context, l *config.Loader, common config.Common) er
 		eventGaps := worker.NewEventGaps(app.NewEventGaps(runner, pool), pool, platformPool, min(worker.StalenessInterval, s.stalenessUnit/4))
 		rollouts := worker.NewRollouts(app.NewAgentReleases(runner, platformPool, nil, nil, nil, common.Development()), platformPool, cache)
 		configRollouts := worker.NewConfigRollouts(app.NewConfigRollouts(runner, pool), pool, platformPool)
+		compliance := worker.NewCompliance(app.NewComplianceSnapshots(runner), pool, platformPool, worker.ComplianceInterval)
 		softwareRequests := worker.NewSoftwareRequests(app.NewSoftwareRequests(runner, pool), pool, platformPool, worker.SoftwareRequestInterval)
+		changeRequests := worker.NewChangeRequests(app.NewChangeRequests(runner, pool), pool, platformPool, worker.ChangeRequestInterval)
 		softwareRepositories := worker.NewSoftwareRepositories(app.NewSoftwareRepositoryBuilds(runner, pool, signer,
 			aptsign.Signer{}, s.repositoryIndex, s.bundlesURL), pool, platformPool)
 		ak := authentik.New(s.authentikURL, s.authentikToken)
@@ -334,6 +341,8 @@ func serveWorker(ctx context.Context, l *config.Loader, common config.Common) er
 			Signer: signer}), platformPool)
 		return []func(context.Context) error{
 			named("ops-probe", worker.NewOpsProbe(signer, worker.DialCertExpiry(s.tlsAddr, nil), s.tlsHosts).Run),
+			named("time-ticket-probe", worker.NewTimeTicketProbe(app.NewDMS(runner, pool, cache, false, false), pool, cache,
+				devicecache.LadderFor(common.Development(), nil)).Run),
 			named("auto-unseal", worker.NewAutoUnsealObserver(platformPool, runner).Run),
 			named("commands", commands.Run),
 			named("escrow", escrowStore.Run),
@@ -346,6 +355,8 @@ func serveWorker(ctx context.Context, l *config.Loader, common config.Common) er
 			named("rollouts", rollouts.Run),
 			named("config-rollouts", configRollouts.Run),
 			named("software-requests", softwareRequests.Run),
+			named("change-requests", changeRequests.Run),
+			named("compliance", compliance.Run),
 			named("software-repositories", softwareRepositories.Run),
 			named("identity-sync", identity.RunSync),
 			named("identity-reconcile", identity.RunReconcile),

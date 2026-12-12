@@ -9,7 +9,8 @@ either mode, and the disk encryption, its keyslots, `/etc/crypttab`, `/etc/fstab
 never changed.
 
 API: `POST /api/v1/devices/{id}/uninstall` (`org_admin`, step-up, body `{mode, confirm_hostname, reason, clear_tpm,
-keep_local_admin}`) and `POST /api/v1/devices/{id}/uninstall/cancel`.
+keep_local_admin, delivery}`; `delivery` is `online`, the default, or `release_file`, see *Offline: the release file*),
+`GET /api/v1/devices/{id}/uninstall/release-file` and `POST /api/v1/devices/{id}/uninstall/cancel`.
 
 ## Preconditions
 
@@ -85,6 +86,50 @@ With `clear_tpm` the helper inspects the root volume and every LUKS volume of `/
 lockout authorization is set), the helper writes `5` to `/sys/class/tpm/tpm0/ppi/request` and the firmware asks
 whoever is at the device to confirm the clear at the next boot (`tpm: requested_at_next_boot`). Any other failure is
 `tpm: failed`.
+
+## Offline: the release file
+
+For a device that cannot reach the server (ADR 0059, plan M20), request the removal with *Delivery: Also as a release
+file for a device without a connection* (`delivery: release_file`). Preconditions, step-up, typed hostname, reason and
+the 7-day lifetime are those of any removal, and `device.uninstall_requested` records `delivery`. The command is still
+delivered online when the device checks in first; the command ID makes both paths one execution. There is no removal
+without a signed command: the file is that command.
+
+1. The worker signs the command and stores the envelope with it (within about a minute; until then the download is 409
+   `invalid_state`).
+2. While the command is open (`pending` or `delivered`), *Download release file* in the danger zone (step-up, then
+   typing the hostname; `GET /api/v1/devices/{id}/uninstall/release-file`, `org_admin` only, never with an API token or
+   from the MCP) saves `paddock-release-<hostname>.json` (`device.release_file_downloaded`, params `command_id`,
+   `expires_at`; every download is recorded). It is 409 when there is no open removal with `release_file` or the command
+   is no longer open: the worker deletes the stored envelope as soon as the command is finished, expired, cancelled or
+   withdrawn.
+3. The file is `{"paddock_release": 1, "device_id", "hostname", "expires_at", "command"}` with the signed command as a
+   base64 DSSE envelope. It is a bearer instruction for **one** device that cannot be recalled before it expires
+   (RR-159), so keep it like a key. Cancelling the request withdraws the command on the server, not a file that already
+   left.
+4. On the device, root runs `sudo paddockd unenroll --release FILE`; the running agent verifies the signed command with
+   the command keys of its configuration, exactly as for a delivered command (signature, device, organization, type,
+   expiry, not executed before), and prints one `ok` line per passed check. A command of another type, device or
+   organization, an expired or replayed one is refused. The hostname and device ID the command prints first come from
+   the unsigned part of the file and are only a hint.
+5. The removal then runs as described above. The final report (`device.uninstalled`) reaches the server only when the
+   device can reach it afterwards; otherwise *When the report never arrived* applies.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | The removal started. |
+| `1` | Refused (the failed check and its reason are printed) or no agent answered; this file was not used, and the device showed no removal when checked (no uninstall unit running or failed, no plan in `/root/paddock-uninstall/`, no removal in the agent's state, no summary of that removal). Exit 1 without that check: not run as root, or another `unenroll --release` is running (nothing was handed over). |
+| `2` | Usage error. |
+| `3` | Deferred: the removal is accepted and starts by itself as soon as the printed cause has passed (`agent_update_running`: a new agent version waits for or is in its trial, or until a failed rollback is resolved — this hold has no time limit by design, waiting is the safe direction; `supervisor_upgrade_running`; `start_deferred`: the start is pending or was interrupted, the agent retries every 10 seconds), also without a connection to the server, unless the request is cancelled in the portal before it starts and the device reaches the server. A removal released by file starts from the agent's 10-second tick; one requested online and confirmed by the server starts after the agent's next check-in. Also `pending`: a removal accepted earlier starts once the server confirms it or the same, unexpired release file is run again. |
+| `4` | This file was not used (refused or no agent answered), and the device shows a removal pending, running or ran: the uninstall unit is running or failed, the helper's plan exists, the agent's state holds a removal or cannot be read, or the helper's summary belongs to that removal or Paddock is no longer enrolled (a summary of an earlier removal after which Paddock was enrolled again does not count). The evidence is printed; check `/root/paddock-uninstall/result.json` and `journalctl -u paddock-uninstall`. While the helper runs, the agent is stopped and cannot answer. |
+| `5` | Outcome unknown: the agent took this file, but its answer did not arrive (interrupted with Ctrl-C, no answer within 5 minutes, or a disk error after the file was put in place that could not be taken back). The agent may still accept the file and start the removal. Check `journalctl -u paddock-supervisor`, `journalctl -u paddock-uninstall` and `/root/paddock-uninstall/`, or run the file again, which reports the state. |
+
+Whenever a removal is pending on the device, the command reports it (exit 0 started, 3 deferred or pending, 4 when only
+the device's own evidence shows it), also when
+this file has expired, is badly signed or belongs to another request; such a file is printed as refused and not used. Only one
+`unenroll --release` runs at a time; a second one is refused and hands nothing over. Accepted residual risk:
+the agent accepts any validly signed, unexpired uninstall command for its device from a file, also one requested for
+online delivery. Root, who could capture such a command, keeps local administrator rights by design.
 
 ## Cancelling
 

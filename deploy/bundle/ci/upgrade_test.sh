@@ -311,6 +311,49 @@ if out="$(lib eval 'seq_high_water_carried "$(prev_high_water)"' 2>&1)" && [[ "$
   pass "without a previous high-water file there is nothing to carry"
 else failed "seq_high_water_carried, no previous file: $out"; fi
 
+# --- ladder_key_generated -------------------------------------------------------------------------------------------
+# Steps 5 and 9 (ADR 0065, plan M4c.2 decision 22): the upgrade created the ladder key; the output never holds it.
+mkdir -p "$work/w/prev/cp/.secrets" "$work/w/cand/cp/.secrets"
+key="$work/w/cand/cp/.secrets/time_ticket_ladder_key"
+token="AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE"
+printf '%s\n' "$token" >"$key"
+chmod 644 "$key"
+if out="$(lib ladder_key_generated 2>&1)" && [[ "$out" == *"ladder key generated"* && "$out" != *"$token"* ]]; then
+  pass "a 43-character key with mode 644 and none before passes"
+else failed "ladder_key_generated, valid: $out"; fi
+chmod 600 "$key"
+if out="$(lib ladder_key_generated 2>&1)"; then failed "mode 600 passes: $out"; elif [[ "$out" == *"mode 600"* && "$out" != *"$token"* ]]; then
+  pass "mode 600 fails"
+else failed "ladder_key_generated, mode: $out"; fi
+chmod 644 "$key"
+printf '%sx\n' "$token" >"$key"
+if out="$(lib ladder_key_generated 2>&1)"; then failed "44 characters pass: $out"; elif [[ "$out" != *"$token"* ]]; then
+  pass "44 characters fail without printing the key"
+else failed "ladder_key_generated, 44 characters: $out"; fi
+printf '%s\n' "$token" >"$key"
+: >"$work/w/prev/cp/.secrets/time_ticket_ladder_key"
+if out="$(lib ladder_key_generated 2>&1)"; then failed "a key in the previous directory passes: $out"; else
+  pass "a key in the previous release's directory fails"
+fi
+rm "$work/w/prev/cp/.secrets/time_ticket_ladder_key" "$key"
+if out="$(lib ladder_key_generated 2>&1)"; then failed "a missing key passes: $out"; else pass "a missing key fails"; fi
+
+# --- compiler_acl_current -------------------------------------------------------------------------------------------
+# lib_acl <reply>: the three probes against a stubbed Valkey that answers <reply> to every command.
+lib_acl() {
+  REPLY_TEXT="$1" lib eval 'cp_paddock() { printf "%s" "$REPLY_TEXT"; [[ "$REPLY_TEXT" != *NOPERM* ]]; }; compiler_acl_current'
+}
+if out="$(lib_acl '' 2>&1)" && [[ "$out" == *"valkey ACL of the candidate in effect"* ]]; then
+  pass "empty replies to the compiler and worker probes pass"
+else failed "compiler_acl_current, empty: $out"; fi
+if out="$(lib_acl '(nil)' 2>&1)" && [[ "$out" == *"valkey ACL of the candidate in effect"* ]]; then
+  pass "a nil reply passes"
+else failed "compiler_acl_current, nil: $out"; fi
+if out="$(lib_acl "(error) NOPERM User compiler has no permissions to run the 'hget' command" 2>&1)"; then
+  failed "a NOPERM reply passes: $out"
+elif [[ "$out" == *"still enforces the previous release's ACL"* && "$out" == *NOPERM* ]]; then pass "a NOPERM reply fails"
+else failed "compiler_acl_current, NOPERM: $out"; fi
+
 # --- failure report ----------------------------------------------------------------------------------------------------
 : >"$STUB_LOG"
 set +e

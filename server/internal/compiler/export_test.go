@@ -10,6 +10,9 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/domain/statechange"
 )
 
+// MetricPruned exposes the prune counter so a test can read its deltas.
+var MetricPruned = metricPruned
+
 // RecordWarningsAt records warnings with codes for device as a compile that saw bundle seq would, so a test can
 // replay an outdated compile's write after a newer one.
 func (c *Compiler) RecordWarningsAt(ctx context.Context, org, device uuid.UUID, seq int64, codes ...string) error {
@@ -55,4 +58,30 @@ func (c *Compiler) SetAfterRead(fn func()) { c.afterRead = fn }
 func (c *Compiler) ReadInputs(ctx context.Context, org uuid.UUID, events []statechange.Event) (int, error) {
 	in, err := c.readInputs(systemContext(ctx, org), org, events, v2Trust{}, c.now())
 	return len(in.targets), err
+}
+
+// SetPruneBatch makes c's prune rounds list and delete pages of n versions.
+func (c *Compiler) SetPruneBatch(n int) { c.pruneBatch = n }
+
+// SetPrunePages makes c's prune rounds handle at most n pages per organization.
+func (c *Compiler) SetPrunePages(n int) { c.prunePages = n }
+
+// SetPruneBudget makes c's prune rounds start a page after the round's first only while the elapsed time plus the
+// round's longest page stays below d.
+func (c *Compiler) SetPruneBudget(d time.Duration) { c.pruneBudget = d }
+
+// SetPruneLimit makes d the deadline of every call of c's prune rounds.
+func (c *Compiler) SetPruneLimit(d time.Duration) { c.pruneLimit = d }
+
+// SetPruneClock makes now the stopwatch of c's prune rounds (elapsed and page times).
+func (c *Compiler) SetPruneClock(now func() time.Time) { c.pruneClock = now }
+
+// SetLadderBudget makes c sign at most n distinct rungs per top-up round, so a test reaches the budget with few
+// organizations.
+func (c *Compiler) SetLadderBudget(n int) { c.ladderBudget = n }
+
+// SetLadderRecheck replaces the re-read of the switch after a ladder write (plan M4c.2 decision 6 step 6), so a test
+// can make it fail.
+func (c *Compiler) SetLadderRecheck(fn func(ctx context.Context, org uuid.UUID) (bool, error)) {
+	c.ladderRecheck = fn
 }

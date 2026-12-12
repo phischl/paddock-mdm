@@ -170,8 +170,21 @@ describe('recovery export row action (plan M17 amendments g and h)', () => {
   const deletion = {
     requested_at: '2026-11-14T10:00:00Z', requested_by: 'root', reason: 'contract ended', delete_after: '2099-12-14T10:00:00Z',
     recovery_export_until: '2099-12-14T09:40:00Z', step: null, last_error_code: null, deleted_at: null, uninstalls_issued: 2,
-    uninstalls_skipped: 0, audit_final_verified_at: null, audit_final_outcome: null,
+    uninstalls_skipped: 0, uninstalls_issued_at: '2026-11-14T10:00:30Z', audit_final_verified_at: null, audit_final_outcome: null,
   }
+
+  it('shows the issuing chip with the count until the uninstalls are issued, then the dated chip (plan M17 amendment x)', async () => {
+    items = [
+      { ...acme, slug: 'issuing', deletion: { ...deletion, uninstalls_issued: 1200, uninstalls_issued_at: null } },
+      { ...acme, id: 'o2', slug: 'issued', deletion },
+    ]
+    await mountView()
+    expect(document.querySelector('[data-testid="org-deletion-issuing-issuing"]')?.textContent)
+      .toContain('Deletion requested; uninstalling devices (1200 so far)')
+    expect(document.querySelector('[data-testid="org-deletion-pending-issuing"]')).toBeNull()
+    expect(document.querySelector('[data-testid="org-deletion-issuing-issued"]')).toBeNull()
+    expect(document.querySelector('[data-testid="org-deletion-pending-issued"]')?.textContent).toContain('Deletion on')
+  })
 
   it('offers the export for a pending deletion of an active or provisioning_failed organization only', async () => {
     items = [

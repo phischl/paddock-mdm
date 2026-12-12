@@ -24,8 +24,13 @@ The backup alerts of `docs/operations/monitoring.md` land here or in `docs/opera
    `--keep-key-file`. The key reaches the containers on standard input only, never on a command line.
 2. **Preflight, before anything stops.** The set's `manifest.json` parses; its key fingerprint equals the entered
    key's (a set made with another key is refused, naming both); its schema versions are not newer than this bundle's
-   (restore with the bundle of the set's version or newer); both databases, the OpenBao snapshot and the Fleet dump
-   the run needs exist at or before `--at`; `--at` is not in the future and not before the oldest database backup (a
+   (restore with the bundle of the set's version or newer). With `--at` these are the schema versions in force at
+   that point, from the manifest's schema history, so a point before an upgrade can be restored with the earlier
+   release's bundle; a point earlier than that history is refused, because its schema is unknown. Both schema checks
+   apply to every component, including a restore with `--only openbao` or `--only fleet`: the schema version is the
+   only record of the release that ran at that point, and the OpenBao snapshot and the Fleet dump belong to that
+   release. Both databases, the OpenBao snapshot and the Fleet dump the run needs exist at or before `--at`; `--at`
+   is not in the future and not before the oldest database backup (a
    point earlier than the first full backup cannot be restored). Then it prints what it will do, including how OpenBao
    will be unsealed, and waits for the typed word `restore`: this terminal confirmation protects against the wrong
    host, also with `--plan`.
@@ -103,7 +108,8 @@ host's configuration and secrets, the backup key, the set and the custodians' sh
    `PADDOCK_AUTO_UNSEAL`), from your configuration store.
 3. **`.secrets/`** of the lost host, from your secret store. The restored databases, OpenBao and the TLS chain were
    created with them, so freshly generated files would not match. Run `./paddock secrets` afterwards only to fill in
-   files that are missing: it never overwrites one.
+   files that are missing: it never overwrites one. Exception: `time_ticket_ladder_key` need not come from the store;
+   `./paddock secrets` creates a new one and the compiler rebuilds the time-ticket ladder over the next rounds.
 4. **The backup key**, from the copy you kept outside the server (password manager, safe, the custodians). The host
    file `.secrets/backup_encryption_key` is the key of the set only when the installation confirmed the imported
    key `legacy`; the fingerprint check tells.

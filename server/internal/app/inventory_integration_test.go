@@ -25,6 +25,7 @@ import (
 type inventoryHarness struct {
 	sync  *app.InventorySync
 	super *pgx.Conn
+	org   *db.OrgPool
 }
 
 func newInventoryHarness(t *testing.T) inventoryHarness {
@@ -47,7 +48,7 @@ func newInventoryHarness(t *testing.T) inventoryHarness {
 	}
 	t.Cleanup(func() { _ = super.Close(ctx) })
 	runner := app.NewActionRunner(worker, platform, httpx.RequestID)
-	return inventoryHarness{sync: app.NewInventorySync(runner, worker, platform), super: super}
+	return inventoryHarness{sync: app.NewInventorySync(runner, worker, platform), super: super, org: worker}
 }
 
 // device inserts an active device with a hardware UUID into org (a new organization if org is uuid.Nil).

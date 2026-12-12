@@ -25,9 +25,10 @@ Fleet's features that could collect such data are switched off and kept off by `
 | What | When | Stored |
 | --- | --- | --- |
 | Enrollment: hostname (refreshed at every check-in from the health report, plan M8h), hardware UUID (`/sys/class/dmi/id/product_uuid`), machine ID, `/etc/os-release`, agent version, public identity key | once | device record |
-| Check-in: applied bundle version, agent version, bundle schema versions, architecture, health (agent status and last error, sudo implementation, disk encryption state with the kinds of the LUKS keyslots and, per encrypted volume, its device path, LUKS UUID and keyslot count, the capabilities of `paddock-revoke`, the current hostname), whether a reboot is required, the highest event sequence number the agent assigned (`event_seq_high`), the signed request timestamp, from which the server derives the device's clock offset (stored as one number per device with the start of an open drift episode; `device.clock_drift` above 60 s, `device.clock_drift_cleared` at 30 s or less) | every check-in (5 minutes) | device status |
+| Check-in: applied bundle version, agent version, bundle schema versions, architecture, health (agent status and last error, sudo implementation, disk encryption state with the kinds of the LUKS keyslots and, per encrypted volume, its device path, LUKS UUID and keyslot count, the capabilities of `paddock-revoke`, the current hostname), whether a reboot is required and, from agents of 0.1.0-alpha.12, since when a restart is pending, when it is due and how often it was postponed (never by whom), and the restart state (pending, notified, scheduled, blocked, inhibited), the highest event sequence number the agent assigned (`event_seq_high`), the signed request timestamp, from which the server derives the device's clock offset (stored as one number per device with the start of an open drift episode; `device.clock_drift` above 60 s, `device.clock_drift_cleared` at 30 s or less) | every check-in (5 minutes) | device status |
 | Events of the agent's own work: bundle applied or rejected (resource IDs and error messages; per resource its outcome - resource ID, status, error message - and, while a device is in report-only mode, the planned change lines: file names, unit names, user and group names, package names, and the kind of change, never file contents), configuration drift corrected, agent updated or rolled back, login and sudo configuration applied or failed, locks and suspensions applied | when they happen | audit log (error list and mode only); the per-resource outcomes and planned change lines in the apply status of the device (`device_resource_status`: the newest outcome per resource, replaced by the next report; `device_bundle_report`: outcome, mode and counts per bundle version), see `docs/compliance/retention.md` |
 | Update runs (`updates.run`): kind (security or regular), start and end, result, number of upgraded packages, held-back package names, reboot required | after each run | audit log, device update status |
+| Reboot events (plan M20, ADR 0058), only while the organization's reboot policy has the mode `enforce` or `notify` (the bundle has a `reboot` section): `reboot.deferred` (how many postponements were used and how many the policy allows), `reboot.performed` (since when the restart was pending, postponements used; sent after the restart, when the agent finds a new boot), `reboot.failed` (the reason: `inhibited` or `command_failed`). **None names a user or a user ID**: who postponed a restart is neither recorded nor reported, only that it happened and how often. On the device `/var/lib/paddock/state/reboot.json` (root only) keeps the numeric user IDs of the sessions that were shown a notice or warning; it is never sent to the server | when they happen | audit log (`device.reboot_deferred`, `device.reboot_performed`, `device.reboot_failed`) |
 | Software status (plan M13a, ADR 0042): per assigned catalog entry the catalog entry, package name, intent, state, installed version, reason and an error text that may name paths; the software events (installed, reinstalled, removed, apply failed) with package name, version, intent, catalog entry, source and reason | with the check-in when the status changed and at least daily; events when they happen | software status of the device (`device_software_status`: the current state only, replaced by the device's next report); events in the audit log |
 | Software requests (plan M13c decisions 8 to 10, `software.request`): the user name (UPN) of the account that asks for an application whose catalog entry requires approval, and the catalog entry; and the user's justification (optional, at most 500 characters of plain text without control characters except newlines; untrusted input that never enters audit params, logs, HTML notifications or problem details, maintainer decision Q7). A withdrawal on the device (`software.request_withdrawn`, PDK-811b) carries the same user name and entry, no other data. The agent keeps the event in its root-only event spool until the server accepted it and keeps the pending request (user name, entry, time, no justification) in its root-only self-service record until the bundle reflects a decision or 30 days passed. The server stores the justification with the request as plain text (PDK-993; a text that breaks these rules opens no request) and shows it to the organization's administrators, operators and auditors in the portal and the admin API, as text only; nothing beyond user name and entry reaches the audit log. A denial's reason reaches the device in the signed bundle for 24 hours after the denial (the re-request lock) and is shown only to the user it names. The server adds the device, the time, the state and the deciding administrator's name and reason | when a user asks in the self-service app | `device.software_requested` in the audit log (user name and entry); one `software_request` row per device, entry and user while open (state, requested and expiry times, justification, decision with reason); no retention purge yet: a row is deleted with its catalog entry |
 | Revocation results: per volume the device path and the keyslot counts before and after, unresolved crypttab entries, refusals with their reason | after a Lock, Destroy or refused token | audit log, revocation request |
@@ -78,7 +79,41 @@ device and are never stored:
 | `disk_encrypted` | the root file system is on an encrypted (dm-crypt) device |
 | `paddock_agent_binary_known` | no process that is named `paddockd`, runs a file named `paddockd` or below `/opt/paddock/agent/`, or was started by `paddock-supervisor` runs an executable whose SHA-256 is outside the published agent releases (ADR 0056). The query hashes those executables on the device to answer one yes/no question; no hash, path or process data is collected. |
 
-There is no time synchronization policy: osquery has no table for it on Linux; Paddock measures drift from the check-in instead (*Paddock agent* table).
+The CIS- and BSI-oriented baseline checks (`bl_*`, [baseline.md](baseline.md)) are policies of the same kind: a single
+yes/no query per check (`SELECT 1 …`, which returns a row when the host passes) over the osquery and fleetd tables listed in
+baseline.md, never below `/home`, never the process table, sockets or browser data. They add these policies; the row
+for `disk_encrypted` above is the seventeenth check of the baseline. **No row of any of these queries leaves the
+device**; Fleet receives pass or fail:
+
+| Policy | Passes when |
+| --- | --- |
+| `bl_apparmor_enforcing` | at least one AppArmor profile is in enforce mode |
+| `bl_aslr_enabled` | the kernel setting `kernel.randomize_va_space` is `2` |
+| `bl_auto_updates_active` | `apt-daily-upgrade.timer` is active and the package `unattended-upgrades` is installed |
+| `bl_core_dumps_restricted` | the kernel setting `fs.suid_dumpable` is `0` |
+| `bl_dmesg_restricted` | the kernel setting `kernel.dmesg_restrict` is `1` |
+| `bl_firewall_enabled` | the nftables ruleset loaded on the device has ufw's chain `ufw-user-input` (ufw is enabled and its rules are in force). fleetd reads the ruleset on the device to answer one yes/no question; no rule is collected. Only ufw on the nftables backend is recognized ([baseline.md](baseline.md)). |
+| `bl_ip_forwarding_disabled` | the kernel setting `net.ipv4.ip_forward` is `0` |
+| `bl_legacy_services_absent` | none of the packages `telnetd`, `rsh-server`, `nis` and `tftpd-hpa` is installed |
+| `bl_no_empty_passwords` | a `root` entry exists in the shadow file and no local account has an empty password (the query reads the password status only, never a hash) |
+| `bl_no_reboot_pending` | the file `/var/run/reboot-required` does not exist |
+| `bl_ptrace_restricted` | the kernel setting `kernel.yama.ptrace_scope` is at least `1` |
+| `bl_root_account_locked` | the root account has no usable password (the query reads the password status only, never a hash) |
+| `bl_secure_boot_enabled` | Secure Boot is on |
+| `bl_shadow_permissions` | `/etc/shadow` is owned by root (uid 0) and has no permission for others |
+| `bl_sudoers_permissions` | `/etc/sudoers` is owned by root (uid 0) with mode `0440` |
+| `bl_time_sync_active` | `systemd-timesyncd.service` or `chrony.service` is active |
+
+`bl_time_sync_active` is a time synchronization policy: it passes while the time synchronization service is active. It
+reads the state of two systemd units and nothing else. Paddock still measures the clock *drift* from the check-in
+(*Paddock agent* table), which no policy can see.
+
+**Fleet evaluates and keeps the `bl_*` results of every host, also of organizations that did not switch the baseline
+on**, because Fleet policies are global (Fleet free has no per-organization policies). Paddock stores a `bl_*` result
+only for an organization that has the baseline on, and only for the checks it did not except
+(`docs/operations/compliance.md`); the worker deletes the stored results of an organization that switches the baseline
+off or excepts a check in its next inventory round. The pass or fail answers in Fleet's own database follow Fleet's
+retention for a host (below and [retention.md](retention.md)).
 
 ### What Paddock stores of it
 
@@ -91,7 +126,7 @@ device's organization (row-level security, `docs/operations/fleet.md`):
 | `device_inventory_ref` (hardware facts, ADR 0037 decision 7) | manufacturer, model, serial number, processor and its physical cores, memory size, total disk size; kept and purged with the inventory reference of the device (ADR 0032 amendment 2026-10-17) |
 | `installed_software` | name, version and source of each installed package |
 | `vulnerability_finding` | CVE, package name and version, first seen; CVSS score where the inventory system knows it (Fleet free does not); severity, fixed version and CVSS vector from Ubuntu's data for the device's release |
-| `inventory_policy_result` | pass or fail per policy, when it last changed |
+| `inventory_policy_result` | pass or fail per policy, when it last changed; the `bl_*` baseline results only of organizations that switched the baseline on, and without the checks they excepted |
 
 Hosts that map to no device or to several are never stored. Free disk space, uptime and network addresses stay in
 Fleet; free disk space and uptime are, on request, also in a diagnostics bundle (below). The serial number identifies a person's laptop indirectly; it is shown to and searchable by every member of the
@@ -260,6 +295,26 @@ or restrict it to *Selected tools only*, where it is not. Paddock stores of an M
 session (the session record in Valkey, `admin.login` with `channel: mcp`) plus the MCP client's name and version in the
 audit events of its changes (`actor.client`); reads through the MCP are not recorded per call (RR-89). The session
 file on the workstation holds Authentik tokens of the administrator, not data of devices or users.
+
+## User offboarding and hand-over records
+
+Three records of the device lifecycle (plan M20, ADR 0058, ADR 0059) hold the names of people. They are written by
+administrators' actions and are never collected from devices.
+
+| Record | Personal data | Purpose | Kept |
+| --- | --- | --- | --- |
+| User offboarding (`user_offboarding`) | The user name of the offboarded user, the reason an administrator typed (2 to 500 characters of free text, which may name people), the name of the administrator who requested it, the outcome per step with its detail and count | Evidence that a leaving user's access was withdrawn and what failed (A.5.18, A.6.5) | 400 days after the offboarding finished; then the worker deletes it (`retention.purged`, store `user_offboarding`) |
+| Device hand-over (`device_handover`) | The user names of the previous and the new owners, the reason, the name of the administrator or operator who handed over, the two flags and the checklist | Evidence of who had a device when (A.5.9, A.7.14) | As long as the device record, that is the lifetime of the organization (no code deletes a device) |
+| Offline release file (`device_release_file`) | None of a person: the signed uninstall command of one device, how often it was downloaded and when | The file an administrator carries to a device that cannot reach the server | Until its command is finished, expired, cancelled or withdrawn |
+
+The audit events carry the same names: `user.offboarding_started`, `user.offboarding_completed` and
+`user.offboarding_retried` (user name, steps, reason), `device.handed_over` (user names of previous and new owners,
+reason) and `device.release_file_downloaded` (hostname, command ID). They are kept like every audit event. A hand-over
+deletes no data on the device; the previous user's files and boot PIN are the subject of the checklist
+([device-handover.md](../operations/device-handover.md)). Names and reasons are not changed after a record is
+written; only the hand-over checklist and, on a retry or when the worker closes an interrupted run, the step outcomes
+and state of an offboarding change, and each change is audited. The offboarding record expires on its own, the hand-over record and the audit events stay as
+[retention.md](retention.md) says.
 
 ## Organization offboarding
 

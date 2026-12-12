@@ -135,6 +135,9 @@ controlplane_secrets() {
     secret "rustfs_escrow_${role}_secret_key"
   done
   secret escrow_reader_token
+  # Seals the pre-signed time tickets at rest (ADR 0065 decision 7). Deliberately not needed for a restore: a new key
+  # only means the compiler rebuilds the ladder in its next round.
+  secret time_ticket_ladder_key
   # One Valkey ACL user per role (plan M12h §14.6.3); the container stores only the SHA-256 of each password.
   for user in api gateway worker compiler escrow_reader revocation_issuer healthcheck; do
     secret "valkey_${user}_password"

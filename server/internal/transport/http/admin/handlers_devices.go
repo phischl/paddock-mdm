@@ -3,11 +3,13 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"mime"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/phischl/paddock-mdm/pkg/command"
 	"github.com/phischl/paddock-mdm/pkg/protocol"
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
 	"github.com/phischl/paddock-mdm/server/internal/app"
@@ -20,7 +22,7 @@ import (
 // List definitions of the M2a collection endpoints; TestListSpecsMatchContract keeps them equal to x-paddock-list.
 var (
 	enrollmentTokenList = listing.Spec{Sort: []string{"name", "created_at", "expires_at"}, DefaultSort: "-created_at"}
-	deviceList          = listing.Spec{Sort: []string{"hostname", "last_contact_at", "enrolled_at", "state"}, DefaultSort: "hostname"}
+	deviceList          = listing.Spec{Sort: []string{"hostname", "last_contact_at", "enrolled_at", "state", "reboot_pending_since"}, DefaultSort: "hostname"}
 	managedFileList     = listing.Spec{Sort: []string{"path", "created_at", "updated_at"}, DefaultSort: "path"}
 	managedUnitList     = listing.Spec{Sort: []string{"unit", "created_at", "updated_at"}, DefaultSort: "unit"}
 	deviceLoginList     = listing.Spec{Sort: []string{"at", "username"}, DefaultSort: "-at"}
@@ -130,7 +132,8 @@ func (h *handlers) ListDevices(ctx context.Context, req adminapi.ListDevicesRequ
 	}
 	res, err := h.devices.List(ctx, app.DeviceQuery{Page: params.ListPage(), States: states, GroupID: req.Params.DeviceGroupId,
 		DiskStates: diskStates, Contacts: contacts, SecurityOverdue: len(overdue) > 0, OwnerID: req.Params.OwnerId,
-		ComponentOutdated: req.Params.ComponentOutdated, EnrollmentMethods: methods, ConfigModes: modes})
+		ComponentOutdated: req.Params.ComponentOutdated, EnrollmentMethods: methods, ConfigModes: modes,
+		RebootPending: req.Params.RebootPending})
 	if err != nil {
 		return nil, err
 	}
@@ -160,6 +163,7 @@ func toDeviceRows(rows []pgstore.ListDevicesRow) []adminapi.Device {
 	for i, r := range rows {
 		items[i] = toDevice(r.Device, &pgstore.DeviceStatus{
 			LastContactAt: r.LastContactAt, AppliedBundleVersion: r.AppliedBundleVersion, AgentVersion: r.AgentVersion,
+			RebootPendingSince: r.RebootPendingSince, RebootDueAt: r.RebootDueAt, RebootDeferralsUsed: r.RebootDeferralsUsed,
 		})
 		if s := adminapi.DiskState(r.DiskState); s.Valid() {
 			items[i].DiskState = &s
@@ -196,6 +200,11 @@ func toDevice(d pgstore.Device, status *pgstore.DeviceStatus) adminapi.Device {
 		out.LastContactAt, out.AppliedBundleVersion, out.AgentVersion = utcPtr(status.LastContactAt), status.AppliedBundleVersion, status.AgentVersion
 		if status.ComponentsOutdated != nil {
 			out.ComponentsOutdated = status.ComponentsOutdated
+		}
+		out.RebootPendingSince, out.RebootDueAt = utcPtr(status.RebootPendingSince), utcPtr(status.RebootDueAt)
+		if status.RebootDeferralsUsed != nil {
+			n := int(*status.RebootDeferralsUsed)
+			out.RebootDeferralsUsed = &n
 		}
 	}
 	return out
@@ -234,6 +243,7 @@ func toDeviceDetail(d app.DeviceDetail) adminapi.DeviceDetail {
 		Hardware: base.Hardware, AgentUpdateRequestedVersion: base.AgentUpdateRequestedVersion,
 		AgentUpdateRequestedAt: base.AgentUpdateRequestedAt, RetiredReason: base.RetiredReason,
 		EnrollmentMethod: base.EnrollmentMethod, ConfigMode: base.ConfigMode, ConfigModeChangedAt: base.ConfigModeChangedAt,
+		RebootPendingSince: base.RebootPendingSince, RebootDueAt: base.RebootDueAt, RebootDeferralsUsed: base.RebootDeferralsUsed,
 		Uninstall: toDeviceUninstall(d.Uninstall, d.UninstallReportOverdue), DiskConversion: toDeviceDiskConversion(d.DiskConversion),
 		Components:         toDeviceComponents(d.Status, d.ComponentTargets),
 		ComponentsOutdated: base.ComponentsOutdated,
@@ -373,7 +383,8 @@ func (h *handlers) UpdateDeviceAgent(ctx context.Context, req adminapi.UpdateDev
 
 func (h *handlers) UninstallDevice(ctx context.Context, req adminapi.UninstallDeviceRequestObject) (adminapi.UninstallDeviceResponseObject, error) {
 	in := app.UninstallInput{Mode: string(req.Body.Mode), ConfirmHostname: req.Body.ConfirmHostname, Reason: req.Body.Reason,
-		ClearTPM: deref(req.Body.ClearTpm, false), KeepLocalAdmin: deref(req.Body.KeepLocalAdmin, false)}
+		ClearTPM: deref(req.Body.ClearTpm, false), KeepLocalAdmin: deref(req.Body.KeepLocalAdmin, false),
+		Delivery: string(deref(req.Body.Delivery, adminapi.DeviceUninstallRequestDeliveryOnline))}
 	d, err := h.transition(ctx, req.Id, func(ctx context.Context, id uuid.UUID) (pgstore.Device, error) {
 		return h.uninstalls.Request(ctx, id, in)
 	})
@@ -391,13 +402,29 @@ func (h *handlers) CancelDeviceUninstall(ctx context.Context, req adminapi.Cance
 	return adminapi.CancelDeviceUninstall200JSONResponse{DeviceJSONResponse: adminapi.DeviceJSONResponse(d)}, nil
 }
 
+// DownloadDeviceReleaseFile returns the offline release file of the device's open uninstall (plan M20 decision 37).
+func (h *handlers) DownloadDeviceReleaseFile(ctx context.Context, req adminapi.DownloadDeviceReleaseFileRequestObject) (adminapi.DownloadDeviceReleaseFileResponseObject, error) {
+	f, err := h.uninstalls.DownloadReleaseFile(ctx, req.Id)
+	if err != nil {
+		return nil, err
+	}
+	// Hostnames are any printable text the device reported; FormatMediaType quotes or encodes them.
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": "paddock-release-" + f.Hostname + ".json"})
+	return adminapi.DownloadDeviceReleaseFile200JSONResponse{
+		Body: adminapi.DeviceReleaseFile{PaddockRelease: command.ReleaseFileVersion, DeviceId: f.DeviceID, Hostname: f.Hostname,
+			ExpiresAt: f.ExpiresAt, Command: f.Envelope},
+		Headers: adminapi.DownloadDeviceReleaseFile200ResponseHeaders{ContentDisposition: &disposition},
+	}, nil
+}
+
 // toDeviceUninstall is the uninstall of a device; nil without one.
 func toDeviceUninstall(u *pgstore.GetDeviceUninstallRow, overdue bool) *adminapi.DeviceUninstall {
 	if u == nil {
 		return nil
 	}
 	out := &adminapi.DeviceUninstall{Mode: adminapi.DeviceUninstallMode(u.Mode), RequestedAt: u.RequestedAt.UTC(),
-		CommandId: u.CommandID, CommandStatus: u.CommandStatus, UninstalledAt: utcPtr(u.UninstalledAt), ReportOverdue: overdue}
+		CommandId: u.CommandID, CommandStatus: u.CommandStatus, UninstalledAt: utcPtr(u.UninstalledAt), ReportOverdue: overdue,
+		Delivery: adminapi.DeviceUninstallDelivery(u.Delivery)}
 	if u.LocalAdmin != "" {
 		out.LocalAdmin = &u.LocalAdmin
 	}

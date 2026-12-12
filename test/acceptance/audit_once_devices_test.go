@@ -417,6 +417,53 @@ var deviceAuditCases = func() map[string][]auditCase {
 				expectOneEvent(t, w.alice, res.RequestID, "device.owners_changed", "failure")
 			}},
 		},
+		"POST /api/v1/devices/{id}/hand-over": {
+			{"success", func(t *testing.T, w *auditWorld) {
+				id, hostname := handoverCaseDevice(t, w)
+				res := call(t, w.alice, http.MethodPost, "/api/v1/devices/"+id+"/hand-over", handoverBody(hostname, nil))
+				expectStatus(t, res, http.StatusOK, "")
+				expectOneEvent(t, w.alice, res.RequestID, "device.handed_over", "success")
+			}},
+			{"wrong confirmation", func(t *testing.T, w *auditWorld) {
+				id, _ := handoverCaseDevice(t, w)
+				res := call(t, w.alice, http.MethodPost, "/api/v1/devices/"+id+"/hand-over", handoverBody("not-the-hostname", nil))
+				expectStatus(t, res, http.StatusUnprocessableEntity, "invalid_request")
+				expectOneEvent(t, w.alice, res.RequestID, "device.handed_over", "failure")
+			}},
+			{"wrong role", func(t *testing.T, w *auditWorld) {
+				id, hostname := handoverCaseDevice(t, w)
+				res := call(t, w.bob, http.MethodPost, "/api/v1/devices/"+id+"/hand-over", handoverBody(hostname, nil))
+				expectStatus(t, res, http.StatusForbidden, "forbidden")
+				expectOneEvent(t, w.alice, res.RequestID, "device.handed_over", "denied")
+			}},
+			{"not found", func(t *testing.T, w *auditWorld) {
+				res := call(t, w.alice, http.MethodPost, "/api/v1/devices/"+uuid.NewString()+"/hand-over", handoverBody("x", nil))
+				expectStatus(t, res, http.StatusNotFound, "not_found")
+				expectOneEvent(t, w.alice, res.RequestID, "device.handed_over", "failure")
+			}},
+		},
+		"PUT /api/v1/devices/{id}/handovers/{handover_id}/checklist": {
+			{"success", func(t *testing.T, w *auditWorld) {
+				id, hostname := handoverCaseDevice(t, w)
+				handoverID := handOver(t, w.alice, id, hostname, nil)
+				res := call(t, w.alice, http.MethodPut, handoverChecklistPath(id, handoverID), map[string]any{"boot_pin_changed": true, "previous_user_data_handled": false})
+				expectStatus(t, res, http.StatusOK, "")
+				expectOneEvent(t, w.alice, res.RequestID, "device.handover_checklist_changed", "success")
+			}},
+			{"wrong role", func(t *testing.T, w *auditWorld) {
+				id, hostname := handoverCaseDevice(t, w)
+				handoverID := handOver(t, w.alice, id, hostname, nil)
+				res := call(t, w.bob, http.MethodPut, handoverChecklistPath(id, handoverID), map[string]any{"boot_pin_changed": true, "previous_user_data_handled": true})
+				expectStatus(t, res, http.StatusForbidden, "forbidden")
+				expectOneEvent(t, w.alice, res.RequestID, "device.handover_checklist_changed", "denied")
+			}},
+			{"not found", func(t *testing.T, w *auditWorld) {
+				res := call(t, w.alice, http.MethodPut, handoverChecklistPath(activeID(t, w), uuid.NewString()),
+					map[string]any{"boot_pin_changed": true, "previous_user_data_handled": true})
+				expectStatus(t, res, http.StatusNotFound, "not_found")
+				expectOneEvent(t, w.alice, res.RequestID, "device.handover_checklist_changed", "failure")
+			}},
+		},
 		"PUT /api/v1/devices/{id}/name": {
 			{"success", func(t *testing.T, w *auditWorld) {
 				res := call(t, w.alice, http.MethodPut, "/api/v1/devices/"+activeID(t, w)+"/name", map[string]any{"name": "a3-" + uniqueSuffix()})
@@ -504,6 +551,46 @@ var deviceAuditCases = func() map[string][]auditCase {
 				res := call(t, w.alice, http.MethodPost, uninstallPath(id)+"/cancel", nil)
 				expectStatus(t, res, http.StatusConflict, "invalid_state")
 				expectOneEvent(t, w.alice, res.RequestID, "device.uninstall_cancelled", "failure")
+			}},
+		},
+		"GET /api/v1/devices/{id}/uninstall/release-file": {
+			{"success", func(t *testing.T, w *auditWorld) {
+				id, hostname := uninstallCaseDevice(t, w)
+				body := uninstallCaseBody(hostname)
+				body["delivery"] = "release_file"
+				expectStatus(t, call(t, steppedUpAdmin(t, w), http.MethodPost, uninstallPath(id), body), http.StatusOK, "")
+				admin := steppedUpAdmin(t, w)
+				var res env.Response
+				// The worker stores the signed command when it publishes it; until then the download is 409.
+				eventually(t, "release file stored", time.Minute, func() bool {
+					res = call(t, admin, http.MethodGet, uninstallPath(id)+"/release-file", nil)
+					return res.Status != http.StatusConflict
+				})
+				expectStatus(t, res, http.StatusOK, "")
+				expectOneEvent(t, w.alice, res.RequestID, "device.release_file_downloaded", "success")
+			}},
+			{"no step-up", func(t *testing.T, w *auditWorld) {
+				id, _ := uninstallCaseDevice(t, w)
+				res := call(t, login(t, env.Alice), http.MethodGet, uninstallPath(id)+"/release-file", nil)
+				expectStatus(t, res, http.StatusForbidden, "step_up_required")
+				expectOneEvent(t, w.alice, res.RequestID, "device.release_file_downloaded", "denied")
+			}},
+			{"wrong role", func(t *testing.T, w *auditWorld) {
+				id, _ := uninstallCaseDevice(t, w)
+				res := call(t, w.bob, http.MethodGet, uninstallPath(id)+"/release-file", nil)
+				expectStatus(t, res, http.StatusForbidden, "forbidden")
+				expectOneEvent(t, w.alice, res.RequestID, "device.release_file_downloaded", "denied")
+			}},
+			{"not found", func(t *testing.T, w *auditWorld) {
+				res := call(t, steppedUpAdmin(t, w), http.MethodGet, uninstallPath(uuid.NewString())+"/release-file", nil)
+				expectStatus(t, res, http.StatusNotFound, "not_found")
+				expectOneEvent(t, w.alice, res.RequestID, "device.release_file_downloaded", "failure")
+			}},
+			{"conflict", func(t *testing.T, w *auditWorld) {
+				id, _ := uninstallCaseDevice(t, w)
+				res := call(t, steppedUpAdmin(t, w), http.MethodGet, uninstallPath(id)+"/release-file", nil)
+				expectStatus(t, res, http.StatusConflict, "invalid_state")
+				expectOneEvent(t, w.alice, res.RequestID, "device.release_file_downloaded", "failure")
 			}},
 		},
 		// In-place encryption (plan M8e decisions 7 and 8): the success and the cancel cases need a device whose health

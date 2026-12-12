@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +28,8 @@ type deletionWorld struct {
 	devOrgs  *app.Organizations
 	slug     string
 	platform *db.PlatformPool
+	// issuer is the worker's offboarding job, which issues a pending deletion's uninstalls (plan M17 amendment x).
+	issuer *app.Offboarding
 }
 
 func newDeletionWorld(t *testing.T) deletionWorld {
@@ -41,9 +44,16 @@ func newDeletionWorld(t *testing.T) deletionWorld {
 	// Every call records under its own request ID, so the events of one attempt can be counted.
 	runner := app.NewActionRunner(w.api, platform, httpx.RequestID)
 	uninstalls := app.NewUninstalls(runner, w.api, w.cache)
+	worker, err := db.NewOrgPool(context.Background(), env.Worker, db.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(worker.Close)
 	d := deletionWorld{uninstallWorld: w, platform: platform,
 		orgs:    app.NewOrganizations(runner, platform, nil, uninstalls, false),
-		devOrgs: app.NewOrganizations(runner, platform, nil, uninstalls, true)}
+		devOrgs: app.NewOrganizations(runner, platform, nil, uninstalls, true),
+		issuer: app.NewOffboarding(app.OffboardingObjects{}).WithDeps(app.OffboardingDeps{Runner: runner, Worker: worker,
+			Platform: platform})}
 	if err := w.super.QueryRow(context.Background(), "SELECT slug FROM organization WHERE id = $1", w.org).Scan(&d.slug); err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +68,58 @@ func (d deletionWorld) root(stepUp bool) context.Context {
 		p.StepUpAt = time.Now()
 	}
 	return httpx.WithRequestID(principal.With(context.Background(), p), uuid.NewString())
+}
+
+// issueAll issues the uninstalls of the world's pending deletion as the worker does, without a bound.
+func (d deletionWorld) issueAll(t *testing.T) []uuid.UUID {
+	t.Helper()
+	d.onlyIssuing(t, d.org)
+	completed, err := d.issuer.IssueUninstalls(context.Background(), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return completed
+}
+
+// onlyIssuing ends the issue phase of every other organization the shared database still has in it (left by earlier
+// tests), so the worker's calls in this test reach orgs and its pages and device reads are theirs alone.
+func (d deletionWorld) onlyIssuing(t *testing.T, orgs ...uuid.UUID) {
+	t.Helper()
+	d.exec(t, `UPDATE organization SET deletion_uninstalls_issued_at = now() WHERE status IN ('active', 'provisioning_failed')
+		AND delete_after IS NOT NULL AND deletion_uninstalls_issued_at IS NULL AND NOT (id = ANY($1))`, orgs)
+}
+
+// issuedEvents returns the organization.deletion_uninstalls_issued events of org.
+func (d deletionWorld) issuedEvents(t *testing.T, org uuid.UUID) []audit.Event {
+	t.Helper()
+	return d.orgEvents(t, audit.CodeOrganizationDeletionUninstallsIssued, org)
+}
+
+// orgEvents returns the events of code whose target is org, oldest first.
+func (d deletionWorld) orgEvents(t *testing.T, code audit.Code, org uuid.UUID) []audit.Event {
+	t.Helper()
+	rows, err := d.super.Query(context.Background(), `SELECT payload FROM outbox WHERE payload->>'code' = $1
+		AND payload->'target'->>'id' = $2 ORDER BY id`, string(code), org.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var events []audit.Event
+	for rows.Next() {
+		var raw []byte
+		var ev audit.Event
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, ev)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return events
 }
 
 func (d deletionWorld) input(grace int) app.DeletionInput {
@@ -99,10 +161,10 @@ func expectAttempt(t *testing.T, ev audit.Event, code audit.Code, outcome audit.
 	}
 }
 
-// TestOrganizationDeletionRequest (plan M17 decisions 1–3): a stepped-up platform administrator requests the deletion;
-// every active device without an open uninstall or Lock receives uninstall leave as the system, valid until
-// delete_after plus 365 days, without a per-device event; the request is recorded once in the platform
-// pseudo-organization with the counts, which the organization keeps.
+// TestOrganizationDeletionRequest (plan M17 decisions 1–3, amendment x): a stepped-up platform administrator requests
+// the deletion, which is recorded once in the platform pseudo-organization and issues no command; the worker then gives
+// every active device without an open uninstall or Lock uninstall leave as the system, valid until delete_after plus
+// 365 days, without a per-device event, and records the counts once with organization.deletion_uninstalls_issued.
 func TestOrganizationDeletionRequest(t *testing.T) {
 	d := newDeletionWorld(t)
 	second, _ := d.newDevice(t, d.org, "active")
@@ -119,7 +181,8 @@ func TestOrganizationDeletionRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	if org.Status != organization.StatusActive || org.DeleteAfter == nil || org.DeletionRequestedAt == nil ||
-		org.DeletionUninstallsIssued == nil || *org.DeletionUninstallsIssued != 2 || *org.DeletionUninstallsSkipped != 1 ||
+		org.DeletionUninstallsIssued == nil || *org.DeletionUninstallsIssued != 0 || *org.DeletionUninstallsSkipped != 0 ||
+		org.DeletionUninstallsIssuedAt != nil || org.DeletionIssueCursor.Valid ||
 		*org.DeletionRequestedBy != "root" || *org.DeletionReason != "contract ended" {
 		t.Fatalf("organization after the request: %+v", org)
 	}
@@ -129,12 +192,35 @@ func TestOrganizationDeletionRequest(t *testing.T) {
 	ev := d.attempt(t, ctx)
 	expectAttempt(t, ev, audit.CodeOrganizationDeletionRequested, audit.OutcomeSuccess, "", audit.PlatformOrganizationID)
 	if ev.Target == nil || ev.Target.ID != d.org.String() || ev.Params["slug"] != d.slug || ev.Params["reason"] != "contract ended" ||
-		ev.Params["grace_days"] != float64(30) || ev.Params["uninstalls_issued"] != float64(2) ||
-		ev.Params["uninstalls_skipped"] != float64(1) || ev.Params["delete_after"] != org.DeleteAfter.UTC().Format(time.RFC3339) ||
+		ev.Params["grace_days"] != float64(30) || ev.Params["delete_after"] != org.DeleteAfter.UTC().Format(time.RFC3339) ||
 		!ev.Actor.StepUp {
 		t.Fatalf("event %+v", ev)
 	}
+	if _, ok := ev.Params["uninstalls_issued"]; ok {
+		t.Fatalf("the request's event carries uninstalls_issued: %v", ev.Params)
+	}
+	if n := d.count(t, "SELECT count(*) FROM device_command WHERE organization_id = $1", d.org); n != 0 {
+		t.Fatalf("the request issued %d commands", n)
+	}
 
+	if done := d.issueAll(t); !containsID(done, d.org) {
+		t.Fatalf("issue completed %v", done)
+	}
+	if err := d.super.QueryRow(context.Background(), `SELECT delete_after, deletion_uninstalls_issued_at FROM organization
+		WHERE id = $1 AND deletion_uninstalls_issued = 2 AND deletion_uninstalls_skipped = 1`, d.org).
+		Scan(&org.DeleteAfter, &org.DeletionUninstallsIssuedAt); err != nil {
+		t.Fatalf("organization after the issue: %v", err)
+	}
+	issued := d.issuedEvents(t, d.org)
+	if len(issued) != 1 || issued[0].OrganizationID != audit.PlatformOrganizationID || issued[0].Outcome != audit.OutcomeSuccess ||
+		issued[0].Params["slug"] != d.slug || issued[0].Params["uninstalls_issued"] != float64(2) ||
+		issued[0].Params["uninstalls_skipped"] != float64(1) ||
+		issued[0].Params["delete_after"] != org.DeleteAfter.UTC().Format(time.RFC3339) {
+		t.Fatalf("deletion_uninstalls_issued events %+v", issued)
+	}
+
+	// The command is issued at most a second before the grace period starts, so it expires within that second of
+	// delete_after plus the retention.
 	want := org.DeleteAfter.Add(organization.OffboardedDeviceRetention)
 	for _, dev := range []uuid.UUID{d.device, second} {
 		var mode, reason, typ, cmdMode string
@@ -147,7 +233,7 @@ func TestOrganizationDeletionRequest(t *testing.T) {
 			t.Fatalf("device %s: %v", dev, err)
 		}
 		if mode != "leave" || reason != "organization_offboarding" || typ != "uninstall" || cmdMode != "leave" || issuedBy != nil ||
-			!expires.Equal(want) {
+			expires.After(want) || expires.Before(want.Add(-2*time.Second)) {
 			t.Fatalf("device %s: mode %s reason %s type %s params mode %s issued_by %v expires %s (want %s)", dev, mode, reason,
 				typ, cmdMode, issuedBy, expires, want)
 		}
@@ -252,37 +338,6 @@ func TestOrganizationDeletionRequestRefusals(t *testing.T) {
 	}
 }
 
-// TestOrganizationDeletionRequestIssueFailure: when issuing the uninstalls fails, no command stays and the deletion is
-// withdrawn, so a pending deletion always has its uninstalls; the attempt is recorded once as failure.
-func TestOrganizationDeletionRequestIssueFailure(t *testing.T) {
-	d := newDeletionWorld(t)
-	fn := "fail_offboarding_" + strings.ReplaceAll(d.device.String(), "-", "")
-	d.exec(t, `CREATE FUNCTION `+fn+`() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN
-		  IF NEW.device_id = '`+d.device.String()+`' THEN RAISE EXCEPTION 'injected insert failure'; END IF;
-		  RETURN NEW;
-		END $$`)
-	d.exec(t, `CREATE TRIGGER `+fn+` BEFORE INSERT ON device_command FOR EACH ROW EXECUTE FUNCTION `+fn+`()`)
-	t.Cleanup(func() {
-		_, _ = d.super.Exec(context.Background(), "DROP TRIGGER "+fn+" ON device_command; DROP FUNCTION "+fn+"()")
-	})
-	second, _ := d.newDevice(t, d.org, "active")
-
-	ctx := d.root(true)
-	if _, err := d.orgs.RequestDeletion(ctx, d.org, d.input(30)); err == nil {
-		t.Fatal("the request succeeded")
-	}
-	expectAttempt(t, d.attempt(t, ctx), audit.CodeOrganizationDeletionRequested, audit.OutcomeFailure, "internal",
-		audit.PlatformOrganizationID)
-	if n := d.count(t, "SELECT count(*) FROM device_command WHERE device_id = ANY($1)", []uuid.UUID{d.device, second}); n != 0 {
-		t.Fatalf("%d commands stayed", n)
-	}
-	if n := d.count(t, `SELECT count(*) FROM organization WHERE id = $1 AND deletion_requested_at IS NULL AND delete_after IS NULL
-		AND deletion_uninstalls_issued IS NULL`, d.org); n != 1 {
-		t.Fatal("the deletion stayed pending")
-	}
-}
-
 // TestOrganizationDeletionCancel (plan M17 decision 4): the cancel withdraws the offboarding uninstalls the devices have
 // not received, keeps a delivered one and an uninstall an organization administrator requested, clears the deletion
 // with its counts and is recorded once; without a pending deletion it conflicts.
@@ -304,6 +359,7 @@ func TestOrganizationDeletionCancel(t *testing.T) {
 	if _, err := d.orgs.RequestDeletion(d.root(true), d.org, d.input(30)); err != nil {
 		t.Fatal(err)
 	}
+	d.issueAll(t)
 	d.exec(t, `UPDATE device_command SET status = 'delivered', delivered_at = now()
 		WHERE id = (SELECT uninstall_command_id FROM device WHERE id = $1)`, delivered)
 
@@ -337,7 +393,8 @@ func TestOrganizationDeletionCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if org.DeleteAfter != nil || org.DeletionRequestedAt != nil || org.DeletionUninstallsIssued != nil || org.DeletionReason != nil {
+	if org.DeleteAfter != nil || org.DeletionRequestedAt != nil || org.DeletionUninstallsIssued != nil || org.DeletionReason != nil ||
+		org.DeletionUninstallsIssuedAt != nil || org.DeletionIssueCursor.Valid {
 		t.Fatalf("organization after the cancel: %+v", org)
 	}
 	ev := d.attempt(t, ctx)
@@ -377,22 +434,27 @@ func TestOrganizationDeletionCancel(t *testing.T) {
 		audit.PlatformOrganizationID)
 }
 
-// TestOrganizationDeletionCancelWhileIssuing: a request whose uninstall counts are not recorded yet is still issuing,
-// so a cancel conflicts and cannot leave uninstalls behind; once the request is stale (its process died) the cancel
-// works.
+// TestOrganizationDeletionCancelWhileIssuing (plan M17 amendment x-3.6): a deletion whose uninstalls the worker has not
+// issued yet is cancelled at once; afterwards the worker issues nothing for it.
 func TestOrganizationDeletionCancelWhileIssuing(t *testing.T) {
 	d := newDeletionWorld(t)
-	d.exec(t, `UPDATE organization SET deletion_requested_at = now(), deletion_requested_by = 'root', deletion_reason = 'r1',
-		delete_after = now() + interval '30 days' WHERE id = $1`, d.org)
+	if _, err := d.orgs.RequestDeletion(d.root(true), d.org, d.input(30)); err != nil {
+		t.Fatal(err)
+	}
 	ctx := d.root(false)
-	_, err := d.orgs.CancelDeletion(ctx, d.org)
-	expectUninstallProblem(t, err, "invalid_state", 409, "the deletion request is still issuing its uninstalls")
-	expectAttempt(t, d.attempt(t, ctx), audit.CodeOrganizationDeletionCancelled, audit.OutcomeFailure, "invalid_state",
+	if _, err := d.orgs.CancelDeletion(ctx, d.org); err != nil {
+		t.Fatalf("cancel in the issue phase: %v", err)
+	}
+	expectAttempt(t, d.attempt(t, ctx), audit.CodeOrganizationDeletionCancelled, audit.OutcomeSuccess, "",
 		audit.PlatformOrganizationID)
-
-	d.exec(t, "UPDATE organization SET deletion_requested_at = now() - interval '11 minutes' WHERE id = $1", d.org)
-	if _, err := d.orgs.CancelDeletion(d.root(false), d.org); err != nil {
-		t.Fatalf("stale request: %v", err)
+	if done := d.issueAll(t); containsID(done, d.org) {
+		t.Fatal("the cancelled deletion completed an issue phase")
+	}
+	if n := d.count(t, "SELECT count(*) FROM device_command WHERE organization_id = $1", d.org); n != 0 {
+		t.Fatalf("%d commands after the cancel", n)
+	}
+	if len(d.issuedEvents(t, d.org)) != 0 {
+		t.Fatal("organization.deletion_uninstalls_issued was recorded for a cancelled deletion")
 	}
 }
 
@@ -403,51 +465,6 @@ func containsID(ids []uuid.UUID, id uuid.UUID) bool {
 		}
 	}
 	return false
-}
-
-// injectOrganizationUpdateFailure makes every update of org that records uninstall counts raise.
-func (d deletionWorld) injectOrganizationUpdateFailure(t *testing.T, org uuid.UUID) {
-	t.Helper()
-	fn := "fail_counts_" + strings.ReplaceAll(org.String(), "-", "")
-	d.exec(t, `CREATE FUNCTION `+fn+`() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN
-		  IF NEW.id = '`+org.String()+`' AND NEW.deletion_uninstalls_issued IS NOT NULL THEN
-		    RAISE EXCEPTION 'injected finalize failure';
-		  END IF;
-		  RETURN NEW;
-		END $$`)
-	d.exec(t, `CREATE TRIGGER `+fn+` BEFORE UPDATE ON organization FOR EACH ROW EXECUTE FUNCTION `+fn+`()`)
-	t.Cleanup(func() {
-		_, _ = d.super.Exec(context.Background(), "DROP TRIGGER "+fn+" ON organization; DROP FUNCTION "+fn+"()")
-	})
-}
-
-// TestOrganizationDeletionFinalizeFailure (plan M17 amendment e point 13): when recording the counts fails after the
-// uninstalls went out, the failure event still states how many devices were told to leave; the deletion stays pending
-// without counts, so the worker never starts it and only a stale cancel ends it.
-func TestOrganizationDeletionFinalizeFailure(t *testing.T) {
-	d := newDeletionWorld(t)
-	locked, _ := d.newDevice(t, d.org, "active")
-	d.exec(t, `INSERT INTO revocation_request (id, organization_id, device_id, action, status, requested_by)
-		VALUES ($1, $2, $3, 'lock', 'issued', $4)`, uuid.Must(uuid.NewV7()), d.org, locked, uuid.Must(uuid.NewV7()))
-	d.injectOrganizationUpdateFailure(t, d.org)
-
-	ctx := d.root(true)
-	if _, err := d.orgs.RequestDeletion(ctx, d.org, d.input(30)); err == nil {
-		t.Fatal("the request succeeded")
-	}
-	ev := d.attempt(t, ctx)
-	expectAttempt(t, ev, audit.CodeOrganizationDeletionRequested, audit.OutcomeFailure, "internal", audit.PlatformOrganizationID)
-	if ev.Params["uninstalls_issued"] != float64(1) || ev.Params["uninstalls_skipped"] != float64(1) {
-		t.Fatalf("failure event params %v", ev.Params)
-	}
-	if n := d.count(t, `SELECT count(*) FROM organization WHERE id = $1 AND delete_after IS NOT NULL
-		AND deletion_uninstalls_issued IS NULL`, d.org); n != 1 {
-		t.Fatal("the deletion is not pending without counts")
-	}
-	if n := d.count(t, "SELECT count(*) FROM device WHERE id = $1 AND uninstall_reason = 'organization_offboarding'", d.device); n != 1 {
-		t.Fatal("the issued uninstall is gone")
-	}
 }
 
 // blockingClaimCache is the device cache of a cancel whose budget runs out: a result claim waits for the deadline.
@@ -465,6 +482,7 @@ func TestOrganizationDeletionCancelBudget(t *testing.T) {
 	if _, err := d.orgs.RequestDeletion(d.root(true), d.org, d.input(30)); err != nil {
 		t.Fatal(err)
 	}
+	d.issueAll(t)
 	runner := app.NewActionRunner(d.api, d.platform, httpx.RequestID)
 	slow := app.NewOrganizations(runner, d.platform, nil, app.NewUninstalls(runner, d.api, blockingClaimCache{d.cache}), false).
 		WithDeletionRequestBudget(200 * time.Millisecond)
@@ -484,35 +502,75 @@ func TestOrganizationDeletionCancelBudget(t *testing.T) {
 	}
 }
 
-// TestOrganizationDeletionTenThousandDevices (plan M17 amendment e point 7): request and cancel for 10 000 active
-// devices end to end. Targets on the development host: request ≤ 5 s, cancel ≤ 20 s; the test asserts loose ceilings.
-// The work is pinned independently of the host's load as the rows of table device that each call reads: set-based
-// (points 5 and 6), every statement reads each device a bounded number of times, while a plan that scans the
-// organization's devices once per device reads them 10 000 times (PDK-1091).
+// TestOrganizationDeletionTenThousandDevices (plan M17 amendment e point 7, amendment x-7): request, issue and cancel
+// for 10 000 active devices end to end. Targets on the development host: request ≤ 1 s, a page of 1000 devices ≤ 2 s,
+// cancel ≤ 20 s; the test asserts loose ceilings. The work is pinned independently of the host's load as the rows of
+// table device that each call reads: set-based (points 5 and 6), every statement reads each device a bounded number of
+// times, while a plan that scans the organization's devices once per device reads them 10 000 times (PDK-1091). Each
+// page reads its own devices only: a page that scanned the organization would read 10 000 rows.
 func TestOrganizationDeletionTenThousandDevices(t *testing.T) {
 	if testing.Short() {
 		t.Skip("seeds 10 000 devices")
 	}
-	const devices, readsPerDevice = 10000, 10
+	const devices, readsPerDevice, page = 10000, 10, 1000
 	d := newDeletionWorld(t)
 	d.exec(t, `INSERT INTO device (id, organization_id, hostname, state)
 		SELECT uuidv7(), $1, 'bulk-' || g, 'active' FROM generate_series(1, 9999) g`, d.org)
-	// The measurement is of a fleet whose statistics know it. Whether an earlier test's autoanalyze recorded the nearly
-	// empty table (one device per organization) depends on timing; with those statistics the foreign-key check of
-	// every device_command row scans all of the organization's devices, 50 million rows here (PDK-1091).
-	d.exec(t, "ANALYZE device")
+	// No ANALYZE: the foreign-key checks of the device_command rows look the device up in device_org_key, which reads
+	// one row whatever the statistics know of the organization (ADR 0055 amendment 2026-11-16 (4); PDK-1091, PDK-1095).
 
-	reads := d.deviceReads(t)
 	start := time.Now()
 	org, err := d.orgs.RequestDeletion(d.root(true), d.org, d.input(30))
 	request := time.Since(start)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *org.DeletionUninstallsIssued != devices || *org.DeletionUninstallsSkipped != 0 {
-		t.Fatalf("counts %d/%d", *org.DeletionUninstallsIssued, *org.DeletionUninstallsSkipped)
+	if n := d.count(t, "SELECT count(*) FROM device_command WHERE organization_id = $1", d.org); n != 0 ||
+		org.DeletionUninstallsIssuedAt != nil {
+		t.Fatalf("the request issued %d commands (issued at %v)", n, org.DeletionUninstallsIssuedAt)
 	}
-	requestReads := d.awaitDeviceReads(t, reads, devices)
+
+	d.onlyIssuing(t, d.org)
+	clock := &stepClock{at: time.Now()}
+	job := d.issuer.WithClock(clock.now)
+	reads := d.deviceReads(t)
+	var slowest time.Duration
+	var pages int
+	for done := false; !done; pages++ {
+		if pages > devices/page+1 {
+			t.Fatalf("the issue phase did not complete within %d pages", pages)
+		}
+		start = time.Now()
+		completed, err := job.IssueUninstalls(context.Background(), clock.onePage())
+		took := time.Since(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slowest = max(slowest, took)
+		done = containsID(completed, d.org)
+		least := int64(page)
+		if done {
+			least = 0
+		}
+		n := d.awaitDeviceReads(t, reads, least)
+		if n > page*readsPerDevice {
+			t.Fatalf("page %d read %d device rows, want at most %d", pages+1, n, page*readsPerDevice)
+		}
+		reads += n
+	}
+	if n := d.count(t, `SELECT count(*) FROM device_command WHERE organization_id = $1 AND type = 'uninstall'
+		AND status = 'pending'`, d.org); n != devices {
+		t.Fatalf("%d uninstalls issued, want %d", n, devices)
+	}
+	if n := d.count(t, `SELECT count(*) FROM organization WHERE id = $1 AND deletion_uninstalls_issued = $2
+		AND deletion_uninstalls_skipped = 0 AND deletion_uninstalls_issued_at IS NOT NULL`, d.org, devices); n != 1 {
+		t.Fatal("the counts or the end of the issue phase are not recorded")
+	}
+	if ev := d.issuedEvents(t, d.org); len(ev) != 1 || ev[0].Params["uninstalls_issued"] != float64(devices) {
+		t.Fatalf("deletion_uninstalls_issued events %+v", ev)
+	}
+
+	before := d.deviceReads(t)
 	start = time.Now()
 	ctx := d.root(false)
 	if _, err := d.orgs.CancelDeletion(ctx, d.org); err != nil {
@@ -522,15 +580,37 @@ func TestOrganizationDeletionTenThousandDevices(t *testing.T) {
 	if ev := d.attempt(t, ctx); ev.Params["uninstalls_cancelled"] != float64(devices) {
 		t.Fatalf("cancelled %v", ev.Params["uninstalls_cancelled"])
 	}
-	cancelReads := d.awaitDeviceReads(t, reads+requestReads, devices)
-	t.Logf("10 000 devices: request %s (target 5 s), %d device rows read; cancel %s (target 20 s), %d device rows read", request, requestReads, cancel, cancelReads)
-	if requestReads > devices*readsPerDevice || cancelReads > devices*readsPerDevice {
-		t.Fatalf("device rows read: request %d, cancel %d, want at most %d each (%d per device)", requestReads, cancelReads,
-			devices*readsPerDevice, readsPerDevice)
+	cancelReads := d.awaitDeviceReads(t, before, devices)
+	t.Logf("10 000 devices: request %s (target 1 s); %d pages, slowest %s (target 2 s); cancel %s (target 20 s), %d device rows read",
+		request, pages, slowest, cancel, cancelReads)
+	if cancelReads > devices*readsPerDevice {
+		t.Fatalf("device rows read by the cancel: %d, want at most %d (%d per device)", cancelReads, devices*readsPerDevice,
+			readsPerDevice)
 	}
-	if request > 30*time.Second || cancel > 60*time.Second {
-		t.Fatalf("request %s (ceiling 30 s), cancel %s (ceiling 60 s)", request, cancel)
+	if request > 5*time.Second || slowest > 10*time.Second || cancel > 60*time.Second {
+		t.Fatalf("request %s (ceiling 5 s), slowest page %s (ceiling 10 s), cancel %s (ceiling 60 s)", request, slowest, cancel)
 	}
+}
+
+// stepClock is a clock that moves 10 s at every reading, so a call of IssueUninstalls with onePage's bound issues
+// exactly one page: the bound is still ahead at the organization's start and has passed after its first page.
+type stepClock struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+func (c *stepClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at = c.at.Add(10 * time.Second)
+	return c.at
+}
+
+// onePage is the bound of a call that issues one page.
+func (c *stepClock) onePage() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.at.Add(15 * time.Second)
 }
 
 // deviceReads returns the rows of table device that sequential and index scans of all sessions have read so far, as

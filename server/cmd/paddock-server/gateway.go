@@ -46,6 +46,7 @@ func serveGateway(ctx context.Context, l *config.Loader, common config.Common) e
 	pub := mq.NewPublisherPool(mq.Config{URL: amqpCfg.URL, User: amqpCfg.User, Password: amqpCfg.Password}, gatewayPublishers)
 	defer pub.Close()
 	window := buildinfo.Window(buildinfo.Current())
+	ladder := devicecache.LadderFor(common.Development(), loadLadderKeyring(ctx, l))
 	handler := device.NewHandler(device.Deps{
 		Cache:         devicecache.New(vk),
 		RateLimits:    ratelimit.NewValkeyStore(vk),
@@ -59,6 +60,7 @@ func serveGateway(ctx context.Context, l *config.Loader, common config.Common) e
 		Escrow:             objectstore.NewPresigner(bundlesURL, accessKey, secretKey, escrowBucket),
 		TrustedProxies:     common.TrustedProxies,
 		AgentOutsideWindow: func(v string) bool { return buildinfo.Outside(window, v) },
+		TicketLadder:       ladder,
 	})
 	srv := newHTTPServer(httpAddr, handler)
 	slog.InfoContext(ctx, "gateway starting", "addr", httpAddr, "bundles_url", bundlesURL)

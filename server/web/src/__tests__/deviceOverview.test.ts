@@ -31,6 +31,7 @@ const device = {
   login_assignment: { users: [], groups: [] }, schema_versions: [], login_management: true, login_status: { login: null, sudo: null },
   sudo_flavor: null, presumed_self_locked_at: null, presumed_lost_at: null, config_status: { applied: 0, failed: 0, pending: 0, drift_corrected: 0, plan_errors: 0 }, owners: [], hardware: null, components: [], components_outdated: [],
   enrollment_method: 'unknown', config_mode: 'enforce', config_mode_changed_at: null,
+  reboot_pending_since: null, reboot_due_at: null, reboot_deferrals_used: null,
 } as DeviceDetail
 
 let wrapper: VueWrapper | null = null
@@ -40,7 +41,7 @@ afterEach(() => {
   setDeviceName.mockReset()
 })
 
-async function mountOverview(opts: { device?: Partial<DeviceDetail>; role?: string; locale?: PortalLocale; findingConditions?: AttentionCondition[] } = {}) {
+async function mountOverview(opts: { device?: Partial<DeviceDetail>; role?: string; locale?: PortalLocale; findingConditions?: AttentionCondition[]; updates?: unknown } = {}) {
   const pinia = createPinia()
   setActivePinia(pinia)
   useSessionStore().me = { id: 'a', username: 'alice', display_name: 'Alice', role: opts.role ?? 'org_admin', locale: 'en', theme: 'system', organization: null, revocation_enabled: true } as never
@@ -53,7 +54,7 @@ async function mountOverview(opts: { device?: Partial<DeviceDetail>; role?: stri
   })
   const page = {
     device: ref({ ...device, ...opts.device }), groups: ref([{ id: 'g1', name: 'Laptops' }, { id: 'g2', name: 'Finance' }]), selectedGroups, saved,
-    diskState: ref(null), diskTpm: ref(false), updates: ref(null), conditions: ref([]), findingConditions: ref(opts.findingConditions ?? []), refresh: ref(0), actions: ref([]), saveGroups, changed: vi.fn(),
+    diskState: ref(null), diskTpm: ref(false), updates: ref(opts.updates ?? null), conditions: ref([]), findingConditions: ref(opts.findingConditions ?? []), refresh: ref(0), actions: ref([]), saveGroups, changed: vi.fn(),
     run: vi.fn(),
   } as unknown as DevicePage
   const Frame = defineComponent({
@@ -309,5 +310,25 @@ describe('device name panel', () => {
     expect(nameField()).toBeNull()
     expect(button('save-device-name')).toBeNull()
     expect(button('clear-device-name')).toBeNull()
+  })
+})
+
+describe('restart wording of the health row (PDK-1331)', () => {
+  const rebootRow = () => document.querySelector('[data-testid="health-reboot"]')?.textContent?.replace(/\s+/g, ' ').trim()
+
+  it.each([
+    ['en', true, 'RestartRestart required'],
+    ['en', false, 'RestartNo restart required'],
+    ['de', true, 'NeustartNeustart erforderlich'],
+    ['de', false, 'NeustartKein Neustart erforderlich'],
+  ] as const)('uses one term in %s when a restart is required: %s', async (locale, required, text) => {
+    await mountOverview({ locale, updates: { reboot_required: required } })
+    expect(rebootRow()).toBe(text)
+    expect(rebootRow()).not.toMatch(/reboot/i)
+  })
+
+  it('shows the pending box with the same term next to the health row', async () => {
+    await mountOverview({ updates: { reboot_required: true }, device: { reboot_pending_since: now, reboot_due_at: null } })
+    expect(document.querySelector('[data-testid="device-reboot"]')?.textContent).toContain('Restart pending since')
   })
 })

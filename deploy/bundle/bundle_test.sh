@@ -2,6 +2,7 @@
 # Drift test of the operator bundle (plan M7b decision 22, `make bundle-test`, part of `make test`): a local bundle
 # renders the same production configurations as deploy/compose/, references only files and images it ships, passes
 # its own verification and is reproducible; plus the refusals of build.sh and ./paddock.
+# shellcheck disable=SC2015 # "[[ check ]] && pass || fail" throughout: pass always succeeds, so fail runs only when the check fails
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,6 +23,7 @@ fail() {
 pass() { echo "ok: $*"; }
 
 # redact_tokens (RR-63): Authentik's refresh-token warnings print the raw token as token=<value>.
+# shellcheck source=/dev/null # lib.sh is linted on its own; sourcing it here only borrows its functions
 redacted="$( (. "$compose_src/scripts/lib.sh" && printf '%s\n' 'x Refresh token is revoked token=fake.token-value_x=' \
   '{"event": "Refresh token is revoked", "token": "fake.token-value_x=", "refresh_token_id": 7}' 'no secret here' | redact_tokens))"
 if [[ "$redacted" == $'x Refresh token is revoked token=<redacted>\n{"event": "Refresh token is revoked", "token": "<redacted>", "refresh_token_id": 7}\nno secret here' ]]; then
@@ -61,6 +63,7 @@ render() {
 # backup_root_mount (PDK-760): ./paddock check mounts the parent of the local backup root read-only at its own path, so
 # prod-check lstats the root itself; a root it cannot mount that way mounts nothing.
 mkdir -p "$work/srv/backup"
+# shellcheck source=/dev/null # lib.sh is linted on its own; sourcing it here only borrows its functions
 mount_of() { (. "$compose_src/scripts/lib.sh" && backup_root_mount "$1" | paste -sd' ' -); }
 if [[ "$(mount_of "$work/srv/backup")" == "--mount type=bind,src=$work/srv,dst=$work/srv,readonly" ]]; then
   pass "backup_root_mount mounts the parent of the root read-only at its own path"
@@ -70,6 +73,7 @@ fi
 for root in / /srv "$work/srv/backup/" "$work/srv/../srv/backup" relative/x "$work/nope/backup"; do
   [[ -z "$(mount_of "$root")" ]] && pass "backup_root_mount mounts nothing for '$root'" || fail "backup_root_mount mounts for '$root': $(mount_of "$root")"
 done
+# shellcheck disable=SC2016 # the pattern is literal script text
 if grep -q 'backup_root_mount "$(dotenv PADDOCK_BACKUP_LOCAL_ROOT)"' "$here/paddock"; then
   pass "./paddock check passes the backup root's parent to prod-check"
 else
@@ -148,6 +152,7 @@ fi
 
 # (c) Every image variable of the shipped Compose files and scripts is defined in the shipped versions.env.
 missing_images=()
+# shellcheck disable=SC2013 # the variable names are plain words; splitting is intended
 for var in $(grep -rhoE '\$\{?[A-Z][A-Z0-9_]*_IMAGE' "$bundle" --include='*.yaml' --include='*.sh' --include=paddock |
   sed -E 's/^\$\{?//' | sort -u); do
   grep -q "^$var=" "$bundle/versions.env" || missing_images+=("$var")
@@ -244,6 +249,7 @@ FAKE
 chmod +x "$work/fakebin-cp/cp"
 cp -a "$bundle" "$work/q5"
 PATH="$work/fakebin-cp:$PATH" expect 1 "migrate-from with a failing targets copy" "$work/q5" migrate-from "$work/p"
+# shellcheck disable=SC2010 # grep -e picks the entries by name; the names are plain
 [[ "$out" == *"could not copy"*"nothing changed"* ]] &&
   [[ ! -e "$work/q5/.env" && ! -e "$work/q5/.secrets" && ! -e "$work/q5/compose.backup-targets.yaml" ]] &&
   [[ -z "$(find "$work/q5" -maxdepth 1 -name '.compose.backup-targets.yaml.*')" ]] &&
@@ -516,7 +522,7 @@ enable_with ok "$(printf '%s\n' "${shares[@]}")"
 f="$work/u/.secrets/openbao/auto-unseal-shares"
 if [[ $rc -eq 0 && "$(cat "$f" 2>/dev/null)" == "$(printf '%s\n' "${shares[@]}")" && "$(stat -c %a "$f")" == 644 &&
   "$(stat -c %a "$work/u/.secrets/openbao")" == 700 && "$(stat -c %a "$work/u/.secrets")" == 700 &&
-  "$(grep -c '^PADDOCK_AUTO_UNSEAL=yes$' "$work/u/.env")" == 1 && ! -e "$work/u/.env".?????? ]]; then
+  "$(grep -c '^PADDOCK_AUTO_UNSEAL=yes$' "$work/u/.env")" == 1 && -z "$(compgen -G "$work/u/.env.??????")" ]]; then
   pass "enable writes the three shares (0644 in the 0700 directory) and sets PADDOCK_AUTO_UNSEAL=yes"
 else
   fail "enable: exit $rc, $out; mode $(stat -c %a "$f" 2>/dev/null)"
@@ -553,6 +559,8 @@ unset FAKE_DOCKER_LOG
 # file set only on a host with backups; ./paddock backup-target apply writes it 0600 from the render, tries it before it
 # replaces the old one, removes stale volumes and the rows of deleted targets, and no SMB password reaches an output or
 # a command line.
+# shellcheck source=/dev/null # lib.sh is linted on its own; sourcing it here only borrows its functions
+# shellcheck disable=SC2016 # the sample mount options are literal text with dollar signs
 redacted="$( (. "$compose_src/scripts/lib.sh" && printf '%s\n' \
   "mount //127.0.0.1/share:/var/lib/docker/volumes/x/_data, data: vers=3,username=u,password=********,,tail: connection refused" \
   'o: "uid=999,username=svc,password=S3cr3t,,pass$$word"' 'no secret here' | redact_mount_secrets))"
@@ -562,6 +570,7 @@ else
   fail "redact_mount_secrets: $redacted"
 fi
 # PDK-733 review 2 (R2-m2): behind Docker's mask the errno stays; anything else after password= still goes.
+# shellcheck source=/dev/null # lib.sh is linted on its own; sourcing it here only borrows its functions
 redacted="$( (. "$compose_src/scripts/lib.sh" && printf '%s\n' \
   "data: vers=3,username=u,password=********: permission denied" \
   'o: "uid=999,username=svc,password=********: secret"' \
@@ -572,6 +581,7 @@ else
   fail "redact_mount_secrets errno: $redacted"
 fi
 rr_rc=0
+# shellcheck source=/dev/null # lib.sh is linted on its own; sourcing it here only borrows its functions
 rr_out="$( (. "$compose_src/scripts/lib.sh" && run_redacted bash -c 'echo out; echo "password=hunter2" >&2; exit 7') 2>&1)" || rr_rc=$?
 [[ $rr_rc == 7 && "$rr_out" == *out* && "$rr_out" == *"password=<redacted>"* && "$rr_out" != *hunter2* ]] &&
   pass "run_redacted keeps stdout and the exit code and redacts stderr" || fail "run_redacted: exit $rr_rc, $rr_out"
@@ -641,6 +651,7 @@ expect 2 "backup without a subcommand" "$work/t" backup
 
 # The render fixture: an SMB target whose password has a comma and a dollar, an NFS and a local target, and a deleted
 # target whose old volume is still there.
+# shellcheck disable=SC2016 # a literal password containing dollar signs
 password='S3cr3t,,pass$$word'
 smb=10000000-0000-4000-8000-000000000001 nfs=20000000-0000-4000-8000-000000000002
 loc=30000000-0000-4000-8000-000000000003 gone=40000000-0000-4000-8000-000000000004
@@ -719,6 +730,7 @@ paddock_t() {
   rc=$?
   set -e
 }
+# shellcheck disable=SC2016 # literal secret text to look for, not an expansion
 leaks() { [[ "$out" == *S3cr3t* || "$out" == *'pass$word'* ]] || grep -q -e 'S3cr3t' -e 'pass\$word' "$FAKE_DOCKER_LOG"; }
 : >"$FAKE_DOCKER_LOG"
 FAKE_RENDER="$render_out" FAKE_VOLUMES="paddock_backup-target-$smb-r2-0123456789ab paddock_backup-target-$smb-r3-aaaaaaaaaaaa paddock_$smbv paddock_$locv paddock_backup-target-$gone-r5-0123456789ab paddock_postgres-data" \

@@ -8,6 +8,10 @@ import "path/filepath"
 // agent's delete_self_lock and the removal helper both delete it.
 const SelfLockFile = "/var/lib/paddock/revoke/self-lock.dsse"
 
+// DMSIssueFile is the login-screen warning of the dead man's switch; the agent writes and removes it, the removal
+// helper removes it.
+const DMSIssueFile = "/etc/issue.d/80-paddock-dms.issue"
+
 // Layout resolves the agent's files below Root.
 type Layout struct{ Root string }
 
@@ -75,6 +79,9 @@ func (l Layout) SupervisorUpgradeResult() string {
 // the removal's summary on the root file system, not below /run: initramfs-tools mounts /run noexec, and systemd
 // refuses to start a binary from there (ADR 0037 amendment 2026-10-19).
 func (l Layout) UninstallPlan() string { return l.Join("/root/paddock-uninstall/plan.json") }
+
+// UninstallSummary is the uninstall helper's summary of a removal that ran (uninstall.ResultDir).
+func (l Layout) UninstallSummary() string { return l.Join("/root/paddock-uninstall/result.json") }
 
 // UninstallBinary is the copy of paddockd the uninstall helper runs as.
 func (l Layout) UninstallBinary() string { return l.Join("/root/paddock-uninstall/paddockd") }
@@ -175,6 +182,16 @@ func (l Layout) EncryptBootResult() string { return l.Join("/run/paddock/encrypt
 // EncryptAbortRequest is the request `paddockd encrypt-abort` hands to the running agent (plan M8e decision 14 as
 // corrected on 2026-10-21: the agent stays the only writer of its state and its spool).
 func (l Layout) EncryptAbortRequest() string { return l.Join("/var/lib/paddock/encrypt-abort.request") }
+
+// ReleaseRequest is the release file `paddockd unenroll --release` hands to the running agent (plan M20 decision 38;
+// the agent stays the only writer of its state and its spool).
+func (l Layout) ReleaseRequest() string { return l.Join("/var/lib/paddock/release.request") }
+
+// ReleaseLock serialises `paddockd unenroll --release` runs: one hand-off at a time.
+func (l Layout) ReleaseLock() string { return l.Join("/var/lib/paddock/release.lock") }
+
+// ReleaseResponse is the running agent's answer to ReleaseRequest.
+func (l Layout) ReleaseResponse() string { return l.Join("/var/lib/paddock/release.response") }
 
 // EncryptAbortResponse is the running agent's answer to EncryptAbortRequest.
 func (l Layout) EncryptAbortResponse() string {

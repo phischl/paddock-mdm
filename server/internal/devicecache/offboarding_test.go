@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +20,7 @@ import (
 
 // TestDeleteOrganizationKeys (plan M17 decision 13, amendment k addendum point 2, amendment l point 3): under the
 // worker's real ACL user the deletion removes every key of a device that is not offboarded and the organization's time
-// ticket, bp: and tt: included. An offboarded device loses only bp:, hb: and au:; its dk:, cmd:, seq:, sd: and nonce:
+// ticket, bp: and tt: included, and its time-ticket ladder and metadata (plan M4c.2 decision 10). An offboarded device loses only bp:, hb: and au:; its dk:, cmd:, seq:, sd: and nonce:
 // stay for its uninstall; its enr: goes with the rest, as do the organization's et: and esc: (PDK-1059). Another organization's keys stay. A single DEL that mixes bp: with dk: is refused for the
 // worker, which is why the two go in calls of their own.
 func TestDeleteOrganizationKeys(t *testing.T) {
@@ -32,10 +35,10 @@ func TestDeleteOrganizationKeys(t *testing.T) {
 	}
 	devGone, devRest := perDevice(dev, "key-a")
 	hash, otherHash, escrow, otherEscrow := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), uuid.New(), uuid.New()
-	mine := append(append(devGone, devRest...), "tt:"+org.String(), "et:"+hex.EncodeToString(hash), "esc:"+escrow.String())
+	mine := append(append(devGone, devRest...), "tt:"+org.String(), "tt:"+org.String()+":ladder", "tts:"+org.String(), "et:"+hex.EncodeToString(hash), "esc:"+escrow.String())
 	leavingGone, leavingKept := perDevice(leaving, "key-l")
 	theirsGone, theirsRest := perDevice(otherDev, "key-b")
-	theirs := append(append(theirsGone, theirsRest...), "tt:"+other.String(), "et:"+hex.EncodeToString(otherHash), "esc:"+otherEscrow.String())
+	theirs := append(append(theirsGone, theirsRest...), "tt:"+other.String(), "tt:"+other.String()+":ladder", "tts:"+other.String(), "et:"+hex.EncodeToString(otherHash), "esc:"+otherEscrow.String())
 	all := append(append(append(append([]string{}, mine...), leavingGone...), leavingKept...), theirs...)
 	for _, k := range all {
 		if err := admin.Do(ctx, admin.B().Set().Key(k).Value("x").Build()).Error(); err != nil {
@@ -136,6 +139,122 @@ func TestOffboardedDeviceKeys(t *testing.T) {
 	keys := []string{"cmd:" + dev.String(), "seq:" + dev.String(), "sd:" + dev.String(), "dk:key-1", "dk:key-2"}
 	if n, err := admin.Do(ctx, admin.B().Exists().Key(keys...).Build()).AsInt64(); err != nil || n != 0 {
 		t.Fatalf("%d keys of the uninstalled device remain (%v)", n, err)
+	}
+}
+
+// TestPutOffboardedDevicesWritesEveryDevice (plan M17 amendment z-2 point 1, z-3): under the worker's real ACL user
+// one call over three chunks writes every device's commands next to a field already in cmd:, every key as dk: with
+// status offboarded and no expiry, and seq: from lastSeq only where it is missing; a device without a key gets no seq:.
+func TestPutOffboardedDevicesWritesEveryDevice(t *testing.T) {
+	srv := valkeytest.StartACL(t)
+	admin, worker := srv.Client(t, "acceptance"), srv.Client(t, "worker")
+	cache, gateway := devicecache.New(worker), devicecache.New(admin)
+	ctx := context.Background()
+	org := uuid.New()
+	year := time.Now().Add(365 * 24 * time.Hour)
+
+	const count = 250
+	devices := make([]devicecache.OffboardedDevice, count)
+	lastSeq := map[uuid.UUID]int64{}
+	for i := range devices {
+		d := devicecache.OffboardedDevice{ID: uuid.New(), OrganizationID: org}
+		for j := range 2 {
+			d.Commands = append(d.Commands, devicecache.OffboardedCommand{ID: uuid.New(),
+				Command: devicecache.Command{ExpiresAt: year, Envelope: []byte(`{"n":` + strconv.Itoa(2*i+j) + `}`)}})
+		}
+		switch i {
+		case 0:
+			d.Keys = []devicecache.OffboardedKey{{KeyID: "two-a", PublicKey: []byte{1}}, {KeyID: "two-b", PublicKey: []byte{2}}}
+		case 1:
+		default:
+			d.Keys = []devicecache.OffboardedKey{{KeyID: "key-" + strconv.Itoa(i), PublicKey: []byte{byte(i)}}}
+		}
+		if i%10 != 3 {
+			lastSeq[d.ID] = int64(100 + i)
+		}
+		devices[i] = d
+	}
+	existing, foreign := devices[120].ID, uuid.New()
+	if err := cache.RestoreSeq(ctx, existing, 9); err != nil {
+		t.Fatal(err)
+	}
+	foreignCmd := devicecache.Command{ExpiresAt: year, Envelope: []byte(`{"disarm":0}`)}
+	if err := cache.PutCommand(ctx, existing, foreign, foreignCmd); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cache.PutOffboardedDevices(ctx, devices, lastSeq); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, d := range devices {
+		want := map[string]string{}
+		for _, c := range d.Commands {
+			raw, err := json.Marshal(c.Command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want[c.ID.String()] = string(raw)
+		}
+		if d.ID == existing {
+			raw, err := json.Marshal(foreignCmd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want[foreign.String()] = string(raw)
+		}
+		got, err := admin.Do(ctx, admin.B().Hgetall().Key("cmd:"+d.ID.String()).Build()).AsStrMap()
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("device %d: cmd: = %v, %v; want %v", i, got, err, want)
+		}
+		for f, v := range want {
+			if got[f] != v {
+				t.Fatalf("device %d: cmd: field %s = %q, want %q", i, f, got[f], v)
+			}
+		}
+		for _, k := range d.Keys {
+			key, ok, err := gateway.DeviceKey(ctx, k.KeyID)
+			if err != nil || !ok || key.Status != devicecache.KeyOffboarded || key.DeviceID != d.ID ||
+				key.OrganizationID != org || !bytes.Equal(key.PublicKey, k.PublicKey) {
+				t.Fatalf("device %d: dk:%s = %+v, %v, %v", i, k.KeyID, key, ok, err)
+			}
+			if ttl, err := admin.Do(ctx, admin.B().Pttl().Key("dk:"+k.KeyID).Build()).AsInt64(); err != nil || ttl != -1 {
+				t.Fatalf("device %d: dk:%s PTTL = %d, %v; want no expiry", i, k.KeyID, ttl, err)
+			}
+		}
+		seq, err := admin.Do(ctx, admin.B().Get().Key("seq:"+d.ID.String()).Build()).AsInt64()
+		switch {
+		case len(d.Keys) == 0:
+			if !vk.IsValkeyNil(err) {
+				t.Fatalf("device %d without a key: seq: = %d, %v; want none", i, seq, err)
+			}
+		case d.ID == existing:
+			if err != nil || seq != 9 {
+				t.Fatalf("seq: of the device that had one = %d, %v; want 9", seq, err)
+			}
+		default:
+			if err != nil || seq != lastSeq[d.ID] {
+				t.Fatalf("device %d: seq: = %d, %v; want %d", i, seq, err, lastSeq[d.ID])
+			}
+		}
+	}
+}
+
+// TestPutOffboardedDevicesError (plan M17 amendment z-3): a failed pipeline is reported with its cause, and no
+// devices means no call.
+func TestPutOffboardedDevicesError(t *testing.T) {
+	srv := valkeytest.StartACL(t)
+	cache := devicecache.New(srv.Client(t, "worker"))
+	if err := cache.PutOffboardedDevices(context.Background(), nil, nil); err != nil {
+		t.Fatalf("no devices: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	d := devicecache.OffboardedDevice{ID: uuid.New(), OrganizationID: uuid.New(),
+		Keys: []devicecache.OffboardedKey{{KeyID: "k", PublicKey: []byte{1}}}}
+	err := cache.PutOffboardedDevices(ctx, []devicecache.OffboardedDevice{d}, nil)
+	if !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "devicecache: put offboarded devices") {
+		t.Fatalf("cancelled context: %v", err)
 	}
 }
 

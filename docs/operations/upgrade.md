@@ -112,7 +112,7 @@ both roles and follows the control plane's steps.
    | `broker` | Control plane and lab, before `up` (after `secrets` rendered B's definitions and after the backup): `./paddock bootstrap broker --import` imports B's RabbitMQ users and permissions into A's running broker with `rabbitmqctl import_definitions` (0.1.0-alpha.11: the audit writer may publish to `paddock.offboarding`, the worker may read `worker.offboarding`), so that B's services find them when `up` waits for them to become healthy. No restart: the broker imports its definitions file only when it starts, and `up` does not restart it when only that file changed. The import only adds or widens permissions, which A does not use; it changes nothing else, repeating it changes nothing, and a failed `up` or a rollback runs unaffected. The definitions file reaches `rabbitmqctl` on stdin; nothing of it is printed or written. A failure stops the upgrade before `up`, with A still running. |
    | `up` | Records the rollback point (below), then `./paddock up`: Compose recreates the containers with B's images and `paddock-migrate` applies the schema migrations. 0.1.0-alpha.11: migrations 00139–00157 build an index on `organization_id` for each of the 19 tables the organization deletion works through that had none (tables that already had one are left as they are), concurrently, so the database keeps serving writes while they run. On a large installation the first start after the upgrade can take several minutes longer, mostly for `outbox` and `action` (devstack with 7.3 million `outbox` and 7 million `action` rows: 34 s in total, 20 s for `outbox` and 13 s for `action`). A concurrent build also waits for every transaction open in the database when it starts, so `up` takes longer while long transactions run. Do not interrupt it. If it is interrupted, `./paddock up` runs the migrations again: an index whose build was cut off is dropped and built again. |
    | `broker-check` | Control plane and lab, after `up`: `./paddock bootstrap broker --check` compares the broker's permissions on vhost `paddock` exactly with B's definitions (`check-broker`): a missing user, other patterns, or a user B's definitions do not name fail the step. `./paddock check --online` reports the same. |
-   | `buckets` | Control plane and lab: `./paddock bootstrap buckets --add-missing` creates the object-store users and policies B adds (0.1.0-alpha.11: the two users of organization deletion). It only adds what is missing: no bucket setting, existing policy, user secret or escrowed object changes; it only removes the obsolete bucket-wide escrow read `paddock-escrow-read`, and refuses that while the api user lacks `paddock-escrow-api`. It fails when it cannot verify the organization deletion's credentials; `./paddock bootstrap buckets` (without `--add-missing`) sets every user's secret and policy again. A rollback leaves the added users in place; A does not use them. |
+   | `buckets` | Control plane and lab: `./paddock bootstrap buckets --add-missing` creates the object-store users and policies B adds (0.1.0-alpha.11: the two users of organization deletion; 0.1.0-alpha.12: the policy `paddock-bundles-compiler-prune` on the compiler user). It only adds what is missing: no bucket setting, existing policy, user secret or escrowed object changes, and a user keeps the policies it holds; it only removes the obsolete bucket-wide escrow read `paddock-escrow-read`, and refuses that while the api user lacks `paddock-escrow-api`. It fails when it cannot verify the organization deletion's credentials or the compiler's right to delete superseded configuration versions; `./paddock bootstrap buckets` (without `--add-missing`) sets every user's secret and policy again. A rollback leaves the added users in place; A does not use them. |
    | `openbao` | Control plane and lab: with `BAO_TOKEN` set, `./paddock bootstrap openbao` (idempotent). Without it, the step prints the manual step when B's `Upgrade:` line names OpenBao and is otherwise skipped. |
    | `post-checks` | `./paddock ps` shows every service healthy; the new server's `admin upgrade-check --target-version <B>` reports the `migrations` item at the binary's version (control plane and lab); `./paddock check --online` (audit host and lab). |
 
@@ -220,6 +220,46 @@ Never edit the shipped files of a bundle to change behaviour: `./paddock verify`
 
 One subsection per release from 0.1.0-alpha.8 on, newest first. Each states what B changes for A's installation. The
 older notes are in the *Archive*.
+
+### 0.1.0-alpha.12, from 0.1.0-alpha.11
+
+**The compiler's delete right (plan M17 amendment w).** The step `buckets` creates the policy
+`paddock-bundles-compiler-prune` (delete below `org/*/devices/*/bundles/` of the bundles bucket, nothing else) and
+attaches it to the compiler user next to `paddock-bundles-compiler`, which stays as it is; it prints
+`attached paddock-bundles-compiler-prune to the bundles user for paddock-bundles-compiler` and
+`compiler prune credential of paddock-bundles verified` (with the bucket of `PADDOCK_BUNDLES_S3_BUCKET`). A rollback
+to 0.1.0-alpha.11 leaves the policy attached: 0.1.0-alpha.11's compiler never deletes.
+
+**The compiler removes superseded configuration versions (plan M17 amendment w).** From 0.1.0-alpha.12 on, the compiler
+keeps the objects of every device's newest two bundle versions and deletes the others 10 minutes after they were
+superseded; the portal's bundle history stays.
+
+- In the step `up`, the bundle object prune migration adds the column `bundle.object_prune_due_at` and marks the
+  backlog: every existing version beyond its device's newest two becomes due 10 minutes after the migration. It updates those rows once and
+  builds a small index concurrently, so the database keeps serving writes; do not interrupt it (an interrupted run is
+  repeated by the next `./paddock up` and changes nothing it already did).
+- The compiler then removes the backlog at up to 2 000 objects per organization and round, one round a minute (about
+  two hours for 195 000); `paddock_compiler_bundle_objects_pruned_total{result="deleted"}` rises and the compiler
+  logs one line `bundle versions pruned` per organization and round, with the backlog left. It has finished when
+  `./paddock bundles prune` (dry run) reports `would delete 0`.
+- Between the steps `up` and `buckets` the new compiler does not hold its delete right yet: the object store refuses
+  every key, and each round stops without deleting or postponing anything. The removal starts in the first round after
+  the step `buckets`. If the step is skipped, the alert `PaddockBundlePruneFailing` fires after 2 hours.
+- **Risk RR-147:** after a large catch-up the object store can lag behind the deletions; its usage figures and its memory
+  stay at the old object count. If the bucket held more objects before the upgrade than `PADDOCK_RUSTFS_MEM_LIMIT` is
+  sized for (20 000 per GiB), follow [Object store after a large deletion](capacity.md#object-store-after-a-large-deletion)
+  once the dry run reports `would delete 0`.
+- A rollback to 0.1.0-alpha.11 leaves the column, its marks and the policy in place; 0.1.0-alpha.11 neither reads the
+  column nor deletes anything. After upgrading again, run `./paddock bundles prune --yes` once: it removes the versions
+  that were superseded while 0.1.0-alpha.11 was running, because the migration does not mark them a second time.
+
+**Time tickets of the dead man's switch (ADR 0065).** The step `secrets` creates `.secrets/time_ticket_ladder_key`
+(listed as INFO by the check); there is no operator action. After `up` the compiler fills the ladder of every
+organization with the switch on at up to 10 000 pre-signed tickets per round (10 minutes; 3 per organization at the
+default settings, at most 8), so `PaddockTimeTicketLadderShort` can fire until the fill completes when an installation
+needs more than about 60 000 of them (about 20 000 organizations at the default settings, about 7 500 at 8 each). A
+rollback to 0.1.0-alpha.11 ignores the ladder, `tts:*` and the file, and an upgrade again creates a new file, which only
+means one rebuild.
 
 ### 0.1.0-alpha.11, from 0.1.0-alpha.10
 

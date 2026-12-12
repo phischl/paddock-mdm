@@ -48,16 +48,18 @@ type handlers struct {
 	// upgradeCheck is the report before an upgrade (plan M16 decision 4).
 	upgradeCheck *app.UpgradeCheck
 
-	users         *app.Users
-	userGroups    *app.UserGroups
-	logins        *app.Logins
-	loginSettings *app.LoginSettings
-	watchedUnits  *app.WatchedUnits
-	loginHistory  *app.LoginHistory
-	agentUpdates  *app.AgentUpdates
-	uninstalls    *app.Uninstalls
-	conversions   *app.DiskConversions
-	privileges    *app.Privileges
+	users *app.Users
+	// userOffboardings are the user offboarding plan and records (plan M20 decisions 23–27).
+	userOffboardings *app.UserOffboardings
+	userGroups       *app.UserGroups
+	logins           *app.Logins
+	loginSettings    *app.LoginSettings
+	watchedUnits     *app.WatchedUnits
+	loginHistory     *app.LoginHistory
+	agentUpdates     *app.AgentUpdates
+	uninstalls       *app.Uninstalls
+	conversions      *app.DiskConversions
+	privileges       *app.Privileges
 
 	commands        *app.DeviceCommands
 	localAdmin      *app.LocalAdmin
@@ -69,6 +71,8 @@ type handlers struct {
 	inventory       *app.Inventory
 	configStatus    *app.ConfigStatus
 	updates         *app.Updates
+	reboot          *app.RebootPolicies
+	handovers       *app.DeviceHandovers
 	rolloutSettings *app.RolloutSettings
 	configRollouts  *app.ConfigRollouts
 	privacy         *app.Privacy
@@ -98,8 +102,14 @@ type handlers struct {
 	// accessReview is the access review report (plan M12 decisions 25 and 26).
 	accessReview *app.AccessReview
 	// patchSLA and patchCompliance are the patch SLA and the report against it (plan M13c decisions 17 and 18).
-	patchSLA        *app.PatchSLA
+	patchSLA *app.PatchSLA
+	baseline *app.Baseline
+	// approvals and changeRequests are four-eyes approval (ADR 0061).
+	approvals       *app.Approvals
+	changeRequests  *app.ChangeRequests
 	patchCompliance *app.PatchCompliance
+	// compliance is the compliance dashboard (plan M21 §3.5).
+	compliance *app.ComplianceDashboard
 	// diagnostics are the diagnostics bundles of devices (ADR 0048).
 	diagnostics *app.Diagnostics
 	// mcpSettings are the MCP policies of the organizations and the platform (plan M14 §3.4 item 17).
@@ -580,6 +590,10 @@ func toOrganizationDeletion(o pgstore.Organization) *adminapi.OrganizationDeleti
 	}
 	if o.DeletionUninstallsSkipped != nil {
 		d.UninstallsSkipped = int(*o.DeletionUninstallsSkipped)
+	}
+	if o.DeletionUninstallsIssuedAt != nil {
+		at := o.DeletionUninstallsIssuedAt.UTC()
+		d.UninstallsIssuedAt = &at
 	}
 	if o.AuditFinalVerifiedAt != nil && o.AuditFinalOutcome != nil {
 		at := o.AuditFinalVerifiedAt.UTC()

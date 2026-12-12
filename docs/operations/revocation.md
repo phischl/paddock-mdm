@@ -163,7 +163,7 @@ refuses below 7 (Himmelblau's offline window).
 - **Time tickets.** Every 10 minutes the compiler signs one ticket per organization (Transit key `time-ticket`) and
   every check-in carries it. Each accepted ticket resets the device's count. The device counts uptime only
   (`CLOCK_BOOTTIME`, persisted every minute): a changed wall clock neither defers nor triggers it, and powered-off
-  time does not count.
+  time does not count. If issuance stalls, pre-signed tickets bridge it: see *Time-ticket issuance stalled* below.
 - **Warnings.** At the lead times (`warn_days`, default 3 and 1 days before) the device shows a notification in every
   graphical session and a notice on the login screen and text consoles (`/etc/issue.d/80-paddock-dms.issue`). The next
   ticket removes them.
@@ -178,6 +178,108 @@ refuses below 7 (Himmelblau's offline window).
 
 The switch only works while the feature flag is on; with the flag off the settings answer 403
 `revocation_disabled`.
+
+### Time-ticket issuance stalled
+
+If the compiler cannot sign time tickets (OpenBao sealed or unreachable, the compiler down), devices that still check
+in would stop receiving a newer ticket, and after the period their switch would count the time as silence. To bridge
+that, the compiler keeps **pre-signed tickets** (the "ladder") for every organization with the switch on. They are
+sealed at rest with `.secrets/time_ticket_ladder_key`, and a ticket is served only once it is due. The ladder holds one
+ticket per rung spacing, which follows the organization's period and warnings: about half the time from a ticket to
+the first warning, between 12 hours and 7 days, 7 days at the default settings. It reaches seven rung spacings but at
+most 14 days ahead, so 3 to 14 days depending on the organization's settings. An organization whose settings leave no
+room for a rung gets regular tickets only; today that happens only on development installations.
+
+The worker watches this from metadata only, independent of the compiler (`docs/operations/monitoring.md`):
+
+- `PaddockTimeTicketIssuanceStalled` (warning): no ticket was issued for 30 minutes.
+- `PaddockTimeTicketIssuanceStalledLong` (critical): none for 24 hours.
+- `PaddockTimeTicketLadderShort` (critical): less than half of an organization's pre-signed tickets are left, for an
+  hour.
+- `PaddockTimeTicketMissing` (critical): an organization with the switch on has no time ticket.
+- `PaddockTimeTicketLadderUnreadable` (warning): the gateway cannot read or open the pre-signed tickets.
+- `PaddockTimeTicketLadderDisabled` (warning): the gateway or the compiler runs without the ladder key.
+- `PaddockTimeTicketProbeStale` (warning): the worker's probe does not report, so the others cannot fire.
+
+Routing these alerts to someone (Alertmanager, `docs/operations/monitoring.md`) is required for unattended periods.
+
+What to do:
+
+1. Check `PaddockOpenBaoSealed` and unseal OpenBao (`docs/operations/openbao.md` section 2). Turning the switch off while
+   OpenBao is sealed does not reach devices (the disarm and the bundle need signatures), so unsealing is the remedy.
+2. Check `PaddockRoleDown` for `paddock-compiler` and its log for "issuing time tickets failed", "topping up the
+   time-ticket ladder failed" and "time-ticket ladder key unavailable" (the line names the reason: `unset`,
+   `unreadable`, `empty` or `malformed`).
+3. Confirm the recovery: `paddock_time_ticket_oldest_age_seconds` is below 900 and
+   `paddock_time_ticket_ladder_min_remaining_ratio` above 0.9 within two rounds.
+
+What to expect meanwhile: devices that check in keep receiving pre-signed tickets for 3 to 14 days, depending on the
+organization's settings. They do not lock during a stall shorter than that time minus one rung spacing plus the
+period, and show their first warning no earlier than 4 days into it. Organizations whose warnings come shortly before
+the end of the period (rung spacing below 2 days, for example period 7 with a warning 6 days before) are bridged for
+less: at least 3 days plus the period instead of up to 12. That keeps the stored tickets at most 8 per organization, and
+the 30-minute and 24-hour alerts fire at least 3 days before the first warning even then.
+
+The served-by-source counter is not a stall signal: `source="ladder"` rises for up to one ticket interval (10 minutes)
+after every rung boundary (every 12 hours to 7 days, depending on the organization's settings) in normal operation; it
+is not a stall signal, the stall alerts use the issuance age.
+
+After a loss of Valkey's data, devices receive no newer ticket until the compiler has issued one
+(`PaddockTimeTicketMissing`), so unseal OpenBao and check the compiler; the ladder is then refilled within the rounds
+of the recovery formula below. After 14 days and 6 hours without issuance the metadata `tts:<org>` expires, so the two
+stall alerts resolve and `PaddockTimeTicketMissing` fires instead, next to `PaddockTimeTicketLadderShort`.
+
+A rebuild of every ladder (after a lost or replaced ladder key, a Transit key rotation or a loss of Valkey's data)
+takes at most ⌈A / ⌊10 000 / N⌋⌉ rounds of 10 minutes, where A is the number of organizations with the switch on and N
+the largest number of pre-signed tickets per organization (3 at the default settings, at most 8). Example: 10 000
+organizations need 4 rounds (40 minutes) at the default settings and 8 rounds (80 minutes) when all have N = 8. Until
+an organization's ladder is rebuilt, a stall is not bridged for it.
+
+### Rotating the time-ticket keys
+
+Two keys take part in time tickets. Both rotations keep the ladder readable at every moment.
+
+**Transit key `time-ticket`**
+
+1. `./paddock bao write -f transit/keys/time-ticket/rotate`
+2. Take an OpenBao snapshot (`docs/operations/openbao.md` section 5).
+3. At once: `./paddock compose run --rm --no-deps paddock-worker admin recompile --all`
+4. Wait for the fleet: every active device of every organization with the switch on has checked in after the recompile
+   (portal, *Devices*, last check-in after the time of step 3), plus the longest absence you accept. Meanwhile the
+   compiler rebuilds every ladder with the new version (recovery formula above), and
+   `paddock_time_ticket_ladder_outdated_organizations` reaches 0.
+5. Only when both hold, retire the old version.
+
+Do not raise `min_decryption_version` or `min_available_version` of `transit/keys/time-ticket` and do not trim it before
+step 4 is complete. The retirement commands themselves are not described here yet. Right after step 1, the compiler
+signs regular tickets and pre-signed tickets with the new version; devices that have not fetched a bundle with the new
+public key refuse both until their bundle updates, which is why step 3 comes at once.
+
+**Ladder key `.secrets/time_ticket_ladder_key`**
+
+1. In the bundle directory, write a new key in front of the current one without printing it. The command only acts on a
+   file that holds exactly one key, counted as whitespace-separated tokens (not as lines), so running it twice never
+   drops the key that sealed the stored tickets:
+
+   ```sh
+   if [ "$(wc -w < .secrets/time_ticket_ladder_key)" -eq 1 ]; then { head -c 32 /dev/urandom | base64 -w0 | tr '+/' '-_' | tr -d '='; echo; awk 'NF { print $1; exit }' .secrets/time_ticket_ladder_key; } > .secrets/time_ticket_ladder_key.new && chmod 644 .secrets/time_ticket_ladder_key.new && mv .secrets/time_ticket_ladder_key.new .secrets/time_ticket_ladder_key; else echo "The file does not hold exactly one key: finish the rotation in progress (steps 2 to 5) before starting a new one."; fi
+   ```
+
+2. `./paddock compose up -d --force-recreate paddock-gateway` and wait until it is healthy (`./paddock ps`).
+3. `./paddock compose up -d --force-recreate paddock-compiler`
+4. Wait until `paddock_time_ticket_ladder_outdated_organizations` is 0.
+5. Keep only the new key (the first token, as the parser reads it):
+
+   ```sh
+   awk 'NF { print $1; exit }' .secrets/time_ticket_ladder_key > .secrets/time_ticket_ladder_key.new && chmod 644 .secrets/time_ticket_ladder_key.new && mv .secrets/time_ticket_ladder_key.new .secrets/time_ticket_ladder_key
+   ```
+
+   then `./paddock compose up -d --force-recreate paddock-gateway paddock-compiler`.
+
+Notes: the order gateway, then compiler keeps a readable ladder at every moment, so the rebuild has no gap. A lost key
+file needs no procedure: `./paddock secrets` creates a new one, recreate both roles, and the compiler rebuilds every
+ladder within the rounds of the recovery formula. `PaddockTimeTicketLadderUnreadable` can fire if that takes longer
+than about 30 minutes and resolves when the rebuild is complete.
 
 ## Limits (ADR 0014)
 

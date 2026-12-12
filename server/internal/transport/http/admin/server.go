@@ -43,19 +43,22 @@ type Deps struct {
 	// ReleaseImports import agent releases from the configured release source (ADR 0043).
 	ReleaseImports *app.ReleaseImports
 	Users          *app.Users
-	UserGroups     *app.UserGroups
-	Logins         *app.Logins
-	LoginSettings  *app.LoginSettings
-	WatchedUnits   *app.WatchedUnits
-	LoginHistory   *app.LoginHistory
-	AgentUpdates   *app.AgentUpdates
-	Uninstalls     *app.Uninstalls
-	Conversions    *app.DiskConversions
-	Privileges     *app.Privileges
-	Commands       *app.DeviceCommands
-	LocalAdmin     *app.LocalAdmin
-	Autoinstall    *app.Autoinstall
-	Disk           *app.Disk
+	// UserOffboardings are the user offboarding plan and records (plan M20 decisions 23–27).
+	UserOffboardings *app.UserOffboardings
+	UserGroups       *app.UserGroups
+	Logins           *app.Logins
+	LoginSettings    *app.LoginSettings
+	WatchedUnits     *app.WatchedUnits
+	LoginHistory     *app.LoginHistory
+	AgentUpdates     *app.AgentUpdates
+	Uninstalls       *app.Uninstalls
+	Conversions      *app.DiskConversions
+	Privileges       *app.Privileges
+	Commands         *app.DeviceCommands
+	Handovers        *app.DeviceHandovers
+	LocalAdmin       *app.LocalAdmin
+	Autoinstall      *app.Autoinstall
+	Disk             *app.Disk
 	// RecoveryExports is the encrypted recovery export during a pending deletion (ADR 0052 amendment b).
 	RecoveryExports *app.RecoveryExports
 	Revocations     *app.Revocations
@@ -63,6 +66,7 @@ type Deps struct {
 	Inventory       *app.Inventory
 	ConfigStatus    *app.ConfigStatus
 	Updates         *app.Updates
+	RebootPolicies  *app.RebootPolicies
 	RolloutSettings *app.RolloutSettings
 	ConfigRollouts  *app.ConfigRollouts
 	Privacy         *app.Privacy
@@ -98,6 +102,13 @@ type Deps struct {
 	// PatchSLA and PatchCompliance are the patch SLA and the report against it (plan M13c decisions 17 and 18).
 	PatchSLA        *app.PatchSLA
 	PatchCompliance *app.PatchCompliance
+	// Baseline is the organization's baseline selection and results (plan M21 decisions 6 to 9).
+	Baseline *app.Baseline
+	// Compliance is the compliance dashboard: live numbers, stored snapshots and their export (plan M21 §3.5).
+	Compliance *app.ComplianceDashboard
+	// Approvals and ChangeRequests are four-eyes approval (ADR 0061, plan M21 decisions 22 to 32).
+	Approvals      *app.Approvals
+	ChangeRequests *app.ChangeRequests
 	// Diagnostics are the diagnostics bundles of devices (ADR 0048, plan M12 decisions 13 and 14).
 	Diagnostics *app.Diagnostics
 	// ServerVersion is the build version of paddock-server, answered as server_version of GET /api/v1/me (PDK-430).
@@ -179,6 +190,8 @@ var privileged = map[string]struct {
 	"DELETE /api/v1/device-groups/{id}":                                    {app.ScopeOrg, app.SpecDeviceGroupDelete},
 	"PUT /api/v1/device-groups/{id}/maintenance-window":                    {app.ScopeOrg, app.SpecMaintenanceWindowSet},
 	"DELETE /api/v1/device-groups/{id}/maintenance-window":                 {app.ScopeOrg, app.SpecMaintenanceWindowDelete},
+	"PUT /api/v1/device-groups/{id}/reboot-policy":                         {app.ScopeOrg, app.SpecRebootPolicySet},
+	"DELETE /api/v1/device-groups/{id}/reboot-policy":                      {app.ScopeOrg, app.SpecRebootPolicyDelete},
 	"POST /api/platform/v1/organizations":                                  {app.ScopePlatform, app.SpecOrganizationCreate},
 	"POST /api/platform/v1/sessions/end-all":                               {app.ScopePlatform, app.SpecSessionsEndAll},
 	"POST /api/platform/v1/openbao/auto-unseal/enable":                     {app.ScopePlatform, app.SpecAutoUnsealEnable},
@@ -189,9 +202,12 @@ var privileged = map[string]struct {
 	"POST /api/v1/enrollment-tokens":                                       {app.ScopeOrg, app.SpecEnrollmentTokenCreate},
 	"PUT /api/v1/devices/{id}/groups":                                      {app.ScopeOrg, app.SpecDeviceSetGroups},
 	"PUT /api/v1/devices/{id}/owners":                                      {app.ScopeOrg, app.SpecDeviceSetOwners},
+	"POST /api/v1/devices/{id}/hand-over":                                  {app.ScopeOrg, app.SpecDeviceHandOver},
+	"PUT /api/v1/devices/{id}/handovers/{handover_id}/checklist":           {app.ScopeOrg, app.SpecDeviceHandoverChecklist},
 	"POST /api/v1/devices/{id}/update-agent":                               {app.ScopeOrg, app.SpecAgentUpdateRequest},
 	"POST /api/v1/devices/{id}/uninstall":                                  {app.ScopeOrg, app.SpecUninstallRequest},
 	"POST /api/v1/devices/{id}/uninstall/cancel":                           {app.ScopeOrg, app.SpecUninstallCancel},
+	"GET /api/v1/devices/{id}/uninstall/release-file":                      {app.ScopeOrg, app.SpecReleaseFileDownload},
 	"POST /api/v1/devices/{id}/encrypt":                                    {app.ScopeOrg, app.SpecDiskConversionRequest},
 	"POST /api/v1/devices/{id}/encrypt/cancel":                             {app.ScopeOrg, app.SpecDiskConversionCancel},
 	"PUT /api/v1/devices/{id}/name":                                        {app.ScopeOrg, app.SpecDeviceSetName},
@@ -229,6 +245,8 @@ var privileged = map[string]struct {
 	"POST /api/v1/users/{id}/lock":                                         {app.ScopeOrg, app.SpecUserLock},
 	"POST /api/v1/users/{id}/unlock":                                       {app.ScopeOrg, app.SpecUserUnlock},
 	"POST /api/v1/users/{id}/enrolment-link":                               {app.ScopeOrg, app.SpecUserEnrolmentLink},
+	"POST /api/v1/users/{id}/offboard":                                     {app.ScopeOrg, app.SpecUserOffboard},
+	"POST /api/v1/user-offboardings/{id}/retry":                            {app.ScopeOrg, app.SpecUserOffboardingRetry},
 	"POST /api/v1/user-groups":                                             {app.ScopeOrg, app.SpecUserGroupCreate},
 	"PATCH /api/v1/user-groups/{id}":                                       {app.ScopeOrg, app.SpecUserGroupUpdate},
 	"DELETE /api/v1/user-groups/{id}":                                      {app.ScopeOrg, app.SpecUserGroupDelete},
@@ -261,9 +279,17 @@ var privileged = map[string]struct {
 	"PUT /api/v1/settings/managed-files":                                   {app.ScopeOrg, app.SpecManagedFileSettingsChange},
 	"PUT /api/v1/settings/watched-units":                                   {app.ScopeOrg, app.SpecWatchedUnitsChange},
 	"PUT /api/v1/settings/updates":                                         {app.ScopeOrg, app.SpecUpdateSettings},
+	"PUT /api/v1/settings/reboot":                                          {app.ScopeOrg, app.SpecRebootSettings},
 	"PUT /api/v1/settings/privacy":                                         {app.ScopeOrg, app.SpecPrivacySettings},
 	"PUT /api/v1/settings/patch-sla":                                       {app.ScopeOrg, app.SpecPatchSLASettings},
+	"PUT /api/v1/settings/baseline":                                        {app.ScopeOrg, app.SpecBaselineSettings},
+	"PUT /api/v1/settings/approvals":                                       {app.ScopeOrg, app.SpecApprovalSettings},
+	"POST /api/v1/change-requests":                                         {app.ScopeOrg, app.SpecChangeRequestCreate},
+	"POST /api/v1/change-requests/{id}/approve":                            {app.ScopeOrg, app.SpecChangeRequestApprove},
+	"POST /api/v1/change-requests/{id}/reject":                             {app.ScopeOrg, app.SpecChangeRequestReject},
+	"POST /api/v1/change-requests/{id}/cancel":                             {app.ScopeOrg, app.SpecChangeRequestCancel},
 	"GET /api/v1/patch-compliance/export":                                  {app.ScopeOrg, app.SpecPatchComplianceExported},
+	"GET /api/v1/compliance/snapshots/export":                              {app.ScopeOrg, app.SpecComplianceExported},
 	"PUT /api/v1/settings/rollout":                                         {app.ScopeOrg, app.SpecRolloutSettings},
 	"POST /api/v1/config-rollouts/{id}/halt":                               {app.ScopeOrg, app.SpecConfigRolloutHalt},
 	"POST /api/v1/config-rollouts/{id}/resume":                             {app.ScopeOrg, app.SpecConfigRolloutResume},
@@ -370,13 +396,14 @@ func NewHandler(d Deps) http.Handler {
 	api := http.NewServeMux()
 	h := &handlers{
 		groups: d.DeviceGroups, orgs: d.Organizations, accounts: d.Accounts, audit: d.AuditLog, integrity: d.AuditIntegrity, exports: d.AuditExports, deletedAudit: d.DeletedOrgAudit, tokens: d.Tokens,
-		devices: d.Devices, managed: d.Managed, releases: d.Releases, users: d.Users, userGroups: d.UserGroups,
-		logins: d.Logins, loginSettings: d.LoginSettings, watchedUnits: d.WatchedUnits, loginHistory: d.LoginHistory, agentUpdates: d.AgentUpdates, uninstalls: d.Uninstalls, conversions: d.Conversions, privileges: d.Privileges, commands: d.Commands,
+		devices: d.Devices, managed: d.Managed, releases: d.Releases, users: d.Users, userOffboardings: d.UserOffboardings, userGroups: d.UserGroups,
+		logins: d.Logins, loginSettings: d.LoginSettings, watchedUnits: d.WatchedUnits, loginHistory: d.LoginHistory, agentUpdates: d.AgentUpdates, uninstalls: d.Uninstalls, conversions: d.Conversions, privileges: d.Privileges, commands: d.Commands, handovers: d.Handovers,
 		localAdmin: d.LocalAdmin, autoinstall: d.Autoinstall, disk: d.Disk, recoveryExports: d.RecoveryExports, revocations: d.Revocations, dms: d.DMS,
-		inventory: d.Inventory, configStatus: d.ConfigStatus, updates: d.Updates, rolloutSettings: d.RolloutSettings, configRollouts: d.ConfigRollouts, privacy: d.Privacy, readAudit: d.ReadAudit, attention: d.Attention, findings: d.Findings, notifications: d.Notifications, accountList: d.AccountList, overview: d.Overview, apiTokens: d.APITokens, softwareSources: d.SoftwareSources, softwarePackages: d.SoftwarePackages, softwareCatalog: d.SoftwareCatalog, softwareRequests: d.SoftwareRequests, softwareStatus: d.SoftwareStatus, compileWarnings: d.CompileWarnings, backupTargets: d.BackupTargets, backupSchedule: d.BackupSchedule, backupRuns: d.BackupRuns, backupRestorePlans: d.BackupRestorePlans,
+		inventory: d.Inventory, configStatus: d.ConfigStatus, updates: d.Updates, reboot: d.RebootPolicies, rolloutSettings: d.RolloutSettings, configRollouts: d.ConfigRollouts, privacy: d.Privacy, readAudit: d.ReadAudit, attention: d.Attention, findings: d.Findings, notifications: d.Notifications, accountList: d.AccountList, overview: d.Overview, apiTokens: d.APITokens, softwareSources: d.SoftwareSources, softwarePackages: d.SoftwarePackages, softwareCatalog: d.SoftwareCatalog, softwareRequests: d.SoftwareRequests, softwareStatus: d.SoftwareStatus, compileWarnings: d.CompileWarnings, backupTargets: d.BackupTargets, backupSchedule: d.BackupSchedule, backupRuns: d.BackupRuns, backupRestorePlans: d.BackupRestorePlans,
 		securityReview: d.SecurityReview,
 		accessReview:   d.AccessReview,
-		patchSLA:       d.PatchSLA, patchCompliance: d.PatchCompliance,
+		patchSLA:       d.PatchSLA, patchCompliance: d.PatchCompliance, baseline: d.Baseline, compliance: d.Compliance,
+		approvals: d.Approvals, changeRequests: d.ChangeRequests,
 		diagnostics: d.Diagnostics,
 		declarative: d.Declarative, ipAllowlist: d.IPAllowlist, now: d.Now, sessions: d.EndSessions,
 		autoUnseal:   d.AutoUnseal,
@@ -391,7 +418,7 @@ func NewHandler(d Deps) http.Handler {
 	if d.ExposeStepUp {
 		h.stepUpTiming = &stepUpTiming{window: d.Runner.StepUpWindow(), maxAuthAge: d.StepUpMaxAuthAge}
 	}
-	strict := adminapi.NewStrictHandlerWithOptions(h, []adminapi.StrictMiddlewareFunc{uploadDeadlines, namedOperation},
+	strict := adminapi.NewStrictHandlerWithOptions(h, strictMiddlewares(),
 		adminapi.StrictHTTPServerOptions{
 			RequestErrorHandlerFunc:  s.rejected,
 			ResponseErrorHandlerFunc: httpx.WriteProblem,
@@ -601,6 +628,11 @@ func limitBody(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// strictMiddlewares wrap every operation of the admin API.
+func strictMiddlewares() []adminapi.StrictMiddlewareFunc {
+	return []adminapi.StrictMiddlewareFunc{uploadDeadlines, namedOperation, gateOperations}
 }
 
 // namedOperation names the request's context by its operation ID, the label op of the metrics of its database work

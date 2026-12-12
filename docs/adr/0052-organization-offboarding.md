@@ -212,3 +212,47 @@ must open the file. To compensate, the passphrase minimum rises to 20 characters
 public-key recipient. Argon2 follows once GnuPG ≥ 2.5 is common on the supported platforms (PDK-1044). The export
 enters the organization through the offboarding gate like every other organization transaction, so it fails closed
 once the deletion has started.
+
+## Amendment 2026-12-08 x — the worker issues the offboarding uninstalls; the grace period starts afterwards (architect; plan M17 amendment x)
+
+Status: Accepted (main, 2026-12-08, decisions-alpha12 §5; ticket PDK-1101).
+
+**Context.** Decision 2 lets the deletion request issue the uninstall to every active device before it answers. The
+request's duration grows with the organization: 27.3 s for 218 034 devices (plan M17 amendment t), which is close to
+common proxy and client timeouts. alpha.11 documents a limit of about 250 000 devices per organization instead of
+removing the cause.
+
+**Options.**
+- (a) Keep the request synchronous and raise timeouts. − Does not scale; every proxy in front of Paddock must be
+  configured; a timed-out request is withdrawn as a whole.
+- (b) Answer 202 and issue in a background goroutine of the api. − Lost on a restart, no resumption, a second process
+  with the uninstall capability.
+- (c) Issue lazily at check-in (the gateway answers a device of a pending deletion with a synthesized leave).
+  − Changes the gateway's hot path and the command model; commands without rows cannot be cancelled or counted.
+- (d) **The request records the pending deletion; the worker issues the uninstalls in bounded pages through a
+  definer function, resumable from a cursor; the grace period starts when the last page is done (chosen).** + The
+  request is constant work; pages are short transactions; the worker gains one narrow capability, usable only while
+  the organization's deletion is pending and not yet issued. − One more definer function; the date shown at the
+  request is provisional; one more audit code.
+
+**Decision.**
+12. Decision 2's "the deletion request issues the signed command `uninstall` … to every `active` device" is replaced:
+    the request records the pending deletion and its `organization.deletion_requested` event and answers 202; the
+    worker issues the uninstall (mode `leave`, reason `organization_offboarding`) to every active device in pages, as
+    the system, and records `organization.deletion_uninstalls_issued` (platform pseudo-organization, once per
+    request, with the counts) when done. The worker's issue and step `devices` (amendment e, decision 11) are the
+    only paths on which the system issues an uninstall.
+13. The grace period counts from the moment every uninstall is issued: `delete_after` becomes that moment plus
+    `grace_days` and only ever moves later than the date shown at the request. The deletion never starts before.
+14. Cancelling the deletion is possible in both phases and withdraws every offboarding uninstall the devices have not
+    received, as before; a page of the worker and the cancel serialize on the organization row.
+
+**Consequences.**
+- + Deleting an organization answers at once whatever its size; the 250 000-device limit of the request disappears.
+- + A worker restart resumes the issue at the next page.
+- − The deletion date shown right after the request moves later by the issue time (seconds to minutes).
+- − One more definer function (`paddock_offboard_issue_uninstalls`, inventory and `search_path` lint of M12h-2 apply)
+  and one more audit code; `organization.deletion_requested` events from 0.1.0-alpha.12 on no longer carry the
+  uninstall counts.
+- Follow-up: the cancel stays synchronous; if its measured duration at the measured scale exceeds 120 s, an
+  asynchronous cancel gets a follow-up ticket and its own amendment.

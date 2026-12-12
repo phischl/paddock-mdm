@@ -10,6 +10,9 @@ import { vuetify } from '../plugins/vuetify'
 import { useSessionStore } from '../stores/session'
 import DeviceAccess from '../views/DeviceAccess.vue'
 
+// The hand-overs section has its own test (deviceHandovers.test.ts) and needs a router and the hand-over list.
+vi.mock('../components/DeviceHandovers.vue', () => ({ default: { render: () => null } }))
+
 const now = '2026-10-10T12:00:00Z'
 const device = {
   id: 'd1', hostname: 'acme-lt-0142', name: null, name_state: 'unmanaged', state: 'active', contact: 'ok',
@@ -19,6 +22,7 @@ const device = {
   login_assignment: { users: [], groups: [] }, schema_versions: [], login_management: true, login_status: { login: null, sudo: null },
   sudo_flavor: null, presumed_self_locked_at: null, presumed_lost_at: null, config_status: { applied: 0, failed: 0, pending: 0, drift_corrected: 0, plan_errors: 0 }, owners: [], hardware: null, components: [], components_outdated: [],
   enrollment_method: 'unknown', config_mode: 'enforce', config_mode_changed_at: null,
+  reboot_pending_since: null, reboot_due_at: null, reboot_deferrals_used: null,
 } as DeviceDetail
 
 let wrapper: VueWrapper | null = null

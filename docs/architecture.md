@@ -47,7 +47,7 @@ needs a documented reason to deviate, **MAY** is a genuine degree of freedom.
 | Topic | Decision | ADR |
 | --- | --- | --- |
 | Server language | Go (same toolchain as agent, CLI, shared protocol packages) | [0001](adr/0001-go-for-server-agent-and-cli.md) |
-| Persistence and org isolation | PostgreSQL 18, isolation by Row-Level Security set in one repository layer | [0002](adr/0002-postgresql-with-row-level-security.md) |
+| Persistence and org isolation | PostgreSQL 18, isolation by Row-Level Security set in one repository layer. The upgrade path to PostgreSQL 19 is proposed for 0.1.0-alpha.13 (ADR 0064, Proposed, `docs/adr/0064-postgresql-19-major-upgrade.md`); until it is accepted and built, 18 is the supported version. | [0002](adr/0002-postgresql-with-row-level-security.md) |
 | Queue and async processing (A8) | RabbitMQ (quorum queues, no plugins) for ingest and internal events; Valkey for the gateway's hot read path, nonces and locks. Both map 1:1 to managed AWS services (Amazon MQ for RabbitMQ, ElastiCache for Valkey) | [0003](adr/0003-rabbitmq-and-valkey.md) |
 | Agent–server protocol and identity (A5, A6) | HTTPS on 443, per-request signatures with a device key (TPM-bound where available), end-to-end signed payloads | [0004](adr/0004-device-identity-and-protocol.md) |
 | State compilation (A9) | Event-driven compiler, DSSE-signed per-device bundles in object storage, served through short-lived presigned URLs | [0005](adr/0005-state-compilation-and-bundle-format.md) |
@@ -476,6 +476,12 @@ Binding rules:
 > the URL, only for a platform administrator and only when that organization is `deleted`, so that its retained
 > evidence stays readable until its retention ends.
 
+> **Amendment 2026-12-08 (PDK-1101):** the uninstall commands of an organization's deletion are issued by the
+> worker after the request, in batches, not inside the request. When every active device of the organization has its
+> command or was skipped, the worker records one `organization.deletion_uninstalls_issued` in the platform audit log
+> (once per request, with the counts; registry code, `server/internal/domain/audit/codes.go`), and the grace period
+> counts from that moment (ADR 0052 decisions 12 and 13).
+
 The automated **negative isolation test** (§22) walks all OpenAPI operations with a principal of
 organization A and IDs of organization B and requires 404 for every one.
 
@@ -861,6 +867,16 @@ reports `bundle.rejected` with a reason code:
 > field is part of the content hash, so a change of mode publishes a new version, and `VerifyVersions` rejects any other
 > value with `ErrSchema`. An agent that does not know the field enforces, which is why the server sets
 > report-only only for devices whose agent declared `enrollment_method: adopted`.
+
+> **Amendment 2026-12-08 (plan M20 shipped with 0.1.0-alpha.12; plan M22 planned for 0.1.0-alpha.13; ADR 0058 and 0062 Accepted, ADR 0063 Proposed):** four optional additions, all
+> additive (ADR 0013) and rendered only for agents of the release that ships them. `reboot: {mode, notify_after_days,
+> deadline_days, max_deferrals, deferral_hours, windows}`, the reboot policy the compiler resolved for the device
+> (`notify` or `enforce`; the organization's settings or, with overrides, the least intrusive mode and the largest value
+> of each number over the device groups' overrides), absent while the resolved mode is `off` and for agents before
+> 0.1.0-alpha.12; `windows` is the same union of maintenance windows as `software.windows` (§12.5). `secrets: [{id, version, enc, ciphertext}]`, values sealed to the device
+> encryption key of §6.2 with HPKE (the list shown in the example above, built by plan M22; until then no bundle
+> carries it). `network: {ca_certificates, wifi, wireguard}` and `desktop: {…}`, typed profiles mapped to the
+> internal resources `network` and `desktop` (§11.3). The `file` resource gains `content_base64` and `triggers`.
 
 ### 7.3 Edge caching with preserved authorization
 
@@ -1267,6 +1283,24 @@ action "end all sessions" end them immediately. The step-up flow validates with 
 
 ---
 
+> **Amendment 2026-12-08 (planned for 0.1.0-alpha.12: plan M21, ADR 0061 — Accepted):** four-eyes approval. An organization can require that a
+> change which grants root in effect or writes a sensitive path (the changes that need a step-up through
+> `requireRootGrant` and `requireSensitiveFile`, the dead man's switch, software sources and the managed-file settings)
+> takes effect only after a second organization administrator approved it. The refused operation answers 409
+> `approval_required`; a `change_request` stores it; the approver executes it with a step-up of their own, and the
+> executed change names the request in its audit event. Off by default; Lock and Destroy keep their own two-person
+> path (§12.3).
+
+> **Amendment 2026-12-09 (M21, ADR 0061, PDK-1182):** the four-eyes gate sits behind the role and step-up checks.
+> `PUT /api/v1/settings/approvals` needs `org_admin` with a step-up; switching on needs two active members of the
+> organization's administrators group in the identity provider, counted at the request (409 `second_admin_required`,
+> 502 `upstream_unavailable` when the group cannot be listed); switching off while on is itself a gated change.
+> Requesting and approving need `org_admin` with a step-up of their own, so an API token can do neither; the requester
+> gets 403 `self_approval` on approve. Reject and cancel need no step-up. A request expires after 7 days. A platform
+> operator who must remove the control because the organization lost its second administrator runs
+> `paddock-server admin four-eyes disable --org <slug> --reason <text>` on the host, audited in the organization's log
+> as `organization.four_eyes_disabled_by_platform`. Runbook: `docs/operations/approvals.md`.
+
 ## 10. Permission profiles and sudo
 
 ### 10.1 Ownership (A13)
@@ -1539,6 +1573,19 @@ them; any change it made is reverted and reported as `config.playbook_touched_pr
 > the agent's and supervisor's own updates are unchanged. The first enforced bundle after report-only applies as any
 > bundle. The read-only `paddockd preflight` checks an installed device before adoption.
 
+> **Amendment 2026-12-08 (planned for 0.1.0-alpha.13: plan M22; ADR 0062 Accepted, ADR 0063 Proposed):** a `file` resource may name up to four
+> **triggers** from a closed list (`systemd_daemon_reload`, `update_ca_certificates`, `dconf_update`,
+> `reload_unit:<unit>`, `restart_unit:<unit>`); the applier runs the triggers of the files that changed once, after
+> the file resources, as fixed commands, and retries a failed one at the next drift pass. Files below
+> `/usr/local/share/ca-certificates/paddock/` become manageable. Two internal resources join the order:
+> `hostname → time → file → (file triggers) → network → systemd_unit → updates → software → desktop → login → sudo`.
+> `network` owns `/etc/NetworkManager/system-connections/paddock-*.nmconnection`, the CA files `net-*.crt` and the
+> device's WireGuard keys, never touches a connection it did not write, and switches a Paddock WireGuard connection
+> off when three check-ins in a row fail after it came up and a probe check-in with the tunnel down succeeds (a
+> failed probe means the server is down: the tunnel comes back up). `desktop` owns a dconf system database with
+> locks (`/etc/dconf/db/local.d/00-paddock`, its lock file, `/etc/dconf/profile/user`) and the login-screen file
+> `/etc/dconf/db/gdm.d/91-paddock-desktop`.
+
 ### 11.4 Commands
 
 Commands are delivered in the check-in response, signed individually (DSSE,
@@ -1598,6 +1645,17 @@ Expired commands are marked `expired` and never executed (platform outage questi
 > readable by the auditor or a platform role. Runbook `docs/operations/diagnostics.md`, privacy text
 > `docs/compliance/privacy.md`.
 
+> **Amendment 2026-12-08 (plan M20, ADR 0059; shipped with 0.1.0-alpha.12):** an `uninstall` command can be requested with
+> `delivery: release_file` (stored in the command's params; the command is still delivered online when the device checks
+> in first, and its ID makes both paths one execution). The worker stores its signed envelope in `device_release_file`
+> while the command is open, an organization administrator downloads it after a step-up
+> (`GET /api/v1/devices/{id}/uninstall/release-file`, `device.release_file_downloaded`), and root runs `paddockd
+> unenroll --release <file>` on a device that cannot reach the server; it exits 0 when the removal started, 1 on a
+> refusal, 2 on a usage error, 3 deferred, 4 when only the device's own evidence shows a removal and 5 when the outcome
+> is unknown. The agent verifies the file like a delivered command (signature, device, organization, type, expiry, not
+> executed before) and runs the same removal. There is no removal without a signed command. Runbook
+> `docs/operations/uninstall.md`.
+
 ### 11.5 Events and detection (layer 3)
 
 | Check | Interval | Event (registry code) |
@@ -1613,6 +1671,7 @@ Expired commands are marked `expired` and never executed (platform outage questi
 | Paddock's own components (ADR 0056, report-only, one event per change): SHA-256 of both agent slots and the `current` target against the baseline that follows the update results; the regular files of the `paddock-agent`, `paddock-supervisor`, `paddock-revoke` and `paddock-self-service` packages and the `fleet-osquery` binaries and unit against dpkg `md5sums` (plus the recorded supervisor rollback), the link `/usr/bin/paddockd`; `agent.yml`, `trust.json`, `revoke-trust.json`, `disk-setup.json` against the hashes the agent last wrote; overrides and drop-ins of `paddock-supervisor.service`, `paddock-disk-setup.service`, `orbit.service`, `paddock-updates.service` and `.timer` outside the allow list. A check that cannot judge an object for longer than a fixed bound reports its suspension with the same code and `reason` `check_suspended`; the bound holds per blocked object in observed time while the agent runs, a gap between passes counts at most twice the check's interval (at most 1 h), a pass runs at every agent start, and the bound survives agent restarts and an unwritable or locked baseline (it lives in the agent state, which root can reset). | drift pass (`drift_interval_s`, ≥ 300 s in production) | `tamper.protected_file_changed` (`device.tamper_protected_file_changed`, parameter `file`) |
 | The executable of every running agent process (named `paddockd`, running a file named `paddockd` or below `/opt/paddock/agent/`, or started by `paddock-supervisor`) is a published agent artifact (osquery policy `paddock_agent_binary_known`, regenerated by the worker from every published release; a genuine older release passes, RR-149) | Fleet policy results, once the host evaluated the current definition | `device.tamper_agent_binary_changed` |
 | Only the host that speaks for the device claims it (worker, from Fleet's host list) | every inventory round | `device.tamper_fleet_host_claimed` (`kind` `second_host` after 15 min, `reenrolled` at once) |
+| A hardware UUID belongs to one device (worker, PDK-1122i): an active or quarantined device that has not named its inventory host shares its hardware UUID with another active or quarantined device, in any organization; a device that named its host is not reported, and the event names no other device, host or organization | every inventory round | `device.tamper_hardware_uuid_shared` after 60 min, once per episode (only parameter `shared_since`; no counts) |
 | fleetd talks to Fleet while the device checks in (worker, from Fleet's `seen_time` and `policy_updated_at` of the host that speaks for the device; only while at least half of the live devices reach Fleet) | every inventory round | `device.tamper_fleetd_silent` after 15 min of silence (no contact, or no stored policy results for 30 min), confirmed by two more check-ins and 15 more min (60 min later during an ADR 0057 hold) |
 | The inventory round reports a host it had to skip (worker): Fleet refuses the device's own host or Postgres refuses its data after sanitising; one event per episode, a successful store ends it, no error text is recorded | every inventory round | `device.tamper_inventory_rejected` (parameters `reason` `fetch_refused` or `store_refused`, and `fleet_host`) |
 | Local admin login (journal, `pam_unix` for `paddock-admin`) | journal follow | `local_admin.login` (`local_admin.login`) |
@@ -1836,7 +1895,16 @@ test is replaced by the pilot feedback of the reference deployment.
 - Holds: `apt-mark hold` (no version) or an `apt_preferences` pin (`Pin-Priority: 1001` to a version).
 - Immediate install: command `install_now`; holds win over immediate install for the same package
   (the API returns 409 `package_on_hold`).
-- Reboot required: reported (`updates.reboot_required`); Paddock never reboots for updates in v1.
+- Reboot required: reported (`updates.reboot_required`), and the server keeps since when a restart is pending for
+  every device (`device_status.reboot_pending_since`). **Paddock restarts a device only under an organization's
+  `enforce` policy, and only for a restart the operating system asked for** (`/var/run/reboot-required`; ADR 0058
+  decision 6). The organization chooses per organization and device group between `off` (default: report only),
+  `notify` and `enforce`. Under `enforce` the agent restarts the device after the deadline plus the user's postponements,
+  inside the device's maintenance window, 15 to 60 minutes after a fresh final warning that every signed-in graphical
+  user received, never while logind holds a block inhibitor for shutdown (checked by the agent, then `systemctl reboot
+  --check-inhibitors=no`), never with force, and not during a disk conversion, an agent update, a pending removal or
+  revocation or a package run. Design contract 8 is unchanged: a restart is not a lock, wipe or block, the default is
+  `off`, and an unreachable server neither triggers nor prevents it. Runbook `docs/operations/reboots.md`.
 
 Software catalog (M13a, ADR 0042): catalog entries with package names per distribution, release and architecture,
 assigned per device group with the intents required, uninstall, hold and forbid; `required latest` is installed and
@@ -1896,6 +1964,32 @@ the shared catalog follow (plan M13c §3.4 to §3.6).
   sequence follows, the confirmation POST is attempted once.
 - The worker marks devices silent past the period as `presumed_self_locked`.
 - A blocked connection triggers the switch like an outage; the portal says so at the setting.
+
+> **Amendment 2026-12-09 (ADR 0065, plan M4c.2) [Revised 2026-12-09, pass 3; revised 2026-12-09, pass 4]:** a stall in time-ticket issuance
+> (OpenBao sealed, compiler stopped, Transit failing) must not count as silence for a device that keeps checking in.
+> For every organization with the switch on, the compiler keeps a **ladder** of ordinary time tickets pre-signed for
+> future instants in Valkey `tt:<org>:ladder`, **[pass 4]** reaching seven rung spacings but at most 14 days ahead
+> (`H_org = min(14 d, 7·S)`; development at most 60 min). The rungs are spaced per
+> organization at about half the time between a ticket and the first warning (`S = min(7 d, max(6 h, (P − W)/2
+> rounded down to 6 h))`, 7 days at the default settings; development in minutes); they are stored under fixed
+> 6-hour slots, each slot holding the rung due at it, so the gateway needs no per-organization knowledge. An organization whose settings
+> give `S ≥ P − W` gets no ladder (not reachable in production today). Each value is sealed at rest (AES-256-GCM,
+> bound to organization and slot) with the ladder key `.secrets/time_ticket_ladder_key`, which only the compiler and
+> the gateway read; it is generated automatically and is not needed for a restore (a lost key means a budget-limited
+> rebuild). Key rotations rebuild a ladder out of place and swap it atomically; turning the switch off deletes the
+> ladder at once; ladders expire after their horizon. The gateway returns the newer of `tt:<org>` and the rung that is
+> due by the earlier of its own and Valkey's clock, and never a rung before its `issued_at`. The agent and
+> `paddock-revoke` are unchanged: a rung is a ticket like any other, and only a check-in obtains it through the
+> product, so a device that does not reach Paddock still locks after the period, up to a bounded residual for someone
+> who could read the stored ladder and also interpose on the device's connection: at most `⌈H_org / S⌉ + 1` periods,
+> **[pass 4]** at most 8 for every configuration in steady state, up to 16 for one round during a settings change or key rotation
+> with several compiler replicas (3 at the default settings; the regular ticket of the same read adds
+> one pre-existing period; RR-15). The worker probes ticket age and ladder end from metadata (`tts:<org>`, ladder
+> field names); Prometheus alerts `PaddockTimeTicketIssuanceStalled` (30 min), `PaddockTimeTicketIssuanceStalledLong`
+> (24 h), `PaddockTimeTicketLadderShort` (**[pass 4]** less than half of `H_org` left), `PaddockTimeTicketMissing`,
+> `PaddockTimeTicketLadderUnreadable` and `PaddockTimeTicketLadderDisabled` tell operators
+> (`docs/operations/revocation.md`, *Time-ticket issuance stalled*). A stall longer than **[pass 4]** `H_org − S + P`
+> (at least 3 days plus the period) still locks devices in contact (RR-15).
 
 ### 12.7 Adoption of existing devices
 
@@ -2166,6 +2260,17 @@ type Inventory interface {
 - Replacing Fleet means implementing the port with another adapter; no Fleet IDs appear outside the adapter
   except in `device_inventory_ref.external_id`.
 
+> **Amendment 2026-12-08 (planned for 0.1.0-alpha.12: plan M21, ADR 0060 — Accepted):** a catalog of CIS- and BSI-oriented baseline checks
+> (`server/internal/inventory/policies/baseline/`, keys `bl_*`) joins the policies. The catalog ships 17 checks: 16
+> `bl_*` checks and `disk_encrypted`, which is a member of the baseline without a second policy. The three SSH checks
+> follow with the first released fleetd that carries `fleetd_sshd_config` (PDK-1196, ADR 0060 amendment 2026-12-09).
+> They stay pass/fail and global in Fleet, so Fleet evaluates and keeps the `bl_*` results of every host, also of
+> organizations that did not switch the baseline on (RR-161); Paddock stores a result only for an organization that
+> switched the baseline on and did not except the check, and the worker deletes the results that no longer qualify in
+> its next inventory round. The worker writes one `compliance_snapshot` per organization and UTC day (aggregates only)
+> and seals its SHA-256 in the audit chain as `compliance.snapshot_recorded`. Catalog with references:
+> `docs/compliance/baseline.md`.
+
 ---
 
 ## 16. Data model
@@ -2400,6 +2505,28 @@ reason), `outbox`, `action`, `alert`, `device_status`, `tamper_finding`, `instal
 > `escrow_refusal` (PDK-794): one row per escrow upload refused after an issued Destroy, with the tenant policy.
 > Retention: ADR 0032 amendment 2026-11-06.
 
+> **Amendment 2026-12-09 (M20, ADR 0058, ADR 0059, plan M20 §6.1):** new organization-scoped tables in the database
+> `paddock`, all with RLS and registered in `offboarding_table`: `organization_reboot_settings` (one row per organization:
+> `mode`, `notify_after_days`, `deadline_days`, `max_deferrals`, `deferral_hours`), `device_group_reboot_policy` (the
+> same values as a full override per device group), `user_offboarding` (one row per offboarding run: user, reason, state
+> `running`, `completed` or `completed_with_errors`, `steps` as JSON, the correlation ID), `device_handover` (previous and
+> new owners, reason, the two flags and the checklist, per device) and `device_release_file` (the signed envelope of an
+> uninstall command with `delivery: release_file`, one row per command). `device_status` gains `reboot_pending_since`,
+> `reboot_due_at` and `reboot_deferrals_used`. Retention: ADR 0032 amendment 2026-12-09.
+
+> **Amendment 2026-12-09 (M21, ADR 0060, ADR 0061, PDK-1182):** new organization-scoped tables, each with the tenant
+> policy and registered in `offboarding_table`: `organization_baseline` (one row per organization: `enabled`; migration
+> `00169`), `organization_baseline_exception` (a `check_key` with a reason of 2 to 500 characters; `00169`),
+> `compliance_snapshot` (one row per organization and UTC `day`: `schema`, the aggregate `metrics` and the
+> `sealed_event_id` of `compliance.snapshot_recorded`; written once by the worker, never updated, read-only for the api;
+> `00180`), `organization_approval_settings` (one row per organization: `four_eyes_enabled`; `00183`) and
+> `change_request` (operation, path parameters, body, fingerprint, reason, `change_ref`, state `requested`, `executed`,
+> `failed`, `rejected`, `cancelled` or `expired`, requester, expiry, decision and result; `00183`). Baseline results
+> live in the existing `inventory_policy_result`, with `failing_since`. The function
+> `paddock_compliance_active_api_tokens` counts an organization's active API tokens for the snapshot of the worker,
+> which never reads token rows, and for the live view of the api (`00180`, `00186`). The attention view gains the kind `baseline_failed`. Retention:
+> ADR 0032 amendment 2026-12-09, `docs/compliance/retention.md`.
+
 ### 16.2 Conventions
 
 - Primary keys UUIDv7 (time-ordered) generated in Go; timestamps `timestamptz` in UTC.
@@ -2547,6 +2674,30 @@ reason), `outbox`, `action`, `alert`, `device_status`, `tamper_finding`, `instal
 > `oneOf`; secrets are `writeOnly`. The host commands that work without the portal are `./paddock backup now`,
 > `backup status`, `backup-target apply`, `backup-target export` and `restore` (§20, `docs/operations/backup.md`,
 > `docs/operations/restore.md`); they record their audit events through the system actor with the operator's name.
+
+> **Amendment 2026-12-09 (M20, ADR 0058, ADR 0059, plan M20 §6.4):** new endpoints `GET`/`PUT /api/v1/settings/reboot`,
+> `GET`/`PUT`/`DELETE /api/v1/device-groups/{id}/reboot-policy`, `GET /api/v1/users/{id}/offboarding-plan`, `POST
+> /api/v1/users/{id}/offboard` (`org_admin`), `GET /api/v1/user-offboardings`, `GET /api/v1/user-offboardings/{id}`,
+> `POST /api/v1/user-offboardings/{id}/retry`, `POST /api/v1/devices/{id}/hand-over`, `GET
+> /api/v1/devices/{id}/handovers`, `PUT /api/v1/devices/{id}/handovers/{handover_id}/checklist` (`org_admin`,
+> `org_operator`) and `GET /api/v1/devices/{id}/uninstall/release-file` (`org_admin`, step-up). `POST
+> /api/v1/devices/{id}/uninstall` gains `delivery`; `GET /api/v1/devices` gains the filter `reboot_pending`, the sort
+> `reboot_pending_since` and the fields `reboot_pending_since`, `reboot_due_at` and `reboot_deferrals_used`. The attention
+> kind `reboot_overdue` and the audit codes of these actions are in `docs/compliance/audit-codes.md`.
+
+> **Amendment 2026-12-09 (M21, ADR 0060, ADR 0061, PDK-1182):** new endpoints, every role of the organization reading
+> unless named. Baseline: `GET`/`PUT /api/v1/settings/baseline` (`PUT` `org_admin`; `settings.baseline_changed`),
+> `GET /api/v1/baseline`, `GET /api/v1/baseline/{key}/devices` (list contract: sort `hostname`, `failing_since`; filter
+> `result`) and `GET /api/v1/devices/{id}/baseline` (list contract: sort `key`, `severity`, `failing_since`). Compliance:
+> `GET /api/v1/compliance/current`, `GET /api/v1/compliance/snapshots` (list contract: sort `day`; filters `from`,
+> `to`), `GET /api/v1/compliance/snapshots/{day}` and `GET /api/v1/compliance/snapshots/export` (at most 400 days;
+> `compliance.exported`). Four-eyes: `GET`/`PUT /api/v1/settings/approvals` (`PUT` `org_admin` with a step-up;
+> `settings.approvals_changed`), `GET`/`POST /api/v1/change-requests` (reading `org_admin` and `org_auditor`; list
+> contract: sort `requested_at`; filters `state`, `operation`, `requested_by_id`, `waiting_for_me`; `POST` `org_admin`
+> with a step-up), `GET /api/v1/change-requests/{id}`, `POST …/{id}/approve` (another `org_admin` with a step-up),
+> `…/{id}/reject` (another `org_admin`, a reason) and `…/{id}/cancel` (the requester), audited as
+> `change_request.requested`, `_approved`, `_rejected` and `_cancelled`. A gated operation answers 409
+> `approval_required` while four-eyes is on. Guides: `docs/operations/compliance.md`, `docs/operations/approvals.md`.
 
 ### 17.2 Device API
 
@@ -2788,6 +2939,9 @@ to the operator's private repository (concept: operator configuration never in t
 | **M7 Operations, distribution, portal** | IP allow list, operator bundle, portal redesign, lab profile (plans M7a–M7c, M8a) | Edge, bundle smoke, lab smoke |
 | **M8b Evidence integrity** | Document correction, event gap and clock-drift detection, nightly chain verification with auditor-visible status, audited role-group membership (plan M8b, ADR 0030) | Event gap, clock drift, audit integrity, role membership |
 | **M9 Someone gets told** | Audit commit sequence and cursor feed, `notifier` role with signed webhooks and e-mail, findings (tamper and attention) with a triage workflow, notifications portal, daily critical-CVE summary, presence policy for third-party units (plan M9, ADR 0031) | N1–N10 (`test/acceptance/`, `test/system/`) |
+| **M20 Device lifecycle** *(planned, 0.1.0-alpha.12)* | Reboot management with user deferral, user offboarding, device hand-over, offline release file (plan M20, ADR 0058, ADR 0059) | Reboot, user offboarding, hand-over, release file |
+| **M21 Compliance baseline** *(planned, 0.1.0-alpha.12)* | Baseline checks as Fleet policies, dated compliance snapshots and dashboard, four-eyes approval (plan M21, ADR 0060, ADR 0061) | Baseline, compliance snapshot, four eyes |
+| **M22 Extended configuration** *(planned, 0.1.0-alpha.13)* | Change triggers and binary files, per-device secrets, CA, Wi-Fi and WireGuard profiles, GNOME desktop policy (plan M22, ADR 0062, ADR 0063) | File triggers, network, desktop |
 
 Implementation plans are written per milestone in `docs/plans/`, in the format of the existing plans.
 

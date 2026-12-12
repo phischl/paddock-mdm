@@ -1,6 +1,7 @@
 // Package agent is the run loop of `paddockd run` (plan M2b decisions 8, 9, 11–13): periodic and event-triggered
-// check-ins with back-off, bundle apply, drift correction and the event spool. It never locks, wipes, reboots or
-// blocks logins; without a server it keeps the last applied bundle and keeps spooling.
+// check-ins with back-off, bundle apply, drift correction and the event spool. It never locks, wipes or blocks logins;
+// it restarts the device only under an organization's enforce policy, for a restart the operating system asked for
+// (ADR 0058 decision 6, package reboot). Without a server it keeps the last applied bundle and keeps spooling.
 package agent
 
 import (
@@ -33,8 +34,10 @@ import (
 	"github.com/phischl/paddock-mdm/agent/internal/localadmin"
 	"github.com/phischl/paddock-mdm/agent/internal/luks"
 	"github.com/phischl/paddock-mdm/agent/internal/paths"
+	"github.com/phischl/paddock-mdm/agent/internal/reboot"
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
 	"github.com/phischl/paddock-mdm/agent/internal/selfservice"
+	"github.com/phischl/paddock-mdm/agent/internal/sessions"
 	"github.com/phischl/paddock-mdm/agent/internal/spool"
 	"github.com/phischl/paddock-mdm/agent/internal/state"
 	"github.com/phischl/paddock-mdm/agent/internal/update"
@@ -96,6 +99,9 @@ type Deps struct {
 	RevokeCapabilities func(ctx context.Context) ([]string, error)
 	// Uptime returns the time since boot including suspend and the boot ID; nil reads /proc.
 	Uptime func() (time.Duration, string, error)
+	// RebootInhibitors lists logind's inhibitors for the reboot manager (plan M20 decision 8a); nil reads the system
+	// bus, or nothing below a test root (no restart then).
+	RebootInhibitors func(ctx context.Context) ([]reboot.Inhibitor, error)
 	// Notify shows a desktop notification on the user sessions; nil shows none.
 	Notify func(ctx context.Context, msg string)
 	// Supervisor returns the PID of paddock-supervisor and Signal sends it SIGUSR1 (tests replace both).
@@ -123,13 +129,17 @@ type Deps struct {
 
 // Agent is the run loop. All state is owned by the goroutine that calls Run.
 type Agent struct {
-	d           Deps
-	st          state.State
-	current     *bundle.Bundle // last applied bundle (drift loop)
-	failures    int
-	lastAttempt time.Time
-	localAdmin  *localadmin.Manager
-	luks        *reconcile.LUKS
+	d       Deps
+	st      state.State
+	current *bundle.Bundle // last applied bundle (drift loop)
+	// uninstallWait is the last logged hold of the removal of Paddock, so the tick logs a wait once per change.
+	uninstallWait string
+	failures      int
+	lastAttempt   time.Time
+	// skippedSessions bounds the log of skipped sessions to one line per session (PDK-774).
+	skippedSessions sessions.SkipLog
+	localAdmin      *localadmin.Manager
+	luks            *reconcile.LUKS
 	// ticketAccepted is set by a check-in that accepted a time ticket: the loop restarts the dead man's switch ticks
 	// from it, so that the count reaches each lead time at a tick, not up to a tick later (gate R6).
 	ticketAccepted bool
@@ -191,6 +201,8 @@ type Agent struct {
 	// the loop (plan M12 decision 10).
 	diagnosticsJobs chan diagnosticsJob
 	diagnosticsDone chan diagnosticsDone
+	// reboot is the reboot manager (plan M20 decisions 5–13), evaluated on the run loop every RebootTick.
+	reboot *reboot.Manager
 }
 
 // Load reads configuration, trust anchor, identity and state from the layout.
@@ -330,6 +342,10 @@ func New(d Deps) (*Agent, error) {
 	if a.d.Uptime == nil {
 		a.d.Uptime = procUptime
 	}
+	a.reboot = a.newRebootManager()
+	if a.d.SelfService != nil {
+		a.d.SelfService.SetReboot(a.reboot)
+	}
 	if a.d.Supervisor == nil {
 		a.d.Supervisor = func() (int, error) { return update.SupervisorPID(a.d.Layout) }
 	}
@@ -397,6 +413,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.waitActive(ctx); err != nil {
 		return err
 	}
+	// Here and not in New: reboot.performed of decision 11 is reported once, by the daemon.
+	a.reboot.Start(ctx)
+	a.tickReboot(ctx)
 	if a.d.Sys != nil {
 		// Not waited for: an installation in progress outlives the run loop (runInstalls).
 		go a.runInstalls(ctx)
@@ -439,6 +458,8 @@ func (a *Agent) loop(ctx context.Context, logins <-chan localadmin.Login) error 
 	defer sessionPoll.Stop()
 	dms := time.NewTicker(DMSTick)
 	defer dms.Stop()
+	rebootTick := time.NewTicker(RebootTick)
+	defer rebootTick.Stop()
 	nextAt := a.d.Now()
 	var selfService <-chan protocol.SoftwareSelfService
 	var requests <-chan protocol.SoftwareRequest
@@ -477,9 +498,13 @@ func (a *Agent) loop(ctx context.Context, logins <-chan localadmin.Login) error 
 		case <-sessionPoll.C:
 			a.trackSessions(ctx)
 			a.tickConversionSessions(ctx)
+			a.handleReleaseRequest(ctx)
+			a.launchReleased(ctx)
 			a.softwareSessions(ctx)
 		case <-dms.C:
 			a.tickDMS(ctx)
+		case <-rebootTick.C:
+			a.tickReboot(ctx)
 		case <-localAdmin.C:
 			a.tickLocalAdmin(ctx)
 			a.tickLUKS(ctx, false)

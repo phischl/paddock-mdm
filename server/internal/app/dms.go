@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -75,6 +76,19 @@ func (d *DMS) Get(ctx context.Context) (DMSSettings, error) {
 	return out, err
 }
 
+// SwitchState returns the settings of the context's organization for the worker's time-ticket probe (plan M4c.2
+// decision 11). It reads no more than Get but needs no role, so a system principal of the organization may call it;
+// without an organization in ctx it fails closed.
+func (d *DMS) SwitchState(ctx context.Context) (DMSSettings, error) {
+	var out DMSSettings
+	err := d.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+		var err error
+		out, err = currentDMS(ctx, q)
+		return err
+	})
+	return out, err
+}
+
 func currentDMS(ctx context.Context, q *pgstore.Queries) (DMSSettings, error) {
 	s, err := q.GetDMSSettings(ctx)
 	if db.IsNoRows(err) {
@@ -98,11 +112,17 @@ func (d *DMS) Update(ctx context.Context, in DMSSettings) (DMSSettings, error) {
 	var out DMSSettings
 	var cancelled []pgstore.CancelSelfLocksRow
 	err := d.runner.RunTx(ctx, ScopeOrg, spec, func(ctx context.Context, q *pgstore.Queries, rec Recorder) error {
+		if err := q.LockSettings(ctx, "dms"); err != nil {
+			return fmt.Errorf("lock dead man's switch settings: %w", err)
+		}
 		if err := revocation.ValidateDMS(d.minPeriod, in.PeriodDays, in.WarnDays); err != nil {
 			return problem.InvalidRequest.WithDetail(err.Error())
 		}
 		if in.Enabled {
 			if err := rec.RequireStepUp(); err != nil {
+				return err
+			}
+			if err := approvalGate(ctx, q, rec); err != nil {
 				return err
 			}
 		}

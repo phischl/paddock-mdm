@@ -162,6 +162,17 @@ groups:
         annotations:
           summary: "An organization deletion round overran"
           description: "An organization deletion round took longer than 2 minutes in the last 30 minutes; a deletion step stopped yielding to the other organizations. See paddock_offboarding_step_yields_total and the worker's log."
+      # A deletion request whose uninstalls the worker has not finished issuing after 30 minutes (plan M17 amendment
+      # x-3.7, PDK-1101): a failing page is retried every round and recorded once per error code, so a lasting failure
+      # shows here instead of as a flood of failure events; the grace period does not start until the issue is done.
+      - alert: PaddockOrganizationDeletionIssueStuck
+        expr: max(paddock_offboarding_uninstalls_issuing_oldest_seconds) > 1800
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "An organization deletion has not finished issuing its uninstalls"
+          description: "The oldest pending organization deletion still issues the uninstalls of its devices after {{ $value | humanizeDuration }}; its grace period has not started. See organization.deletion_step_failed with step uninstalls, paddock_offboarding_issue_failures_total and the worker's log."
       # The worker's readiness does not wait for its consumer of worker.offboarding (PDK-1017, main §45), so a broker
       # that refuses it (the upgrade's step broker did not run) or a lost session shows only here. 15 min cover the
       # consumer's reconnects (backoff up to 30 s) and a broker restart; while it lasts, step audit_final of an
@@ -175,6 +186,16 @@ groups:
         annotations:
           summary: "A worker does not consume worker.offboarding"
           description: "{{ $labels.instance }} has not consumed worker.offboarding for 15 minutes; organization deletions wait in step audit_final. Check the worker's log and the broker's permissions (./paddock check --online, ./paddock bootstrap broker)."
+      # A device of a deleted organization that cannot delete its self-lock token retries at every check-in (plan M17
+      # amendment y decision 5, PDK-1147); until it succeeds no server renews its time tickets.
+      - alert: PaddockOffboardedDisarmFailing
+        expr: sum(increase(paddock_gateway_offboarded_command_failures_total{type="delete_self_lock"}[1h])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A device of a deleted organization could not delete its dead man's switch token"
+          description: "The device retries at every check-in. While it fails, the device still holds an armed self-lock token and no server renews its time tickets. See docs/operations/organization-offboarding.md, \"Devices that refuse the removal\"."
       - alert: PaddockCompileLatencyHigh
         expr: histogram_quantile(0.95, sum by (le) (rate(paddock_compiler_latency_seconds_bucket[10m]))) > 30
         for: 10m
@@ -183,6 +204,14 @@ groups:
         annotations:
           summary: "Bundle compilation p95 above 30 s"
           description: "The 95th percentile from state change to published bundle is {{ $value | humanizeDuration }}."
+      - alert: PaddockBundlePruneFailing
+        expr: sum(increase(paddock_compiler_bundle_objects_pruned_total{result="failed"}[1h])) > 0
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Superseded bundle versions are not being deleted"
+          description: "For 2 hours the compiler has failed to delete objects of superseded bundle versions, so they pile up in the bundles bucket again. A missing delete grant is restored by ./paddock bootstrap buckets --add-missing; the compiler's log names the organization and the error code (docs/operations/monitoring.md)."
       - alert: PaddockGateway5xx
         expr: |
           sum(rate(paddock_gateway_requests_total{code=~"5.."}[5m]))
@@ -419,6 +448,65 @@ groups:
         annotations:
           summary: "Inventory claim reports are held: most watched devices have an open claim"
           description: "More than half of the devices with inventory have an open claim episode, so no claim is reported. A Fleet database restore causes this for up to 60 minutes; otherwise follow docs/operations/fleet.md, \"When the inventory claim watch is suppressed\"."
+      # Time tickets of the dead man's switch (ADR 0065, plan M4c.2 decisions 11 and 12): the worker reads their age and
+      # the pre-signed ladder from metadata, independent of the compiler. paddock_gateway_time_tickets_served_total is
+      # no stall signal: its source="ladder" share also rises in normal operation after every rung boundary.
+      - alert: PaddockTimeTicketIssuanceStalled
+        expr: max(paddock_time_ticket_oldest_age_seconds{role="paddock-worker"}) > 1800
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Time tickets of the dead man's switch have not been issued for 30 minutes"
+          description: "Devices that check in keep receiving pre-signed time tickets for 3 to 14 days after the stall began, depending on the organization's settings, and do not lock before the last of them plus the switch's period. Check OpenBao and the compiler. See docs/operations/revocation.md, \"Time-ticket issuance stalled\"."
+      - alert: PaddockTimeTicketIssuanceStalledLong
+        expr: max(paddock_time_ticket_oldest_age_seconds{role="paddock-worker"}) > 86400
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Time tickets of the dead man's switch have not been issued for 24 hours"
+          description: "Devices that check in stay unlocked on pre-signed time tickets until the ladder ends, 3 to 14 days after the stall began depending on the organization's settings, plus the switch's period. See docs/operations/revocation.md, \"Time-ticket issuance stalled\"."
+      - alert: PaddockTimeTicketLadderShort
+        expr: max(paddock_time_ticket_laddered_organizations{role="paddock-worker"}) > 0 and on() min(paddock_time_ticket_ladder_min_remaining_ratio{role="paddock-worker"}) < 0.5
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Less than half of an organization's pre-signed time tickets are left"
+          description: "An organization's pre-signed time tickets reach less than half as far ahead as they should (seven rung spacings, at most 14 days, so 3.5 to 14 days depending on its settings). When they run out, devices that check in count the time as silence and lock after the dead man's switch period. See docs/operations/revocation.md, \"Time-ticket issuance stalled\"."
+      - alert: PaddockTimeTicketMissing
+        expr: max(paddock_time_ticket_missing_organizations{role="paddock-worker"}) > 0
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "An organization with the dead man's switch on has no time ticket"
+          description: "Its devices receive no time ticket at check-in. See docs/operations/revocation.md, \"Time-ticket issuance stalled\"."
+      - alert: PaddockTimeTicketLadderUnreadable
+        expr: sum(rate(paddock_gateway_time_ticket_ladder_errors_total{reason=~"read|open|invalid"}[15m])) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The gateway cannot read or open the pre-signed time tickets"
+          description: "Devices receive regular time tickets only, so an issuance stall would not be bridged. After a key change the compiler rebuilds the ladders within a few rounds; if this persists, check the gateway's log for \"time-ticket ladder\" (read errors point to Valkey or its ACL) and .secrets/time_ticket_ladder_key on the gateway and the compiler. See docs/operations/revocation.md, \"Rotating the time-ticket keys\"."
+      - alert: PaddockTimeTicketProbeStale
+        expr: (time() - max(paddock_time_ticket_probe_last_success_timestamp_seconds{role="paddock-worker"}) > 900) or (absent(paddock_time_ticket_probe_last_success_timestamp_seconds{role="paddock-worker"}) and on() max(up{role="paddock-worker"}) == 1)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The worker does not report on time-ticket issuance"
+          description: "The stall alerts of the dead man's switch cannot fire. Check the worker's log for \"time-ticket probe\"."
+      - alert: PaddockTimeTicketLadderDisabled
+        expr: min by (role) (paddock_time_ticket_ladder_enabled{role=~"paddock-gateway|paddock-compiler"}) == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.role }} runs without the time-ticket ladder key"
+          description: "Pre-signed time tickets are not written or not served, so an issuance stall would not be bridged. Check .secrets/time_ticket_ladder_key (./paddock secrets creates a missing one), recreate the role, and read its log line \"time-ticket ladder key unavailable\" for the reason. See docs/operations/revocation.md, \"Rotating the time-ticket keys\"."
 
   - name: paddock-notifications
     rules:

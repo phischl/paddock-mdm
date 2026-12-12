@@ -84,16 +84,34 @@ func (l *Loader) SecretFile(name string) string {
 // false when the variable is unset or the file is missing, unreadable or empty. For a credential whose absence fails
 // one feature closed instead of the whole role (plan M17 amendment k).
 func (l *Loader) OptionalSecretFile(name string) (secret string, ok bool) {
+	secret, reason := l.OptionalSecretFileReason(name)
+	return secret, reason == ""
+}
+
+// Reasons of OptionalSecretFileReason for an absent secret.
+const (
+	SecretUnset      = "unset"
+	SecretUnreadable = "unreadable"
+	SecretEmpty      = "empty"
+)
+
+// OptionalSecretFileReason reads the file named by the *_FILE variable name like OptionalSecretFile and records no
+// problem. reason is "" when the secret was read, else SecretUnset (variable not set), SecretUnreadable (file missing
+// or not readable) or SecretEmpty (only whitespace). It never returns file content in reason.
+func (l *Loader) OptionalSecretFileReason(name string) (secret, reason string) {
 	path, set := l.get(name)
 	if !set {
-		return "", false
+		return "", SecretUnset
 	}
 	b, err := os.ReadFile(path) //nolint:gosec // the path is operator configuration
 	if err != nil {
-		return "", false
+		return "", SecretUnreadable
 	}
 	v := strings.TrimSpace(string(b))
-	return v, v != ""
+	if v == "" {
+		return "", SecretEmpty
+	}
+	return v, ""
 }
 
 // Int returns the integer variable or def.

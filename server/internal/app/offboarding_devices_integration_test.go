@@ -181,6 +181,7 @@ func TestOffboardingHandsDevicesOver(t *testing.T) {
 	if _, err := w.devOrgs.RequestDeletion(w.root(true), w.org, w.input(0)); err != nil {
 		t.Fatal(err)
 	}
+	w.issueAll(t)
 	keptPending, _ := w.uninstallCommand(t, w.device)
 	keptDelivered, _ := w.uninstallCommand(t, delivered)
 	w.exec(t, "UPDATE device_command SET status = 'delivered', delivered_at = now() WHERE id = $1", keptDelivered)
@@ -558,7 +559,7 @@ type fakeOffboardedCache struct {
 	deleted map[uuid.UUID][]string
 }
 
-func (f *fakeOffboardedCache) PutOffboardedDevice(context.Context, devicecache.OffboardedDevice, int64) error {
+func (f *fakeOffboardedCache) PutOffboardedDevices(context.Context, []devicecache.OffboardedDevice, map[uuid.UUID]int64) error {
 	return nil
 }
 

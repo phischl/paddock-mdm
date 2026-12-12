@@ -216,3 +216,26 @@ func TestLoginGuardTimeoutKeepsTheRecord(t *testing.T) {
 		t.Fatalf("guard log %q", got)
 	}
 }
+
+// A failed upgrade keeps the configuration that suspends logins (PDK-1126f), so the guard records it and sees no
+// rollback after its record.
+func TestLoginGuardFailedUpgradeKeepsTheSuspension(t *testing.T) {
+	ctx := context.Background()
+	sys, l, g := guarded(t)
+	l.Apply(ctx, loginResource(t, loginSpec()))
+	g.managed()
+	s := loginSpec()
+	s.Himmelblau.PackageVersion, sys.AptVersion, sys.FailCmd = "4.0.5", "4.0.5-ubuntu24.04", "apt-get install"
+	s.Suspended, s.Himmelblau.PamAllowGroups = true, []string{}
+	l.Apply(ctx, loginResource(t, s))
+	suspended := strings.Replace(wantConf, "pam_allow_groups = paddock.acme", "pam_allow_groups =", 1)
+	var conf []string
+	for _, e := range g.managed() {
+		if strings.Contains(e, " "+reconcile.HimmelblauConf) && !strings.HasPrefix(e, "expect ") {
+			conf = append(conf, e)
+		}
+	}
+	if len(conf) == 0 || conf[len(conf)-1] != "written "+reconcile.HimmelblauConf+" "+suspended {
+		t.Fatalf("himmelblau.conf in the guard log %q, want the suspended configuration recorded last", conf)
+	}
+}

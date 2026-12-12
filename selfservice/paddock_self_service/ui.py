@@ -17,10 +17,10 @@ from gi.repository import Adw, Gdk, GLib, Gtk, Pango  # noqa: E402
 
 from . import APP_ID  # noqa: E402
 from .client import Client  # noqa: E402
-from .controller import Controller, IconLoader  # noqa: E402
+from .controller import REBOOT_POLL_SECONDS, Controller, IconLoader  # noqa: E402
 from .i18n import _  # noqa: E402
 from .notice import NoticeState  # noqa: E402
-from .presenter import Activity, Card, action_label, details, glyph, request_form  # noqa: E402
+from .presenter import Activity, Card, RebootBanner, action_label, details, glyph, request_form  # noqa: E402
 
 ICON_SIZE = 48
 
@@ -136,19 +136,42 @@ class Window(Adw.ApplicationWindow):
 
         header = Adw.HeaderBar(title_widget=Adw.ViewSwitcher(stack=self._stack, policy=Adw.ViewSwitcherPolicy.WIDE))
         refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=_("Refresh"))
-        refresh.connect("clicked", lambda _b: self.controller.refresh())
+        refresh.connect("clicked", lambda _b: (self.controller.refresh(), self.controller.refresh_reboot()))
         header.pack_end(refresh)
         self._banner = Adw.Banner(use_markup=False, revealed=False)
         toolbar = Adw.ToolbarView(content=self._stack)
         toolbar.add_top_bar(header)
         toolbar.add_top_bar(self._banner)
+        # The restart banner: its button is the Later action, offered only while a deferral is left.
+        self._reboot_banner = Adw.Banner(use_markup=False, revealed=False)
+        self._reboot_banner.connect("button-clicked", lambda _b: self.controller.defer_reboot())
+        toolbar.add_top_bar(self._reboot_banner)
         self._nav.add(Adw.NavigationPage(child=toolbar, title=_("Paddock Self-Service"), tag="main"))
+
+    def start(self) -> None:
+        """Load the apps and the pending restart, and follow the restart while the window lives."""
+        self.controller.refresh()
+        self.controller.refresh_reboot()
+
+        def poll() -> bool:
+            self.controller.refresh_reboot()
+            return GLib.SOURCE_CONTINUE
+
+        GLib.timeout_add_seconds(REBOOT_POLL_SECONDS, poll)
 
     # View protocol of the controller.
 
     def show_banner(self, text: str) -> None:
         self._banner.set_title(text)
         self._banner.set_revealed(bool(text))
+
+    def show_reboot(self, banner: RebootBanner | None) -> None:
+        if banner is None:
+            self._reboot_banner.set_revealed(False)
+            return
+        self._reboot_banner.set_title(banner.text)
+        self._reboot_banner.set_button_label(banner.button if banner.can_defer else None)
+        self._reboot_banner.set_revealed(True)
 
     def show_apps(self, cards: list[Card]) -> None:
         self._grid.remove_all()
@@ -344,5 +367,5 @@ class Application(Adw.Application):
         window = self.get_active_window()
         if window is None:
             window = Window(self, self._client, self._sched)
-            window.controller.refresh()
+            window.start()
         window.present()

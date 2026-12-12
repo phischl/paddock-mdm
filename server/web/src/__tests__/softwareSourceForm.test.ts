@@ -74,7 +74,7 @@ describe('SoftwareSourceForm', () => {
     await w.find('form').trigger('submit')
     await flushPromises()
     expect(w.emitted('step-up')).toHaveLength(1)
-    expect((w.emitted('step-up') as [SourceInput][])[0][0]).toMatchObject({ slug: 'vendor', name: 'Vendor' })
+    expect((w.emitted('step-up') as [SourceInput, boolean][])[0][0]).toMatchObject({ slug: 'vendor', name: 'Vendor' })
     expect(w.emitted('saved')).toBeUndefined()
     expect(w.find('.form-error').exists()).toBe(false)
   })

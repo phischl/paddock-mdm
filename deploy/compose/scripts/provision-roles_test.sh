@@ -57,6 +57,7 @@ for g in "log_min_duration_statement = -1" "log_min_duration_sample = -1" "log_t
 done
 check "fresh: all ten roles reported" "grep -q 'roles provisioned: paddock_owner paddock_api .* paddock_backup' '$work/out'"
 
+# shellcheck disable=SC2034 # read by the check command, which evaluates it as a string
 first_sql="$(cat "$work/stdin")"
 run POSTGRES_DB=paddock "${cp_env[@]}"
 check "re-run: identical statements (existence checks, no plain CREATE)" "[[ \"\$(cat '$work/stdin')\" == \"\$first_sql\" ]]"
@@ -69,6 +70,7 @@ check "rotation: the old password is gone" "! grep -q 'pw-API-first-9f3' '$work/
 
 run POSTGRES_DB=paddock "${cp_env[@]}"
 rm -f "$work/secrets/NOTIFIER"
+# shellcheck disable=SC2034 # read by the check command, which evaluates it as a string
 if run POSTGRES_DB=paddock "${cp_env[@]}"; then rc=0; else rc=$?; fi
 check "unreadable secret file: fails hard naming the variable, not a value" "[[ \$rc != 0 ]] && grep -q 'PADDOCK_NOTIFIER_PASSWORD_FILE is set but not readable' '$work/out' && [[ ! -e '$work/stdin' ]]"
 unset_env=()

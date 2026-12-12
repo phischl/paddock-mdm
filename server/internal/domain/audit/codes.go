@@ -19,6 +19,11 @@ const (
 	CodeDeviceGroupMaintenanceWindowChanged Code = "device_group.maintenance_window_changed"
 	CodeDeviceGroupMaintenanceWindowRemoved Code = "device_group.maintenance_window_removed"
 
+	// Reboot policy (PDK-1165, ADR 0058).
+	CodeSettingsRebootChanged          Code = "settings.reboot_changed"
+	CodeDeviceGroupRebootPolicyChanged Code = "device_group.reboot_policy_changed"
+	CodeDeviceGroupRebootPolicyRemoved Code = "device_group.reboot_policy_removed"
+
 	CodeEnrollmentTokenCreated   Code = "enrollment_token.created"
 	CodeEnrollmentTokenRevoked   Code = "enrollment_token.revoked"
 	CodeDeviceEnrolled           Code = "device.enrolled"
@@ -29,23 +34,28 @@ const (
 	CodeDeviceGroupsChanged      Code = "device.groups_changed"
 	CodeDeviceOwnersChanged      Code = "device.owners_changed"
 	CodeDeviceNameChanged        Code = "device.name_changed"
+	// Hand-over (PDK-1171, ADR 0059).
+	CodeDeviceHandedOver               Code = "device.handed_over"
+	CodeDeviceHandoverChecklistChanged Code = "device.handover_checklist_changed"
 	// Adoption (plan M11 decision 42).
 	CodeDeviceEnforcementEnabled Code = "device.enforcement_enabled"
 	// Uninstall (plan M8d decisions 37, 38 and 41).
-	CodeDeviceUninstallRequested   Code = "device.uninstall_requested"
-	CodeDeviceUninstallCancelled   Code = "device.uninstall_cancelled"
-	CodeDeviceUninstalled          Code = "device.uninstalled"
-	CodeDeviceUninstallFailed      Code = "device.uninstall_failed"
-	CodeDeviceAgentUpdateRequested Code = "device.agent_update_requested"
-	CodeDeviceCloneSuspected       Code = "device.clone_suspected"
-	CodeDeviceBundleApplied        Code = "device.bundle_applied"
-	CodeDeviceBundleRejected       Code = "device.bundle_rejected"
-	CodeDeviceConfigDriftCorrected Code = "device.config_drift_corrected"
-	CodeDeviceAgentUpdated         Code = "device.agent_updated"
-	CodeDeviceAgentUpdateFailed    Code = "device.agent_update_failed"
-	CodeDeviceAgentRolledBack      Code = "device.agent_rolled_back"
-	CodeDeviceAgentRollbackFailed  Code = "device.agent_rollback_failed"
-	CodeDeviceAgentEventsDropped   Code = "device.agent_events_dropped"
+	CodeDeviceUninstallRequested Code = "device.uninstall_requested"
+	CodeDeviceUninstallCancelled Code = "device.uninstall_cancelled"
+	CodeDeviceUninstalled        Code = "device.uninstalled"
+	CodeDeviceUninstallFailed    Code = "device.uninstall_failed"
+	// Offline release (plan M20 decision 37, ADR 0059 decision 3).
+	CodeDeviceReleaseFileDownloaded Code = "device.release_file_downloaded"
+	CodeDeviceAgentUpdateRequested  Code = "device.agent_update_requested"
+	CodeDeviceCloneSuspected        Code = "device.clone_suspected"
+	CodeDeviceBundleApplied         Code = "device.bundle_applied"
+	CodeDeviceBundleRejected        Code = "device.bundle_rejected"
+	CodeDeviceConfigDriftCorrected  Code = "device.config_drift_corrected"
+	CodeDeviceAgentUpdated          Code = "device.agent_updated"
+	CodeDeviceAgentUpdateFailed     Code = "device.agent_update_failed"
+	CodeDeviceAgentRolledBack       Code = "device.agent_rolled_back"
+	CodeDeviceAgentRollbackFailed   Code = "device.agent_rollback_failed"
+	CodeDeviceAgentEventsDropped    Code = "device.agent_events_dropped"
 
 	// In-place encryption (plan M8e decisions 7–9).
 	CodeDeviceEncryptRequested        Code = "device.encrypt_requested"
@@ -168,6 +178,9 @@ const (
 	// CodeDeviceTamperFleetdSilent: fleetd stopped working with the inventory system while the device kept checking in
 	// (plan M5a amendments 2026-11-16 c and d, ADR 0056).
 	CodeDeviceTamperFleetdSilent Code = "device.tamper_fleetd_silent"
+	// CodeDeviceTamperHardwareUUIDShared: another enrolled device reports the same hardware UUID and this device has not
+	// named its inventory host (plan M5a amendment 2026-12-08 g).
+	CodeDeviceTamperHardwareUUIDShared Code = "device.tamper_hardware_uuid_shared"
 	// CodeDeviceTamperInventoryRejected: the inventory round could not store a device's inventory (PDK-1122k).
 	CodeDeviceTamperInventoryRejected Code = "device.tamper_inventory_rejected"
 	// CodeDeviceInventoryHostRemoved: a host the device no longer speaks from was removed from the inventory system (ADR 0057).
@@ -340,12 +353,33 @@ const (
 	CodeSoftwareRequestApproved        Code = "software_request.approved"
 	CodeSoftwareRequestDenied          Code = "software_request.denied"
 	CodeSoftwareRequestExpired         Code = "software_request.expired"
+
+	// Reboot management events reported by a device that has a reboot section in its bundle (PDK-1168, ADR 0058).
+	CodeDeviceRebootDeferred  Code = "device.reboot_deferred"
+	CodeDeviceRebootPerformed Code = "device.reboot_performed"
+	CodeDeviceRebootFailed    Code = "device.reboot_failed"
+
 	// Patch SLA and the patch compliance report (plan M13c decisions 17 and 18): the settings, the report's view and
 	// export, and the worker's daily summary of findings open longer than the SLA (a notification code).
 	CodeSettingsPatchSLAChanged  Code = "settings.patch_sla_changed"
 	CodePatchComplianceViewed    Code = "patch_compliance.viewed"
 	CodePatchComplianceExported  Code = "patch_compliance.exported"
 	CodeVulnerabilitySLABreached Code = "vulnerability.sla_breached"
+
+	// Baseline per organization (plan M21 decisions 6 and 7).
+	CodeSettingsBaselineChanged Code = "settings.baseline_changed"
+
+	// Four-eyes approval (plan M21 §6.5, ADR 0061).
+	CodeSettingsApprovalsChanged               Code = "settings.approvals_changed"
+	CodeOrganizationFourEyesDisabledByPlatform Code = "organization.four_eyes_disabled_by_platform"
+	CodeChangeRequestRequested                 Code = "change_request.requested"
+	CodeChangeRequestApproved                  Code = "change_request.approved"
+	CodeChangeRequestRejected                  Code = "change_request.rejected"
+	CodeChangeRequestCancelled                 Code = "change_request.cancelled"
+	CodeChangeRequestExpired                   Code = "change_request.expired"
+	// The daily compliance snapshot of an organization, sealed in the audit chain (plan M21 decision 14).
+	CodeComplianceSnapshotRecorded Code = "compliance.snapshot_recorded"
+	CodeComplianceExported         Code = "compliance.exported"
 
 	// The backup key (plan M15 §6.4).
 	CodePlatformBackupKeyGenerated Code = "platform.backup_key_generated"
@@ -374,6 +408,7 @@ const (
 	CodeOrganizationDeletionCancelled        Code = "organization.deletion_cancelled"
 	CodeOrganizationDeletionStepCompleted    Code = "organization.deletion_step_completed"
 	CodeOrganizationDeletionStepFailed       Code = "organization.deletion_step_failed"
+	CodeOrganizationDeletionUninstallsIssued Code = "organization.deletion_uninstalls_issued"
 	CodeOrganizationDeleted                  Code = "organization.deleted"
 	CodePlatformOffboardedDeviceUninstalled  Code = "platform.offboarded_device_uninstalled"
 	CodePlatformDeletedOrganizationAuditRead Code = "platform.deleted_organization_audit_read"
@@ -396,6 +431,12 @@ const (
 	// a passkey. The link itself is never part of an event.
 	CodeUserEnrolmentLinkCreated     Code = "user.enrolment_link_created"
 	CodePlatformEnrolmentLinkCreated Code = "platform.enrolment_link_created"
+
+	// User offboarding (plan M20 decisions 24 and 27, ADR 0059 decision 1): the workflow's own events; each step is
+	// recorded by its own use case under the correlation ID of the offboarding or of its retry.
+	CodeUserOffboardingStarted   Code = "user.offboarding_started"
+	CodeUserOffboardingCompleted Code = "user.offboarding_completed"
+	CodeUserOffboardingRetried   Code = "user.offboarding_retried"
 )
 
 // Definition documents one code (rendered into docs/compliance/audit-codes.md by `make gen`).
@@ -429,6 +470,17 @@ var backupRunParams = []string{"run_id", "kind", "label", "bytes", "duration_s",
 
 // adminOutcomes are the outcomes of database-only administrator actions.
 var adminOutcomes = []Outcome{OutcomeSuccess, OutcomeFailure, OutcomeDenied}
+
+// rebootParams are the settings of a reboot policy, with the old_ values when withOld.
+func rebootParams(withOld bool) []string {
+	params := []string{"mode", "notify_after_days", "deadline_days", "max_deferrals", "deferral_hours"}
+	if withOld {
+		for _, p := range slices.Clone(params) {
+			params = append(params, "old_"+p)
+		}
+	}
+	return params
+}
 
 // withChangeSetParams appends the params of the audit events of configuration writes that record a change set (plan
 // M11 decisions 19, 26 and 31): rollout is immediate, staged or urgent, rollout_id names the rollout a staged change
@@ -464,6 +516,7 @@ var deviceEventParams = []string{
 	"conversion_id", "layout", "data_bytes", "duration_s", "init_s", "init_result", "by", "state",
 	"package", "intent", "catalog_entry_id", "source",
 	"user", "entry_id", "flatpak_ref", "scope", "action",
+	"deferrals_used", "max_deferrals", "pending_since",
 }
 
 var registry = map[Code]Definition{
@@ -513,11 +566,33 @@ var registry = map[Code]Definition{
 		Outcomes:    adminOutcomes,
 		Note:        "The params are the removed window. Failure with not_found when the group has no window.",
 	},
+	CodeSettingsRebootChanged: {
+		Code: CodeSettingsRebootChanged, Emitted: true,
+		Description: "An organization administrator or operator changed the reboot policy of the organization: what devices do once a restart is pending (nothing, tell the user, or restart after a deadline).",
+		Params:      rebootParams(true),
+		Outcomes:    adminOutcomes,
+		Note:        "Mode is off, notify or enforce; the old_ params are the settings before the change (the defaults without a stored row). Failure with invalid_request for a value out of range or a deadline that is not greater than notify_after_days.",
+	},
+	CodeDeviceGroupRebootPolicyChanged: {
+		Code: CodeDeviceGroupRebootPolicyChanged, Emitted: true,
+		Description: "The reboot policy of a device group was set or changed: it replaces the organization's policy for the group's devices; a device in several groups with a policy takes the least intrusive mode and the largest value of each number.",
+		Params:      append([]string{"name"}, rebootParams(true)...),
+		Outcomes:    adminOutcomes,
+		Note:        "The old_ params are null when the group had no policy of its own. Failure with invalid_request for a value out of range or a deadline that is not greater than notify_after_days.",
+	},
+	CodeDeviceGroupRebootPolicyRemoved: {
+		Code: CodeDeviceGroupRebootPolicyRemoved, Emitted: true,
+		Description: "The reboot policy of a device group was removed: its devices follow the organization's policy again.",
+		Params:      append([]string{"name"}, rebootParams(false)...),
+		Outcomes:    adminOutcomes,
+		Note:        "The params are the removed policy. Failure with not_found when the group has no policy.",
+	},
 	CodeEnrollmentTokenCreated: {
 		Code: CodeEnrollmentTokenCreated, Emitted: true,
 		Description: "An enrollment token was created. The token secret is never recorded.",
 		Params:      []string{"name", "expires_at", "max_uses", "auto_approve", "device_group_id"},
 		Outcomes:    adminOutcomes,
+		Note:        "Failure with approval_unavailable (409) while four-eyes approval is on and the token's device group would give an enrolled device root grants: such a token cannot be requested for approval (plan M21 amendment 2026-12-09 b).",
 	},
 	CodeEnrollmentTokenRevoked: {
 		Code: CodeEnrollmentTokenRevoked, Emitted: true,
@@ -567,7 +642,15 @@ var registry = map[Code]Definition{
 	CodeDeviceUninstallRequested: {
 		Code: CodeDeviceUninstallRequested, Emitted: true,
 		Description: "An organization administrator asked, with a step-up, to remove Paddock from a device; mode leave keeps everything else working, mode reset also removes Himmelblau, the managed files and the managed local administrator.",
-		Params:      []string{"hostname", "mode", "clear_tpm", "keep_local_admin", "reason", "command_id", "report_overdue"},
+		Params:      []string{"hostname", "mode", "clear_tpm", "keep_local_admin", "reason", "command_id", "report_overdue", "delivery"},
+		Note:        "delivery is online or release_file; with release_file an organization administrator can also download the signed command as a release file (device.release_file_downloaded).",
+		Outcomes:    adminOutcomes,
+	},
+	CodeDeviceReleaseFileDownloaded: {
+		Code: CodeDeviceReleaseFileDownloaded, Emitted: true,
+		Description: "An organization administrator downloaded, after a step-up, the release file of an uninstall requested with delivery release_file: the signed uninstall command that root runs with paddockd unenroll --release on a device that cannot reach the server.",
+		Params:      []string{"hostname", "command_id", "expires_at"},
+		Note:        "Every download is recorded; a downloaded file cannot be recalled before it expires (expires_at). Failure with invalid_state when no open uninstall with delivery release_file exists or the worker has not stored its envelope yet.",
 		Outcomes:    adminOutcomes,
 	},
 	CodeDeviceUninstallCancelled: {
@@ -681,6 +764,19 @@ var registry = map[Code]Definition{
 		Code: CodeDeviceOwnersChanged, Emitted: true,
 		Description: "An administrator changed the owners of a device.",
 		Params:      []string{"hostname", "added", "removed", "owners"},
+		Outcomes:    adminOutcomes,
+	},
+	CodeDeviceHandedOver: {
+		Code: CodeDeviceHandedOver, Emitted: true,
+		Description: "An administrator or operator handed a device over to other people: the owners were replaced, optionally the direct login assignments of the previous owners moved to the new owners, and optionally a rotation of the local administrator password requested. Nothing on the device is deleted: the previous user's files stay on its disk.",
+		Params:      []string{"hostname", "handover_id", "previous_owners", "new_owners", "move_login_assignments", "rotate_local_admin", "reason", "command_id"},
+		Outcomes:    adminOutcomes,
+		Note:        "previous_owners and new_owners are user names. Failure with invalid_state unless the device is active and has no open uninstall or lock or destroy request; invalid_request when confirm_hostname does not match or a new owner is unknown.",
+	},
+	CodeDeviceHandoverChecklistChanged: {
+		Code: CodeDeviceHandoverChecklistChanged, Emitted: true,
+		Description: "An administrator or operator changed the checklist of a device hand-over: whether the boot PIN was changed and whether the previous user's data was handled, both done by hand.",
+		Params:      []string{"hostname", "handover_id", "boot_pin_changed", "previous_user_data_handled"},
 		Outcomes:    adminOutcomes,
 	},
 	CodeDeviceCloneSuspected: {
@@ -1010,7 +1106,7 @@ var registry = map[Code]Definition{
 	},
 	CodeRetentionPurged: {
 		Code: CodeRetentionPurged, Emitted: true,
-		Description: "A retention job deleted expired rows of one store (actor: system). store is device_login_event (recorded in the organization, only when rows were deleted), device_user_seen, read_audit_window (recorded in the organization, only when rows were deleted), device_command (finished commands no disk conversion or uninstall still references), device_alert (cleared alerts), device_event_gap (filled event gaps), device_diagnostics (with cutoff the round's time: stored diagnostics bundles whose 7-day retention ended, their objects deleted and their key material cleared, counted in deleted; with index_days: the rows of ended bundles), offboarded_device (platform pseudo-organization, once per round with expired records: the records of devices of deleted organizations older than 365 days, with the keys they kept in Valkey) or action (finished actions), each recorded in the organization only when rows were deleted (action also once per round in the platform pseudo-organization), with index_days the audit index retention their cutoff follows, audit_index (one event per dropped partition, platform pseudo-organization), audit_exports (one event per expired export, in its organization) or retired_inventory (only as failure, once per organization and round: upstream_unavailable when the round skipped the organization's retired devices because the Fleet step failed three times in a row with upstream_unavailable, or the error of loading the privacy settings or listing the first page of retired devices; their evidence is otherwise device.inventory_purged).",
+		Description: "A retention job deleted expired rows of one store (actor: system). store is device_login_event (recorded in the organization, only when rows were deleted), device_user_seen, read_audit_window (recorded in the organization, only when rows were deleted), device_command (finished commands no disk conversion or uninstall still references), device_alert (cleared alerts), device_event_gap (filled event gaps), device_diagnostics (with cutoff the round's time: stored diagnostics bundles whose 7-day retention ended, their objects deleted and their key material cleared, counted in deleted; with index_days: the rows of ended bundles), change_set_before (managed file contents before a change, cleared 90 days after the change was applied, except while its rollout is running or halted), change_request (decided change requests 400 days after their decision, recorded in the organization only when rows were deleted), user_offboarding (finished user offboarding records 400 days after they finished, recorded in the organization only when rows were deleted), compliance_snapshot (daily compliance snapshots 1095 days after their day, recorded in the organization only when rows were deleted), offboarded_device (platform pseudo-organization, once per round with expired records: the records of devices of deleted organizations older than 365 days, with the keys they kept in Valkey) or action (finished actions), each recorded in the organization only when rows were deleted (action also once per round in the platform pseudo-organization), with index_days the audit index retention their cutoff follows, audit_index (one event per dropped partition, platform pseudo-organization), audit_exports (one event per expired export, in its organization) or retired_inventory (only as failure, once per organization and round: upstream_unavailable when the round skipped the organization's retired devices because the Fleet step failed three times in a row with upstream_unavailable, or the error of loading the privacy settings or listing the first page of retired devices; their evidence is otherwise device.inventory_purged).",
 		Params:      []string{"store", "deleted", "cutoff", "index_days", "partition", "export_id", "organization_id"},
 		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure},
 		Note:        "Deletion evidence (ISO/IEC 27001 A.8.10); ADR 0032. store audit_exports of an organization whose log was closed for its deletion is recorded in the platform pseudo-organization with organization_id (plan M17 decision 16).",
@@ -1058,8 +1154,10 @@ var registry = map[Code]Definition{
 	CodePermissionProfileUpdated: {
 		Code: CodePermissionProfileUpdated, Emitted: true,
 		Description: "A permission profile was changed.",
-		Params:      withChangeSetParams([]string{"name", "class", "old_class", "commands", "root_equivalent", "effective_class"}),
-		Outcomes:    adminOutcomes,
+		Params: withChangeSetParams([]string{"name", "class", "old_class", "commands", "root_equivalent", "effective_class",
+			"change_request_id", "requested_by"}),
+		Outcomes: adminOutcomes,
+		Note:     "change_request_id and requested_by when a second administrator's approval of a change request executed the change while four-eyes is on (ADR 0061 decision 4); approval_required (409) when the change needs one.",
 	},
 	CodePermissionProfileDeleted: {
 		Code: CodePermissionProfileDeleted, Emitted: true,
@@ -1335,6 +1433,13 @@ var registry = map[Code]Definition{
 		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure},
 		Note:        "Deletion evidence (ISO/IEC 27001 A.8.10); ADR 0057.",
 	},
+	CodeDeviceTamperHardwareUUIDShared: {
+		Code: CodeDeviceTamperHardwareUUIDShared, Emitted: true,
+		Description: "Another enrolled device reports the same hardware UUID as this device, and this device has not named its inventory host yet (actor: system). The inventory system's data of this device is not stored until it is the only active device with this hardware UUID, or it runs an agent that names its host. shared_since is when the worker first saw the condition.",
+		Params:      []string{"shared_since"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Recorded once per episode, after the condition has lasted 60 minutes; the episode ends when the device no longer shares its hardware UUID with another device or names its host.",
+	},
 	CodeDeviceTamperFleetHostClaimed: {
 		Code: CodeDeviceTamperFleetHostClaimed, Emitted: true,
 		Description: "An inventory host other than the one that speaks for a device claims it (actor: system). kind second_host: another host reported the device's hardware UUID and kept contacting the inventory system for 15 minutes; kind reenrolled: the host that speaks for the device was enrolled again, which also happens when fleetd's local state on the device is lost, or, for a device that has not named its host, another host took the place of the one stored for it. binding is device when the device named its inventory host over its device connection, first when it has not named one yet and the host already stored for it (else the one with the lowest ID) speaks for it. Only the speaking host's data is stored for the device; after a re-enrollment, agent reports derived from the inventory system wait 60 minutes. bound_host is the inventory system's ID of the speaking host, other_hosts the IDs of the other live claimants (at most 10, ascending, comma-separated; absent when none), hosts the number of live claimants including the speaking host, enrolled_at the inventory system's time of the latest enrollment of the speaking host (absent when unknown), claim_since when the worker first saw the claim.",
@@ -1380,7 +1485,7 @@ var registry = map[Code]Definition{
 		Description: "A device finished a run of regular updates (paddock-updates.timer) or of the daily security updates (unattended-upgrades) (actor: the device).",
 		Params:      deviceEventParams,
 		Outcomes:    []Outcome{OutcomeSuccess},
-		Note:        "result is ok, failed or timeout; reboot_required is reported, Paddock never reboots for updates.",
+		Note:        "result is ok, failed or timeout; reboot_required is reported; Paddock restarts the device only under a restart policy in enforce mode.",
 	},
 	CodeDeviceStaleWarning: {
 		Code: CodeDeviceStaleWarning, Emitted: true,
@@ -2065,6 +2170,27 @@ var registry = map[Code]Definition{
 		Outcomes:    []Outcome{OutcomeSuccess},
 		Note:        "Recorded once per report; a redelivered report records nothing. closed is false when there was no open request the device reported before the withdrawal (an administrator decided it, it expired first, the user asked again afterwards, or the request has not been processed yet: it then never opens). Only an agent whose bundle carries the server's request_withdraw flag sends it; an older agent keeps the withdrawal on the device.",
 	},
+	CodeDeviceRebootDeferred: {
+		Code: CodeDeviceRebootDeferred, Emitted: true,
+		Description: "A user postponed the restart of a device that waits for one (actor: the device). deferrals_used is the number of postponements used so far, max_deferrals the number the policy allows.",
+		Params:      []string{"event_seq", "occurred_at", "deferrals_used", "max_deferrals"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "The user's name is not recorded. Only an agent whose bundle carries a reboot section (policy mode enforce) sends it.",
+	},
+	CodeDeviceRebootPerformed: {
+		Code: CodeDeviceRebootPerformed, Emitted: true,
+		Description: "A device restarted because its reboot policy required it and found a new boot afterwards (actor: the device). pending_since is when the restart became pending, deferrals_used the postponements used.",
+		Params:      []string{"event_seq", "occurred_at", "pending_since", "deferrals_used"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Only an agent whose bundle carries a reboot section sends it.",
+	},
+	CodeDeviceRebootFailed: {
+		Code: CodeDeviceRebootFailed, Emitted: true,
+		Description: "A device did not restart at its deadline (actor: the device): a session or a running operation held the restart back (reason inhibited) or the restart command failed (reason command_failed).",
+		Params:      []string{"event_seq", "occurred_at", "reason"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "The device never restarts past an inhibitor; it tries again later. Only an agent whose bundle carries a reboot section sends it.",
+	},
 	CodeSoftwareRequestOpened: {
 		Code: CodeSoftwareRequestOpened, Emitted: true,
 		Description: "A software request is waiting for an administrator's decision (actor: system; the worker opened it from a device's report). Use it as a notification for administrators.",
@@ -2099,6 +2225,77 @@ var registry = map[Code]Definition{
 		Params:      withChangeSetParams([]string{"critical_days", "high_days", "medium_days", "low_days"}),
 		Outcomes:    adminOutcomes,
 		Note:        "Failure with invalid_request for a value outside 0 to 365. Target is the organization.",
+	},
+	CodeSettingsBaselineChanged: {
+		Code: CodeSettingsBaselineChanged, Emitted: true,
+		Description: "An organization administrator changed the compliance baseline: switched it on or off, or changed the checks that do not apply to the organization. exceptions_added lists check_key and reason of every added exception (a changed reason counts as added), exceptions_removed those of every removed one.",
+		Params:      []string{"enabled", "exceptions_added", "exceptions_removed"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_request (422) for an unknown check_key, a reason outside 2 to 500 characters or a repeated check_key. Target is the organization. Results of a check that is off or excepted are deleted by the worker's next inventory round.",
+	},
+	CodeSettingsApprovalsChanged: {
+		Code: CodeSettingsApprovalsChanged, Emitted: true,
+		Description: "An organization administrator switched four-eyes approval on or off with a step-up. Switching it on needs at least two active organization administrators in the identity provider; switching it off is itself a change that needs a second administrator's approval while four-eyes is on.",
+		Params:      []string{"four_eyes_enabled", "active_admins", "change_request_id", "requested_by"},
+		Outcomes:    adminOutcomes,
+		Note:        "active_admins is the number of active members of the organization's administrators group counted when switching on. Failure with second_admin_required (409) below two, upstream_unavailable (502) when the identity provider could not list them, approval_required (409) when switching off while four-eyes is on outside an approved change request. Target is the organization.",
+	},
+	CodeOrganizationFourEyesDisabledByPlatform: {
+		Code: CodeOrganizationFourEyesDisabledByPlatform, Emitted: true,
+		Description: "The platform operator switched four-eyes approval off for the organization with paddock-server admin four-eyes disable (actor: system), for example because the organization lost its second administrator.",
+		Params:      []string{"reason", "was_enabled"},
+		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure},
+		Note:        "Recorded in the organization's log. Open change requests stay; their approval no longer needs four-eyes but still runs the stored operation.",
+	},
+	CodeChangeRequestRequested: {
+		Code: CodeChangeRequestRequested, Emitted: true,
+		Description: "An organization administrator requested, with a step-up, a change that needs a second administrator's approval while four-eyes is on: the operation, its reason and optional change reference. The request expires after 7 days.",
+		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256"},
+		Outcomes:    adminOutcomes,
+		Note:        "body_sha256 is the SHA-256 of the canonical request body; the body itself is never in the event. Failure with invalid_state (409) while four-eyes is off, invalid_request (422) for an unknown operation or a body the operation refuses. Target is the change request.",
+	},
+	CodeChangeRequestApproved: {
+		Code: CodeChangeRequestApproved, Emitted: true,
+		Description: "A second organization administrator approved a change request with a step-up; the server executes the stored operation at once under the approver's session, and that change records its own event with change_request_id and requested_by.",
+		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by"},
+		Outcomes:    adminOutcomes,
+		Note:        "Denied with self_approval (403) for the requester. Failure with invalid_state (409) unless the request is open. The request ends executed, or failed with stale_request when its target changed since the request or with the problem code of the executed operation.",
+	},
+	CodeChangeRequestRejected: {
+		Code: CodeChangeRequestRejected, Emitted: true,
+		Description: "An organization administrator other than the requester rejected an open change request with a reason.",
+		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by", "decision_reason"},
+		Outcomes:    adminOutcomes,
+		Note:        "Denied with forbidden (403) for the requester, who cancels instead. Failure with invalid_state (409) unless the request is open, invalid_request (422) for a reason outside 2 to 500 characters.",
+	},
+	CodeChangeRequestCancelled: {
+		Code: CodeChangeRequestCancelled, Emitted: true,
+		Description: "The requester cancelled the own open change request.",
+		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256"},
+		Outcomes:    adminOutcomes,
+		Note:        "Denied with forbidden (403) for anyone but the requester. Failure with invalid_state (409) unless the request is open.",
+	},
+	CodeChangeRequestExpired: {
+		Code: CodeChangeRequestExpired, Emitted: true,
+		Description: "A change request expired 7 days after it was requested without a decision (actor: system; the worker's change request round). An approved request whose execution was interrupted (the server stopped before it finished; its change did not commit) is ended by the first round an hour after its approval as failed with result_code interrupted; interrupted is true then and false for an expiry.",
+		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by", "interrupted"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+	},
+	CodeComplianceSnapshotRecorded: {
+		Code: CodeComplianceSnapshotRecorded, Emitted: true,
+		Description: "The worker recorded the organization's compliance snapshot of a UTC day (actor: system): aggregate numbers only, no device or person. The event seals the snapshot: metrics_sha256 is the SHA-256 of the RFC 8785 canonical JSON of the stored metrics, so a later change of the row is detected by comparing both. day is the UTC date, schema the metrics schema (paddock.compliance.v1); the other params are the headline numbers of the snapshot.",
+		Params: []string{"day", "schema", "metrics_sha256", "devices_active", "encryption_compliant", "agent_current",
+			"contact_stale_critical", "updates_security_overdue", "vulnerabilities_devices_past_sla",
+			"baseline_devices_all_passing", "findings_tamper_open"},
+		Outcomes: []Outcome{OutcomeSuccess},
+		Note:     "Recorded at most once per organization and UTC day, in the transaction that stores the snapshot; the snapshot row names this event as sealed_event_id. Target is the organization. Counts that come from a list's count stop at 10001 (more than 10000). Snapshots are kept 1095 days.",
+	},
+	CodeComplianceExported: {
+		Code: CodeComplianceExported, Emitted: true,
+		Description: "An administrator, operator, auditor or API token exported the stored daily compliance snapshots of the organization for a range of days as JSON or CSV. from and to are the first and last day, snapshots the number of days in the file; every export is recorded.",
+		Params:      []string{"from", "to", "format", "snapshots"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_request for an unknown format, a range that ends before it starts (400) or a range of more than 400 days (422). Target is the organization. The recorded event holds the range, not the numbers.",
 	},
 	CodePatchComplianceViewed: {
 		Code: CodePatchComplianceViewed, Emitted: true,
@@ -2243,10 +2440,10 @@ var registry = map[Code]Definition{
 	},
 	CodeOrganizationDeletionRequested: {
 		Code: CodeOrganizationDeletionRequested, Emitted: true,
-		Description: "A platform administrator requested the deletion of an organization after a step-up and the typed slug; every active device received the command uninstall (mode leave) and the organization is deleted after the grace period unless the deletion is cancelled (ADR 0052).",
+		Description: "A platform administrator requested the deletion of an organization after a step-up and the typed slug. The worker then issues the command uninstall (mode leave) to every active device (organization.deletion_uninstalls_issued); the grace period starts when that is done, and the organization is deleted after it unless the deletion is cancelled (ADR 0052).",
 		Params:      []string{"slug", "reason", "grace_days", "delete_after", "uninstalls_issued", "uninstalls_skipped"},
 		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure, OutcomeDenied, OutcomeUnknown},
-		Note:        "Platform pseudo-organization; the devices' uninstalls record no device.uninstall_requested. grace_days is 7 to 90 (0 to 90 on a development stack); uninstalls_skipped counts active devices with an open uninstall or an open Lock or Destroy. Failure with invalid_request for a wrong confirm_slug, a reason outside 2 to 500 characters or grace_days outside the bounds, not_found, or invalid_state when a deletion is already requested or the organization is not active or provisioning_failed.",
+		Note:        "Platform pseudo-organization; the devices' uninstalls record no device.uninstall_requested. grace_days is 7 to 90 (0 to 90 on a development stack); delete_after is the provisional date; it moves later when the uninstalls are issued. Events before 0.1.0-alpha.12 also carry uninstalls_issued and uninstalls_skipped. Failure with invalid_request for a wrong confirm_slug, a reason outside 2 to 500 characters or grace_days outside the bounds, not_found, or invalid_state when a deletion is already requested or the organization is not active or provisioning_failed.",
 	},
 	CodeOrganizationRecoveryExported: {
 		Code: CodeOrganizationRecoveryExported, Emitted: true,
@@ -2260,7 +2457,7 @@ var registry = map[Code]Definition{
 		Description: "A platform administrator cancelled the pending deletion of an organization; every offboarding uninstall the devices had not received was withdrawn, received ones run to completion.",
 		Params:      []string{"slug", "uninstalls_cancelled"},
 		Outcomes:    adminOutcomes,
-		Note:        "Platform pseudo-organization. Failure with not_found, or invalid_state when no deletion is pending or the request is still issuing its uninstalls.",
+		Note:        "Platform pseudo-organization. Failure with not_found, or invalid_state when no deletion is pending.",
 	},
 	CodeOrganizationDeletionStepCompleted: {
 		Code: CodeOrganizationDeletionStepCompleted, Emitted: true,
@@ -2274,7 +2471,14 @@ var registry = map[Code]Definition{
 		Description: "A step of an organization's deletion failed and is retried in the next round (actor: system).",
 		Params:      []string{"slug", "step", "error_code"},
 		Outcomes:    []Outcome{OutcomeFailure},
-		Note:        "Platform pseudo-organization; recorded once per step and error code until the step succeeds (the worker metric paddock_offboarding_step_failing shows a failure for as long as it lasts). error_code is authentik_unavailable, fleet_unavailable, object_store_unavailable, object_retained (Object Lock keeps objects of the organization), valkey_unavailable, outbox_pending (unpublished outbox rows of the organization), audit_writer_pending (step audit_final: the audit writer has not acknowledged the final verification more than one hour after the request), database_error, signing_unavailable (step devices: the uninstall commands could not be signed) or finalize_waiting (step devices or tombstone, after more than one hour waiting for organization transactions that were open when the deletion started).",
+		Note:        "Platform pseudo-organization; recorded once per step and error code until the step succeeds (the worker metric paddock_offboarding_step_failing shows a failure for as long as it lasts). error_code is authentik_unavailable, fleet_unavailable, object_store_unavailable, object_retained (Object Lock keeps objects of the organization), valkey_unavailable, outbox_pending (unpublished outbox rows of the organization), audit_writer_pending (step audit_final: the audit writer has not acknowledged the final verification more than one hour after the request), database_error, signing_unavailable (step devices: the uninstall commands could not be signed) or finalize_waiting (step devices or tombstone, after more than one hour waiting for organization transactions that were open when the deletion started). step uninstalls: the worker's issue of the deletion's uninstalls while the deletion is pending (plan M17 amendment x).",
+	},
+	CodeOrganizationDeletionUninstallsIssued: {
+		Code: CodeOrganizationDeletionUninstallsIssued, Emitted: true,
+		Description: "The worker issued the command uninstall (mode leave) to every active device of an organization whose deletion is pending (actor: system); the grace period starts now.",
+		Params:      []string{"slug", "uninstalls_issued", "uninstalls_skipped", "delete_after"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Platform pseudo-organization; recorded once per deletion request; the devices' uninstalls record no device.uninstall_requested. uninstalls_skipped counts active devices with an open uninstall or an open Lock or Destroy.",
 	},
 	CodeOrganizationDeleted: {
 		Code: CodeOrganizationDeleted, Emitted: true,
@@ -2345,6 +2549,27 @@ var registry = map[Code]Definition{
 		Params:      []string{"username", "organization_id", "passkey_only", "previous_links_revoked"},
 		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure, OutcomeUnknown},
 		Note:        "The link is printed once on the host and never recorded. organization_id is the organization of the account's role group, absent for a platform administrator without an organization role and when the attempt failed before the account was found; the target type is user for an organization account, platform_admin otherwise. passkey_only is false when the command marked the account (attribute paddock_password_by_link) so that the link may set a password, true for an account connected to an upstream identity source (a source connection or a SCIM source user), whose link sets up only the passkey; absent when the attempt failed before that. previous_links_revoked counts the account's older links ended before it was issued; when they cannot be ended no link is issued (failure upstream_unavailable, param absent). Failure with invalid_state when the account holds no portal role (not a direct member of paddock.platform.admins or of an organization's admins, operators or auditors group, or the group's organization does not exist or was deleted), when the group's organization is being deleted (organization_id present), when its role assignment is ambiguous (role groups of several organizations, or several role groups of one organization, as the portal sign-in denies it too; the fix is to remove the extra group memberships in the identity provider), or when it is deactivated, upstream_unavailable when the identity provider failed. Actor is the system actor paddock-server admin. Platform pseudo-organization.",
+	},
+	CodeUserOffboardingStarted: {
+		Code: CodeUserOffboardingStarted, Emitted: true,
+		Description: "An organization administrator started the offboarding of a user (plan M20 decision 24): the chosen steps run in a fixed order, each through its own audited action under the correlation ID of this event.",
+		Params:      []string{"offboarding_id", "username", "steps", "reason"},
+		Outcomes:    adminOutcomes,
+		Note:        "steps lists the chosen steps in the order they run (lock_user, remove_group_memberships, remove_login_assignments, remove_profile_assignments, remove_device_ownership, rotate_local_admin, revoke_api_tokens, delete_user). Offboarding never locks, retires or uninstalls a device and never changes portal role groups. Failure with invalid_request (confirm_username is not the user's name, the reason is not 2 to 500 characters long, or a step is unknown), invalid_state (an offboarding of the user is running) or not_found; denied with forbidden for another role. offboarding_id is absent when the attempt failed before the record existed.",
+	},
+	CodeUserOffboardingCompleted: {
+		Code: CodeUserOffboardingCompleted, Emitted: true,
+		Description: "The steps of a user offboarding, or of its retry, have run (plan M20 decision 24); the record is completed, or completed_with_errors when a step failed.",
+		Params:      []string{"offboarding_id", "username", "state", "results", "interrupted"},
+		Outcomes:    adminOutcomes,
+		Note:        "results maps each step of the record to done, failed or skipped; the record itself names the reason of every failed or skipped step. Recorded under the correlation ID of the user.offboarding_started or user.offboarding_retried it concludes. A run still running 60 minutes after it started (a server restart) is closed by the worker's retention round: actor system, interrupted true, its unfinished steps failed with interrupted; the request that started the run then records nothing more.",
+	},
+	CodeUserOffboardingRetried: {
+		Code: CodeUserOffboardingRetried, Emitted: true,
+		Description: "An organization administrator ran the failed steps of a user offboarding again (plan M20 decision 27); the steps' own events and the user.offboarding_completed that follows share this event's correlation ID.",
+		Params:      []string{"offboarding_id", "username", "steps"},
+		Outcomes:    adminOutcomes,
+		Note:        "steps lists the failed steps that run again. Failure with invalid_state (the offboarding is running or has no failed step) or not_found; denied with forbidden for another role.",
 	},
 	CodeActionFinalizedUnknown: {
 		Code: CodeActionFinalizedUnknown, Emitted: false,

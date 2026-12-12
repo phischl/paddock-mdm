@@ -130,35 +130,27 @@ lint-selfservice: ## Compile-check every Python file of the self-service app
 test-selfservice: ## Unit tests of the self-service app (python3 -m unittest, no display needed)
 	cd selfservice && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
 
-# The dracut module of the in-place encryption (plan M8e PDK-244): the init script runs in the initrd under whatever
-# /bin/sh dracut installs, so it is checked as POSIX sh; module-setup.sh is sourced by dracut's bash. shellcheck comes
-# with the CI runner image; a missing shellcheck fails the target instead of skipping it (plan M8e stop condition S4).
+# Every tracked shell script is checked (PDK-1198): all tracked *.sh files plus the tracked extensionless files whose
+# shebang names sh or bash (deploy/bundle/paddock). Fixtures under testdata/ stand in for other scripts and are not
+# linted. The shell is taken from the shebang; a file without one (the dracut module-setup.sh, sourced by dracut's
+# bash) is checked as bash. The dracut init script runs in the initrd under whatever /bin/sh dracut installs, so its
+# `#!/bin/sh` shebang makes it POSIX sh. -x -P SCRIPTDIR follows `source` lines relative to the sourcing script.
+# shellcheck comes with the CI runner image; a missing shellcheck fails the target instead of skipping it (plan M8e
+# stop condition S4), and so does a file list that came out empty.
 .PHONY: lint-shell
 lint-shell:
-	shellcheck -s sh agent/internal/encrypt/dracut/paddock-encrypt-init.sh
-	shellcheck -s sh deploy/compose/valkey/entrypoint.sh
-	shellcheck -s bash deploy/compose/valkey/entrypoint_test.sh deploy/compose/scripts/valkey-headroom.sh \
-		deploy/compose/scripts/valkey-headroom_test.sh
-	shellcheck -s bash agent/internal/encrypt/dracut/module-setup.sh
-	shellcheck -s bash test/require-tests.sh test/require-tests_test.sh
-	shellcheck -s bash test/system-test-run.sh test/system-test-run_test.sh
-	shellcheck -s bash test/stack-preflight.sh test/stack-preflight_test.sh
-	shellcheck -s bash scripts/changelog-assemble.sh scripts/changelog-assemble_test.sh
-	shellcheck -s bash scripts/release-notes-check.sh scripts/release-notes-check_test.sh
-	shellcheck -s bash scripts/acceptance-scope.sh scripts/acceptance-scope_test.sh
-	shellcheck -s bash deploy/compose/scripts/upgrade-check.sh deploy/bundle/upgrade-check_test.sh
-	shellcheck -x -P SCRIPTDIR -s bash deploy/compose/scripts/rabbitmq-definitions.sh deploy/bundle/ci/assert-broker.sh \
-		deploy/bundle/ci/assert-broker_test.sh deploy/compose/scripts/rabbitmq-definitions_test.sh
-	shellcheck -s bash deploy/compose/scripts/upgrade.sh deploy/compose/scripts/rollback.sh deploy/bundle/upgrade_test.sh \
-		deploy/bundle/rollback_test.sh deploy/compose/scripts/legacy-alpha8.sh
-	shellcheck -x -P SCRIPTDIR -s bash deploy/compose/scripts/offboard-users-check.sh deploy/compose/scripts/offboard-prune_test.sh
-	shellcheck -x -P SCRIPTDIR -s bash deploy/compose/scripts/bundles-prune.sh deploy/compose/scripts/bundles-prune_test.sh
-	shellcheck -x -P SCRIPTDIR -s bash deploy/compose/scripts/authentik-apply-blueprints.sh \
-		deploy/compose/scripts/authentik-apply-blueprints_test.sh
-	shellcheck -s bash deploy/compose/scripts/openbao-configure-guards_test.sh
-	shellcheck -x -s bash deploy/bundle/ci/lib-smoke.sh deploy/bundle/ci/upgrade.sh deploy/bundle/ci/upgrade_test.sh \
-		deploy/bundle/ci/seed.sh deploy/bundle/ci/fetch-previous.sh deploy/bundle/ci/fetch-previous_test.sh \
-		deploy/bundle/ci/smoke.sh deploy/bundle/ci/assert-buckets.sh deploy/bundle/ci/assert-buckets_test.sh
+	@set -e; command -v shellcheck >/dev/null || { echo 'lint-shell: shellcheck not found' >&2; exit 1; }; \
+	sh_files=; bash_files=; n=0; \
+	for f in $$(git ls-files '*.sh' 'deploy/bundle/paddock' | grep -v '/testdata/'); do \
+		case $$(head -n 1 "$$f") in \
+			'#!/bin/sh'*|'#!/usr/bin/env sh'*) sh_files="$$sh_files $$f" ;; \
+			*) bash_files="$$bash_files $$f" ;; \
+		esac; n=$$((n + 1)); \
+	done; \
+	[ "$$n" -gt 0 ] || { echo 'lint-shell: no shell scripts found' >&2; exit 1; }; \
+	if [ -n "$$sh_files" ]; then shellcheck -x -P SCRIPTDIR -s sh $$sh_files; fi; \
+	shellcheck -x -P SCRIPTDIR -s bash $$bash_files; \
+	echo "lint-shell: $$n scripts checked"
 
 # Changelog fragments (PDK-518): every change adds changelog.d/<ticket-id>.<section>.md instead of editing the
 # [Unreleased] section of CHANGELOG.md, so parallel pull requests do not conflict; the release manager assembles them
@@ -217,11 +209,12 @@ lint-prometheus:
 
 # Edge entrypoint (plan M7a step 1): validation messages, the rendered servers block and `caddy validate` of both
 # Caddyfiles with that block, in the pinned Caddy image; then the slow-body regression test of the
-# device, admin and bundles sites (PDK-970).
+# device, admin and bundles sites (PDK-970) and the clean-path test of the bundles site (PDK-1119).
 .PHONY: lint-caddy
 lint-caddy:
 	docker run --rm -v $(CURDIR)/$(COMPOSE_DIR)/caddy:/test:ro --entrypoint sh $(CADDY_IMAGE) /test/entrypoint_test.sh
 	docker run --rm -v $(CURDIR)/$(COMPOSE_DIR)/caddy:/test:ro --entrypoint sh $(CADDY_IMAGE) /test/slowbody_test.sh
+	docker run --rm -v $(CURDIR)/$(COMPOSE_DIR)/caddy:/test:ro --entrypoint sh $(CADDY_IMAGE) /test/cleanpath_test.sh
 
 .PHONY: lint-go
 lint-go:
@@ -281,8 +274,10 @@ test: ## Unit and integration tests (requires Docker)
 	bash $(COMPOSE_DIR)/scripts/restore-drill-guard_test.sh
 	bash $(COMPOSE_DIR)/scripts/load-guard_test.sh
 	bash $(COMPOSE_DIR)/scripts/valkey-headroom_test.sh
+	bash $(COMPOSE_DIR)/scripts/object-store-restart_test.sh
 	VALKEY_IMAGE=$(VALKEY_IMAGE) bash $(COMPOSE_DIR)/valkey/entrypoint_test.sh
 	bash $(COMPOSE_DIR)/scripts/wait-healthy_test.sh
+	bash $(COMPOSE_DIR)/scripts/caddy-config-sync_test.sh
 	bash $(COMPOSE_DIR)/scripts/openbao-restore_test.sh
 	bash $(COMPOSE_DIR)/scripts/restore_test.sh
 	bash $(COMPOSE_DIR)/scripts/openbao-configure_test.sh
@@ -292,6 +287,7 @@ test: ## Unit and integration tests (requires Docker)
 	bash $(COMPOSE_DIR)/scripts/offboard-prune_test.sh
 	bash $(COMPOSE_DIR)/scripts/bundles-prune_test.sh
 	bash $(COMPOSE_DIR)/scripts/rustfs-offboard_test.sh
+	bash $(COMPOSE_DIR)/scripts/rustfs-compiler-prune_test.sh
 	bash $(COMPOSE_DIR)/scripts/gen-secrets-upgrade_test.sh
 	bash $(COMPOSE_DIR)/scripts/secrets-argv_test.sh
 	bash $(COMPOSE_DIR)/scripts/provision-roles_test.sh
@@ -301,6 +297,7 @@ test: ## Unit and integration tests (requires Docker)
 	bash test/vms/virtualbox/lib_test.sh
 	bash packaging/release_test.sh
 	bash packaging/maintainer-scripts_test.sh
+	bash packaging/systemd-units_test.sh
 	bash deploy/bundle/bundle_test.sh
 	bash deploy/bundle/upgrade-check_test.sh
 	bash deploy/bundle/upgrade_test.sh
@@ -480,6 +477,7 @@ up: dev-secrets ## Start the full stack (infrastructure, OpenBao/bucket bootstra
 	$(COMPOSE_DIR)/scripts/fleet-bootstrap.sh
 	$(if $(BACKUP),$(COMPOSE_DIR)/scripts/rustfs-backup-bootstrap.sh,)
 	$(COMPOSE) --profile paddock --profile observability up -d --build
+	$(COMPOSE_DIR)/scripts/caddy-config-sync.sh
 	$(COMPOSE_DIR)/scripts/wait-healthy.sh --profile paddock
 
 .PHONY: authentik-blueprints-test
@@ -560,7 +558,7 @@ paddockctl: ## Build paddockctl for amd64 and arm64 into bin/paddockctl/<arch>/ 
 # STACK_PREFLIGHT stops acceptance, system-test and e2e up front when the checkout lacks deploy/compose/.env or the
 # secrets, instead of minutes in (PDK-353).
 STACK_PREFLIGHT = @bash test/stack-preflight.sh $(COMPOSE_DIR) $(SECRETS_DIR)
-acceptance: ## Run acceptance gates against the running stack (optional T=<regex> or SHARD=<i/n>, PADDOCK_ACCEPTANCE_PARALLEL, ACCEPTANCE_GO_PARALLEL, ACCEPTANCE_TIMEOUT, PADDOCK_ACCEPTANCE_DISRUPTIVE=1 for TestSessionsEndAll, TestSessionsPlatformEmptied and TestAutoUnsealRestart)
+acceptance: ## Run acceptance gates against the running stack (optional T=<regex> or SHARD=<i/n>, PADDOCK_ACCEPTANCE_PARALLEL, ACCEPTANCE_GO_PARALLEL, ACCEPTANCE_TIMEOUT, PADDOCK_ACCEPTANCE_DISRUPTIVE=1 for TestSessionsEndAll, TestSessionsPlatformEmptied, TestAutoUnsealRestart and TestTimeTicketLadderStall)
 	$(STACK_PREFLIGHT)
 	CGO_ENABLED=0 go build -trimpath -o bin/paddockctl/paddockctl ./cli/cmd/paddockctl
 	@set -eo pipefail; run='$(value T)'; \
@@ -786,14 +784,14 @@ release-images: release-check ## Build and push the three images for RELEASE_PLA
 	@set -e; $(RELEASE_RUN); mkdir -p $(RELEASE_DIR); [ -n "$(DRY_RUN)" ] || : >$(RELEASE_DIR)/images.txt; \
 	meta=$$(mktemp); trap 'rm -f "$$meta"' EXIT; \
 	for entry in $(RELEASE_IMAGES); do \
-		key=$${entry%%=*}; repo=$${entry#*=}; repo=$${repo%:*}; target=; dockerfile=$(COMPOSE_DIR)/Dockerfile; \
+		key=$${entry%%=*}; repo=$${entry#*=}; repo=$${repo%:*}; target=; set -- $(CI_GOMODCACHE_BUILD); dockerfile=$(COMPOSE_DIR)/Dockerfile; \
 		case $$key in \
 			server) desc="Paddock server with the embedded portal: every role but the compiler, prod-check and the admin commands" ;; \
 			compiler) desc="Paddock compiler role: the server binary on Debian with visudo"; target="--target compiler" ;; \
-			pgbackrest) desc="pgBackRest for the backups of the Paddock databases"; dockerfile=$(COMPOSE_DIR)/pgbackrest/Dockerfile ;; \
+			pgbackrest) desc="pgBackRest for the backups of the Paddock databases"; dockerfile=$(COMPOSE_DIR)/pgbackrest/Dockerfile; set -- ;; \
 		esac; \
 		tags=; for t in $(RELEASE_TAGS); do tags="$$tags -t $$repo:$$t"; done; \
-		run docker buildx build --platform $(RELEASE_PLATFORMS) --push $$target -f $$dockerfile $(RELEASE_BUILDX_FLAGS) \
+		run docker buildx build --platform $(RELEASE_PLATFORMS) --push $$target -f $$dockerfile "$$@" $(RELEASE_BUILDX_FLAGS) \
 			--build-arg GO_BUILD_IMAGE=$(GO_BUILD_IMAGE) --build-arg NODE_IMAGE=$(NODE_IMAGE) \
 			--build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) --build-arg COMPILER_RUNTIME_IMAGE=$(COMPILER_RUNTIME_IMAGE) \
 			--build-arg PADDOCK_VERSION=$(RELEASE_VERSION) \

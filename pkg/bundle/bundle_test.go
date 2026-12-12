@@ -856,3 +856,12 @@ func TestSoftwareAudienceContentHash(t *testing.T) {
 		t.Error("the same audience hashes differently")
 	}
 }
+
+func TestValidFlatpakRef(t *testing.T) {
+	for ref, want := range map[string]bool{"org.gimp.GIMP": true, "com.example.App-1_x": true, "org.gimp": false, "": false,
+		"\x1b[2m2026-11-08T05:01:13Z": false, "ERROR Unix socket": false, strings.Repeat("a.", 200) + "b.c": false} {
+		if got := ValidFlatpakRef(ref); got != want {
+			t.Errorf("ValidFlatpakRef(%q) = %v, want %v", ref, got, want)
+		}
+	}
+}

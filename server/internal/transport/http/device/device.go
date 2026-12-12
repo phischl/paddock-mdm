@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -34,6 +35,18 @@ var (
 	}, []string{"route", "code"})
 	metricAuthFailures = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "paddock_gateway_auth_failures_total", Help: "Rejected device requests by reason.",
+	}, []string{"reason"})
+	metricOffboardedFailures = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "paddock_gateway_offboarded_command_failures_total",
+		Help: "Failed results of the removal or the disarm that devices of deleted organizations reported, by command type and reason.",
+	}, []string{"type", "reason"})
+	metricTimeTicketsServed = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "paddock_gateway_time_tickets_served_total",
+		Help: "Time tickets served with check-ins, by source (issued, ladder, none).",
+	}, []string{"source"})
+	metricLadderErrors = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "paddock_gateway_time_ticket_ladder_errors_total",
+		Help: "Check-ins whose due pre-signed time ticket could not be used, by reason (read, open, invalid).",
 	}, []string{"reason"})
 )
 
@@ -92,11 +105,15 @@ type Deps struct {
 	// AgentOutsideWindow reports whether an agent version is outside the server's support window (ADR 0013
 	// amendment 2026-11-04); nil judges no version outside.
 	AgentOutsideWindow func(agentVersion string) bool
+	// TicketLadder is the grid and keyring the compiler seals rungs with (ADR 0065); zero grid means production.
+	TicketLadder devicecache.TicketLadder
 }
 
 type gateway struct {
 	d       Deps
 	limiter *ratelimit.Limiter
+	// ladderLogged is the Unix time in nanoseconds of the last logged ladder problem (at most one line a minute).
+	ladderLogged atomic.Int64
 }
 
 // NewHandler builds the device API with the shared middleware.
@@ -112,6 +129,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.PerIPV6Prefix == 0 {
 		d.PerIPV6Prefix = ratelimit.DefaultV6Prefix
+	}
+	if d.TicketLadder.Grid <= 0 {
+		d.TicketLadder = devicecache.LadderFor(false, d.TicketLadder.Keyring)
 	}
 	if d.CheckinDelay == nil {
 		d.CheckinDelay = func() int { return int(300 * (0.8 + 0.4*rand.Float64())) } //nolint:gosec // jitter, not a secret

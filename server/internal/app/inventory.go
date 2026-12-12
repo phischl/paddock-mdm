@@ -110,8 +110,17 @@ func (s *InventorySync) StoreHost(ctx context.Context, device uuid.UUID, ref por
 		if _, err := q.EnrichFindings(ctx, uuid.NullUUID{UUID: device, Valid: true}); err != nil {
 			return err
 		}
+		selection, err := loadBaselineSelection(ctx, q)
+		if err != nil {
+			return err
+		}
 		keys := []string{}
 		for _, p := range inv.Policies {
+			// A baseline result of an organization without the baseline or of an excepted check is not kept; the missing
+			// key deletes the stored row below (plan M21 decision 8).
+			if !selection.Stores(p.Key) {
+				continue
+			}
 			keys = append(keys, p.Key)
 			if err := q.UpsertPolicyResult(ctx, pgstore.UpsertPolicyResultParams{
 				DeviceID: device, OrganizationID: org, PolicyKey: p.Key, Passing: p.Passing,
@@ -126,6 +135,27 @@ func (s *InventorySync) StoreHost(ctx context.Context, device uuid.UUID, ref por
 			DeviceID: device, Keys: keys, Unanswered: unanswered,
 		})
 	})
+}
+
+// PurgeBaselineResults deletes the stored baseline results of the organization in ctx that no longer qualify, when its
+// selection differs from the one known (the fingerprint the previous call returned; empty when unknown). Hosts the
+// round does not read again would otherwise keep the rows of a baseline switched off or a check excepted since. It
+// returns the fingerprint of the selection it applied.
+func (s *InventorySync) PurgeBaselineResults(ctx context.Context, known string) (string, error) {
+	var fingerprint string
+	err := s.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+		selection, err := loadBaselineSelection(ctx, q)
+		if err != nil {
+			return err
+		}
+		fingerprint = selection.Fingerprint()
+		if fingerprint == known {
+			return nil
+		}
+		_, err = q.DeleteUnselectedBaselineResults(ctx)
+		return err
+	})
+	return fingerprint, err
 }
 
 // softwareColumns and findingColumns are the parallel arrays of the bulk statements.
@@ -451,6 +481,56 @@ func (s *InventorySync) ApplyClaimWatch(ctx context.Context, w inventory.ClaimWa
 			return n == 1, err
 		}, func(ctx context.Context, q *pgstore.Queries, eventID uuid.UUID) error {
 			return UpsertTamperFinding(ctx, q, mustOrg(ctx), device, audit.CodeDeviceTamperFleetHostClaimed, "", eventID, now)
+		})
+		if err != nil {
+			return reported, err
+		}
+		if recorded {
+			reported = append(reported, device)
+		}
+	}
+	return reported, nil
+}
+
+// InventorySharedUUIDs returns the devices that share their hardware UUID without having named their inventory host,
+// and those that still carry an episode, across organizations (platform pool; plan M5a amendment 2026-12-08 g).
+func (s *InventorySync) InventorySharedUUIDs(ctx context.Context) ([]inventory.SharedDevice, error) {
+	var out []inventory.SharedDevice
+	err := s.platform.InPlatform(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+		rows, err := q.InventorySharedUUIDs(ctx)
+		for _, r := range rows {
+			out = append(out, inventory.SharedDevice{DeviceID: r.DeviceID, OrganizationID: r.OrganizationID,
+				Affected: r.Affected, Since: nullTime(r.SharedSince), ReportedAt: nullTime(r.ReportedAt)})
+		}
+		return err
+	})
+	return out, err
+}
+
+// ApplySharedWatch applies the organization's Start and Clear in one transaction, then records
+// device.tamper_hardware_uuid_shared with a tamper finding per Report device, once per episode: the mark and the event
+// are one transaction. The only param is shared_since. It returns the reported devices.
+func (s *InventorySync) ApplySharedWatch(ctx context.Context, w inventory.SharedWatch, now time.Time) ([]uuid.UUID, error) {
+	err := s.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+		if err := q.StartHardwareUUIDShared(ctx, pgstore.StartHardwareUUIDSharedParams{At: now, DeviceIds: nonNilIDs(w.Start)}); err != nil {
+			return err
+		}
+		return q.ClearHardwareUUIDShared(ctx, nonNilIDs(w.Clear))
+	})
+	if err != nil {
+		return nil, err
+	}
+	var reported []uuid.UUID
+	for _, d := range w.Report {
+		device := d.DeviceID
+		spec := ActionSpec{Code: audit.CodeDeviceTamperHardwareUUIDShared,
+			Target: &audit.Target{Type: "device", ID: device.String()},
+			Params: map[string]any{"shared_since": audit.Timestamp(*d.Since).Format(time.RFC3339Nano)}}
+		recorded, err := s.runner.RecordOnce(ctx, spec, func(ctx context.Context, q *pgstore.Queries) (bool, error) {
+			n, err := q.MarkHardwareUUIDSharedReported(ctx, pgstore.MarkHardwareUUIDSharedReportedParams{At: now, DeviceID: device})
+			return n == 1, err
+		}, func(ctx context.Context, q *pgstore.Queries, eventID uuid.UUID) error {
+			return UpsertTamperFinding(ctx, q, mustOrg(ctx), device, audit.CodeDeviceTamperHardwareUUIDShared, "", eventID, now)
 		})
 		if err != nil {
 			return reported, err

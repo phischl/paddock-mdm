@@ -64,6 +64,12 @@ func TestACLRoleMatrix(t *testing.T) {
 
 	org, dev, account := uuid.New(), uuid.New(), uuid.New()
 	enrollment, escrow, cmdID, riCmdID, apiCmdID, diagID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	ladderOrg := uuid.New()
+	ladderKeys, err := devicecache.ParseLadderKeyring(strings.Repeat("A", 43))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ladder := devicecache.LadderFor(false, ladderKeys)
 	keyID, tokenHash, otherHash := "key-"+dev.String(), bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
 	cmd := devicecache.Command{ExpiresAt: now.Add(time.Hour), Envelope: json.RawMessage(`{}`)}
 	offer := agentrelease.Offer{Version: "1.2.3", Status: "running"}
@@ -109,7 +115,22 @@ func TestACLRoleMatrix(t *testing.T) {
 			{"PutBundlePointer over an existing pointer", func(ctx context.Context) error {
 				return cpCache.PutBundlePointer(ctx, dev, devicecache.BundlePointer{Version: 2, SHA256: "bb", ObjectKey: "o2"})
 			}},
-			{"PutTimeTicket", func(ctx context.Context) error { return cpCache.PutTimeTicket(ctx, org, []byte("ticket")) }},
+			{"PutTimeTicket", func(ctx context.Context) error {
+				return cpCache.PutTimeTicket(ctx, org, []byte("ticket"), now, now.Add(time.Hour))
+			}},
+			{"WriteTicketLadder", func(ctx context.Context) error {
+				return cpCache.WriteTicketLadder(ctx, ladderOrg, ladder, devicecache.LadderWrite{KeyVersion: 1, RungSpacing: 6 * time.Hour,
+					Slots: map[time.Time][]byte{ladder.Slot(now): []byte("rung")}, End: ladder.Slot(now), MetaExpiry: now.Add(time.Hour)})
+			}},
+			{"TicketLadderState", func(ctx context.Context) error {
+				st, err := cpCache.TicketLadderState(ctx, ladderOrg)
+				return errors.Join(err, want(len(st.Slots) == 1 && st.KeyVersion == 1, "ladder state missing"))
+			}},
+			{"PruneTicketLadder", func(ctx context.Context) error {
+				return cpCache.PruneTicketLadder(ctx, ladderOrg, []time.Time{ladder.Slot(now).Add(-6 * time.Hour)})
+			}},
+			{"PutTimeTicketKeys", func(ctx context.Context) error { return cpCache.PutTimeTicketKeys(ctx, 1, ladder.Keyring.KeyID()) }},
+			{"DeleteTicketLadder", func(ctx context.Context) error { return cpCache.DeleteTicketLadder(ctx, uuid.New()) }},
 		}},
 		{"revocation_issuer", []step{
 			{"JTIClaims.Claim", func(ctx context.Context) error {
@@ -187,6 +208,10 @@ func TestACLRoleMatrix(t *testing.T) {
 				_, _, ok, err := gwCache.Result(ctx, cmdID)
 				return errors.Join(err, want(ok, "result missing"))
 			}},
+			{"Claimed", func(ctx context.Context) error {
+				m, err := gwCache.Claimed(ctx, []uuid.UUID{cmdID, uuid.New()})
+				return errors.Join(err, want(len(m) == 2 && m[cmdID], "claimed result missing"))
+			}},
 			{"ClaimDiagnostics", func(ctx context.Context) error {
 				ok, err := gwCache.ClaimDiagnostics(ctx, dev, diagID)
 				return errors.Join(err, want(ok, "diagnostics not claimed"))
@@ -197,8 +222,8 @@ func TestACLRoleMatrix(t *testing.T) {
 				return errors.Join(err, want(ok, "escrow status missing"))
 			}},
 			{"TimeTicket", func(ctx context.Context) error {
-				b, err := gwCache.TimeTicket(ctx, org)
-				return errors.Join(err, want(string(b) == "ticket", "time ticket missing"))
+				got, err := gwCache.TimeTicket(ctx, org, now, ladder)
+				return errors.Join(err, want(string(got.Envelope) == "ticket" && got.Problem == "", "time ticket missing or ladder read refused"))
 			}},
 			{"Offer", func(ctx context.Context) error {
 				_, ok, err := gwCache.Offer(ctx)
@@ -314,6 +339,19 @@ func TestACLRoleMatrix(t *testing.T) {
 			{"DEL bp: and tt: (organization deletion)", func(ctx context.Context) error {
 				return worker.Do(ctx, worker.B().Del().Key("bp:x", "tt:x").Build()).Error()
 			}},
+			// The stall probe reads the ladder's slot fields and the metadata, never a ticket (ADR 0051 amendment
+			// 2026-12-09, plan M4c.2 decision 9).
+			{"time-ticket status and keys (HGETALL tts:, HKEYS tt::ladder)", func(ctx context.Context) error {
+				_, err1 := wkCache.TimeTicketStatus(ctx, dev)
+				_, _, err2 := wkCache.TimeTicketKeys(ctx)
+				return errors.Join(err1, err2)
+			}},
+			{"HKEYS tt:x:ladder, HGETALL tts:x and tts:current, DEL tts:x", func(ctx context.Context) error {
+				return errors.Join(worker.Do(ctx, worker.B().Hkeys().Key("tt:x:ladder").Build()).Error(),
+					worker.Do(ctx, worker.B().Hgetall().Key("tts:x").Build()).Error(),
+					worker.Do(ctx, worker.B().Hgetall().Key("tts:current").Build()).Error(),
+					worker.Do(ctx, worker.B().Del().Key("tts:x").Build()).Error())
+			}},
 			// The delete-only selector leaves the worker's own key families as they were.
 			{"HSET, HEXISTS, PEXPIREAT and DEL on dk: (unaffected by the selector)", func(ctx context.Context) error {
 				return errors.Join(worker.Do(ctx, worker.B().Hset().Key("dk:probe").FieldValue().FieldValue("f", "v").Build()).Error(),
@@ -341,7 +379,7 @@ func TestACLRoleMatrix(t *testing.T) {
 		{"api", []string{"HGETALL", "dk:x"}},
 		{"api", []string{"GET", "revocation-jti:x"}},
 		{"worker", []string{"GET", "stepup:x"}},
-		// Delete-only for the worker (selector (%W~bp:* %W~tt:* -@all +del), plan M17 amendment k): it neither reads
+		// Delete-only for the worker (selector (%W~bp:* %W~tt:* %W~tts:* -@all +del), plan M17 amendment k): it neither reads
 		// nor writes them; the gateway still cannot write them (ADR 0051 AZ-4).
 		{"worker", []string{"GET", "bp:x"}},
 		{"worker", []string{"GET", "tt:x"}},
@@ -353,9 +391,20 @@ func TestACLRoleMatrix(t *testing.T) {
 		{"worker", []string{"HSET", "tt:x", "f", "v"}},
 		{"worker", []string{"PEXPIREAT", "bp:x", "1"}},
 		{"worker", []string{"PEXPIREAT", "tt:x", "1"}},
+		// The worker reads the ladder's field names only, and the metadata only through HGETALL.
+		{"worker", []string{"HGET", "tt:x:ladder", "f"}},
+		{"worker", []string{"HGETALL", "tt:x:ladder"}},
+		{"worker", []string{"HSET", "tt:x:ladder", "f", "v"}},
+		{"worker", []string{"HSET", "tts:x", "f", "v"}},
+		{"worker", []string{"GET", "tts:x"}},
 		{"gateway", []string{"DEL", "bp:x"}},
 		{"gateway", []string{"SET", "tt:x", "v"}},
 		{"compiler", []string{"HGETALL", "cmd:x"}},
+		// The gateway only reads the time-ticket ladder and never sees its metadata (ADR 0051 amendment 2026-12-09).
+		{"gateway", []string{"HSET", "tt:x:ladder", "f", "v"}},
+		{"gateway", []string{"HDEL", "tt:x:ladder", "f"}},
+		{"gateway", []string{"DEL", "tt:x:ladder"}},
+		{"gateway", []string{"HGETALL", "tts:x"}},
 		{"escrow_reader", []string{"GET", "stepup:x"}},
 		{"escrow_reader", []string{"SET", "stepup:x", "v"}},
 		{"revocation_issuer", []string{"GET", "stepup:x"}},
@@ -379,6 +428,31 @@ func TestACLRoleMatrix(t *testing.T) {
 		err := c.Do(ctx, c.B().Arbitrary(d.args...).Build()).Error()
 		if err == nil || !strings.Contains(err.Error(), "NOPERM") {
 			t.Errorf("%s %v: err %v, want NOPERM", d.user, d.args, err)
+		}
+	}
+
+	// Commands of the time-ticket ladder no client method above sends on its own (ADR 0051 amendment 2026-12-09).
+	for _, a := range []struct {
+		user string
+		args []string
+	}{
+		{"compiler", []string{"HGET", "tt:x:ladder", "kv"}},
+		{"compiler", []string{"HKEYS", "tt:x:ladder"}},
+		{"compiler", []string{"HDEL", "tt:x:ladder", "1"}},
+		{"compiler", []string{"PEXPIREAT", "tt:x:ladder", "1"}},
+		{"compiler", []string{"HSET", "tts:x", "kv", "1"}},
+		{"compiler", []string{"HDEL", "tts:x", "kv"}},
+		{"compiler", []string{"PEXPIREAT", "tts:x", "1"}},
+		{"gateway", []string{"HGET", "tt:x:ladder", "1"}},
+		{"gateway", []string{"TIME"}},
+	} {
+		c, ok := clients[a.user]
+		if !ok {
+			c = srv.Client(t, a.user)
+			clients[a.user] = c
+		}
+		if err := c.Do(ctx, c.B().Arbitrary(a.args...).Build()).Error(); err != nil && !vk.IsValkeyNil(err) {
+			t.Errorf("%s %v: %v, want allowed", a.user, a.args, err)
 		}
 	}
 

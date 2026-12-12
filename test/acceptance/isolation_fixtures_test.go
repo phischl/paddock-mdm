@@ -35,16 +35,22 @@ type isolationWorld struct {
 	globexToken, globexDevice, globexFile, globexUnit, globexDeviceGroup string
 	// globexSim is the simulated agent of globexDevice.
 	globexSim *devicesim.Device
+	// globexSnapshotHash is the metrics hash of a compliance snapshot of globex (seedGlobexSnapshotHash).
+	globexSnapshotHash string
 	// globexLogin is the user name of the session start globexSim reported (seedGlobexLogin).
 	globexLogin string
 	// globexEnrollment is the enrollment configuration of globexToken.
 	globexEnrollment protocol.EnrollmentConfig
 	// Globex identity resources (seedGlobexIdentity).
 	globexUser, globexUserGroup, globexProfile, globexAssignment string
+	// globexOffboarding is an offboarding of globexUser (seedGlobexIdentity).
+	globexOffboarding string
 	// globexUpstream is the Authentik pk of an upstream group whose only member is a globex user (seedGlobexUpstream).
 	globexUpstream string
 	// globexRevocation is a Destroy request of globexDevice that waits for its approval (seedGlobexDevices).
 	globexRevocation string
+	// globexChangeRequest is an open four-eyes change request of globex (seedGlobexChangeRequest).
+	globexChangeRequest string
 	// globexCVE is a vulnerability found on globexDevice only (seedGlobexDevices).
 	globexCVE string
 	// globexHold is a package hold of globexDeviceGroup (seedGlobexDevices).
@@ -79,6 +85,37 @@ type isolationWorld struct {
 	globexExport string
 	// globexDiagnostics is a diagnostics bundle of globexDevice (seedGlobexDiagnostics).
 	globexDiagnostics string
+	// globexHandoverDevice is a globex device of its own with one hand-over (seedGlobexHandover): globexDevice has a
+	// pending destroy, which refuses a hand-over.
+	globexHandoverDevice string
+	// globexHandover is the hand-over of globexHandoverDevice.
+	globexHandover string
+}
+
+// seedGlobexHandover enrolls a further globex device and hands it over to globexUser as carol, so a device's hand-over
+// list has globex data to find. Both switches are off, so the hand-over queues no command and moves no assignment.
+func seedGlobexHandover(t *testing.T, w *isolationWorld) {
+	t.Helper()
+	hostname := "globex-iso-handover-" + uniqueSuffix()
+	dev, s := enroll(t, w.globexEnrollment, hostname)
+	if s.Status != "active" {
+		t.Fatalf("globex hand-over device enrollment %+v", s)
+	}
+	w.globexHandoverDevice = dev.DeviceID
+	w.globexIDs = append(w.globexIDs, w.globexHandoverDevice)
+	res := call(t, w.carol, http.MethodPost, "/api/v1/devices/"+dev.DeviceID+"/hand-over", map[string]any{
+		"new_owner_ids": []string{w.globexUser}, "reason": "globex isolation hand-over", "confirm_hostname": hostname,
+		"move_login_assignments": false, "rotate_local_admin": false,
+	})
+	expectStatus(t, res, http.StatusOK, "")
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := res.JSON(&out); err != nil || out.ID == "" {
+		t.Fatalf("globex hand-over %s: %v", res.Body, err)
+	}
+	w.globexHandover = out.ID
+	w.globexIDs = append(w.globexIDs, w.globexHandover)
 }
 
 // seedGlobexDiagnostics requests a diagnostics bundle of globexDevice as carol once and adds its ID to the globex IDs.
@@ -313,8 +350,9 @@ func settingsOnlyConfig(t *testing.T, p *env.Portal) map[string]any {
 // group — all named "globex-iso…" so the list searches find them. They are deleted when the gate ends.
 func seedGlobexIdentity(t *testing.T, w *isolationWorld) {
 	t.Helper()
+	username := "globex-iso-" + uniqueSuffix() + "@globex.test"
 	res := call(t, w.carol, http.MethodPost, "/api/v1/users", map[string]string{
-		"username": "globex-iso-" + uniqueSuffix() + "@globex.test", "display_name": "globex-iso user",
+		"username": username, "display_name": "globex-iso user",
 	})
 	expectStatus(t, res, http.StatusCreated, "")
 	var created struct {
@@ -342,7 +380,19 @@ func seedGlobexIdentity(t *testing.T, w *isolationWorld) {
 	})
 	expectStatus(t, res, http.StatusCreated, "")
 	w.globexAssignment = createdID(w.top, w.carol, "/api/v1/profile-assignments", res)
-	w.globexIDs = append(w.globexIDs, w.globexUser, w.globexUserGroup, w.globexProfile, w.globexAssignment)
+	// An offboarding that touches nothing in the identity provider: the user has no administrator account.
+	res = call(t, w.carol, http.MethodPost, "/api/v1/users/"+w.globexUser+"/offboard", map[string]any{
+		"steps": []string{"revoke_api_tokens"}, "reason": "isolation gate", "confirm_username": username,
+	})
+	expectStatus(t, res, http.StatusOK, "")
+	var offboarding struct {
+		ID string `json:"id"`
+	}
+	if err := res.JSON(&offboarding); err != nil {
+		t.Fatal(err)
+	}
+	w.globexOffboarding = offboarding.ID
+	w.globexIDs = append(w.globexIDs, w.globexUser, w.globexUserGroup, w.globexProfile, w.globexAssignment, w.globexOffboarding)
 }
 
 // seedGlobexOwnersAndLogins makes, as carol, globexUser the owner of globexDevice and switches login history on
@@ -424,6 +474,9 @@ func seedGlobexDevices(t *testing.T, w *isolationWorld) {
 	pkg := "globex-iso-pkg-" + uniqueSuffix()
 	storeInventory(t, dev.DeviceID, [][2]string{{pkg, "1.0"}}, [][4]string{{w.globexCVE, pkg, "1.0", "7.5"}})
 	w.globexIDs = append(w.globexIDs, w.globexCVE)
+	seedGlobexBaseline(t, dev.DeviceID)
+	w.globexChangeRequest = seedGlobexChangeRequest(t, dev.DeviceID)
+	w.globexIDs = append(w.globexIDs, w.globexChangeRequest)
 	// A Destroy waits for its second approval forever: nothing is ever issued.
 	stepUp(t, w.carol, env.Carol, true)
 	hostname := getDevice(t, w.carol, dev.DeviceID).Hostname
@@ -527,6 +580,21 @@ var isolationFixtures = map[string]isolationFixture{
 	}},
 	"GET /api/v1/patch-compliance/export": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/patch-compliance/export?format=json", nil
+	}},
+	"GET /api/v1/compliance/current": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/compliance/current", nil
+	}},
+	"GET /api/v1/compliance/snapshots": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/compliance/snapshots?page_size=100", nil
+	}},
+	"GET /api/v1/compliance/snapshots/export": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		now := time.Now().UTC()
+		return "/api/v1/compliance/snapshots/export?format=json&from=" + now.AddDate(0, 0, -30).Format(time.DateOnly) +
+			"&to=" + now.Format(time.DateOnly), nil
+	}},
+	// A day without a snapshot of the caller's organization is 404 whatever other organizations hold.
+	"GET /api/v1/compliance/snapshots/{day}": {kind: isoItem, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/compliance/snapshots/" + time.Now().UTC().AddDate(0, 0, 1).Format(time.DateOnly), nil
 	}},
 	"GET /api/v1/attention/devices": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/attention/devices?page_size=100", nil
@@ -789,6 +857,9 @@ var isolationFixtures = map[string]isolationFixture{
 	"POST /api/v1/devices/{id}/update-agent":       itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/update-agent" }, nil),
 	"POST /api/v1/devices/{id}/uninstall": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/uninstall" },
 		map[string]any{"mode": "leave", "confirm_hostname": "x", "reason": "isolation"}),
+	"GET /api/v1/devices/{id}/uninstall/release-file": itemFixture(func(w *isolationWorld) string {
+		return "/api/v1/devices/" + w.globexDevice + "/uninstall/release-file"
+	}, nil),
 	"POST /api/v1/devices/{id}/uninstall/cancel": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/uninstall/cancel" }, nil),
 	"POST /api/v1/devices/{id}/encrypt": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/encrypt" },
 		map[string]any{"confirm_hostname": "x", "reason": "isolation", "backup_confirmed": true}),
@@ -802,6 +873,12 @@ var isolationFixtures = map[string]isolationFixture{
 	"GET /api/v1/devices/{id}/logins": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/logins" }, nil),
 	"PUT /api/v1/devices/{id}/owners": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/owners" },
 		map[string]any{"user_ids": []string{}}),
+	"POST /api/v1/devices/{id}/hand-over": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/hand-over" },
+		map[string]any{"new_owner_ids": []string{}, "reason": "isolation", "confirm_hostname": "x"}),
+	"GET /api/v1/devices/{id}/handovers": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/handovers" }, nil),
+	"PUT /api/v1/devices/{id}/handovers/{handover_id}/checklist": itemFixture(func(w *isolationWorld) string {
+		return "/api/v1/devices/" + w.globexDevice + "/handovers/" + uuid.NewString() + "/checklist"
+	}, map[string]any{"boot_pin_changed": true, "previous_user_data_handled": true}),
 	"PUT /api/v1/devices/{id}/name": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/name" },
 		map[string]any{"name": "isolation-name"}),
 	"GET /api/v1/devices/{id}/effective-config": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/effective-config" }, nil),
@@ -850,6 +927,14 @@ var isolationFixtures = map[string]isolationFixture{
 	"POST /api/v1/users/{id}/enrolment-link":   itemFixture(func(w *isolationWorld) string { return "/api/v1/users/" + w.globexUser + "/enrolment-link" }, nil),
 	"GET /api/v1/users/{id}/devices":           itemFixture(func(w *isolationWorld) string { return "/api/v1/users/" + w.globexUser + "/devices" }, nil),
 	"GET /api/v1/users/{id}/effective-profile": itemFixture(func(w *isolationWorld) string { return "/api/v1/users/" + w.globexUser + "/effective-profile" }, nil),
+	"GET /api/v1/users/{id}/offboarding-plan":  itemFixture(func(w *isolationWorld) string { return "/api/v1/users/" + w.globexUser + "/offboarding-plan" }, nil),
+	"POST /api/v1/users/{id}/offboard": itemFixture(func(w *isolationWorld) string { return "/api/v1/users/" + w.globexUser + "/offboard" },
+		map[string]any{"steps": []string{"lock_user"}, "reason": "taken over by acme", "confirm_username": "x@globex.test"}),
+	"GET /api/v1/user-offboardings": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/user-offboardings?page_size=100", nil
+	}},
+	"GET /api/v1/user-offboardings/{id}":        itemFixture(func(w *isolationWorld) string { return "/api/v1/user-offboardings/" + w.globexOffboarding }, nil),
+	"POST /api/v1/user-offboardings/{id}/retry": itemFixture(func(w *isolationWorld) string { return "/api/v1/user-offboardings/" + w.globexOffboarding + "/retry" }, nil),
 
 	"GET /api/v1/user-groups": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/user-groups?page_size=100", nil
@@ -927,6 +1012,32 @@ var isolationFixtures = map[string]isolationFixture{
 		map[string]any{"confirm_hostname": "x"}),
 	"POST /api/v1/devices/{id}/destroy": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/destroy" },
 		map[string]any{"confirm_hostname": "x"}),
+	"GET /api/v1/settings/approvals": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/settings/approvals", nil
+	}},
+	"PUT /api/v1/settings/approvals": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/settings/approvals", map[string]any{"four_eyes_enabled": false}
+	}},
+	"GET /api/v1/change-requests": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/change-requests?page_size=100", nil
+	}},
+	// acme has four-eyes off: a request naming globex's profile is refused before its target is read.
+	"POST /api/v1/change-requests": {kind: isoOwnRefused, refusal: "invalid_state", request: func(_ *testing.T, w *isolationWorld) (string, any) {
+		return "/api/v1/change-requests", map[string]any{"operation": "updatePermissionProfile",
+			"path_params": map[string]string{"id": w.globexProfile}, "body": map[string]any{"class": "full"}, "reason": "isolation"}
+	}},
+	"GET /api/v1/change-requests/{id}": itemFixture(func(w *isolationWorld) string {
+		return "/api/v1/change-requests/" + w.globexChangeRequest
+	}, nil),
+	"POST /api/v1/change-requests/{id}/approve": itemFixture(func(w *isolationWorld) string {
+		return "/api/v1/change-requests/" + w.globexChangeRequest + "/approve"
+	}, nil),
+	"POST /api/v1/change-requests/{id}/reject": itemFixture(func(w *isolationWorld) string {
+		return "/api/v1/change-requests/" + w.globexChangeRequest + "/reject"
+	}, map[string]any{"reason": "isolation"}),
+	"POST /api/v1/change-requests/{id}/cancel": itemFixture(func(w *isolationWorld) string {
+		return "/api/v1/change-requests/" + w.globexChangeRequest + "/cancel"
+	}, nil),
 	"GET /api/v1/revocation-requests": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/revocation-requests?page_size=100", nil
 	}},
@@ -998,6 +1109,21 @@ var isolationFixtures = map[string]isolationFixture{
 	"PUT /api/v1/settings/updates": {kind: isoOwn, request: func(t *testing.T, w *isolationWorld) (string, any) {
 		return "/api/v1/settings/updates", currentUpdateSettings(t, w.alice)
 	}},
+	"GET /api/v1/settings/reboot": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return rebootSettingsPath, nil
+	}},
+	"PUT /api/v1/settings/reboot": {kind: isoOwn, request: func(t *testing.T, w *isolationWorld) (string, any) {
+		return rebootSettingsPath, currentRebootSettings(t, w.alice)
+	}},
+	"GET /api/v1/device-groups/{id}/reboot-policy": itemFixture(func(w *isolationWorld) string {
+		return rebootGroupPath(w.globexRequestGroup)
+	}, nil),
+	"PUT /api/v1/device-groups/{id}/reboot-policy": itemFixture(func(w *isolationWorld) string {
+		return rebootGroupPath(w.globexRequestGroup)
+	}, rebootBody("notify", 7)),
+	"DELETE /api/v1/device-groups/{id}/reboot-policy": itemFixture(func(w *isolationWorld) string {
+		return rebootGroupPath(w.globexRequestGroup)
+	}, nil),
 	"GET /api/v1/settings/rollout": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/settings/rollout", nil
 	}},
@@ -1016,6 +1142,19 @@ var isolationFixtures = map[string]isolationFixture{
 	"PUT /api/v1/settings/patch-sla": {kind: isoOwn, request: func(t *testing.T, w *isolationWorld) (string, any) {
 		return "/api/v1/settings/patch-sla", currentPatchSLA(t, w.alice)
 	}},
+	"GET /api/v1/settings/baseline": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/settings/baseline", nil
+	}},
+	"PUT /api/v1/settings/baseline": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/settings/baseline", map[string]any{"enabled": false, "exceptions": []any{}}
+	}},
+	"GET /api/v1/baseline": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/baseline", nil
+	}},
+	"GET /api/v1/baseline/{key}/devices": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
+		return "/api/v1/baseline/" + isolationBaselineKey + "/devices?page_size=100", nil
+	}},
+	"GET /api/v1/devices/{id}/baseline": itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/baseline" }, nil),
 	"GET /api/v1/package-holds": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/package-holds?page_size=100", nil
 	}},
@@ -1073,6 +1212,7 @@ var listParents = map[string]func(w *isolationWorld) string{
 	"/api/v1/device-groups/{id}/devices":    func(w *isolationWorld) string { return w.globexDeviceGroup },
 	"/api/v1/user-groups/{id}/members":      func(w *isolationWorld) string { return w.globexUserGroup },
 	"/api/v1/devices/{id}/commands":         func(w *isolationWorld) string { return w.globexDevice },
+	"/api/v1/devices/{id}/handovers":        func(w *isolationWorld) string { return w.globexHandoverDevice },
 	"/api/v1/devices/{id}/software":         func(w *isolationWorld) string { return w.globexDevice },
 	"/api/v1/devices/{id}/managed-software": func(w *isolationWorld) string { return w.globexDevice },
 	"/api/v1/software-catalog/{id}/devices": func(w *isolationWorld) string { return w.globexEntry },
@@ -1085,7 +1225,15 @@ var listParents = map[string]func(w *isolationWorld) string{
 	"/api/v1/users/{id}/devices":            func(w *isolationWorld) string { return w.globexUser },
 	"/api/v1/devices/{id}/logins":           func(w *isolationWorld) string { return w.globexDevice },
 	"/api/v1/devices/{id}/diagnostics":      func(w *isolationWorld) string { return w.globexDevice },
+	"/api/v1/devices/{id}/baseline":         func(w *isolationWorld) string { return w.globexDevice },
 }
+
+// isolationBaselineKey is the baseline check of the gate's seeded results; the key is a catalog value, not an
+// organization's resource, so alice lists her own (empty) results for it.
+const isolationBaselineKey = "bl_secure_boot_enabled"
+
+// listCatalogParams resolve the catalog key of a collection GET that is not below a resource of an organization.
+var listCatalogParams = map[string]string{"/api/v1/baseline/{key}/devices": isolationBaselineKey}
 
 func fixtureKey(method, path string) string { return strings.ToUpper(method) + " " + path }
 
@@ -1096,6 +1244,11 @@ var listIsolationQueries = map[string][]url.Values{
 	"/api/v1/device-groups": {
 		{"q": {"globex isolation"}},
 		{"q": {"isolation"}, "sort": {"-created_at"}, "page_size": {"100"}},
+	},
+	// The worker takes globex's snapshot of the day like acme's; a day range must show alice her own. The hash search
+	// is in listIsolationDynamicQueries: a hash is known only once the snapshot exists.
+	"/api/v1/compliance/snapshots": {
+		{"from": {isolationVerifyDay}, "sort": {"day"}, "page_size": {"100"}},
 	},
 	"/api/v1/audit-events": {
 		{"q": {"globex isolation"}},
@@ -1162,6 +1315,7 @@ var listIsolationQueries = map[string][]url.Values{
 	"/api/v1/device-groups/{id}/devices": {{"q": {"globex-iso"}}, {"state": {"active"}}},
 	"/api/v1/users":                      {{"q": {"globex-iso"}}, {"source": {"local"}, "sort": {"-created_at"}, "page_size": {"100"}}},
 	"/api/v1/user-groups":                {{"q": {"globex-iso"}}},
+	"/api/v1/user-offboardings":          {{"q": {"globex-iso"}}, {"state": {"completed"}, "sort": {"-created_at"}, "page_size": {"100"}}},
 	"/api/v1/user-groups/{id}/members":   {{"q": {"globex-iso"}}, {"source": {"local"}}},
 	"/api/v1/permission-profiles":        {{"q": {"globex-iso"}}, {"class": {"restricted"}, "page_size": {"100"}}},
 	"/api/v1/profile-assignments":        {{"q": {"globex-iso"}}, {"subject_type": {"group"}, "page_size": {"100"}}},
@@ -1169,6 +1323,7 @@ var listIsolationQueries = map[string][]url.Values{
 	// seedGlobexUpstream is carol's, never alice's.
 	"/api/v1/upstream-groups":               {{"q": {"globex-iso"}}, {"page_size": {"100"}}},
 	"/api/v1/devices/{id}/commands":         {{"q": {"rotate"}}, {"type": {"rotate_admin_password"}, "status": {"pending", "delivered"}}},
+	"/api/v1/devices/{id}/handovers":        {{"q": {"globex isolation"}}, {"sort": {"created_at"}}, {"sort": {"-created_at"}, "page_size": {"100"}}},
 	"/api/v1/software":                      {{"q": {"globex-iso"}}, {"has_vulnerabilities": {"true"}, "page_size": {"100"}}},
 	"/api/v1/vulnerabilities":               {{"q": {"CVE-2099"}, "page_size": {"100"}}, {"severity": {"high"}, "page_size": {"100"}}},
 	"/api/v1/devices/{id}/software":         {{"q": {"globex-iso"}}},
@@ -1185,6 +1340,11 @@ var listIsolationQueries = map[string][]url.Values{
 	"/api/v1/devices/{id}/bundles":          {{"outcome": {"applied", "none"}}},
 	"/api/v1/config-status":                 {{"q": {"globex-iso"}, "page_size": {"100"}}, {"status": {"failed"}, "page_size": {"100"}}},
 	"/api/v1/vulnerabilities/{cve}/devices": {{"q": {"globex-iso"}}},
+	// globex's baseline is on with one failing result on globexDevice (seedGlobexBaseline).
+	"/api/v1/baseline/{key}/devices": {{"result": {"failing"}, "page_size": {"100"}}, {"sort": {"-failing_since"}}},
+	"/api/v1/devices/{id}/baseline":  {{"q": {"secure"}}, {"sort": {"-severity"}}},
+	// globex's open change request (seedGlobexChangeRequest).
+	"/api/v1/change-requests": {{"q": {"globex-iso"}}, {"state": {"requested"}, "operation": {"updatePermissionProfile"}, "page_size": {"100"}}},
 	"/api/v1/revocation-requests": {
 		{"q": {"globex-iso"}},
 		{"action": {"destroy"}, "status": {"requested"}, "page_size": {"100"}},
@@ -1286,6 +1446,28 @@ var listSeeds = map[string]func(t *testing.T, w *isolationWorld){
 	"/api/v1/devices/{id}/diagnostics": seedGlobexDiagnostics,
 	"/api/v1/users/{id}/software":      seedGlobexUserSoftware,
 	"/api/v1/compile-warnings":         seedGlobexCompileWarning,
+	"/api/v1/compliance/snapshots":     seedGlobexSnapshotHash,
+}
+
+// seedGlobexSnapshotHash reads the hash of a snapshot of globex, which the worker takes on its own round (at start and
+// every 15 minutes), so that the hash search runs on a value of globex's data instead of a guess.
+func seedGlobexSnapshotHash(t *testing.T, w *isolationWorld) {
+	t.Helper()
+	waitOSV(t, "a compliance snapshot of globex", 17*time.Minute, 15*time.Second, func() bool {
+		res := call(t, w.carol, http.MethodGet, "/api/v1/compliance/snapshots?page_size=10", nil)
+		expectStatus(t, res, http.StatusOK, "")
+		var page struct {
+			Items []complianceSnapshotRow `json:"items"`
+		}
+		if err := res.JSON(&page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Items) == 0 {
+			return false
+		}
+		w.globexSnapshotHash = page.Items[0].MetricsSHA256
+		return w.globexSnapshotHash != ""
+	})
 }
 
 // seedGlobexUserSoftware offers globexEntry to a new globex user who owns no device, so no globex bundle changes (plan
@@ -1532,6 +1714,11 @@ var listIsolationDynamicQueries = map[string][]func(w *isolationWorld) url.Value
 	"/api/v1/attention/devices": {
 		func(w *isolationWorld) url.Values { return url.Values{"device_id": {w.globexDevice}} },
 	},
+	"/api/v1/compliance/snapshots": {
+		func(w *isolationWorld) url.Values {
+			return url.Values{"q": {w.globexSnapshotHash}, "page_size": {"100"}}
+		},
+	},
 	"/api/v1/audit-events": {
 		// Successes only: acme's own failed attempts on the globex device (the item checks above) are acme events that
 		// carry the ID alice sent.
@@ -1552,4 +1739,55 @@ func currentMCPPolicy(t *testing.T, p *env.Portal, path string) map[string]any {
 	}
 	return map[string]any{"enabled": cur["enabled"], "write_enabled": cur["write_enabled"], "mode": cur["mode"],
 		"allowed_operations": cur["allowed_operations"]}
+}
+
+// seedGlobexChangeRequest stores an open change request of globex as a requester would leave it (four-eyes approval,
+// plan M21 decision 27) and returns its ID; the change request endpoints need data of their own to make the isolation
+// checks non-vacuous. Nobody approves it, and it expires after 7 days.
+func seedGlobexChangeRequest(t *testing.T, device string) string {
+	t.Helper()
+	dsn, err := stack.PaddockOwnerDSN()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testContext(t, time.Minute)
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	id := uuid.Must(uuid.NewV7())
+	if _, err := conn.Exec(ctx, `INSERT INTO change_request (id, organization_id, operation, path_params, body, reason, state,
+		requested_by, requested_by_name, expires_at)
+		SELECT $2, organization_id, 'updatePermissionProfile', jsonb_build_object('id', $3::text), '{"class":"full"}',
+		  'globex-iso change', 'requested', $4, 'globex-iso requester', now() + interval '7 days'
+		FROM device WHERE id = $1`, device, id, uuid.NewString(), uuid.Must(uuid.NewV7())); err != nil {
+		t.Fatal(err)
+	}
+	return id.String()
+}
+
+// seedGlobexBaseline switches globex's baseline on and stores one failing result for its device, as the worker would
+// from Fleet; the lists of the baseline need data of their own to make the isolation checks non-vacuous.
+func seedGlobexBaseline(t *testing.T, device string) {
+	t.Helper()
+	dsn, err := stack.PaddockOwnerDSN()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testContext(t, time.Minute)
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(ctx, `INSERT INTO organization_baseline (organization_id, enabled)
+		SELECT organization_id, true FROM device WHERE id = $1 ON CONFLICT (organization_id) DO UPDATE SET enabled = true`, device); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO inventory_policy_result (device_id, organization_id, policy_key, passing, updated_at, failing_since)
+		SELECT id, organization_id, $2, false, now(), now() - interval '1 hour' FROM device WHERE id = $1
+		ON CONFLICT (device_id, policy_key) DO NOTHING`, device, isolationBaselineKey); err != nil {
+		t.Fatal(err)
+	}
 }
