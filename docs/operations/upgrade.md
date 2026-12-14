@@ -223,6 +223,17 @@ older notes are in the *Archive*.
 
 ### 0.1.0-alpha.12, from 0.1.0-alpha.11
 
+The release notes of this release carry these lines (the lines of `CHANGELOG.md` are authoritative):
+
+```text
+Schema: migrations 00165–00192 (control-plane database; 00166 and 00170–00179 are unused numbers; new tables, columns, constraints, functions, triggers, policies, grants and indexes and a recreated attention view, 00165 runs without a transaction, fills its ten new key tables and moves 58 foreign keys onto them, 00184 marks superseded bundle versions for deletion, 00188 fills the new deletion columns of pending organization deletions, 00184, 00189 and 00190 build indexes concurrently); audit unchanged.
+Upgrade: from 0.1.0-alpha.11: steps: ./paddock upgrade creates .secrets/time_ticket_ladder_key itself; with the dead man's switch on, Valkey needs up to about 28 KB more per organization; once ./paddock bundles prune reports would delete 0, follow "Object store after a large deletion" if the bundles bucket held more than 20 000 objects per GiB of PADDOCK_RUSTFS_MEM_LIMIT; after a rollback, run ./paddock bundles prune --yes once after the next upgrade
+Agents: supports 0.1.0-alpha.10, 0.1.0-alpha.11, 0.1.0-alpha.12
+```
+
+**No OpenBao changes.** The release adds no Transit keys, policies or AppRoles: run `./paddock upgrade` without
+`BAO_TOKEN`. The step `openbao` is skipped.
+
 **The compiler's delete right (plan M17 amendment w).** The step `buckets` creates the policy
 `paddock-bundles-compiler-prune` (delete below `org/*/devices/*/bundles/` of the bundles bucket, nothing else) and
 attaches it to the compiler user next to `paddock-bundles-compiler`, which stays as it is; it prints
