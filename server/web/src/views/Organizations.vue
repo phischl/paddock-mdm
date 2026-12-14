@@ -228,7 +228,13 @@ async function saveDomains(): Promise<void> {
           :label="t(organizationStatus(item.status).label)"
         />
         <StatusChip
-          v-if="deletionPending(item) && item.deletion"
+          v-if="deletionPending(item) && item.deletion && item.deletion.uninstalls_issued_at === null"
+          status="warn"
+          :label="t('organizations.deletion.issuing', { count: item.deletion.uninstalls_issued })"
+          :data-testid="'org-deletion-issuing-' + item.slug"
+        />
+        <StatusChip
+          v-else-if="deletionPending(item) && item.deletion"
           status="warn"
           :label="t('organizations.deletion.pending', { date: formatDateTime(item.deletion.delete_after, locale) })"
           :data-testid="'org-deletion-pending-' + item.slug"

@@ -63,11 +63,14 @@ expect "$(absent 2)" abort "any other exit status"
 # The alias reaches no endpoint here: rc must list it, i.e. accept the URL export_rc_host builds.
 KEY=-Oaccess SECRET='-s/e:c@r%e+t='
 export_rc_host t http://127.0.0.1:9 KEY SECRET
-if docker run --rm -e HOME=/tmp -e RC_HOST_t --entrypoint rc "$RC_IMAGE" alias list --json 2>&1 |
-  grep -q '"endpoint": "http://127.0.0.1:9"'; then
+# The output is kept, not piped into grep -q, so a failure shows what docker or rc said (image pull, start-up, parse).
+rc_status=0
+rc_out="$(docker run --rm -e HOME=/tmp -e RC_HOST_t --entrypoint rc "$RC_IMAGE" alias list --json 2>&1)" || rc_status=$?
+if grep -q '"endpoint": "http://127.0.0.1:9"' <<<"$rc_out"; then
   echo "ok   rc accepts RC_HOST with a key beginning with - and reserved characters in the secret"
 else
-  echo "FAIL rc rejects the RC_HOST value of export_rc_host"
+  echo "FAIL rc rejects the RC_HOST value of export_rc_host (docker run exit $rc_status, image $RC_IMAGE), output:"
+  printf '%s\n' "$rc_out" | sed 's/^/     | /'
   failures=$((failures + 1))
 fi
 

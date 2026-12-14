@@ -257,8 +257,22 @@ Pool modes (`db.openPool`; pinned by `TestPoolQueryExecModes`):
 
 Planning cost, measured read-only on the development stack for PDK-1079: median 0.11 ms per query, p99 3.9 ms,
 maximum 5.6 ms. The round trips are unchanged (one per query), so plan M17 amendment j's "no extra statement per
-transaction" still holds. `TestOrganizationPoolPlansPerExecution` seeds 70 000 devices and bounds each of the former
-catastrophic queries to 1 s in the large organization after six runs in a small one on the same connection.
+transaction" still holds. `TestOrganizationPoolPlansPerExecution` seeds 70 000 devices and bounds the tuples each of
+the former catastrophic queries reads in the large organization after six runs in a small one on the same connection
+(ADR 0055 amendment 2026-12-09 (7); a wall-clock bound measured the host's load, not the plan).
+
+The attention view `attention_condition` is computed by the function `paddock_attention_conditions()` (PDK-1283, ADR 0055
+amendment 2026-12-09 (8) and 2026-12-10 (8b)): `SECURITY INVOKER`, so row-level security applies, with the function-local
+settings `search_path = pg_catalog, public, pg_temp` and `enable_nestloop = off`, and with a body that reads `device` and
+`device_status` once as materialized CTEs. While PostgreSQL has no statistics of an organization it estimates one device
+and plans nested loops over every device pair; with nested loops off every join is a hash join in every statistics
+state. `TestAttentionPlansBoundedInEveryStatisticsState` seeds 70 000 devices, takes the states stale (an organization
+loaded after the last `ANALYZE`), none (no statistics) and current, and holds the six attention queries to 10 tuples per
+device; measured, they read 420 041 (stale), 420 039 (none) and 210 057 (current) tuples and answer in 0.3 to 0.5 s,
+where the view alone ran for minutes in the first two states. Each of these calls on a 70 000-device organization
+writes about 20 to 30 MB of temporary files at PostgreSQL's default `work_mem` (the materialized CTEs and hash joins);
+this is expected and needs no tuning, but count it when sizing the database volume's free space and I/O for many
+concurrent attention reads on large organizations.
 
 Ingest CPU per event with and without per-execution planning (N2 method, ADR 0055 decision 3): +28 % CPU seconds per
 1 000 events (median, postgres +36 %; two pairs, +32 % and +24 %), far above the 5 % budget. This led to the
@@ -317,6 +331,21 @@ next to 100 000, and the check fell from 2 065 to 6 buffers); `TestParentAutoana
 settings are table storage parameters and survive a pgBackRest restore. Runbook: after a large enrolment or identity
 import, if check-ins or writes of that organization slow down, run `ANALYZE device;` (or `ANALYZE app_user,
 user_group;`) in the `paddock` database.
+
+Since alpha.12 (ADR 0055 amendments 2026-11-16 (4) and 2026-12-08 (5), PDK-1095, migration 00165) the 58 foreign keys
+on `(organization_id, id)` reference narrow key tables instead of their ten parents: `device_org_key`,
+`device_group_org_key`, `app_user_org_key`, `software_catalog_entry_org_key`, `notification_destination_org_key`,
+`user_group_org_key`, `permission_profile_org_key`, `config_rollout_org_key`, `software_source_org_key` and
+`notification_delivery_org_key`. Each holds only `(organization_id, id)` with the indexes `(organization_id, id)` and
+`(id)`, so every plan PostgreSQL can choose for the check reads one row, whatever the statistics know of the
+organization; on the parents, indexes led by `organization_id` let the check read the whole organization per written
+row. Triggers on the parent insert and delete the keys, and a deferred foreign key from each parent to its key table
+keeps them complete. `TestOrganizationKeyCheckUnderStaleStatistics` reproduces the state of PDK-1091 (one-device
+organizations analyzed, then 10 000 devices of one organization unanalyzed): the check reads 4 shared buffers on
+`device_org_key` against 184 on `device`, and 2 000 `device_command` inserts read no index of `device` led by
+`organization_id`. `TestOrganizationForeignKeysReferenceKeyTables` keeps every foreign key on `organization_id`
+pointed at a table whose indexes on the referenced columns are unique and keyed on those columns only. The autoanalyze
+settings of migration 00160 and the runbook line above stay for the queries of the portal and the rounds.
 
 ## Authentik web workers
 
@@ -470,7 +499,10 @@ has about 260 GB free). A full set is roughly:
 
 Measure the size of one full backup with `./paddock compose run --rm --no-deps pgbackrest info` and multiply it by
 `retention_full`. `PaddockBackupRepoFull` fires below 10 % free space; a full volume stops pgBackRest and the backup
-role. Every backup target holds another copy of the same set, so size those disks the same way. The figures of
+role. Every backup target holds another copy of the set; a versioned S3 target additionally keeps what the mirror deleted for
+its noncurrent-version window, so size it for `retention_full + window_days × 24 / full_interval_hours` full backups of
+both databases plus the WAL of `window_days` more days and the snapshots and dumps expired in that window (with the
+defaults and the recommended 30-day window: 14 + 30 = 44 full backups instead of 14). The figures of
 `docs/operations/backup.md` ("What is backed up") are the defaults the sizing assumes.
 
 ## Memory limits
@@ -524,7 +556,15 @@ Valkey grows with the devices it serves: every live device keeps its identity ke
 every device of a deleted organization that has not reported its removal keeps its key and its signed uninstall for
 365 days after the deletion (about 2.3 KB each). Size the limit by
 
-`PADDOCK_VALKEY_MEM_LIMIT ≥ 2 × (64 MiB + live devices × 2.0 KB + offboarded devices × 2.3 KB)`
+`PADDOCK_VALKEY_MEM_LIMIT ≥ 2 × (64 MiB + live devices × 2.0 KB + offboarded devices × 2.3 KB + organizations with the dead man's switch on × 28 KB + organizations × 0.2 KB)`
+
+The two organization terms are the pre-signed time tickets of the dead man's switch and their metadata (ADR 0065).
+28 KB is an upper bound per organization: its tickets reach 15 to 57 slots of 6 hours ahead, depending on its period
+and warnings, and 57 is the most; the terms do not depend on how far apart the tickets are.
+
+The compiler's round also maintains these tickets. At 10 000 organizations with the switch on it adds about 20 000 read
+transactions to a round of 10 minutes, about 30 to 60 seconds per round; plan the compiler's database connections and
+CPU with that in mind (`docs/operations/revocation.md`, *Time-ticket issuance stalled*, has the rebuild times).
 
 Count the devices of an organization from the moment its deletion runs as offboarded devices. The deletion frees each
 device's live entries before it writes its offboarded ones, page by page, so a deleting organization never holds both.
@@ -564,17 +604,32 @@ limit, clients see failed uploads and the audit writer retries; raise `PADDOCK_A
 
 The control plane's `rustfs` needs **1 GiB of `PADDOCK_RUSTFS_MEM_LIMIT` per 20 000 objects, at least 2 GiB**. Count
 every bundle version that is stored, plus the escrow objects (one LUKS header per encrypted disk, diagnostics while
-they are retained). A device gets a new bundle version with every recompile, and until it is pruned every version stays:
-a test installation held about 69 per device after twelve days. `./paddock bundles prune` (a dry run) prints the number
-it would remove; `./paddock bundles prune --yes` removes every version but the newest two per device and anything younger
-than 10 minutes. Run it after large recompiles and in the monthly capacity review. A `--yes` run is audited
-(`platform.bundle_versions_pruned`, system actor `paddock-server admin`; the person is known from the host's own access
-control, as for RR-90); the dry run is not. The portal's bundle history stays. After an in-place restore, do not run `bundles prune --yes` until the recompile that follows it has finished. Automatic pruning is planned for
-0.1.0-alpha.12. The figure comes from the §62 measurement of plan M17 amendment s on RustFS 1.0.4: at 2 GiB the
+they are retained). The store holds **two bundle objects per device** (its current and its previous version), plus the
+versions published in the last 10 minutes and those whose deletion failed and waits for a retry an hour later: a
+recompile marks the version it makes the third-newest, and the compiler deletes its object 10 minutes later by itself,
+at most 2 000 objects per organization per prune round (one round a minute; counter
+`paddock_compiler_bundle_objects_pruned_total`, alert `PaddockBundlePruneFailing`, `docs/operations/monitoring.md`);
+after a recompile of a 20 000-device organization the superseded versions are gone about 25 minutes later. The
+portal's bundle history stays. `./paddock bundles
+prune` (a dry run) prints the number of versions beyond the newest two it would remove; in normal operation that is only
+versions younger than 10 minutes and deferred ones. It remains the check and the manual tool: `./paddock bundles prune
+--yes` removes every version but the newest two per device and anything younger than 10 minutes; run the dry run in the
+monthly capacity review. A `--yes` run is audited (`platform.bundle_versions_pruned`, system actor `paddock-server
+admin`; the person is known from the host's own access control, as for RR-90); the dry run and the compiler's own
+deletions are not (the compiler writes one log line `bundle versions pruned` per organization and round with work and
+one line `bundle prune round` per round, a warning when a round reached its time limit). After
+an in-place restore, do not run `bundles prune --yes` until the recompile that follows it has finished.
+
+After the upgrade to 0.1.0-alpha.12 the compiler removes an existing backlog by itself: the migration marks every
+version beyond each device's newest two as due 10 minutes later, and the compiler deletes them at up to 2 000 objects
+per organization and round (about two hours for 195 000). Risk RR-147: after such a large catch-up the store's usage
+figures and its memory can lag behind the deletions; an installation whose bucket held more objects than its limit is
+sized for follows "Object store after a large deletion" once `./paddock bundles prune` reports `would delete 0`.
+
+The figure comes from the §62 measurement of plan M17 amendment s on RustFS 1.0.4: at 2 GiB the
 store was killed in a loop with 110 000 bundle objects (330 000 directories), from RustFS's own scanner, and stayed
 below the limit from about 55 000 objects on; 20 000 per GiB leaves headroom. For example, 70 000 devices with two
-bundle versions (the floor after a prune; it grows by one per device with every recompile until the next prune) and one
-LUKS header each hold 210 000 objects and need 11 GiB. The default of 2 GiB fits about 40 000 objects. OpenBao holds its keys and the Raft index in memory and stays
+bundle versions and one LUKS header each hold 210 000 objects and need 11 GiB. The default of 2 GiB fits about 40 000 objects. OpenBao holds its keys and the Raft index in memory and stays
 small.
 
 After a prune or an organization deletion that removed more objects than the limit is sized for, follow section
@@ -607,7 +662,11 @@ prints the number it deleted; an organization deletion records it as the count o
 until the prune has returned or the step `objects` has completed. The store is down for about a minute; run the
 procedure outside the busiest hours.
 
-**Recognise.** On the control-plane host:
+**Recognise.** `./paddock check --online` reports the object store (`rustfs`, on the audit host `audit-rustfs`) as a
+WARN "object store: … restarts" when its last exit was an out-of-memory kill, when it restarted and started less than an
+hour ago, or when it uses more than 90 % of its memory limit; it is a WARN only and reads "not checked" when docker
+cannot be queried. `./paddock bundles prune --yes` prints a hint to this section when it deleted more than 20 000 objects
+per GiB of `PADDOCK_RUSTFS_MEM_LIMIT`. On the control-plane host:
 
 ```bash
 id="$(./paddock compose ps -q rustfs)"
@@ -667,23 +726,27 @@ rebuilds the cache from the objects.
 
 ## Organization deletion
 
-The deletion request issues every active device's uninstall before it answers `202`, within a budget of 2 minutes
-(plan M17 amendment t point 4). Its duration grows with the organization's devices, faster than linearly:
+The deletion request answers `202` at once for any number of devices: it only records the pending deletion (plan M17
+amendment x). The worker then issues the uninstall `leave` to the organization's active devices in pages of 1 000,
+within each round's budget and alongside the other organizations' work; every page reads a bounded number of device
+rows however large the organization is (amendment aa). The grace period starts when the last page is done, so the
+organization is deleted no earlier than `grace_days` after its devices were told to leave.
 
-| Devices | Request duration (development stack) |
-| --- | --- |
-| 110 000 | 9.2 s |
-| 218 034 | 27.3 s |
-
-- The request is **supported up to about 250 000 devices per organization**.
-- Above that, or behind a proxy whose read timeout is below 60 s, raise the proxy's read timeout to at least 120 s for
-  `/api/platform/`. The server's own write timeout is 120 s. The bundled Caddy sets no response timeout, and
-  `deploy/compose/nginx/paddock.conf.example` sets 300 s.
-- A request that timed out at the client is either complete or withdrawn as a whole: when the request ends early,
-  the server cancels the issue and withdraws the deletion. Read the organization's status before you repeat the
-  request.
+- Cancelling a deletion withdraws the uninstalls the devices have not received in the request itself; its duration
+  grows with the organization's devices. If it exceeds 60 s behind a proxy, raise the proxy's read timeout for
+  `/api/platform/` to at least 120 s. The server's own write timeout is 120 s. The bundled Caddy sets no response
+  timeout, and `deploy/compose/nginx/paddock.conf.example` sets 300 s.
 - The deletion steps that run after the grace period have no such limit: every step whose work grows with the
   organization yields and continues in the next round.
+
+Measured on the development stack (22 cores, 2026-12-10) with an organization of **20 000** active devices: the
+request answered in 5 ms; the worker started issuing about 30 s later, at its next deletion round, and issued the
+20 000 uninstalls in 20 pages within about 4 s (about 0.2 s per page); the organization showed all 20 000 issued 34 s
+after the request. Cancelling after the issue withdrew 20 000 uninstalls and answered in 2.5 s.
+
+Extrapolated, not measured, for **218 034** devices: the per-page work is bounded and stayed flat, so the issue takes
+about ⌈218 034 / 1 000⌉ × 0.2 s ≈ 44 s of paging plus the wait for the next round; the cancel grows linearly with the
+devices, about 2.5 s × 218 034 / 20 000 ≈ 27 s, below the 60 s proxy threshold above.
 
 ## PostgreSQL connection budget
 
@@ -711,9 +774,9 @@ Control-plane database (`postgres`):
 
 Together the long-running roles of one control plane hold at most **81** connections, 85 while an operator command
 runs (operator commands run one at a time), which leaves 12 for pgBackRest and `paddock-migrate`: at the default 100
-the budget of `./paddock check` (below) is used up exactly. The worker runs 20
+the budget of `./paddock check` (below) is used up exactly. The worker runs 22
 rounds that each hold a leader lock connection for their whole duration (the organization deletion round of M17 is
-the 20th; it adds no pool and no connection); with 12 lock connections a round that finds
+the 20th, the daily compliance snapshot and the change request expiry rounds of M21 the 21st and 22nd; none adds a pool or a connection); with 12 lock connections a round that finds
 them all taken waits for one, while its queries and the readiness check keep pools of their own. At many
 organizations up to 9 rounds run for minutes (identity, inventory, osv, staleness, findings, retention), so a short
 round such as commands or escrow waits only when they all run at once. A further api replica adds 12 and uses up the

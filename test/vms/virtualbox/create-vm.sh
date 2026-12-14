@@ -9,6 +9,7 @@ set -euo pipefail
 
 source "$(dirname "$0")/lib.sh"
 
+# shellcheck disable=SC2034 # not read here; finalize-vm.sh sets the same name
 SNAPSHOT=base-installed
 CPUS=2
 MEMORY_MB=4096
@@ -41,6 +42,7 @@ done
 if vm_exists "$name"; then
     ((force)) || die "VM '$name' already exists (use --force to recreate)"
     log "Deleting existing VM $name"
+    # shellcheck disable=SC2015 # "|| true" only swallows the poweroff failure of a VM that stopped meanwhile
     [[ "$(vm_state "$name")" == running ]] && VBoxManage controlvm "$name" poweroff || true
     wait_vm_process_exit "$name"
     VBoxManage unregistervm "$name" --delete

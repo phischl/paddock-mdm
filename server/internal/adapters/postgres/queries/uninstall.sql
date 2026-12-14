@@ -20,7 +20,8 @@ SELECT d.uninstall_mode::text AS mode, d.uninstall_requested_at::timestamptz AS 
        d.uninstalled_at, coalesce(c.result ->> 'local_admin', '')::text AS local_admin,
        coalesce(c.result ->> 'tpm', '')::text AS tpm, c.delivered_at AS command_delivered_at,
        c.finished_at AS command_finished_at,
-       CASE WHEN c.status = 'failed' THEN left(coalesce(c.result ->> 'reason', ''), 256) ELSE '' END::text AS refused_reason
+       CASE WHEN c.status = 'failed' THEN left(coalesce(c.result ->> 'reason', ''), 256) ELSE '' END::text AS refused_reason,
+       CASE WHEN c.params ->> 'delivery' = 'release_file' THEN 'release_file' ELSE 'online' END::text AS delivery
 FROM device d LEFT JOIN device_command c ON c.id = d.uninstall_command_id
 WHERE d.id = @id AND d.uninstall_requested_at IS NOT NULL;
 
@@ -76,37 +77,11 @@ UPDATE device SET retired_reason = @reason WHERE id = @id;
 -- Commands cancelled since a time: the worker removes them from cmd:<device_id>.
 SELECT id, device_id FROM device_command WHERE status = 'cancelled' AND finished_at >= @since::timestamptz;
 
--- Organization offboarding (plan M17 decisions 3 and 4, amendment e points 1, 4–6): the deletion request issues
--- uninstall leave to every active device as the system and marks it with its reason; cancelling the deletion withdraws
--- exactly the marked ones. Both work set-based with a constant number of statements. The locks are FOR NO KEY UPDATE:
--- they serialize with LockDevice and the other uninstall writers but not with the FOR KEY SHARE of foreign-key checks,
--- so the organization's devices keep reporting meanwhile.
-
--- name: LockActiveDevicesForOffboarding :many
-SELECT id FROM device WHERE state = 'active' ORDER BY id FOR NO KEY UPDATE;
-
--- name: InsertOffboardingUninstalls :many
--- Every locked active device without an open uninstall and without an open Lock or Destroy (the condition of
--- DeviceHasOpenRevocation). Only the devices LockActiveDevicesForOffboarding locked, so a device that becomes active
--- in between is neither issued nor counted.
-INSERT INTO device_command (id, organization_id, device_id, type, params, status, issued_at, expires_at)
-SELECT uuidv7(), d.organization_id, d.id, 'uninstall', @params::jsonb, 'pending', @issued_at::timestamptz,
-       @expires_at::timestamptz
-FROM device d
-WHERE d.id = ANY(@locked_ids::uuid[]) AND d.state = 'active'
-  AND NOT (d.uninstall_requested_at IS NOT NULL AND d.uninstalled_at IS NULL)
-  AND NOT EXISTS (
-    SELECT 1 FROM revocation_request r
-    WHERE r.device_id = d.id AND r.action IN ('lock','destroy') AND r.status IN ('requested','approved','issued','delivered')
-  )
-ORDER BY d.id
-RETURNING id, device_id;
-
--- name: SetOffboardingUninstalls :execrows
-UPDATE device d SET uninstall_requested_at = @requested_at::timestamptz, uninstall_mode = 'leave',
-  uninstall_command_id = c.id, uninstalled_at = NULL, uninstall_reason = 'organization_offboarding'
-FROM device_command c
-WHERE c.id = ANY(@command_ids::uuid[]) AND c.device_id = d.id;
+-- Organization offboarding (plan M17 decisions 3 and 4, amendment e points 1, 4–6, amendment x): the worker issues
+-- uninstall leave to every active device as the system and marks it with its reason (paddock_offboard_issue_uninstalls,
+-- migration 00188); cancelling the deletion withdraws exactly the marked ones, set-based with a constant number of
+-- statements. The locks are FOR NO KEY UPDATE: they serialize with LockDevice and the other uninstall writers but not
+-- with the FOR KEY SHARE of foreign-key checks, so the organization's devices keep reporting meanwhile.
 
 -- name: LockOffboardingUninstalls :many
 SELECT d.id AS device_id, c.id AS command_id, c.status

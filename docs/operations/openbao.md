@@ -93,6 +93,7 @@ the stored shares.
 | --- | --- |
 | Portal login and sessions | `api` cannot load the session keys after its own restart; it stays not ready (`/readyz` 503) until OpenBao is unsealed: the sign-in page shows *The server's key store is sealed* until OpenBao is unsealed; `./paddock up` names the reason in its timeout line. A running `api` keeps the keys it loaded and keeps working; key reloads (every 10 min) fail and are logged. |
 | Bundles and commands | The compiler cannot sign new bundles and the worker cannot sign new commands; devices keep their last bundle and receive commands once OpenBao is unsealed (commands that expired meanwhile are never delivered). |
+| Time tickets | The compiler cannot sign; devices that check in receive pre-signed tickets for 3 to 14 days, depending on the organization's settings, and do not lock before the last of them plus the switch's period (ADR 0065), and the alerts of `docs/operations/revocation.md`, *Time-ticket issuance stalled*, fire. |
 | Paddock repositories | The worker cannot sign a new build or generate a signing key: builds fail with `last_error` (`software_repository.build_failed`) and are retried every minute; devices keep reading the last published build. |
 | Daily audit seal | The sealer cannot sign; the 00:15 UTC run fails (`paddock_audit_seal_total{result="error"}`) and catches up on the next successful run, because it seals every unsealed day up to yesterday. |
 | Audit event ingestion | Continues: the audit writer needs OpenBao only for signing and readiness. Events wait in RabbitMQ if the writer is restarted while OpenBao is sealed (it reports not ready but keeps consuming once running). |
@@ -139,6 +140,8 @@ keys or secret IDs) take a snapshot at once, so that a restore never brings back
 ```sh
 docker compose … run --rm --no-deps paddock-backup backup now --kind openbao --wait
 ```
+
+Rotating the `time-ticket` key has its own procedure: `docs/operations/revocation.md`, *Rotating the time-ticket keys*.
 
 ## 6. Automatic unseal
 

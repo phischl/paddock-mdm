@@ -2,7 +2,7 @@ module github.com/phischl/paddock-mdm/cli
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/google/jsonschema-go v0.4.3

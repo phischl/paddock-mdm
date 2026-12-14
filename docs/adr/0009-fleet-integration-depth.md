@@ -147,3 +147,91 @@ never downloaded the artifact for an Ubuntu release reports no package findings 
 one of its hourly runs gets past GitHub's limit; once an artifact is on disk, a failed lookup leaves the last one in
 use. `docs/operations/fleet.md` describes this. Whether operators get a supported way to provide the data without
 GitHub's API is a separate decision (PDK-1141), not part of this amendment and not a precondition of it.
+
+## Amendment 2026-12-08 (d) — operators can run Fleet without its data download (PDK-1141)
+
+Status: Accepted (architect, 2026-12-08; main, decisions-alpha12 §9 Q1, the open point resolved below). It adds an
+operator option; amendments 2026-10-12, (b) and (c) stay in force, and the development and test stacks are unchanged.
+
+**Context.** Fleet v4.96.0 finds its Ubuntu OSV artifact only through `https://api.github.com/repos/fleetdm/
+vulnerabilities/releases/latest`, anonymously (60 requests per hour and address). Verified in Fleet's source at tag
+`fleet-v4.96.0`, `server/vulnerabilities/vulnrepo/vulnrepo.go::LatestRelease`: the host is a constant, the request
+carries no `Authorization` header, and no setting changes either. A fresh installation behind a shared, rate-limited
+egress reports no Ubuntu package findings until one hourly run gets past the limit; an air-gapped installation never
+gets them (amendment (c), "Operators"). Fleet's own offline mechanism exists: with `vulnerabilities.disable_data_sync`
+(`FLEET_VULNERABILITIES_DISABLE_DATA_SYNC`) every sync and refresh step is skipped while the analysis still runs on the
+files in `databases_path`, the OSV phase included (`cmd/fleet/cron.go`, `checkOSVVulnerabilities`: only
+`osv.Refresh` is behind the switch; `osv.Analyze` is not). `fleetctl vulnerability-data-stream --dir <dir>` downloads
+every source Fleet uses into a directory (CPE database and translations, NVD feed, EPSS, CISA KEV, OVAL, MSRC, Mac
+Office, OSV artifacts through `osv.RefreshAll`, Go vulnerability database).
+
+**Options.**
+- (a) **A documented offline mode: one `.env` switch passed to Fleet, plus a procedure to fill the volume from a
+  machine with GitHub access.** + Fleet's own mechanism, no new container, no credential, no code in Paddock's roles.
+  − The operator keeps the data current by hand (or by their own cron); stale data gives stale findings without a
+  Paddock signal.
+- (b) **Pass a GitHub token to Fleet.** − Fleet v4.96.0 has no such option (above); rejected 2026-10-12 for other
+  reasons anyway.
+- (c) **A mirror that answers for `api.github.com`.** − TLS interception inside the stack (rejected in amendment (c)).
+- (d) **Paddock downloads the data itself (a worker round with `fleetctl` or its own client).** − A new binary or a
+  reimplementation of Fleet's internal file layout in Paddock, against ADR 0009's "Fleet replaceable".
+
+**Decision: (a).**
+1. `deploy/compose/compose.yaml`, service `fleet`, gains
+   `FLEET_VULNERABILITIES_DISABLE_DATA_SYNC: ${FLEET_VULNERABILITIES_DISABLE_DATA_SYNC:-false}`. Default `false`:
+   nothing changes for an installation that does not set it. `deploy/compose/prod.env.example` and
+   `deploy/compose/lab.env.example` list it commented out with a one-line pointer to `docs/operations/fleet.md`.
+   `compose.dev.yaml` does not set it, and amendment (c) point 3 (the development stack never sets
+   `disable_data_sync`) stays.
+2. `docs/operations/fleet.md` gains the section "Vulnerability data without GitHub" with:
+   - when to use it: an air-gapped installation, or an egress address that stays over GitHub's anonymous limit
+     (Fleet's log shows `updating OSV artifacts` with `github http status error: 403`, and
+     `no OSV artifact found for osv-ubuntu-<release>`);
+   - the procedure: on a machine with GitHub access, the `fleetctl` of **exactly** the version of `FLEET_IMAGE`
+     (`deploy/compose/versions.env`), taken from Fleet's GitHub release and checked against that release's checksums,
+     runs `fleetctl vulnerability-data-stream --dir <dir>`; the directory is copied to the control-plane host; the
+     operator sets `FLEET_VULNERABILITIES_DISABLE_DATA_SYNC=true` in `.env`; the files are copied into the volume with
+     the Fleet image itself: `./paddock compose run --rm --no-deps -v <dir>:/import:ro --entrypoint /bin/sh fleet -c
+     'cp -R /import/. /home/fleet/'`; then `./paddock up`;
+   - the refresh: repeat the copy at least once a day (Fleet publishes the OSV artifacts daily); findings age with
+     the data, and Paddock does not see the age;
+   - that the machine running `fleetctl` is still subject to GitHub's anonymous limit, from its own address;
+   - how to go back: remove the switch; Fleet's next run downloads as before.
+3. The Fleet upgrade checklist in `docs/operations/fleet.md` gains item 4: "**Offline mode.** At the new tag,
+   `disable_data_sync` still guards only the downloads and not the analysis (`cmd/fleet/cron.go`), and
+   `fleetctl vulnerability-data-stream` still fetches the OSV artifacts; operators of the offline mode need the
+   `fleetctl` of the new version before they upgrade." The upgrade notes of a Fleet bump name this.
+4. A Paddock-side signal for "Fleet has no OSV artifact" is not part of this amendment (follow-up stub PDK-1141b,
+   alpha.13): Paddock's roles cannot read Fleet's volume, and the online check does not run on the control-plane host.
+
+**Verification (binding for the ticket).** On a throwaway Compose project (never the devstack's volumes), with the
+`fleetctl` of the pinned version: the procedure of point 2 runs as written, Fleet starts with the switch, its log has
+no `updating OSV artifacts` line in a vulnerability run, and an Ubuntu host's deb findings appear. The commands and the
+`fleetctl` checksum are recorded in the ticket's result document.
+
+**`fleetctl` (resolved, main §9 Q1).** `fleetctl` is an operator tool, as the RustFS client `rc` in
+`docs/operations/audit-bucket.md` is: Paddock and its CI neither ship, build nor run it, so it needs no dependency
+approval. It runs only on a machine with GitHub access, never on the Paddock hosts' stack. The documented version is
+exactly the one of `FLEET_IMAGE` (today `fleet-v4.96.0`), taken from the assets of that Fleet release on GitHub, and is
+checked before use against the release's `checksums.txt` and against these values, which `docs/operations/fleet.md`
+names:
+
+| Asset of release `fleet-v4.96.0` | SHA-256 |
+| --- | --- |
+| `fleetctl_v4.96.0_linux_amd64.tar.gz` | `77eb0a55e94874dbccaf5f77b3d0df9615cb24fe6c9942d427ae2471a3f43b33` |
+| `fleetctl_v4.96.0_linux_arm64.tar.gz` | `76bbeac2c7cd42909fd74089d063d71e07e94b63fc73c2ba9fdc1c324ed1701f` |
+
+(`sha256sum -c` against `checksums.txt` of the same release, and the value compared with the table.) A mismatch stops
+the procedure. Every `FLEET_IMAGE` bump moves the version and the two values in `fleet.md` (checklist item 4, decision
+3). The compose switch is opt-in and off by default (decision 1).
+
+**Consequences.** + Air-gapped and rate-limited installations get Ubuntu findings. + No new container, no credential,
+nothing in the development stack. − The operator owns the data's freshness; a forgotten refresh ages findings
+silently until PDK-1141b. − One more checklist item for every Fleet upgrade.
+
+**Addition 2026-12-08 (architect, PDK-1141 verification).** The procedure of decision 2 gains one step between "the
+directory is copied to the control-plane host" and the `cp` into the volume: on the control-plane host,
+`chmod -R a+rX <dir>` (`<dir>` is the absolute path of the copied directory). Reason: `fleetctl` writes its files
+with mode 0600, and the Fleet image copies them as its own user (uid 100), which cannot read them otherwise; the
+`cp` then fails or copies nothing readable. The refresh repeats this step with the copy. `docs/operations/fleet.md`
+names it in the procedure and in the refresh. Nothing else of this amendment changes.

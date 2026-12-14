@@ -120,6 +120,11 @@ share a host. Then:
 It writes random secrets and this host's internal CA with its TLS certificates into `.secrets/` (directory mode 0700;
 keep it so) and prints file names only, never a secret. Running it again never overwrites a file.
 
+One file is special: `.secrets/time_ticket_ladder_key` seals the pre-signed time tickets of the dead man's switch at rest
+(ADR 0065). You need not keep it for a restore; when it is missing or replaced, the compiler rebuilds the tickets within
+a few rounds (see the recovery formula in `docs/operations/revocation.md`, *Time-ticket issuance stalled*). Rotate it as
+`docs/operations/revocation.md`, *Rotating the time-ticket keys*, describes.
+
 Exchange these files between the hosts over a secure channel (for example `scp` over the interconnect), then run
 `./paddock secrets` again on both hosts:
 

@@ -81,24 +81,33 @@ WHERE id = @id AND status NOT IN ('deleting', 'deleted') RETURNING *;
 -- name: RequestOrganizationDeletion :one
 UPDATE organization
 SET deletion_requested_at = now(), deletion_requested_by = @requested_by, deletion_reason = @reason,
-    delete_after = now() + make_interval(days => @grace_days::int), updated_at = now()
+    delete_after = now() + make_interval(days => @grace_days::int), deletion_uninstalls_issued = 0,
+    deletion_uninstalls_skipped = 0, deletion_uninstalls_issued_at = NULL, deletion_issue_cursor = NULL, updated_at = now()
 WHERE id = @id AND status IN ('active', 'provisioning_failed') AND delete_after IS NULL
 RETURNING *;
 
 -- name: CancelOrganizationDeletion :one
 UPDATE organization
 SET deletion_requested_at = NULL, deletion_requested_by = NULL, deletion_reason = NULL, delete_after = NULL,
-    deletion_uninstalls_issued = NULL, deletion_uninstalls_skipped = NULL, updated_at = now()
+    deletion_uninstalls_issued = NULL, deletion_uninstalls_skipped = NULL, deletion_uninstalls_issued_at = NULL,
+    deletion_issue_cursor = NULL, offboarding_failures_recorded = '{}', updated_at = now()
 WHERE id = @id AND status IN ('active', 'provisioning_failed') AND delete_after IS NOT NULL
 RETURNING *;
 
--- The request's second transaction records the uninstall counts (plan M17 amendment c item 1); it finds no row when
--- the request it belongs to no longer is the pending one.
--- name: SetOrganizationDeletionUninstalls :one
+-- The pending deletions whose uninstalls the worker still issues (plan M17 amendment x), oldest request first.
+-- name: ListIssuingOrganizationDeletions :many
+SELECT id, slug, deletion_requested_at FROM organization
+WHERE status IN ('active', 'provisioning_failed') AND delete_after IS NOT NULL AND deletion_uninstalls_issued_at IS NULL
+ORDER BY deletion_requested_at, id;
+
+-- The end of the issue phase starts the grace period (amendment x-3.5): delete_after only ever moves later. No row when
+-- the request was cancelled, completed already or replaced by a newer one.
+-- name: CompleteOrganizationDeletionUninstalls :one
 UPDATE organization
-SET deletion_uninstalls_issued = @issued::int, deletion_uninstalls_skipped = @skipped::int, updated_at = now()
-WHERE id = @id AND status IN ('active', 'provisioning_failed') AND deletion_requested_at = @requested_at
-  AND deletion_uninstalls_issued IS NULL
+SET deletion_uninstalls_issued_at = now(),
+    delete_after = GREATEST(delete_after, now() + (delete_after - deletion_requested_at)), updated_at = now()
+WHERE id = @id AND status IN ('active', 'provisioning_failed') AND delete_after IS NOT NULL
+  AND deletion_uninstalls_issued_at IS NULL AND deletion_requested_at = @requested_at
 RETURNING *;
 
 -- Cancelling a deletion holds the organization row while it withdraws the uninstalls, so the worker cannot start the
@@ -108,18 +117,18 @@ RETURNING *;
 -- name: LockOrganization :one
 SELECT * FROM organization WHERE id = @id FOR NO KEY UPDATE;
 
--- A request whose uninstalls are still being issued (counts NULL) is not due yet: the deletion never starts before
--- every device was told to leave.
+-- A request whose uninstalls are still being issued is not due yet: the deletion never starts before every device was
+-- told to leave.
 -- name: ListDueOrganizationDeletions :many
 SELECT id FROM organization
-WHERE status IN ('active', 'provisioning_failed') AND delete_after <= now() AND deletion_uninstalls_issued IS NOT NULL
+WHERE status IN ('active', 'provisioning_failed') AND delete_after <= now() AND deletion_uninstalls_issued_at IS NOT NULL
 ORDER BY delete_after, id;
 
 -- name: StartOrganizationDeletion :one
 UPDATE organization
 SET status = 'deleting', offboarding_step = @step, offboarding_error_code = NULL, updated_at = now()
 WHERE id = @id AND status IN ('active', 'provisioning_failed') AND delete_after <= now()
-  AND deletion_uninstalls_issued IS NOT NULL
+  AND deletion_uninstalls_issued_at IS NOT NULL
 RETURNING *;
 
 -- name: ListDeletingOrganizations :many

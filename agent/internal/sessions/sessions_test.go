@@ -24,7 +24,7 @@ func fakeLoginctl(t *testing.T) Loginctl {
 		switch {
 		case slices.Equal(args, []string{"list-sessions", "--no-legend"}):
 			return listed, 0, nil
-		case slices.Equal(args, []string{"show-session", "1", "4", "7", "c1", "-p", "Id", "-p", "Name", "-p", "User", "-p", "Class", "-p", "Type", "-p", "State", "-p", "Timestamp"}):
+		case slices.Equal(args, []string{"show-session", "1", "4", "7", "c1", "-p", "Id", "-p", "Name", "-p", "User", "-p", "Class", "-p", "Type", "-p", "State", "-p", "Seat", "-p", "Timestamp"}):
 			return shown, 0, nil
 		}
 		t.Fatalf("unexpected loginctl %v", args)
@@ -151,5 +151,47 @@ func TestListAcceptsSystemd255(t *testing.T) {
 	ids, err := parseList("     2 1000 paddock seat0 tty2\n    c1  127 gdm     seat0 tty1\n")
 	if err != nil || !slices.Equal(ids, []string{"2", "c1"}) {
 		t.Fatalf("parseList = %v, %v", ids, err)
+	}
+}
+
+func TestSkipReason(t *testing.T) {
+	local := map[string]int{"alice": 1000}
+	cases := []struct {
+		name string
+		s    Session
+		want string
+	}{
+		{"greeter", Session{User: "gdm-greeter", UID: 60578, Class: "greeter"}, SkipNotUserSession},
+		{"local account", Session{User: "alice", UID: 1000, Class: "user"}, SkipLocalAccount},
+		{"directory user", Session{User: "dave", UID: 811622788, Class: "user"}, ""},
+	}
+	for _, c := range cases {
+		if got := SkipReason(c.s, local); got != c.want {
+			t.Errorf("%s: SkipReason = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestSkipLogReportsASkipOncePerSession(t *testing.T) {
+	var l SkipLog
+	a := Session{ID: "2", User: "alice"}
+	b := Session{ID: "c1", User: "gdm-greeter"}
+	reasons := map[string]string{Key(a): SkipLocalAccount, Key(b): SkipNotUserSession}
+
+	if got := l.Fresh([]Session{a, b}, reasons); len(got) != 2 {
+		t.Fatalf("first poll: %v, want both", got)
+	}
+	if got := l.Fresh([]Session{a, b}, reasons); len(got) != 0 {
+		t.Fatalf("second poll: %v, want none", got)
+	}
+	// The same session whose skip reason changes is logged again.
+	reasons[Key(a)] = SkipAlreadyReported
+	if got := l.Fresh([]Session{a, b}, reasons); len(got) != 1 || got[0].ID != "2" {
+		t.Fatalf("changed reason: %v, want session 2", got)
+	}
+	// A session that ended is forgotten: a later one with the reused ID is logged again.
+	l.Fresh([]Session{b}, map[string]string{Key(b): SkipNotUserSession})
+	if got := l.Fresh([]Session{a, b}, reasons); len(got) != 1 || got[0].ID != "2" {
+		t.Fatalf("reused ID: %v, want session 2", got)
 	}
 }

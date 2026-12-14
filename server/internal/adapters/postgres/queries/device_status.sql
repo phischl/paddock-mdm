@@ -4,10 +4,17 @@
 -- time (PDK-009, review round 1), which must not change the volumes of its tokens.
 -- event_seq_high is taken as reported, never the greater one: an agent whose state was reset reports a lower number
 -- (plan M8b decision 12).
+-- The reboot columns (plan M20 decision 18): nothing is pending while reboot_required is false; the pending time is the
+-- agent's reboot.pending_since, else the stored one, else this check-in's time; due time and deferrals are the agent's
+-- reboot object, NULL without one.
 INSERT INTO device_status (device_id, organization_id, last_contact_at, applied_bundle_version, agent_version, last_seq, health,
-                           schema_versions, arch, components_outdated, clock_offset_s, event_seq_high)
+                           schema_versions, arch, components_outdated, clock_offset_s, event_seq_high,
+                           reboot_pending_since, reboot_due_at, reboot_deferrals_used)
 VALUES (@device_id, @organization_id, @last_contact_at, @applied_bundle_version, @agent_version, @last_seq, @health,
-        @schema_versions, @arch, @components_outdated::text[], @clock_offset_s, @event_seq_high)
+        @schema_versions, @arch, @components_outdated::text[], @clock_offset_s, @event_seq_high,
+        CASE WHEN @reboot_required::boolean THEN coalesce(sqlc.narg(reboot_pending_since)::timestamptz, @last_contact_at) END,
+        CASE WHEN @reboot_required::boolean THEN sqlc.narg(reboot_due_at)::timestamptz END,
+        CASE WHEN @reboot_required::boolean THEN sqlc.narg(reboot_deferrals_used)::int END)
 ON CONFLICT (device_id) DO UPDATE
 SET last_contact_at = EXCLUDED.last_contact_at, applied_bundle_version = EXCLUDED.applied_bundle_version,
     agent_version = EXCLUDED.agent_version, last_seq = greatest(device_status.last_seq, EXCLUDED.last_seq),
@@ -16,7 +23,10 @@ SET last_contact_at = EXCLUDED.last_contact_at, applied_bundle_version = EXCLUDE
       THEN EXCLUDED.health || jsonb_build_object('revoke_capabilities', device_status.health -> 'revoke_capabilities')
       ELSE EXCLUDED.health END,
     schema_versions = EXCLUDED.schema_versions, arch = EXCLUDED.arch, components_outdated = EXCLUDED.components_outdated,
-    clock_offset_s = EXCLUDED.clock_offset_s, event_seq_high = EXCLUDED.event_seq_high
+    clock_offset_s = EXCLUDED.clock_offset_s, event_seq_high = EXCLUDED.event_seq_high,
+    reboot_pending_since = CASE WHEN @reboot_required::boolean
+      THEN coalesce(sqlc.narg(reboot_pending_since)::timestamptz, device_status.reboot_pending_since, EXCLUDED.last_contact_at) END,
+    reboot_due_at = EXCLUDED.reboot_due_at, reboot_deferrals_used = EXCLUDED.reboot_deferrals_used
 WHERE device_status.last_contact_at IS NULL OR device_status.last_contact_at <= EXCLUDED.last_contact_at;
 
 -- The clock state of a device (plan M8b decision 14): the offset of its newest materialized check-in and since when

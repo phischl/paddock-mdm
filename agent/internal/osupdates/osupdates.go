@@ -1,7 +1,8 @@
 // Package osupdates runs and reports the device's operating system updates (plan M5b decisions 6–8): `paddockd updates
 // run` (regular updates, started by paddock-updates.timer) writes its result for the agent, which reports it, and the
 // agent recognizes the runs of unattended-upgrades (daily security updates) from apt-daily-upgrade.service and its log.
-// Paddock never reboots for updates; a pending reboot is only reported.
+// A pending reboot is reported; the device restarts only under an organization's enforce policy, for a restart the
+// operating system asked for (ADR 0058 decision 6), and that is the reboot manager's work, not this package's.
 package osupdates
 
 import (

@@ -67,10 +67,12 @@ export USER_ACCESS_KEY USER_SECRET_KEY
 # the secret only as an argument, so the user is created with a throwaway one and holds no policy until passwd has
 # set the real secret from the environment; passwd runs on every pass, so an interrupted earlier run cannot leave
 # the throwaway secret in place.
+# shellcheck disable=SC2016 # the command runs in the rc wrapper shell, where the variables expand
 if rc_user_absent rc 'rc admin user info -- backup "$USER_ACCESS_KEY"'; then
   rc 'rc admin user add -- backup "$USER_ACCESS_KEY" "$(head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n")" >/dev/null'
   echo "created the backup target user"
 fi
+# shellcheck disable=SC2016 # the command runs in the rc wrapper shell, where the variables expand
 rc 'rc admin user passwd --password-from-env USER_SECRET_KEY -- backup "$USER_ACCESS_KEY" >/dev/null'
 rc "rc admin policy attach backup paddock-backup-target --user=\"\$USER_ACCESS_KEY\" >/dev/null"
 echo "backup bucket bootstrap complete"

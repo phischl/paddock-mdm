@@ -75,6 +75,9 @@ func reportOverdue(cmd pgstore.DeviceCommand, now time.Time) bool {
 var (
 	SpecUninstallRequest = ActionSpec{Code: audit.CodeDeviceUninstallRequested, AllowedRoles: RolesAdmin, RequiresStepUp: true}
 	SpecUninstallCancel  = ActionSpec{Code: audit.CodeDeviceUninstallCancelled, AllowedRoles: RolesAdmin}
+	// SpecReleaseFileDownload is the download of an offline release file (plan M20 decision 37); API tokens and MCP
+	// sessions never complete the step-up.
+	SpecReleaseFileDownload = ActionSpec{Code: audit.CodeDeviceReleaseFileDownloaded, AllowedRoles: RolesAdmin, RequiresStepUp: true}
 )
 
 // UninstallInput is an uninstall request.
@@ -82,8 +85,9 @@ type UninstallInput struct {
 	Mode            string // command.UninstallLeave or command.UninstallReset
 	ConfirmHostname string
 	Reason          string
-	ClearTPM        bool // reset only
-	KeepLocalAdmin  bool // reset only
+	ClearTPM        bool   // reset only
+	KeepLocalAdmin  bool   // reset only
+	Delivery        string // command.DeliveryOnline (also "") or command.DeliveryReleaseFile
 }
 
 // Uninstall reasons are bounded like those of Lock and Destroy.
@@ -96,7 +100,11 @@ const (
 func (u *Uninstalls) Request(ctx context.Context, deviceID uuid.UUID, in UninstallInput) (pgstore.Device, error) {
 	spec := SpecUninstallRequest
 	spec.Target = &audit.Target{Type: "device", ID: deviceID.String()}
-	spec.Params = map[string]any{"mode": in.Mode, "clear_tpm": in.ClearTPM, "keep_local_admin": in.KeepLocalAdmin, "reason": in.Reason}
+	if in.Delivery == "" {
+		in.Delivery = command.DeliveryOnline
+	}
+	spec.Params = map[string]any{"mode": in.Mode, "clear_tpm": in.ClearTPM, "keep_local_admin": in.KeepLocalAdmin, "reason": in.Reason,
+		"delivery": in.Delivery}
 	var out pgstore.Device
 	var withdrawn uuid.UUID
 	claims := newResultClaims(u.cache, deviceID)
@@ -112,6 +120,9 @@ func (u *Uninstalls) Request(ctx context.Context, deviceID uuid.UUID, in Uninsta
 		rec.SetParam("hostname", dev.Hostname)
 		if in.Mode != command.UninstallLeave && in.Mode != command.UninstallReset {
 			return problem.InvalidRequestUnprocessed.WithDetail("mode must be leave or reset")
+		}
+		if in.Delivery != command.DeliveryOnline && in.Delivery != command.DeliveryReleaseFile {
+			return problem.InvalidRequestUnprocessed.WithDetail("delivery must be online or release_file")
 		}
 		if n := utf8.RuneCountInString(in.Reason); n < minUninstallReason || n > maxUninstallReason {
 			return problem.InvalidRequestUnprocessed.WithDetail("reason must have 2 to 500 characters")
@@ -163,6 +174,11 @@ func (u *Uninstalls) Request(ctx context.Context, deviceID uuid.UUID, in Uninsta
 		}
 		if in.KeepLocalAdmin {
 			params["keep_local_admin"] = true
+		}
+		// Only a release-file request carries delivery: an agent before this release refuses unknown params
+		// (invalid_params), so an online uninstall keeps working for every agent.
+		if in.Delivery == command.DeliveryReleaseFile {
+			params["delivery"] = command.DeliveryReleaseFile
 		}
 		now := u.now()
 		if overdue.ID != uuid.Nil {
@@ -293,52 +309,6 @@ func (u *Uninstalls) Cancel(ctx context.Context, deviceID uuid.UUID) (pgstore.De
 		dropWithdrawnCommand(ctx, u.cache, deviceID, withdrawn)
 	}
 	return out, err
-}
-
-// requestForOffboarding issues the command uninstall (mode leave) to every active device of the context's
-// organization for its deletion and marks each request with the reason organization_offboarding (plan M17 decision 3,
-// amendment e points 1, 2 and 5). It runs in one transaction with a constant number of statements, so a failed
-// request leaves no device with an uninstall. It records no audit event: the platform administrator's
-// organization.deletion_requested stands for every device. A device with an open uninstall or an open Lock or Destroy
-// is skipped and counted. The commands expire at expiresAt instead of after the uninstall's default lifetime, and no
-// command.issued message is queued (the action is a platform action whose outbox rows belong to the platform
-// pseudo-organization): the worker's command round publishes them within one interval. Only
-// Organizations.RequestDeletion calls it.
-func (u *Uninstalls) requestForOffboarding(ctx context.Context, expiresAt time.Time) (issued, skipped int, err error) {
-	params, err := json.Marshal(command.UninstallParams{Mode: command.UninstallLeave})
-	if err != nil {
-		return 0, 0, err
-	}
-	err = u.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
-		locked, err := q.LockActiveDevicesForOffboarding(ctx)
-		if err != nil {
-			return fmt.Errorf("lock active devices: %w", err)
-		}
-		now := u.now().UTC()
-		cmds, err := q.InsertOffboardingUninstalls(ctx, pgstore.InsertOffboardingUninstallsParams{
-			Params: params, IssuedAt: now.Truncate(time.Second), ExpiresAt: expiresAt, LockedIds: locked,
-		})
-		if err != nil {
-			return fmt.Errorf("insert commands: %w", err)
-		}
-		ids := make([]uuid.UUID, len(cmds))
-		for i, c := range cmds {
-			ids[i] = c.ID
-		}
-		n, err := q.SetOffboardingUninstalls(ctx, pgstore.SetOffboardingUninstallsParams{RequestedAt: now, CommandIds: ids})
-		if err != nil {
-			return fmt.Errorf("set uninstall requests: %w", err)
-		}
-		if n != int64(len(cmds)) {
-			return fmt.Errorf("app: %d uninstall requests set for %d commands", n, len(cmds))
-		}
-		issued, skipped = len(cmds), len(locked)-len(cmds)
-		return nil
-	})
-	if err != nil {
-		return 0, 0, err
-	}
-	return issued, skipped, nil
 }
 
 // cancelForOffboarding withdraws the offboarding uninstalls of the context's organization that its devices have not

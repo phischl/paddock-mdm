@@ -438,9 +438,12 @@ func (s *Stack) Rollout(t *testing.T, version string) (status string) {
 // unique returns a short unique suffix for names of this run.
 func unique() string { return uuid.NewString()[:8] }
 
-// version returns a release version unique to this run.
+// version returns a release version unique to this run. The VMs of `make system-test VM=all` run in separate
+// processes, so the second alone is not unique: two of them publishing in the same second would hit the already
+// published release (HTTP 409). The random suffix keeps the version a valid SemVer pre-release and the patch still
+// orders releases of different seconds.
 func version(minor int, label string) string {
-	return fmt.Sprintf("0.%d.%d-%s", minor, time.Now().Unix(), label)
+	return fmt.Sprintf("0.%d.%d-%s-%s", minor, time.Now().Unix(), label, unique())
 }
 
 // InstallRelease builds the packages and paddockd of this tree as a new release (paddock_dev), uploads both and

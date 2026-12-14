@@ -684,7 +684,8 @@ components:
                  disk.conversion_failed, disk.conversion_aborted, disk.conversion_neutralize_failed,
                  disk.conversion_unlock_restore_failed, software.installed, software.reinstalled,
                  software.removed, software.apply_failed, software.self_service, software.request,
-                 software.request_withdrawn]
+                 software.request_withdrawn,
+                 reboot.deferred, reboot.performed, reboot.failed]
           description: |
             A server that does not know a type (an agent newer than the server) skips that event: it records its
             event_seq once, without its data and without an audit event, and accepts the rest of the batch with 202
@@ -708,6 +709,9 @@ components:
             Since PDK-811b software.request_withdrawn {user, entry_id}: the user withdrew a pending request on the
             device; the agent sends it only while its bundle's software section sets request_withdraw. The server
             closes the open request of that device, entry and user as withdrawn; with none open it changes nothing.
+            Since plan M20 (ADR 0058) the reboot manager: reboot.deferred {deferrals_used, max_deferrals}, reboot.performed
+            {pending_since, deferrals_used} and reboot.failed {reason (inhibited or command_failed)}; the agent sends them
+            only while its bundle carries a reboot section. They carry no user name.
             Since plan M8e the phases of an in-place encryption, each with data.conversion_id:
             disk.conversion_prepared {layout (lvm|plain), volume (the LUKS UUID of the header to come), data_bytes},
             disk.conversion_started {volume, init_s, init_result (ok, <stage>:<reason> or unknown), after_cancel

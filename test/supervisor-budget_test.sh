@@ -21,6 +21,7 @@ expect() {
     echo "ok   $desc ($got)"
   else
     echo "FAIL $desc: got $got, want $want with '$text'"
+    # shellcheck disable=SC2001 # indents every line; a parameter expansion only touches the first
     sed 's/^/       /' <<<"$out"
     failures=$((failures + 1))
   fi

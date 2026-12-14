@@ -98,11 +98,57 @@ const (
 	UninstallReset = "reset" // remove Paddock, Himmelblau, managed files and the managed local administrator
 )
 
+// Uninstall deliveries (plan M20 decision 35, ADR 0059 decision 3): online through the check-in, or additionally as a
+// release file an administrator downloads and root hands to `paddockd unenroll --release`.
+const (
+	DeliveryOnline      = "online"
+	DeliveryReleaseFile = "release_file"
+)
+
 // UninstallParams are the params of uninstall.
 type UninstallParams struct {
 	Mode           string `json:"mode"`
 	ClearTPM       bool   `json:"clear_tpm,omitempty"`        // reset only
 	KeepLocalAdmin bool   `json:"keep_local_admin,omitempty"` // reset only
+	Delivery       string `json:"delivery,omitempty"`         // "" means DeliveryOnline
+}
+
+// ReleaseFileVersion is the format version of a release file.
+const ReleaseFileVersion = 1
+
+// MaxReleaseFileSize bounds a release file: the base64 envelope plus a few short fields.
+const MaxReleaseFileSize = 32 << 10
+
+// ReleaseFile is the offline release file (plan M20 decisions 37 and 38): the signed uninstall command of one device
+// as the worker published it. DeviceID, Hostname and ExpiresAt are unsigned hints for the person handling the file;
+// the device trusts only the verified Command.
+type ReleaseFile struct {
+	PaddockRelease int       `json:"paddock_release"`
+	DeviceID       string    `json:"device_id"`
+	Hostname       string    `json:"hostname"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	Command        []byte    `json:"command"` // the DSSE envelope, base64 in JSON
+}
+
+// ErrReleaseFile means the data is no release file of a known version.
+var ErrReleaseFile = errors.New("command: not a Paddock release file")
+
+// ParseReleaseFile decodes a release file; it does not verify the command.
+func ParseReleaseFile(data []byte) (ReleaseFile, error) {
+	if len(data) > MaxReleaseFileSize {
+		return ReleaseFile{}, fmt.Errorf("%w: larger than %d bytes", ErrReleaseFile, MaxReleaseFileSize)
+	}
+	var f ReleaseFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		return ReleaseFile{}, fmt.Errorf("%w: %v", ErrReleaseFile, err)
+	}
+	if f.PaddockRelease != ReleaseFileVersion {
+		return ReleaseFile{}, fmt.Errorf("%w: version %d", ErrReleaseFile, f.PaddockRelease)
+	}
+	if len(f.Command) == 0 || len(f.Command) > MaxEnvelopeSize {
+		return ReleaseFile{}, fmt.Errorf("%w: missing or oversized command", ErrReleaseFile)
+	}
+	return f, nil
 }
 
 // UninstallAccepted is the command result the agent posts before it starts the removal.

@@ -114,7 +114,7 @@ func (m *ManagedConfig) CreateFile(ctx context.Context, in FileInput, opts ...Wr
 			return err
 		}
 		if tier == policy.TierSensitive {
-			if err := requireSensitiveFile(ctx, rec); err != nil {
+			if err := requireSensitiveFile(ctx, q, rec); err != nil {
 				return err
 			}
 		}
@@ -175,7 +175,7 @@ func (m *ManagedConfig) UpdateFile(ctx context.Context, id uuid.UUID, in FileInp
 		}
 		oldTier, _ := policy.Classify(old.Path, old.Mode, roots)
 		if tier == policy.TierSensitive || (oldTier == policy.TierSensitive && fileChanged(old, next)) {
-			if err := requireSensitiveFile(ctx, rec); err != nil {
+			if err := requireSensitiveFile(ctx, q, rec); err != nil {
 				return err
 			}
 		}
@@ -291,8 +291,8 @@ func fileChanged(old, next pgstore.ManagedFile) bool {
 // requireSensitiveFile is the rule of ADR 0034 decision 2 for tier-S paths: an organization administrator with a
 // fresh step-up. Any other role is problem.Forbidden (recorded as denied). An API token is refused with the step-up
 // detail first, whatever its role: it can never complete the step-up (ADR 0034 decision 3), and the detail tells a
-// pipeline what to do instead.
-func requireSensitiveFile(ctx context.Context, rec Recorder) error {
+// pipeline what to do instead. After these checks the four-eyes gate applies (ADR 0061 decision 2).
+func requireSensitiveFile(ctx context.Context, q *pgstore.Queries, rec Recorder) error {
 	p, ok := principal.From(ctx)
 	if !ok {
 		return problem.Unauthenticated
@@ -303,7 +303,10 @@ func requireSensitiveFile(ctx context.Context, rec Recorder) error {
 	if p.Kind != principal.KindSystem && p.Role != principal.RoleOrgAdmin {
 		return problem.Forbidden.WithDetail("files on sensitive paths need an organization administrator")
 	}
-	return rec.RequireStepUp()
+	if err := rec.RequireStepUp(); err != nil {
+		return err
+	}
+	return approvalGate(ctx, q, rec)
 }
 
 // ListUnits returns one page of managed units.

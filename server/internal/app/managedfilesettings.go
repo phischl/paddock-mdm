@@ -52,6 +52,9 @@ func (m *ManagedConfig) GetManagedFileSettings(ctx context.Context) (ManagedFile
 func (m *ManagedConfig) SetOperatorRoots(ctx context.Context, roots []string) (ManagedFileSettings, error) {
 	var out ManagedFileSettings
 	err := m.runner.RunTx(ctx, ScopeOrg, SpecManagedFileSettingsChange, withChangeSet(func(ctx context.Context, q *pgstore.Queries, rec Recorder) error {
+		if err := approvalGate(ctx, q, rec); err != nil {
+			return err
+		}
 		old, err := operatorRoots(ctx, q)
 		if err != nil {
 			return err

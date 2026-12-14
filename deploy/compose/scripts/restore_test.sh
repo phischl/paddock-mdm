@@ -198,7 +198,7 @@ compose() {
 # raise-bundle-seq so far, applied in order.
 seq_stack="" seq_devices="2 5"
 fake_devices() {
-  local d out=() line n
+  local d seqs=() line n
   for d in $seq_devices; do
     while IFS= read -r line; do
       if [[ "$line" =~ admin\ bump-bundle-seq\ --by\ ([0-9]+)$ ]]; then
@@ -208,9 +208,9 @@ fake_devices() {
         d=$((d + 1 > n ? d + 1 : n))
       fi
     done < <(grep -E 'admin (bump|raise)-bundle-seq' "$calls")
-    out+=("$d")
+    seqs+=("$d")
   done
-  printf '%s\n' "${out[@]}"
+  printf '%s\n' "${seqs[@]}"
 }
 fake_bundle_seq() {
   if ! grep -qF -- "-c set -euo pipefail" "$calls"; then
@@ -355,6 +355,36 @@ else
 fi
 run_restore restore fresh "$work/set-no-schema" --only openbao
 if ((rc == 0)); then ok "the paddock schema version is not needed without postgres"; else bad "openbao without schema: rc $rc, out: $out"; fi
+
+# Plan M19 D2: a later release rewrote the manifest with a schema this bundle does not know; the schema history names
+# the schema in force at each point. make_history_set <dir> <since of the first entry>: schema 100 from that time on,
+# 99999 from 2026-11-03 00:00 UTC.
+make_history_set() {
+  make_set "$1" 99999
+  sed -i 's/"schema_versions":{"paddock":99999}/&,"schema_history":[{"since":"'"$2"'","versions":{"paddock":100}},{"since":"2026-11-03T00:00:00Z","versions":{"paddock":99999}}]/' \
+    "$1/manifest.json"
+}
+make_history_set "$work/set-history" 2026-11-02T00:00:00Z
+run_restore restore fresh "$work/set-history" --at 2026-11-02T12:00:00Z --only postgres
+if ((rc == 0)); then
+  ok "a point before a later release's schema change passes the preflight with the schema then in force"
+else
+  bad "point before the schema change: rc $rc, out: $out"
+fi
+run_restore restore fresh "$work/set-history" --at 2026-11-03T12:00:00Z --only postgres
+if ((rc != 0)) && [[ "$out" == *"paddock schema is version 99999"* ]] && ! called " stop"; then
+  ok "a point after a later release's schema change is refused before anything stops"
+else
+  bad "point after the schema change: rc $rc, out: $out"
+fi
+make_history_set "$work/set-history-late" 2026-11-02T06:00:00Z
+run_restore restore fresh "$work/set-history-late" --at 2026-11-02T03:00:00Z --only postgres
+if ((rc != 0)) && [[ "$out" == *"precedes the set's schema history"* ]] && ! called " stop" &&
+  ! called "docker volume rm"; then
+  ok "a point before the schema history is refused before anything stops"
+else
+  bad "point before the schema history: rc $rc, out: $out"
+fi
 
 # --- A whole restore ---------------------------------------------------------------------------------------------------
 run_restore restore fresh "$set_dir" --at 2026-11-03T12:00:00+01:00
@@ -585,6 +615,7 @@ fi
 recovery_state=paused
 sleeps="$work/sleeps.log"
 : >"$sleeps"
+# shellcheck disable=SC2317 # replaces sleep for the restore code under test
 sleep() { echo "$1" >>"$sleeps"; }
 RESTORE_RECOVERY_TIMEOUT=60 run_restore restore fresh "$set_dir" --only postgres
 unset -f sleep
@@ -605,6 +636,7 @@ recovery_state=f
 echo 3 >"$starting_polls.postgres"
 echo 2 >"$starting_polls.authentik-postgres"
 : >"$sleeps"
+# shellcheck disable=SC2317 # replaces sleep for the restore code under test
 sleep() { echo "$1" >>"$sleeps"; }
 RESTORE_RECOVERY_TIMEOUT=60 run_restore restore fresh "$set_dir" --only postgres
 unset -f sleep
@@ -638,10 +670,12 @@ pg_max_case() {
   fi
 }
 pg_max_case 100 150 150 "a backup written at 150 restored onto 100 starts with 150" "backup 150"
+# shellcheck disable=SC2015 # ok always succeeds, so bad runs only when the check fails
 [[ "$out" == *"the next ./paddock up starts it with the configured 100; set PADDOCK_PG_MAX_CONNECTIONS=150 in .env"* ]] &&
   ok "a higher backup value names the configured value of the next up and how to keep it" ||
   bad "higher backup value without the note: $out"
 pg_max_case 150 100 150 "a backup written at 100 restored onto 150 starts with the configured 150" "backup 100"
+# shellcheck disable=SC2015 # ok always succeeds, so bad runs only when the check fails
 [[ "$out" != *"the next ./paddock up starts it"* ]] && ok "a lower backup value needs no note" || bad "note on a lower value: $out"
 pg_max_case "" 120 120 "without PADDOCK_PG_MAX_CONNECTIONS the default 100 is compared" "backup 120"
 pg_max_case 130 "" 130 "a control file without the value starts with the configured value" \
@@ -657,6 +691,7 @@ fi
 unset 'host_env[PADDOCK_PG_MAX_CONNECTIONS]'
 controldata_max=100
 run_restore restore fresh "$set_dir" --only openbao
+# shellcheck disable=SC2015 # ok always succeeds, so bad runs only when the check fails
 ! called "pg_controldata" && ok "a restore without postgres reads no control file" || bad "control file read without postgres: $(cat "$calls")"
 
 # Review 2 (R2-M2): the postgres step stops OpenBao too, so a restore without openbao states the unseal path and waits.
@@ -791,6 +826,7 @@ if ((rc == 2)); then ok "a target is read directly only for backup-repo"; else b
 
 # --- The key prompt and file ------------------------------------------------------------------------------------------
 keyfile="$SECRETS_DIR/restore/backup_key"
+# shellcheck disable=SC2015 # ok always succeeds, so bad runs only when the check fails
 (
   restore_prompt_key "$keyfile" <<<"$key_text"
   mode="$(stat -c %a "$keyfile")"
@@ -799,6 +835,7 @@ keyfile="$SECRETS_DIR/restore/backup_key"
   [[ ! -e "$keyfile" ]]
 ) && ok "the entered key is written 0600 and removed afterwards" || bad "key file handling"
 rm -f "$keyfile"
+# shellcheck disable=SC2015 # ok always succeeds, so bad runs only when the check fails
 (
   restore_prompt_key "$keyfile" <<<"$key_text"
   RESTORE_KEEP_KEY_FILE=1 restore_key_cleanup 2>/dev/null
@@ -806,6 +843,7 @@ rm -f "$keyfile"
 ) && ok "--keep-key-file keeps the key file" || bad "--keep-key-file"
 rm -f "$keyfile"
 if (restore_prompt_key "$keyfile" <<<"short") 2>/dev/null; then bad "a short key was accepted"; else
+  # shellcheck disable=SC2015 # ok always succeeds, so bad runs only when the check fails
   [[ ! -e "$keyfile" ]] && ok "a key that is not 44 base64 characters is refused and nothing is written" ||
     bad "a refused key was written"
 fi

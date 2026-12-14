@@ -380,6 +380,16 @@ func (w *identityWorld) seat0Session(t *testing.T, u *directoryUser) Session {
 // (password + TOTP at Authentik) and enrolls a Hello PIN; a globex user and an unassigned user are refused; the
 // login reaches device_user_seen.
 func gateL1(t *testing.T, w *identityWorld) {
+	// A failed wait leaves no other trace of the agent's session detection (PDK-774); the agent logs it to the
+	// supervisor's journal.
+	defer func() {
+		if t.Failed() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			out, err := w.SSH(ctx, nil, "sudo loginctl list-sessions --no-legend; sudo journalctl -b -u paddock-supervisor --no-pager -o cat | grep -e 'session.login' -e 'session not reported' -e 'directory session found' | tail -50")
+			t.Logf("%s: session evidence (%v):\n%s", w.Name, err, strings.TrimSpace(out))
+		}
+	}()
 	session := w.gdmLogin(t, w.dave, 1)
 	t.Logf("%s logged in at GDM: session %+v", w.dave.name, session)
 	// The fixed idmap_range keeps directory UIDs within the 9 digits sudo-rs handles.
@@ -393,6 +403,15 @@ func gateL1(t *testing.T, w *identityWorld) {
 	if exit := w.pamLogin(t, w.dave, false, time.Minute); exit != 0 {
 		t.Errorf("PIN login of %s: exit %d", w.dave.name, exit)
 	}
+	// Wait for dave's row before the refusals below: they can take more than 3 minutes, and the development retention
+	// purges device_user_seen rows 365 s after their last_seen_at (PDK-669, PDK-774).
+	query := fmt.Sprintf("SELECT count(*) FROM device_user_seen WHERE device_id = '%s' AND username = '%s'", w.ID, w.dave.name)
+	Until(t, "session.login in device_user_seen", 3*time.Minute, 5*time.Second, w.Checkin, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		out, err := paddockSQL(ctx, query)
+		return err == nil && out == "1"
+	})
 	// erin is in acme but not in the login assignment: Authentik approves, the device's allow list refuses.
 	if exit := w.pamLogin(t, w.erin, true, 3*time.Minute); exit == 0 {
 		t.Errorf("%s (not assigned) was admitted", w.erin.name)
@@ -401,13 +420,6 @@ func gateL1(t *testing.T, w *identityWorld) {
 	if exit := w.pamLogin(t, w.gus, true, 3*time.Minute); exit == 0 {
 		t.Errorf("%s (globex) was admitted", w.gus.name)
 	}
-	query := fmt.Sprintf("SELECT count(*) FROM device_user_seen WHERE device_id = '%s' AND username = '%s'", w.ID, w.dave.name)
-	Until(t, "session.login in device_user_seen", 3*time.Minute, 5*time.Second, w.Checkin, func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		out, err := paddockSQL(ctx, query)
-		return err == nil && out == "1"
-	})
 	if n, _ := paddockSQL(context.Background(), fmt.Sprintf("SELECT count(*) FROM device_user_seen WHERE device_id = '%s' AND username IN ('%s', '%s')",
 		w.ID, w.erin.name, w.gus.name)); n != "0" {
 		t.Errorf("refused users recorded as seen: %s", n)

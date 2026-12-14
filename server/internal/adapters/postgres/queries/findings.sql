@@ -86,6 +86,16 @@ SELECT count(*) FROM (
   LIMIT @count_limit
 ) matching;
 
+-- name: CountLiveTamperFindingsOpenedBefore :one
+-- The live tamper findings opened before @opened_before (plan M21 amendment 2026-12-08 a); the same rows as
+-- CountFindings with kind tamper, the live statuses and cleared false.
+SELECT count(*) FROM (
+  SELECT 1 FROM finding f JOIN device d ON d.id = f.device_id
+  WHERE f.kind = 'tamper' AND f.status IN ('open', 'acknowledged', 'in_progress') AND f.cleared_at IS NULL
+    AND f.opened_at < @opened_before::timestamptz
+  LIMIT @count_limit
+) matching;
+
 -- name: AcknowledgeFinding :exec
 UPDATE finding SET status = 'acknowledged', acknowledged_at = @at, updated_at = now() WHERE id = @id;
 

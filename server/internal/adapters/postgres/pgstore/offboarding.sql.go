@@ -571,6 +571,31 @@ func (q *Queries) OffboardFinalize(ctx context.Context) error {
 	return err
 }
 
+const offboardIssueUninstalls = `-- name: OffboardIssueUninstalls :one
+SELECT issued::int, skipped::int, more::boolean FROM paddock_offboard_issue_uninstalls($1::uuid, $2::int)
+`
+
+type OffboardIssueUninstallsParams struct {
+	Org        uuid.UUID
+	MaxDevices int32
+}
+
+type OffboardIssueUninstallsRow struct {
+	Issued  int32
+	Skipped int32
+	More    bool
+}
+
+// One page of the issue phase of a pending deletion (plan M17 amendment x, migration 00188): issues uninstall leave to
+// the next max_devices active devices after the stored cursor. Only paddock_worker may call it, inside InOrg of the
+// organization org.
+func (q *Queries) OffboardIssueUninstalls(ctx context.Context, arg OffboardIssueUninstallsParams) (OffboardIssueUninstallsRow, error) {
+	row := q.db.QueryRow(ctx, offboardIssueUninstalls, arg.Org, arg.MaxDevices)
+	var i OffboardIssueUninstallsRow
+	err := row.Scan(&i.Issued, &i.Skipped, &i.More)
+	return i, err
+}
+
 const offboardOutboxPending = `-- name: OffboardOutboxPending :one
 SELECT paddock_offboard_outbox_pending()::bigint AS pending
 `

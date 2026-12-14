@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
@@ -112,8 +113,14 @@ type System struct {
 	FlatpakCalls  []string
 	FlatpakStdin  [][]byte
 
+	// WriteHook, when set, is called by WriteFileAtomic with the path before the write, with the lock held: it may
+	// read Files but must not call methods of System.
+	WriteHook func(path string)
 	// FailWrite is a path whose WriteFileAtomic fails; FailCmd "systemctl daemon-reload" fails the reload.
 	FailWrite string
+	// FailWriteErr replaces the errno of the FailWrite failure (default EROFS).
+	FailWriteErr syscall.Errno
+	failWrites   int
 }
 
 // OutputReply is a scripted Output answer: Data with Exit (non-zero: a *reconcile.ExitError), or Err.
@@ -192,8 +199,18 @@ func (s *System) WriteFileAtomic(path string, data []byte, mode fs.FileMode, uid
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Calls = append(s.Calls, "write "+path)
+	if s.WriteHook != nil {
+		s.WriteHook(path)
+	}
 	if path == s.FailWrite {
-		return fmt.Errorf("write %s: read-only file system", path)
+		errno := s.FailWriteErr
+		if errno == 0 {
+			errno = syscall.EROFS
+		}
+		// A new temporary name on every call, as fsutil.WriteFileOwned has: the text of the error never repeats.
+		s.failWrites++
+		tmp := fmt.Sprintf("%s/.%s.tmp-%d", filepath.Dir(path), filepath.Base(path), s.failWrites)
+		return fmt.Errorf("write %s: %w", path, &fs.PathError{Op: "create", Path: tmp, Err: errno})
 	}
 	s.Files[path] = &File{Data: append([]byte{}, data...), Mode: mode, UID: uid, GID: gid}
 	return nil
@@ -601,13 +618,16 @@ func (s *System) Dpkg(_ context.Context, args ...string) (string, int, error) {
 	return "", 0, nil
 }
 
-// Loginctl implements reconcile.System for list-sessions --no-legend and show-session of Sessions, lock-session and
-// terminate-user.
+// Loginctl implements reconcile.System for list-sessions --no-legend (FailCmd "loginctl list-sessions" fails it),
+// show-session of Sessions, lock-session and terminate-user.
 func (s *System) Loginctl(_ context.Context, args ...string) (string, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch args[0] {
 	case "list-sessions":
+		if s.FailCmd == "loginctl list-sessions" {
+			return "Failed to connect to bus\n", 1, nil
+		}
 		var b strings.Builder
 		for _, ss := range s.Sessions {
 			fmt.Fprintf(&b, "%6s %5d %s -\n", ss.ID, ss.UID, ss.User)

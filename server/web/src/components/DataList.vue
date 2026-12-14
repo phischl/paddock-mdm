@@ -285,15 +285,15 @@ defineExpose({ reload: load })
         >
           <v-select
             v-if="f.kind === 'enum'"
-            :model-value="filterValues(f.key)"
+            :model-value="f.single ? (filterValues(f.key)[0] ?? null) : filterValues(f.key)"
             :label="t(f.label)"
             :items="f.options.map((o) => ({ value: o.value, title: optionTitle(o) }))"
-            multiple
+            :multiple="!f.single"
             clearable
             :hint="f.hint ? t(f.hint) : undefined"
             :hide-details="f.hint ? 'auto' : true"
             :data-testid="'list-filter-' + f.key"
-            @update:model-value="(v: string[] | null) => update({ [f.key]: v ?? [] })"
+            @update:model-value="(v: string[] | string | null) => update({ [f.key]: Array.isArray(v) ? v : v ? [v] : [] })"
           />
           <template v-else>
             <v-text-field
@@ -334,16 +334,16 @@ defineExpose({ reload: load })
           >
             <v-select
               v-if="f.kind === 'enum'"
-              :model-value="filterValues(f.key)"
+              :model-value="f.single ? (filterValues(f.key)[0] ?? null) : filterValues(f.key)"
               :label="t(f.label)"
               :items="f.options.map((o) => ({ value: o.value, title: optionTitle(o) }))"
-              multiple
+              :multiple="!f.single"
               clearable
               :hint="f.hint ? t(f.hint) : undefined"
               :persistent-hint="!!f.hint"
               :hide-details="!f.hint"
               :data-testid="'list-filter-' + f.key"
-              @update:model-value="(v: string[] | null) => update({ [f.key]: v ?? [] })"
+              @update:model-value="(v: string[] | string | null) => update({ [f.key]: Array.isArray(v) ? v : v ? [v] : [] })"
             />
             <template v-else>
               <v-text-field

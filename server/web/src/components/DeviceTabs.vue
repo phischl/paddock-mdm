@@ -24,6 +24,7 @@ const tabs = computed<Tab[]>(() => [
   { name: 'device-software', label: 'inventory.tabs.software', testid: 'tab-software' },
   { name: 'device-managed-software', label: 'devices.tabs.managedSoftware', testid: 'tab-managed-software' },
   { name: 'device-vulnerabilities', label: 'inventory.tabs.vulnerabilities', testid: 'tab-vulnerabilities' },
+  { name: 'device-baseline', label: 'devices.tabs.baseline', testid: 'tab-baseline' },
   { name: 'device-access', label: 'devices.tabs.access', testid: 'tab-access' },
   { name: 'device-logins', label: 'devices.tabs.logins', testid: 'tab-logins' },
   { name: 'device-configuration', label: 'devices.tabs.configuration', testid: 'tab-configuration' },

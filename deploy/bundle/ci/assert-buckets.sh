@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Asserts what the upgrade's bucket bootstrap (`./paddock bootstrap buckets --add-missing`, step buckets of
 # ./paddock upgrade) does to a control plane's RustFS (PDK-1054b): it adds the users and policies a release adds and
-# changes nothing that exists, apart from the closed list of known-obsolete policies, which it removes.
+# changes nothing that exists, apart from the closed list of known-obsolete policies, which it removes, and the closed
+# list of added attachments, policies it attaches to an existing user next to the user's others (plan M17 amendment w).
 #   assert-buckets.sh <project> <bundle dir> plant
 #       an installation from before M12 (PDK-749): the obsolete paddock-escrow-read attached to the api user, and two
 #       versions of an escrowed header, so that a snapshot has escrowed object versions to compare;
@@ -12,11 +13,12 @@
 #   assert-buckets.sh <project> <bundle dir> upgraded <before dir> <out dir>
 #       a snapshot that keeps every item of <before dir> unchanged (it may add items), the two users of organization
 #       deletion with their policies and able to list org/ of their buckets, paddock-escrow-read gone and the api user
-#       still holding paddock-escrow-api;
+#       still holding paddock-escrow-api, and every added attachment's policy present and attached to its user, which
+#       still holds its other policies;
 #   assert-buckets.sh <project> <bundle dir> unchanged <before dir> <out dir>
-#       a snapshot identical to <before dir>: nothing added, removed or changed.
-# The obsolete policies are left out of every checksum (a user's checksum ignores them too), so that their removal is
-# the only change an upgrade may make. Only labels, counts and checksums are printed or written, never a key or a
+#       a snapshot identical to <before dir>, the users' attached policies included: nothing added, removed or changed.
+# The obsolete policies are left out of every checksum (a user's checksum ignores them too), and an added attachment is
+# left out of its user's checksum, so that their removal and attachment are the only changes an upgrade may make. Only labels, counts and checksums are printed or written, never a key or a
 # secret: the access keys travel to the containers as inherited environment variables. The tool images are the
 # repository's (deploy/compose/versions.env), so that the snapshots of two releases compare like with like.
 # Exit 0: every assertion holds; 1: a finding (named on stderr); 2: usage.
@@ -46,6 +48,8 @@ export PADDOCK_PROJECT="$project"
 
 # The closed list of policies --add-missing removes (plan M17 addendum 2026-11-15 to amendment k, point 1).
 obsolete=(paddock-escrow-read)
+# The closed list of policies --add-missing attaches to an existing user, <role>:<policy> (plan M17 amendment w point 2).
+added_attachments=(rustfs_bundles_compiler:paddock-bundles-compiler-prune)
 net="${project}_data"
 endpoint=http://rustfs:9000
 # bundle_setting <name> <default>: the setting of the bundle's .env, else the default.
@@ -172,11 +176,14 @@ canonical() {
     END { flush() }
   '
 }
-# normalized_user: a user's info without the obsolete policies; commas and blanks go too, so that removing the last
-# policy of a list leaves no trace.
+# normalized_user <role>: a user's info without the obsolete policies and without the role's added attachments;
+# commas and blanks go too, so that removing the last policy of a list leaves no trace.
 normalized_user() {
-  local o args=()
+  local o a args=()
   for o in "${obsolete[@]}"; do args+=(-e "/^[[:space:]]*\"$o\",?\$/d"); done
+  for a in "${added_attachments[@]}"; do
+    [[ "${a%%:*}" != "$1" ]] || args+=(-e "/^[[:space:]]*\"${a#*:}\",?\$/d")
+  done
   sed -E "${args[@]}" | tr -d ' \n,'
 }
 is_obsolete() { grep -qxF -- "$1" <<<"$(printf '%s\n' "${obsolete[@]}")"; }
@@ -229,7 +236,7 @@ snapshot() {
           # Attached policies are names, never keys: kept for the checks of upgraded.
           awk '/"policies"/ { on = 1; next } on && /\]/ { on = 0 } on { gsub(/[ ",]/, ""); if ($0 != "") print }' \
             "$raw/$src.d/$n" | sed "s/^/${label#user } /" >>"$out/attached"
-          printf '%s\t%s\n' "$label" "$(canonical <"$raw/$src.d/$n" | normalized_user | sum)" >>"$out/sums.tmp"
+          printf '%s\t%s\n' "$label" "$(canonical <"$raw/$src.d/$n" | normalized_user "${label#user }" | sum)" >>"$out/sums.tmp"
           ;;
         policy\ *) printf '%s\t%s\n' "$label" "$(canonical <"$raw/$src.d/$n" | sum)" >>"$out/sums.tmp" ;;
         *) printf '%s\t%s\n' "$label" "$(sum <"$raw/$src.d/$n")" >>"$out/sums.tmp" ;;
@@ -282,6 +289,15 @@ compare() {
 
 attached() { grep -qxF -- "$1 $2" "$3/attached"; }
 
+# compare_attached <before> <after>: the users' attached policies of both snapshots are the same. The checksums leave
+# the added attachments out, so without this a detached one would pass unchanged. Only role and policy names are printed.
+compare_attached() {
+  local line
+  while read -r line; do
+    [[ -z "$line" ]] || finding "attachment changed: $line"
+  done < <(diff <(sort "$1/attached") <(sort "$2/attached") | sed -n 's/^</gone/p; s/^>/added/p')
+}
+
 upgraded() {
   local before="$1" out="$2" role bucket o
   compare "$before" "$out" yes
@@ -297,6 +313,19 @@ upgraded() {
     if ! attached "rustfs_${role}_offboard" "paddock-$role-offboard" "$out"; then
       finding "the user rustfs_${role}_offboard does not hold paddock-$role-offboard"
     fi
+  done
+  local a r p held
+  for a in "${added_attachments[@]}"; do
+    r="${a%%:*}" p="${a#*:}"
+    if ! grep -qxF -- "$p" "$out/policies"; then finding "no policy $p"; fi
+    if attached "$r" "$p" "$out"; then echo "$r holds $p"; else finding "the user $r does not hold $p"; fi
+    # attach replaces a user's policies: every one the user held before must still be attached. Without any, the check
+    # would prove nothing.
+    held="$(awk -v r="$r" '$1 == r { print $2 }' "$before/attached")"
+    [[ -n "$held" ]] || finding "the user $r held no policy before the upgrade"
+    for o in $held; do
+      if attached "$r" "$o" "$out"; then echo "$r still holds $o"; else finding "the user $r lost $o"; fi
+    done
   done
   # The list probe of the bootstrap, repeated here with the keys of the files the worker reads.
   for role in bundles escrow; do
@@ -326,6 +355,7 @@ case "$cmd" in
   unchanged)
     snapshot "$5"
     compare "$4" "$5" no
+    compare_attached "$4" "$5"
     ;;
 esac
 ((failed == 0)) || exit 1

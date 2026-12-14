@@ -21,8 +21,8 @@ import (
 )
 
 // holdLock takes the flock on path the way a local administrator can (`flock <path> sleep infinity`) until the test
-// ends.
-func holdLock(t *testing.T, path string) {
+// ends or release is called.
+func holdLock(t *testing.T, path string) (release func()) {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // a test temp file
 	if err != nil {
@@ -32,6 +32,7 @@ func holdLock(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.Close() })
+	return func() { _ = f.Close() }
 }
 
 func markerStartedAt(at time.Time) []byte {
@@ -394,5 +395,39 @@ func TestNSSShieldSendsLeftoverRecords(t *testing.T) {
 	agent.Recover(context.Background())
 	if ev := shieldEvent(t, *events); ev.Action != "apt-get dist-upgrade" {
 		t.Errorf("second pass emitted %+v", ev)
+	}
+}
+
+// TestLoginSuspensionWithAHeldRestart (PDK-1126g): while a package transaction holds himmelblaud, a suspension
+// terminates the directory sessions at once and the plan shows the owed restart; the pass that restarts himmelblaud
+// once the hold ended terminates again and reports the suspension once with the total.
+func TestLoginSuspensionWithAHeldRestart(t *testing.T) {
+	ctx := context.Background()
+	sys, l, events := suspensionFixture(t)
+	lock := filepath.Join(t.TempDir(), "nss-shield.lock")
+	l.Shield = &reconcile.NSSShield{Sys: sys, Events: l.Events, LockFile: lock, LockWait: 10 * time.Millisecond}
+	release := holdLock(t, lock)
+	r := loginResource(t, suspendedSpec())
+	if res := l.Apply(ctx, r); res.Status == reconcile.Error {
+		t.Fatalf("apply behind the held lock %+v", res)
+	}
+	if terminated, restarts, applied := suspensionPass(sys, events); terminated != 2 || restarts != 0 || applied != 0 {
+		t.Fatalf("held: %d terminated, %d restarts, %d logins.suspension_applied", terminated, restarts, applied)
+	}
+	if changes, err := l.Plan(ctx, r); err != nil || !slices.Contains(changes, "restart himmelblaud") {
+		t.Fatalf("plan behind the held lock %v %v", changes, err)
+	}
+
+	release()
+	if res := l.Apply(ctx, r); res.Status == reconcile.Error {
+		t.Fatalf("apply with the lock free %+v", res)
+	}
+	calls := sys.TakeCalls()
+	if !slices.Contains(calls, "systemctl restart himmelblaud.service") || !slices.Equal(terminations(calls), bothTerminations) {
+		t.Fatalf("calls with the lock free %v", calls)
+	}
+	if got := eventsOf(takeEvents(events), protocol.EventLoginsSuspensionApplied); !slices.Equal(got,
+		[]event{{protocol.EventLoginsSuspensionApplied, `{"sessions_terminated":3}`}}) {
+		t.Fatalf("logins.suspension_applied %v", got)
 	}
 }

@@ -95,6 +95,7 @@ type Service struct {
 	requests  chan protocol.SoftwareRequest
 	withdrawn chan protocol.SoftwareRequestWithdrawn
 	asked     map[int][]time.Time // the recent requests per UID (RequestsPerHour)
+	reboot    RebootControl
 }
 
 // snapshot is what the service knows of the applied bundle.

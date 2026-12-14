@@ -101,6 +101,37 @@ func TestOptionalSecretFile(t *testing.T) {
 	}
 }
 
+// TestOptionalSecretFileReason (plan M4c.2 decision 15): the reason names why a secret is absent, never its content,
+// and OptionalSecretFile is ok exactly when there is no reason.
+func TestOptionalSecretFileReason(t *testing.T) {
+	dir := t.TempDir()
+	present, blank := filepath.Join(dir, "present"), filepath.Join(dir, "blank")
+	if err := os.WriteFile(present, []byte(" v \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blank, []byte(" \n\t\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := NewLoaderFrom(map[string]string{"P_FILE": present, "B_FILE": blank, "M_FILE": filepath.Join(dir, "missing")})
+	for _, c := range []struct{ name, secret, reason string }{
+		{"UNSET_FILE", "", "unset"},
+		{"M_FILE", "", "unreadable"},
+		{"B_FILE", "", "empty"},
+		{"P_FILE", "v", ""},
+	} {
+		secret, reason := l.OptionalSecretFileReason(c.name)
+		if secret != c.secret || reason != c.reason {
+			t.Errorf("%s = %q, %q; want %q, %q", c.name, secret, reason, c.secret, c.reason)
+		}
+		if v, ok := l.OptionalSecretFile(c.name); ok != (c.reason == "") || v != c.secret {
+			t.Errorf("OptionalSecretFile(%s) = %q, %v; reason %q", c.name, v, ok, c.reason)
+		}
+	}
+	if err := l.Err(); err != nil {
+		t.Fatalf("an absent optional secret is a configuration error: %v", err)
+	}
+}
+
 func TestInvalidEnv(t *testing.T) {
 	l := NewLoaderFrom(map[string]string{"PADDOCK_ENV": "staging"})
 	LoadCommon(l)

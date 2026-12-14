@@ -134,3 +134,9 @@ SELECT device_id FROM offboarded_device WHERE device_id = ANY(@device_ids::uuid[
 -- The devices of the context organization still pending approval, for the deletion banner (plan M17 amendment m point 1).
 -- name: CountPendingDevices :one
 SELECT count(*)::bigint FROM device WHERE state = 'pending';
+
+-- One page of the issue phase of a pending deletion (plan M17 amendment x, migration 00188): issues uninstall leave to
+-- the next max_devices active devices after the stored cursor. Only paddock_worker may call it, inside InOrg of the
+-- organization org.
+-- name: OffboardIssueUninstalls :one
+SELECT issued::int, skipped::int, more::boolean FROM paddock_offboard_issue_uninstalls(@org::uuid, @max_devices::int);

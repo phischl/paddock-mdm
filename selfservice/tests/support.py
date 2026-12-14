@@ -66,6 +66,8 @@ class FakeView:
         self.activity: list = []
         self.notices: list[str] = []
         self.messages: list[str] = []
+        self.reboot = None
+        self.reboots: list = []
 
     def show_banner(self, text: str) -> None:
         self.banner = text
@@ -82,3 +84,7 @@ class FakeView:
 
     def show_message(self, text: str) -> None:
         self.messages.append(text)
+
+    def show_reboot(self, banner) -> None:
+        self.reboot = banner
+        self.reboots.append(banner)

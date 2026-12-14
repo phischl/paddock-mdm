@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,11 +57,13 @@ type Offboarding struct {
 	objects OffboardingObjects
 	deps    OffboardingDeps
 	now     func() time.Time
+	// tallies holds a *devicesTally per organization whose step devices runs in this worker.
+	tallies *sync.Map
 }
 
 // NewOffboarding returns the organization deletion with its object-store credentials.
 func NewOffboarding(objects OffboardingObjects) *Offboarding {
-	return &Offboarding{objects: objects, now: time.Now}
+	return &Offboarding{objects: objects, now: time.Now, tallies: &sync.Map{}}
 }
 
 // DeleteObjects is the object-store part of the step objects (plan M17 decision 12, amendment 2026-11-16 s point 1.4):

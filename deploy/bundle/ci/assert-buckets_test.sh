@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Tests of assert-buckets.sh (PDK-1054b, `make test`) against a throwaway RustFS that the real bucket bootstrap set up
-# as the previous release did (without the users of organization deletion):
+# as the previous release did (without the users of organization deletion, and with a compiler that holds only
+# paddock-bundles-compiler):
 #   1. plant, snapshot, `rustfs-bundles-bootstrap.sh --add-missing` with the candidate's key files, `upgraded` passes
-#      and a second --add-missing passes `unchanged`, as do four more snapshots of the unchanged store;
+#      and a second --add-missing passes `unchanged`, as do four more snapshots of the unchanged store; a detached added
+#      attachment fails `unchanged`, and a compiler that lost paddock-bundles-compiler fails `upgraded`;
 #   2. a rewritten policy, a reset user secret, a user with an extra or a removed policy, a disabled user, a deleted
 #      escrowed version, a removed bucket policy, suspended versioning and a changed key file each fail `unchanged`,
 #      named by label; so does an added policy;
-#   3. an obsolete policy left in place, one that was not there before the upgrade and a missing offboard user fail
-#      `upgraded`; a snapshot into a reused directory keeps no attachment of the earlier one;
+#   3. an obsolete policy left in place, one that was not there before the upgrade, a missing offboard user and a
+#      compiler without paddock-bundles-compiler-prune fail `upgraded`; a snapshot into a reused directory keeps no attachment of the earlier one;
 #   4. a snapshot without an escrowed header version fails, so an empty comparison cannot pass; an unexpected key file
 #      name ends the run instead of leaving the role out;
 #   5. no key or secret is printed, and a snapshot directory holds no key.
@@ -92,6 +94,9 @@ fi
 for role in bundles escrow; do
   K="$(key "rustfs_${role}_offboard_access_key")" S="" rcx "rc admin user rm -- t \"\$K\" >/dev/null && rc admin policy rm t paddock-$role-offboard >/dev/null"
 done
+# Before 0.1.0-alpha.12 the compiler held paddock-bundles-compiler alone (plan M17 amendment w); attach replaces.
+K="$(key rustfs_bundles_compiler_access_key)" S="" rcx 'rc admin policy attach t paddock-bundles-compiler --user="$K" >/dev/null &&
+  rc admin policy rm t paddock-bundles-compiler-prune >/dev/null'
 
 # --- 4. an empty escrow bucket fails the snapshot -----------------------------------------------------------------------
 
@@ -121,6 +126,10 @@ if assert upgraded "$cand" upgraded "$work/before" "$work/after"; then
 else
   fail "upgraded: $(shown upgraded 8)"
 fi
+said upgraded "added: policy paddock-bundles-compiler-prune" &&
+  said upgraded "rustfs_bundles_compiler holds paddock-bundles-compiler-prune" &&
+  said upgraded "rustfs_bundles_compiler still holds paddock-bundles-compiler" && ! said upgraded "changed: user" &&
+  ok "upgraded accepts the compiler's added attachment and names it" || fail "upgraded output: $(shown upgraded 20)"
 said upgraded "added: user rustfs_bundles_offboard" && said upgraded "added: policy paddock-escrow-offboard" &&
   said upgraded "paddock-escrow-read removed" && said upgraded "lists org/ of paddock-escrow" &&
   ok "upgraded names the added users, the removed policy and the list probe" || fail "upgraded output: $(shown upgraded 20)"
@@ -138,6 +147,27 @@ for i in 1 2 3 4; do
 done
 ((stable == 4)) && ok "four more snapshots of the unchanged store compare equal" ||
   fail "an unchanged store compared unequal: $(cat "$work"/stable*.out | grep -v '^snapshot' | sort -u | head -5)"
+# The added attachment is left out of the compiler's checksum; unchanged must still see it detached, and upgraded a
+# compiler that lost its other policy. Both are restored by the same attach of the pair.
+compiler_attach() { K="$(key rustfs_bundles_compiler_access_key)" S="" rcx "rc admin policy attach t $1 --user=\"\$K\" >/dev/null"; }
+compiler_attach paddock-bundles-compiler
+if assert detached "$cand" unchanged "$work/again" "$work/detached"; then
+  fail "unchanged passes with the compiler's prune policy detached"
+elif said detached "attachment changed: gone rustfs_bundles_compiler paddock-bundles-compiler-prune"; then
+  ok "unchanged fails naming the detached added attachment"
+else
+  fail "detached: $(shown detached)"
+fi
+compiler_attach paddock-bundles-compiler-prune
+if assert lost "$cand" upgraded "$work/before" "$work/lost"; then
+  fail "upgraded passes with a compiler that lost paddock-bundles-compiler"
+elif said lost "the user rustfs_bundles_compiler lost paddock-bundles-compiler"; then
+  ok "upgraded fails naming the compiler's lost policy"
+else
+  fail "lost: $(shown lost)"
+fi
+compiler_attach paddock-bundles-compiler,paddock-bundles-compiler-prune
+if assert restored "$cand" unchanged "$work/again" "$work/restored"; then ok "the restored pair passes unchanged"; else fail "restored: $(shown restored)"; fi
 # A reused snapshot directory: a stale attachment of an earlier snapshot must not survive into the checks.
 rm -rf "$work/reuse"
 cp -a "$work/after" "$work/reuse"
@@ -202,13 +232,15 @@ fi
 K="$(key rustfs_escrow_api_access_key)" S="" rcx 'printf "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"s3:GetObject\"],\"Resource\":[\"arn:aws:s3:::paddock-escrow/*\"]}]}" >/tmp/p.json &&
   rc admin policy create t paddock-escrow-read /tmp/p.json >/dev/null && rc admin policy attach t paddock-escrow-api,paddock-escrow-read --user="$K" >/dev/null'
 K="$(key rustfs_bundles_offboard_access_key)" S="" rcx 'rc admin user rm -- t "$K" >/dev/null'
+compiler_attach paddock-bundles-compiler
 if assert broken "$cand" upgraded "$work/before" "$work/broken"; then
   fail "upgraded passes with paddock-escrow-read and without the bundles offboard user"
 else
   for label in "the obsolete policy paddock-escrow-read is still there" "the api user still holds paddock-escrow-read" \
     "bucket user(s) whose key file exists are missing in RustFS" \
     "the user rustfs_bundles_offboard does not hold paddock-bundles-offboard" \
-    "the organization deletion's credential cannot list org/ of paddock-bundles"; do
+    "the organization deletion's credential cannot list org/ of paddock-bundles" \
+    "the user rustfs_bundles_compiler does not hold paddock-bundles-compiler-prune"; do
     said broken "$label" && ok "upgraded fails naming '$label'" || fail "upgraded did not name '$label': $(shown broken 20)"
   done
 fi
@@ -218,7 +250,7 @@ fi
 leaks=0
 for f in "$cand/.secrets"/*; do
   value="$(cat "$f")"
-  for out in "$work"/*.out "$work"/{before,after,again,changed,broken}/*; do
+  for out in "$work"/*.out "$work"/{before,after,again,changed,broken,detached,lost}/*; do
     [[ -f "$out" ]] || continue
     if grep -qF -- "$value" "$out"; then
       fail "$(basename "$out") holds the value of $(basename "$f")"

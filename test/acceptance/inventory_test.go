@@ -176,13 +176,22 @@ func (p inventoryPage) field(name string) []string {
 }
 
 // Packages that Fleet (free, this version) matched to CVEs on the Ubuntu 24.04 test VM (recorded in
-// server/internal/adapters/fleet/testdata/get_software_versions.json).
+// server/internal/adapters/fleet/testdata/get_software_versions.json). Fleet's Ubuntu data of 2026-12-09 no longer
+// lists CVE-2023-7216 for cpio, so globex has the release version of cpio with a CVE that its first update fixed: a
+// fixed record stays in Ubuntu's data (PDK-1274).
 var (
 	acmeVulnerable   = [2]string{"apport", "2.28.3-0ubuntu0.1"}
 	acmeCVE          = "CVE-2022-28653"
-	globexVulnerable = [2]string{"cpio", "2.15+dfsg-1ubuntu2.1"}
-	globexCVE        = "CVE-2023-7216"
+	globexVulnerable = [2]string{"cpio", "2.15+dfsg-1ubuntu2"}
+	globexCVE        = "CVE-2026-66484"
 )
+
+// f3OSVFindings are the records of Fleet's Ubuntu 24.04 OSV artifacts (of 2026-11-24 for acme, of 2026-12-09 for
+// globex) that gate F3 seeds for its packages.
+var f3OSVFindings = []fleetOSVFinding{
+	{acmeVulnerable[0], acmeVulnerable[1], acmeCVE, time.Date(2022, 5, 17, 18, 0, 0, 0, time.UTC)},
+	{globexVulnerable[0], globexVulnerable[1], globexCVE, time.Date(2026, 8, 10, 11, 17, 0, 0, time.UTC)},
+}
 
 // TestInventoryF3SoftwareAndVulnerabilities is gate F3 of plan M5a (AC1, AC2): a host of acme and one of globex
 // enroll in Fleet through its public device endpoints and report their packages; within 10 minutes the portal's API
@@ -190,9 +199,7 @@ var (
 // acme never sees globex's inventory (nor the other way round). Fleet free reports no CVSS score or severity: the
 // findings are "unknown".
 func TestInventoryF3SoftwareAndVulnerabilities(t *testing.T) {
-	waitFleetVulnerabilityData(t,
-		fleetOSVFinding{acmeVulnerable[0], acmeVulnerable[1], acmeCVE, time.Date(2022, 5, 17, 18, 0, 0, 0, time.UTC)},
-		fleetOSVFinding{globexVulnerable[0], globexVulnerable[1], globexCVE, time.Date(2024, 2, 5, 15, 15, 0, 0, time.UTC)})
+	waitFleetVulnerabilityData(t, f3OSVFindings...)
 	alice, carol := login(t, env.Alice), login(t, env.Carol)
 	suffix := uniqueSuffix()
 	acmeDevice := activeDevice(t, alice, "", "inv-f3-acme-"+suffix)
@@ -229,10 +236,10 @@ func TestInventoryF3SoftwareAndVulnerabilities(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("no findings within 10 minutes: acme %v, globex %v; software acme %v, globex %v; last trigger error: %v; "+
-				"errors of Fleet's vulnerability job: %s", a.field("cve"), g.field("cve"),
+				"errors of Fleet's vulnerability job: %s; Fleet's OSV artifact: %s", a.field("cve"), g.field("cve"),
 				listInventory(t, alice, "/api/v1/devices/"+acmeDevice.DeviceID+"/software").field("name"),
 				listInventory(t, carol, "/api/v1/devices/"+globexDevice.DeviceID+"/software").field("name"),
-				triggerErr, fleetVulnerabilityErrors(t, start))
+				triggerErr, fleetVulnerabilityErrors(t, start), fleetOSVArtifactDrift(t, f3OSVFindings))
 		}
 		for _, h := range hosts { // keep the hosts online and answering
 			if _, err := h.Answer(testContext(t, time.Minute)); err != nil {

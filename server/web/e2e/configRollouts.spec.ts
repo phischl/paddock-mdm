@@ -22,6 +22,27 @@ async function completeOpenRollouts(page: Page): Promise<void> {
   }
 }
 
+/**
+ * Waits for the page to stop scrolling sideways after a viewport change. The drawer and the Vuetify v-main offset
+ * transition from the desktop to the phone layout, so the first sample can still show the old width; an overflow that
+ * persists after the bound still fails.
+ */
+async function expectNoSidewaysScroll(page: Page): Promise<void> {
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), { timeout: 2_000 })
+    .toBe(true)
+}
+
+/**
+ * Ends what a test leaves behind: rollouts off first, so deleting a hold afterwards cannot stage a new rollout, then
+ * the still-open rollouts are completed (allowed with rollouts off), because an open rollout refuses the hold's DELETE
+ * with 409 rollout_running when the cleanup fixture removes the hold.
+ */
+async function endRollouts(page: Page): Promise<void> {
+  await setRollouts(page, false)
+  await completeOpenRollouts(page)
+}
+
 // PDK-159 (plan M11 decision 36): a staged change set starts a rollout; the rollout page shows the wave strip and the
 // counts, and every wave action is confirmed in a modal (halt with a reason, complete naming its consequence).
 test('organization admin follows a staged rollout and acts on its waves', async ({ page, cleanup }) => {
@@ -63,7 +84,7 @@ test('organization admin follows a staged rollout and acts on its waves', async 
     const viewport = page.viewportSize()
     await page.setViewportSize({ width: 375, height: 812 })
     await expect(page.getByTestId('config-rollout-revert')).toBeVisible()
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await expectNoSidewaysScroll(page)
     await expectAccessible(page)
     if (viewport) await page.setViewportSize(viewport)
 
@@ -98,10 +119,10 @@ test('organization admin follows a staged rollout and acts on its waves', async 
     // No horizontal page scroll on a phone.
     await page.setViewportSize({ width: 375, height: 812 })
     await expectAccessible(page)
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await expectNoSidewaysScroll(page)
     expect(csp).toEqual([])
   } finally {
-    await setRollouts(page, false)
+    await endRollouts(page)
   }
 })
 
@@ -145,6 +166,6 @@ test('organization admin applies an urgent change with a reason and a step-up', 
     await expectAccessible(page)
     expect(csp).toEqual([])
   } finally {
-    await setRollouts(page, false)
+    await endRollouts(page)
   }
 })

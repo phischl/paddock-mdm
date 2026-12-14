@@ -158,13 +158,19 @@ func (s *Software) systemRemotes(ctx context.Context) (map[string]flatpakRemote,
 	return remotes, nil
 }
 
-// apps lists the applications of an installation's `flatpak list` output (ID → version).
-func apps(out string) map[string]string {
+// apps lists the applications of an installation's `flatpak list` output (ID → version). Every non-empty line must
+// start with a valid application ID: a foreign line, such as the error text Himmelblau's NSS client prints to the
+// stdout of any process resolving a directory user while himmelblaud is down (PDK-1127, rule of PDK-892, like
+// sessions.List), is an error, never a phantom application.
+func apps(out string) (map[string]string, error) {
 	m := map[string]string{}
 	for line := range strings.Lines(out) {
 		f := columns(line)
-		if len(f) == 0 || f[0] == "" {
+		if len(f) == 0 {
 			continue
+		}
+		if !bundle.ValidFlatpakRef(f[0]) {
+			return nil, fmt.Errorf("flatpak list: unexpected line %q", line)
 		}
 		v := ""
 		if len(f) > 1 {
@@ -172,7 +178,7 @@ func apps(out string) map[string]string {
 		}
 		m[f[0]] = v
 	}
-	return m
+	return m, nil
 }
 
 func (s *Software) systemApps(ctx context.Context) (map[string]string, error) {
@@ -180,7 +186,7 @@ func (s *Software) systemApps(ctx context.Context) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return apps(out), nil
+	return apps(out)
 }
 
 func (s *Software) userApps(ctx context.Context, uid int) (map[string]string, error) {
@@ -188,7 +194,7 @@ func (s *Software) userApps(ctx context.Context, uid int) (map[string]string, er
 	if err != nil {
 		return nil, err
 	}
-	return apps(out), nil
+	return apps(out)
 }
 
 // masks returns the masked patterns of the system installation: one per line, indented; a heading ends with ":".

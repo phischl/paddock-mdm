@@ -4,12 +4,15 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import type { DeviceDiskConversion, DeviceUninstall, DiskState, RevocationRequest } from '../api/client'
 import { useConfirm } from '../composables/useConfirm'
-import { conversionWarning } from '../lib/disk'
+import { conversionWarning, saveFile } from '../lib/disk'
 import { formatDateTime } from '../lib/format'
 import { useProblemText } from '../lib/problems'
 import { listRevocations, requestRevocation, timeline, volumeResults, type RevokeAction, type VolumeResult } from '../lib/revocations'
-import { resumeStepUp, startStepUp, withoutStepUpParam } from '../lib/stepUp'
-import { cancelUninstall, requestUninstall, uninstallCancellable, uninstallPending, uninstallRunning, type UninstallAnswer } from '../lib/uninstall'
+import { resumeStepUp, startStepUp, stepUpRequired, withoutStepUpParam } from '../lib/stepUp'
+import {
+  cancelUninstall, downloadReleaseFile, releaseFileOffered, requestUninstall, uninstallCancellable, uninstallPending, uninstallRunning,
+  type UninstallAnswer,
+} from '../lib/uninstall'
 import { useSessionStore } from '../stores/session'
 import PdIcon from './PdIcon'
 import StatusChip from './StatusChip.vue'
@@ -22,7 +25,8 @@ import { revocationStatus } from '../lib/status'
  * shared field. Lock and Destroy go through a step-up, the typed hostname and the request; a Destroy waits for a
  * second administrator. Below the rows: the revocation timeline of the device's latest requests. Remove Paddock (plan
  * M8d decision 42) goes through the step-up and the uninstall dialog; a pending removal shows its state and, until
- * the device received the command, a cancel.
+ * the device received the command, a cancel; a removal requested with a release file offers its download, which
+ * needs a fresh step-up every time (plan M20 decision 37).
  */
 const props = defineProps<{
   deviceId: string; hostname: string; revocable: boolean; presumedSelfLockedAt: string | null; retirable: boolean
@@ -41,6 +45,8 @@ const problem = ref('')
 const requested = ref<RevocationRequest | null>(null)
 const requests = ref<RevocationRequest[]>([])
 const uninstallOpen = ref(false)
+const releaseDownloaded = ref('')
+const releaseBusy = ref(false)
 
 const stepUpAction = (action: RevokeAction) => 'revocation-' + action
 
@@ -69,6 +75,13 @@ function start(action: RevokeAction): void {
 }
 
 async function resume(): Promise<void> {
+  const release = resumeStepUp<null>('release-file', props.deviceId)
+  if (release) {
+    await router.replace(withoutStepUpParam())
+    if (release.failed) problem.value = 'step_up_failed'
+    else await downloadRelease(false)
+    return
+  }
   const stepped = resumeStepUp<Record<string, never>>('uninstall', props.deviceId)
   if (stepped) {
     await router.replace(withoutStepUpParam())
@@ -126,6 +139,37 @@ async function submitUninstall(answer: UninstallAnswer): Promise<void> {
   const res = await requestUninstall(props.deviceId, props.hostname, answer)
   if (res) problem.value = res
   emit('changed')
+}
+
+/**
+ * Downloads the release file. The administrator first confirms with the typed hostname, because a downloaded file
+ * cannot be recalled (ADR 0018); without a fresh step-up the download starts one and runs again on return, without
+ * asking a second time.
+ */
+async function downloadRelease(stepUp: boolean): Promise<void> {
+  problem.value = ''
+  releaseDownloaded.value = ''
+  if (stepUp) {
+    const confirmed = await confirm({
+      title: t('devices.uninstall.releaseFile.title', { hostname: props.hostname }),
+      message: t('devices.uninstall.releaseFile.confirm', { hostname: props.hostname }),
+      confirmLabel: t('devices.uninstall.releaseFile.download'), destructive: true, requireTypedText: props.hostname,
+    })
+    if (!confirmed) return
+  }
+  releaseBusy.value = true
+  const res = await downloadReleaseFile(props.deviceId, props.hostname)
+  releaseBusy.value = false
+  if (typeof res === 'string') {
+    if (res === stepUpRequired && stepUp) {
+      startStepUp('release-file', props.deviceId, null)
+      return
+    }
+    problem.value = res
+    return
+  }
+  saveFile(res)
+  releaseDownloaded.value = res.expiresAt ? formatDateTime(res.expiresAt, locale.value) : '—'
 }
 
 async function cancel(): Promise<void> {
@@ -242,6 +286,21 @@ onMounted(async () => {
           </template>
         </p>
         <p
+          v-if="releaseFileOffered(uninstall)"
+          data-testid="uninstall-release-file"
+        >
+          {{ t('devices.uninstall.releaseFile.pending') }}
+        </p>
+        <v-alert
+          v-if="releaseDownloaded"
+          type="success"
+          variant="tonal"
+          density="compact"
+          data-testid="uninstall-release-file-downloaded"
+        >
+          {{ t('devices.uninstall.releaseFile.downloaded', { hostname, at: releaseDownloaded }) }}
+        </v-alert>
+        <p
           v-if="uninstall!.reason === 'organization_offboarding'"
           data-testid="uninstall-offboarding"
         >
@@ -260,6 +319,15 @@ onMounted(async () => {
           {{ t('devices.uninstall.stopped') }}
         </p>
       </div>
+      <v-btn
+        v-if="releaseFileOffered(uninstall)"
+        variant="outlined"
+        :loading="releaseBusy"
+        data-testid="uninstall-release-file-download"
+        @click="downloadRelease(true)"
+      >
+        {{ t('devices.uninstall.releaseFile.download') }}
+      </v-btn>
       <v-btn
         v-if="uninstallCancellable(uninstall)"
         variant="outlined"

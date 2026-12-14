@@ -247,6 +247,25 @@ async function copyId(): Promise<void> {
               >{{ t('devices.presumedLost', { at: formatDateTime(d.presumed_lost_at, locale) }) }}</span>
             </dd>
           </div>
+          <div
+            v-if="d.reboot_pending_since"
+            data-testid="device-reboot"
+          >
+            <dt>{{ t('devices.reboot.pendingSince') }}</dt>
+            <dd>
+              <TimeCell :iso="d.reboot_pending_since" />
+              <span
+                v-if="d.reboot_due_at"
+                class="pd-block pd-type-caption"
+                data-testid="device-reboot-due"
+              >{{ t('devices.reboot.dueAt', { at: formatDateTime(d.reboot_due_at, locale) }) }}</span>
+              <span
+                v-if="d.reboot_deferrals_used !== null"
+                class="pd-block pd-type-caption"
+                data-testid="device-reboot-deferrals"
+              >{{ t('devices.reboot.deferralsUsed', { count: d.reboot_deferrals_used }) }}</span>
+            </dd>
+          </div>
           <div>
             <dt>{{ t('devices.bundleVersion') }}</dt>
             <dd

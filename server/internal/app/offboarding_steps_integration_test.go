@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"os"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -167,6 +171,225 @@ func TestOffboardingDevicesStepPages(t *testing.T) {
 	if params["uninstalls_reissued"] != float64(reissued) || params["disarms_issued"] != float64(disarms) || disarms < 1200 {
 		t.Fatalf("completion params %v; want the reissue's counts %d and %d of its one run", params, reissued, disarms)
 	}
+}
+
+// TestOffboardingHandOverOneCachePutPerPage (plan M17 amendment z-2 point 2): 1 200 devices to hand over reach the
+// cache in exactly one PutOffboardedDevices call per page, of 500, 500 and 200 devices, each after that page's live
+// keys were freed.
+func TestOffboardingHandOverOneCachePutPerPage(t *testing.T) {
+	w := newOffboardWorld(t)
+	job := w.job()
+	t.Cleanup(func() { w.exec(t, "DELETE FROM offboarded_device WHERE organization_id = $1", w.org) })
+	handed := `SELECT count(*) FROM device WHERE organization_id = $1 AND uninstalled_at IS NULL
+		AND state NOT IN ('pending', 'retired', 'rejected')`
+	w.exec(t, `INSERT INTO device (id, organization_id, hostname, state)
+		SELECT gen_random_uuid(), $1, 'put-' || g || '-' || left(gen_random_uuid()::text, 8), 'active'
+		FROM generate_series(1, $2::int) g`, w.org, 1200-w.count(t, handed, w.org))
+	w.requestDueWithDevices(t, job)
+	w.advanceTo(t, job, offboarding.StepDevices)
+	w.cache.order, w.cache.puts = nil, nil
+	next, _ := offboarding.Next(offboarding.StepDevices)
+	w.advanceTo(t, job, next)
+
+	if !slices.Equal(w.cache.puts, []int{500, 500, 200}) {
+		t.Fatalf("PutOffboardedDevices calls of %v devices, want [500 500 200]", w.cache.puts)
+	}
+	var want []string
+	for _, n := range w.cache.puts {
+		want = append(want, "free")
+		for range n {
+			want = append(want, "put")
+		}
+	}
+	if !slices.Equal(w.cache.order, want) {
+		t.Fatalf("cache calls in another order than one free and then the page's puts per page")
+	}
+}
+
+// deletionLog keeps the attributes of every log record whose message starts with "organization deletion".
+type deletionLog struct {
+	slog.Handler
+	mu      *sync.Mutex
+	records *[]map[string]slog.Value
+}
+
+func (h deletionLog) Handle(ctx context.Context, r slog.Record) error {
+	if strings.HasPrefix(r.Message, "organization deletion") {
+		attrs := map[string]slog.Value{"msg": slog.StringValue(r.Message)}
+		r.Attrs(func(a slog.Attr) bool {
+			attrs[a.Key] = a.Value
+			return true
+		})
+		h.mu.Lock()
+		*h.records = append(*h.records, attrs)
+		h.mu.Unlock()
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h deletionLog) WithAttrs(as []slog.Attr) slog.Handler {
+	return deletionLog{Handler: h.Handler.WithAttrs(as), mu: h.mu, records: h.records}
+}
+
+func (h deletionLog) WithGroup(name string) slog.Handler {
+	return deletionLog{Handler: h.Handler.WithGroup(name), mu: h.mu, records: h.records}
+}
+
+// TestOffboardingDevicesStepFinishedLine (plan M17 amendment z-2 point 3): a step devices of 1 200 devices that yields
+// after the reissue and after each of its first two pages logs one line per page and, at its end, exactly one
+// "organization deletion step devices finished" line with yields 3, the reissue's duration, and a remainder that is
+// the step's duration minus the reissue and the sum of list, free, sign, cache and record of the three page lines.
+func TestOffboardingDevicesStepFinishedLine(t *testing.T) {
+	w := newOffboardWorld(t)
+	job := w.job()
+	t.Cleanup(func() { w.exec(t, "DELETE FROM offboarded_device WHERE organization_id = $1", w.org) })
+	handed := `SELECT count(*) FROM device WHERE organization_id = $1 AND uninstalled_at IS NULL
+		AND state NOT IN ('pending', 'retired', 'rejected')`
+	w.exec(t, `INSERT INTO device (id, organization_id, hostname, state)
+		SELECT gen_random_uuid(), $1, 'fin-' || g || '-' || left(gen_random_uuid()::text, 8), 'active'
+		FROM generate_series(1, $2::int) g`, w.org, 1200-w.count(t, handed, w.org))
+	w.requestDueWithDevices(t, job)
+	w.advanceTo(t, job, offboarding.StepDevices)
+
+	var records []map[string]slog.Value
+	previous := slog.Default()
+	slog.SetDefault(slog.New(deletionLog{Handler: slog.NewTextHandler(os.Stderr, nil), mu: &sync.Mutex{}, records: &records}))
+	defer slog.SetDefault(previous)
+	sliced := w.slicedJob()
+	for range 3 {
+		w.expectYield(t, sliced, offboarding.StepDevices)
+	}
+	w.expectCompleted(t, sliced, offboarding.StepDevices, 1200)
+	slog.SetDefault(previous)
+
+	var pages time.Duration
+	var pageLines, finished int
+	var reissue time.Duration
+	var line map[string]slog.Value
+	for _, r := range records {
+		switch r["msg"].String() {
+		case "organization deletion handed over a page of devices":
+			pageLines++
+			for _, k := range []string{"list", "free", "sign", "cache", "record"} {
+				pages += r[k].Duration()
+			}
+		case "organization deletion issued the disarms and uninstalls":
+			reissue = r["duration"].Duration()
+		case "organization deletion step devices finished":
+			finished++
+			line = r
+		}
+	}
+	if pageLines != 3 || finished != 1 {
+		t.Fatalf("%d page lines and %d finished lines, want 3 and 1", pageLines, finished)
+	}
+	if line["organization"].Any() != w.org || line["yields"].Int64() != 3 || line["resumed"].Bool() {
+		t.Fatalf("finished line %v; want the organization, yields 3, resumed false", line)
+	}
+	duration, got := line["duration"].Duration(), line["reissue"].Duration()
+	if got < reissue || got > duration {
+		t.Fatalf("reissue %s; want at least the reissue line's %s and at most the duration %s", got, reissue, duration)
+	}
+	if rem := line["remainder"].Duration(); rem != duration-got-pages {
+		t.Fatalf("remainder %s, want duration %s - reissue %s - pages %s = %s", rem, duration, got, pages, duration-got-pages)
+	}
+}
+
+// TestOffboardingDevicesStepTwentyThousandDevices (plan M17 amendment z-3, ADR 0055 amendment 2026-12-08 (6)): the
+// whole step devices for 20 000 devices under stale statistics reads at most 3 000 000 rows of table device. With the
+// checks against device instead of device_org_key (goose 164 and earlier) the reissue's checks each read the
+// organization's rows, about 200 million in the step; the bound is the regression guard and independent of the
+// host's load. The wall time is logged and only fails far above the measured 2 s.
+func TestOffboardingDevicesStepTwentyThousandDevices(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seeds 40 000 devices")
+	}
+	const devices, maxReads = 20000, 3000000
+	w := newOffboardWorld(t)
+	t.Cleanup(func() {
+		w.exec(t, "DELETE FROM offboarded_device WHERE organization_id = $1", w.org)
+		for _, table := range []string{"device", "organization_login_settings", "organization_privacy_settings",
+			"organization_patch_sla"} {
+			w.exec(t, "DELETE FROM "+table+" WHERE organization_id IN (SELECT id FROM organization WHERE slug LIKE 'ost-%')")
+		}
+		w.exec(t, "DELETE FROM organization WHERE slug LIKE 'ost-%'")
+		w.exec(t, "ALTER TABLE device RESET (autovacuum_enabled)")
+		w.exec(t, "ANALYZE device")
+	})
+	// Autoanalyze would record the large organization within a minute (ADR 0055 decision 17) and hide the stale
+	// statistics under test; the later tests of the shared database get current statistics back in the cleanup.
+	w.exec(t, "ALTER TABLE device SET (autovacuum_enabled = false)")
+	w.exec(t, "INSERT INTO organization (id, slug, name, status) SELECT uuidv7(), 'ost-' || g, 'ost-' || g, 'active' "+
+		"FROM generate_series(1, $1::int) g", devices)
+	w.exec(t, "INSERT INTO device (id, organization_id, hostname, state) SELECT uuidv7(), id, 'one', 'active' "+
+		"FROM organization WHERE slug LIKE 'ost-%'")
+	w.exec(t, "ANALYZE device")
+	handed := `SELECT count(*) FROM device WHERE organization_id = $1 AND uninstalled_at IS NULL
+		AND state NOT IN ('pending', 'retired', 'rejected')`
+	w.exec(t, `WITH d AS (INSERT INTO device (id, organization_id, hostname, state)
+			SELECT uuidv7(), $1, 'big-' || g, 'active' FROM generate_series(1, $2::int) g RETURNING id, organization_id, hostname),
+		s AS (INSERT INTO device_status (device_id, organization_id) SELECT id, organization_id FROM d),
+		k AS (INSERT INTO device_identity_key (key_id, organization_id, device_id, public_key, key_protection, status)
+			SELECT 'k-' || id, organization_id, id, '\x01', 'file', 'active' FROM d)
+		INSERT INTO bundle (device_id, version, organization_id, content_sha256, envelope_sha256, object_key, schema_version)
+		SELECT id, 1, organization_id, sha256(id::text::bytea), sha256(id::text::bytea), 'k', 2 FROM d`,
+		w.org, devices-w.count(t, handed, w.org))
+	if n := w.count(t, handed, w.org); n != devices {
+		t.Fatalf("%d devices to hand over, want %d", n, devices)
+	}
+	job := w.job()
+	w.requestDueWithDevices(t, job)
+	w.advanceTo(t, job, offboarding.StepDevices)
+
+	reads := w.deviceReads(t)
+	start := time.Now()
+	for {
+		_, err := job.Advance(context.Background(), w.org)
+		switch {
+		case errors.Is(err, app.ErrOffboardingWaiting):
+			w.passCutoff(t)
+			time.Sleep(50 * time.Millisecond)
+		case err != nil && !isYield(err, offboarding.StepDevices):
+			t.Fatalf("Advance: %v", err)
+		}
+		if _, cur, _ := w.state(t); cur != offboarding.StepDevices {
+			break
+		}
+		if time.Since(start) > 10*time.Minute {
+			t.Fatal("the step devices did not complete within 10 minutes")
+		}
+	}
+	elapsed := time.Since(start)
+	stepReads := w.settledDeviceReads(t, reads, devices)
+	t.Logf("step devices for %d devices under stale statistics: %s (measured 1.83 s), %d device rows read (measured 1 720 041)",
+		devices, elapsed, stepReads)
+	if n := w.count(t, "SELECT count(*) FROM offboarded_device WHERE organization_id = $1", w.org); n != devices {
+		t.Fatalf("%d offboarded devices, want %d", n, devices)
+	}
+	if stepReads > maxReads {
+		t.Errorf("device rows read in the step: %d, want at most %d", stepReads, maxReads)
+	}
+	if elapsed > time.Minute {
+		t.Errorf("the step devices took %s, ceiling 60 s", elapsed)
+	}
+}
+
+// settledDeviceReads is awaitDeviceReads that also waits until the count stops growing: every session of the step
+// reports its statistics when it goes idle, and a count taken before the last of them would understate the step.
+func (d deletionWorld) settledDeviceReads(t *testing.T, since, least int64) int64 {
+	t.Helper()
+	n := d.awaitDeviceReads(t, since, least)
+	deadline := time.Now().Add(time.Minute)
+	for time.Now().Before(deadline) {
+		time.Sleep(1500 * time.Millisecond)
+		m := d.deviceReads(t) - since
+		if m == n {
+			return n
+		}
+		n = m
+	}
+	t.Fatalf("the device rows read keep growing: %d", n)
+	return 0
 }
 
 // TestOffboardingFleetStepPages (PDK-1087 AC3): 450 Fleet hosts take 3 pages of at most 200, resumed at the last host

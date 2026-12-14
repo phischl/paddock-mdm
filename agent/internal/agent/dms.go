@@ -44,7 +44,7 @@ func dmsDay() time.Duration {
 
 // Files of the dead man's switch.
 const (
-	dmsIssueFile = "/etc/issue.d/80-paddock-dms.issue"
+	dmsIssueFile = paths.DMSIssueFile
 	selfLockFile = paths.SelfLockFile // stored by paddock-revoke
 )
 
@@ -59,6 +59,8 @@ type dmsState struct {
 	// Warned are the lead times (days) already warned of; Triggered is set once the self-lock was handed over.
 	Warned    []int `json:"warned,omitempty"`
 	Triggered bool  `json:"triggered,omitempty"`
+	// NoTokenReported is set once the period ended without a self-lock token to hand over and that was reported.
+	NoTokenReported bool `json:"no_token_reported,omitempty"`
 }
 
 func (a *Agent) dmsPath() string { return a.d.Layout.Join("/var/lib/paddock/state/dms.json") }
@@ -102,7 +104,7 @@ func (a *Agent) acceptTicket(raw json.RawMessage) bool {
 	if !t.IssuedAt.After(st.TicketAt) {
 		return false
 	}
-	st.TicketAt, st.Elapsed, st.Warned, st.Triggered = t.IssuedAt, 0, nil, false
+	st.TicketAt, st.Elapsed, st.Warned, st.Triggered, st.NoTokenReported = t.IssuedAt, 0, nil, false, false
 	// The count starts now, not at the last tick.
 	if up, boot, err := a.d.Uptime(); err == nil {
 		st.BootID, st.Uptime = boot, up
@@ -150,9 +152,13 @@ func (a *Agent) tickDMS(ctx context.Context) {
 		return
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "the dead man's switch period ended, but there is no self-lock token", "error", err)
-		st.Triggered = true
-		a.event(protocol.EventRevocationRefused, map[string]any{"reason": "no_self_lock_token"})
+		// Nothing was handed over, so the switch did not trigger (PDK-1146): the state must not claim a lock that never
+		// happened. The missing token is still reported, once per silence, as it may also mean an armed device lost it.
+		if !st.NoTokenReported {
+			slog.ErrorContext(ctx, "the dead man's switch period ended, but there is no self-lock token", "error", err)
+			st.NoTokenReported = true
+			a.event(protocol.EventRevocationRefused, map[string]any{"reason": "no_self_lock_token"})
+		}
 		return
 	}
 	// Recorded first: the self-lock is handed over once per silence.

@@ -88,6 +88,19 @@ for label in source url documentation title description version revision created
 done
 check "label io.paddock.channel on every image" "$(grep -c 'io.paddock.channel=stable' <<<"$recipe")" 3
 
+# PDK-1144: the module cache downloaded in the release run is the named context of the images built from the compose
+# Dockerfile (server, compiler), not of pgBackRest; without it no command has a build context.
+cached="$(make -s -C "$root" --no-print-directory release-images RELEASE_VERSION=0.1.0-alpha.1 DRY_RUN=1 \
+  RELEASE_DIR="$dry_dir" PADDOCK_CI_GOMODCACHE=/x)"
+for image in paddock-server paddock-compiler; do
+  check "release-images gives $image the module cache context" \
+    "$(grep -c -- "--build-context gomodcache=/x .* -t ghcr.io/phischl/$image:" <<<"$cached")" 1
+done
+check "release-images gives pgbackrest no module cache context" \
+  "$(grep -- '-t ghcr.io/phischl/paddock-pgbackrest:' <<<"$cached" | grep -c -- '--build-context')" 0
+check "release-images passes the context unquoted" "$(grep -c "'gomodcache" <<<"$cached")" 0
+check "release-images without the module cache has no build context" "$(grep -c -- '--build-context' <<<"$recipe")" 0
+
 # The printed cosign commands: every index recursively, one attestation per image and platform, both blobs.
 echo sums >"$dry_dir/SHA256SUMS"
 signing="$(make -s -C "$root" --no-print-directory release-sign RELEASE_VERSION=0.1.0 DRY_RUN=1 RELEASE_DIR="$dry_dir")"
@@ -124,8 +137,10 @@ for pkg in paddock-agent paddock-supervisor paddock-revoke; do : >"$work/deb/${p
 : >"$work/selfservice/paddock-self-service_0.1.0~alpha.1_all.deb"
 make -s -C "$root" --no-print-directory release-debs RELEASE_VERSION=0.1.0-alpha.1 RELEASE_DEB_DIR="$work/deb" \
   RELEASE_SELFSERVICE_DIR="$work/selfservice" RELEASE_DIR="$work/out"
+# shellcheck disable=SC2012 # the test asserts on the names as ls prints them
 check "release package names" "$(ls "$work/out" | LC_ALL=C sort | tr '\n' ' ')" \
   "paddock-agent_0.1.0-alpha.1_amd64-unsigned.deb paddock-revoke_0.1.0-alpha.1_amd64-unsigned.deb paddock-self-service_0.1.0-alpha.1_all-unsigned.deb paddock-supervisor_0.1.0-alpha.1_amd64-unsigned.deb "
+# shellcheck disable=SC2010 # the test asserts on the names as ls prints them
 if ls "$work/out" | grep -qv '^[A-Za-z0-9._+-]*$'; then got=1; else got=0; fi
 check "release file names keep to [A-Za-z0-9._+-]" "$got" 0
 if make -s -C "$root" --no-print-directory release-names-check RELEASE_DIR="$work/out" >/dev/null 2>&1; then got=0; else got=1; fi

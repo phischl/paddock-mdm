@@ -40,7 +40,7 @@ func TestOffboardedKeyGetsOnlyTheUninstall(t *testing.T) {
 	if err := e.cache.PutBundlePointer(ctx, id, devicecache.BundlePointer{Version: 3, SHA256: "s", ObjectKey: "k"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.cache.PutTimeTicket(ctx, e.org, []byte(`{"payload":"e30="}`)); err != nil {
+	if err := e.cache.PutTimeTicket(ctx, e.org, []byte(`{"payload":"e30="}`), e.now, e.now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	ct := base64.StdEncoding.EncodeToString(make([]byte, 512))

@@ -266,6 +266,31 @@ func TestReleaseResult(t *testing.T) {
 	}
 }
 
+// TestClaimed (plan M17 amendment y decision 2, PDK-1151): one call reports claimed and unclaimed IDs, whatever the
+// result's status; an empty input makes no request.
+func TestClaimed(t *testing.T) {
+	cache := devicecache.New(valkeytest.Start(t).Client(t))
+	ctx := context.Background()
+	device, succeeded, failed, open := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	for id, status := range map[uuid.UUID]string{succeeded: "succeeded", failed: "failed"} {
+		if _, _, err := cache.ClaimResult(ctx, device, id, status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := cache.Claimed(ctx, []uuid.UUID{succeeded, open, failed})
+	if err != nil || !maps.Equal(got, map[uuid.UUID]bool{succeeded: true, failed: true, open: false}) {
+		t.Fatalf("claimed %v %v", got, err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if got, err := cache.Claimed(cancelled, nil); err != nil || len(got) != 0 {
+		t.Fatalf("an empty input made a request: %v %v", got, err)
+	}
+	if _, err := cache.Claimed(cancelled, []uuid.UUID{open}); err == nil || !strings.HasPrefix(err.Error(), "devicecache: claimed: ") {
+		t.Fatalf("error of a failed lookup: %v", err)
+	}
+}
+
 // TestDeliveredSeq (PDK-590): sd:<device> is missing until a delivery, and is raised but never lowered.
 func TestDeliveredSeq(t *testing.T) {
 	srv := valkeytest.Start(t)

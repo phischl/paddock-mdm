@@ -229,10 +229,17 @@ func (g *gateway) checkin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The time ticket proves the contact to the dead man's switch (plan M4c decision 14); quarantined devices get it
-	// too (fail safe).
-	if out.TimeTicket, err = g.d.Cache.TimeTicket(r.Context(), dev.key.OrganizationID); err != nil {
+	// too (fail safe). A due pre-signed ticket keeps that proof going while issuance stalls (ADR 0065).
+	served, err := g.d.Cache.TimeTicket(r.Context(), dev.key.OrganizationID, g.d.Now(), g.d.TicketLadder)
+	if err != nil {
 		fail(err)
 		return
+	}
+	out.TimeTicket = served.Envelope
+	metricTimeTicketsServed.WithLabelValues(string(served.Source)).Inc()
+	if served.Problem != "" {
+		metricLadderErrors.WithLabelValues(string(served.Problem)).Inc()
+		g.logLadderProblem(r.Context(), served.Problem)
 	}
 	received := g.d.Now().UTC()
 	hb := ingest.Heartbeat{
@@ -346,7 +353,8 @@ func cmpBool(a, b bool) int {
 const maxCommands = 20
 
 // commands returns the device's unexpired command envelopes in ID order (oldest first, UUIDv7) and their IDs; a non-nil
-// keep limits them to the envelopes it accepts.
+// keep limits them to the envelopes it accepts. A device that is not offboarded never gets a command whose result is
+// claimed.
 func (g *gateway) commands(r *http.Request, dev device, keep func(envelope []byte) bool) ([]json.RawMessage, []uuid.UUID, error) {
 	cmds, err := g.d.Cache.Commands(r.Context(), dev.id, g.d.Now())
 	if err != nil {
@@ -356,12 +364,39 @@ func (g *gateway) commands(r *http.Request, dev device, keep func(envelope []byt
 		maps.DeleteFunc(cmds, func(_ uuid.UUID, c devicecache.Command) bool { return !keep(c.Envelope) })
 	}
 	ids := slices.SortedFunc(maps.Keys(cmds), func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	// An offboarded device retries a refused removal, so it gets its claimed commands again (plan M17 amendment v).
+	if dev.key.Status != devicecache.KeyOffboarded {
+		if ids, err = g.unclaimed(r.Context(), ids); err != nil {
+			return nil, nil, err
+		}
+	}
 	ids = ids[:min(len(ids), maxCommands)]
 	out := make([]json.RawMessage, len(ids))
 	for i, id := range ids {
 		out[i] = cmds[id].Envelope
 	}
 	return out, ids, nil
+}
+
+// unclaimed drops the IDs whose result is claimed, until maxCommands are left. The worker deletes a command from cmd:
+// only after it recorded the result, and a device that forgot the command ID would run it again in that lag, an
+// uninstall too after its request ended (plan M17 amendment y decision 2). The IDs are looked up maxCommands at a time,
+// so a claimed command never takes a slot and an unclaimed check-in costs one round trip.
+func (g *gateway) unclaimed(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	out := make([]uuid.UUID, 0, min(len(ids), maxCommands))
+	for start := 0; start < len(ids) && len(out) < maxCommands; start += maxCommands {
+		batch := ids[start:min(start+maxCommands, len(ids))]
+		claimed, err := g.d.Cache.Claimed(ctx, batch)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range batch {
+			if !claimed[id] {
+				out = append(out, id)
+			}
+		}
+	}
+	return out, nil
 }
 
 // commandResult accepts the result of a command that is pending for the device (plan M4a decision 3). It is
@@ -440,9 +475,10 @@ func (g *gateway) commandResult(w http.ResponseWriter, r *http.Request) {
 
 // offboardedResult accepts the result of the uninstall or the disarm a device of a deleted organization holds, and
 // refuses every other command with 401 identity_revoked (plan M17 decision 15, amendments m point 3.2 and n point 3).
-// The agent starts its removal only after the server accepted the uninstall's result, so it must be answered 2xx; it
-// is claimed for idempotency but not published, because nothing of the organization is recorded any more (its removal
-// report is, through agent.uninstalled).
+// The agent starts its removal only after the server accepted the uninstall's result, so it must be answered 2xx; a
+// succeeded result is claimed for idempotency, a failed one is only counted and logged so the agent can retry the
+// command (amendment y decisions 3 and 5); neither is published, because nothing of the organization is recorded any
+// more (its removal report is, through agent.uninstalled).
 func (g *gateway) offboardedResult(w http.ResponseWriter, r *http.Request, dev device, id uuid.UUID, req protocol.CommandResult) {
 	cmd, pending, err := g.d.Cache.PendingCommand(r.Context(), dev.id, id)
 	if err != nil {
@@ -453,10 +489,27 @@ func (g *gateway) offboardedResult(w http.ResponseWriter, r *http.Request, dev d
 		g.fail(w, r, errIdentityRevoked.with("the device identity is not active"))
 		return
 	}
-	owner, status, err := g.d.Cache.ClaimResult(r.Context(), dev.id, id, req.Status)
+	owner, status, claimed, err := g.d.Cache.Result(r.Context(), id)
 	switch {
 	case err != nil:
 		g.fail(w, r, err)
+		return
+	case !claimed && req.Status == protocol.CommandFailed:
+		// Not claimed, so the agent's retry may still report succeeded later (plan M17 amendment y decision 3).
+		typ, reason := commandType(cmd.Envelope), offboardedFailureReason(req.Result)
+		metricOffboardedFailures.WithLabelValues(typ, reason).Inc()
+		slog.WarnContext(r.Context(), "a device of a deleted organization reported a failed command",
+			"device_id", dev.id, "command_id", id, "type", typ, "reason", reason)
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusAccepted)
+		return
+	case !claimed:
+		if owner, status, err = g.d.Cache.ClaimResult(r.Context(), dev.id, id, req.Status); err != nil {
+			g.fail(w, r, err)
+			return
+		}
+	}
+	switch {
 	case owner != dev.id:
 		g.fail(w, r, errIdentityRevoked.with("the device identity is not active"))
 	case status != req.Status:
@@ -465,6 +518,20 @@ func (g *gateway) offboardedResult(w http.ResponseWriter, r *http.Request, dev d
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusAccepted)
 	}
+}
+
+// offboardedFailureReason returns the reason of a failed leaving command's result for the metric label: one of the
+// known reasons, otherwise "other", so the device's free text never becomes a label (plan M17 amendment y decision 5).
+func offboardedFailureReason(result json.RawMessage) string {
+	var r struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(result, &r)
+	switch r.Reason {
+	case "revocation_pending", "conversion_pending", "helper_failed", "invalid_params", "remove_failed":
+		return r.Reason
+	}
+	return "other"
 }
 
 // validateResult checks the status and that the result is a JSON object of at most protocol.MaxCommandResult bytes.
@@ -641,4 +708,17 @@ func boundedResetAt(at *time.Time, received time.Time) *time.Time {
 	}
 	v := at.UTC()
 	return &v
+}
+
+// logLadderProblem logs a ladder problem at most once a minute per process, without ticket content: every check-in of
+// every device would otherwise log the same cause.
+func (g *gateway) logLadderProblem(ctx context.Context, problem devicecache.LadderProblem) {
+	now := g.d.Now().UnixNano()
+	last := g.ladderLogged.Load()
+	if last != 0 && now-last < int64(time.Minute) {
+		return
+	}
+	if g.ladderLogged.CompareAndSwap(last, now) {
+		slog.WarnContext(ctx, "pre-signed time ticket unusable; serving the regular ticket", "reason", string(problem))
+	}
 }

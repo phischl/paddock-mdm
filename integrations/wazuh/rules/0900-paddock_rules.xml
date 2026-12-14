@@ -160,6 +160,14 @@
   </rule>
 </group>
 
+<group name="paddock,paddock_approval,">
+  <rule id="100970" level="7">
+    <if_sid>100900,100901</if_sid>
+    <field name="event.code" type="pcre2">^(?:change_request\.|settings\.approvals_changed$|organization\.four_eyes_disabled_by_platform$)</field>
+    <description>Paddock: four-eyes approval event $(event.code) ($(event.outcome)) by $(event.actor.display)</description>
+  </rule>
+</group>
+
 <group name="paddock,">
   <rule id="100950" level="5">
     <if_sid>100900,100901</if_sid>

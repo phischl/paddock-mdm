@@ -43,6 +43,12 @@
       "groupName": null,
       "addLabels": ["gated-pin"],
     },
+    // One pin serves the Paddock, Authentik and audit clusters; a major needs the pg_upgrade step of ADR 0064
+    // (decision 8), so 19 stays out until PDK-1130b ships it.
+    {
+      "matchPackageNames": ["postgres"],
+      "allowedVersions": "<19",
+    },
     {
       "matchPackageNames": ["@playwright/test", "mcr.microsoft.com/playwright"],
       "groupName": "playwright",

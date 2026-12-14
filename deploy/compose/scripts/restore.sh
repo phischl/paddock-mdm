@@ -171,7 +171,7 @@ restore_preflight() {
   done < <(restore_backup_run -- migrate --version </dev/null) || true
   ((${#bundle_schema[@]} > 0)) || restore_die "cannot read the schema versions of this bundle (paddock-server migrate --version)"
   for name in "${!RESTORE_SET[@]}"; do
-    [[ "$name" == schema.* ]] || continue
+    [[ "$name" == schema.* && "$name" != schema.exact ]] || continue
     have="${RESTORE_SET[$name]}"
     bundle="${bundle_schema[${name#schema.}]:-}"
     if [[ -z "$bundle" || ! "$have" =~ ^[0-9]+$ ]] || ((have > bundle)); then
@@ -199,6 +199,12 @@ restore_preflight() {
   fi
   if restore_has fleet && [[ -z "${RESTORE_SET[fleet]:-}" ]]; then
     restore_die "the backup set holds no Fleet dump${RESTORE_AT:+ at or before $RESTORE_AT}"
+  fi
+  # Last, after the refusals that name a reason: a point before the set's schema history has no known schema (plan M19
+  # D2). An absent line comes from a backup role before the history or from a rollback's recorded schema, both of which
+  # name the schema of the point.
+  if [[ "${RESTORE_SET[schema.exact]:-true}" != true ]]; then
+    restore_die "the backup set records no schema version for ${RESTORE_AT:-that point}: it precedes the set's schema history, so this bundle cannot tell whether it can start on the restored data; choose a later point, or restore with the bundle of the release that ran at that point; nothing was changed"
   fi
 }
 
@@ -978,6 +984,8 @@ restore_main() {
     expires="$(restore_plan_field "$json" expires_at)"
     [[ -n "$state" ]] || restore_die "cannot read the restore plan $plan"
     [[ "$state" == approved ]] || restore_die "the restore plan $plan is $state, not approved"
+    # A is the "has an expiry" test: a missing or past expiry takes the die branch on purpose.
+    # shellcheck disable=SC2015
     [[ -n "$expires" ]] && (($(date -u -d "$expires" +%s 2>/dev/null || echo 0) > $(date -u +%s))) ||
       restore_die "the restore plan $plan expired (24 hours after its approval); plan the restore again in the portal"
     at="$(restore_plan_field "$json" at)"

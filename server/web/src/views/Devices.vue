@@ -7,7 +7,7 @@ import StatusChip from '../components/StatusChip.vue'
 import TimeCell from '../components/TimeCell.vue'
 import type { Device } from '../api/client'
 import {
-  allGroups, componentFilter, configModeFilter, contactFilter, enrollmentMethodFilter, groupFilter, listDevices, ownerFilter, ownerNames, securityFilter, stateFilter,
+  allGroups, componentFilter, configModeFilter, contactFilter, enrollmentMethodFilter, groupFilter, listDevices, ownerFilter, ownerNames, rebootPendingFilter, securityFilter, stateFilter,
 } from '../lib/devices'
 import { paneQuery } from '../lib/deviceHealth'
 import { diskStateFilter } from '../lib/disk'
@@ -46,7 +46,7 @@ function leaveNameTip(id: string, e: MouseEvent): void {
 
 const filters = computed(() => [
   stateFilter, contactFilter, groupFilter(groups.value), diskStateFilter, securityFilter, ownerFilter(users.value), componentFilter,
-  enrollmentMethodFilter, configModeFilter,
+  enrollmentMethodFilter, configModeFilter, rebootPendingFilter,
 ])
 const columns: ListColumn[] = [
   { key: 'hostname', title: 'devices.hostname', sortable: true },
@@ -57,6 +57,7 @@ const columns: ListColumn[] = [
   { key: 'disk_state', title: 'devices.disk.state', role: 'status' },
   { key: 'owners', title: 'devices.owners.column' },
   { key: 'components', title: 'devices.components.column' },
+  { key: 'reboot_pending_since', title: 'devices.reboot.pendingSince', sortable: true },
   { key: 'enrolled_at', title: 'devices.enrolledAt', sortable: true },
 ]
 
@@ -164,6 +165,18 @@ const columns: ListColumn[] = [
           data-testid="device-components-outdated"
         >{{ t('devices.components.outdatedCount', { count: item.components_outdated.length }) }}</span>
         <span v-else>{{ t('devices.components.status.ok') }}</span>
+      </template>
+      <template #[`item.reboot_pending_since`]="{ item }: { item: Device }">
+        <TimeCell
+          v-if="item.reboot_pending_since"
+          :iso="item.reboot_pending_since"
+          mode="relative"
+          data-testid="device-reboot-pending"
+        />
+        <span
+          v-else
+          class="pd-muted"
+        >–</span>
       </template>
       <template #[`item.enrolled_at`]="{ item }: { item: Device }">
         <TimeCell :iso="item.enrolled_at" />

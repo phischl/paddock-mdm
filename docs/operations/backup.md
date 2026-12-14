@@ -12,8 +12,11 @@ store is **not** part of the backup: it is protected by WORM and its replica (`d
 | OpenBao (`openbao`) | encrypted Raft snapshot every 6 hours by default and after every key operation you take by hand | 6 h | 4 h |
 | Fleet MySQL (`fleet`) | encrypted dump every 24 hours by default; rebuildable from the devices | 24 h | 8 h |
 | Escrowed LUKS headers (`escrow`) | the escrow bucket's objects, copied into the set every hour by default (they are already sealed to `escrow-wrap`) | 1 h | 4 h |
-| Bundles bucket, Valkey | not backed up; rebuilt by the restore (`admin recompile --all`, `admin rebuild-cache`) | – | 1 h |
+| Bundles bucket, Valkey (including the time-ticket ladder) | not backed up; rebuilt by the restore (`admin recompile --all`, `admin rebuild-cache`) | – | 1 h |
 | RabbitMQ | not backed up; definitions are code, devices re-send | – | – |
+
+`.secrets/time_ticket_ladder_key` is deliberately not needed for a restore: a new key only makes the compiler rebuild the
+ladder over the next rounds (ADR 0065; recovery formula in `docs/operations/revocation.md`).
 
 The RTO figures are the targets that cover a rebuilt host, the custodians' arrival and the copy of the set; the
 measured technical part of a restore is in the drill table of `docs/operations/restore.md`.
@@ -144,7 +147,9 @@ No host step. The credential needs list, read, write and delete below `<prefix>/
 retention removes and the connection test writes and deletes `<prefix>/.paddock-test`). **Object Lock stays off**:
 pgBackRest and the mirror must be able to expire. Versioning is welcome (an overwritten or deleted object stays as a
 noncurrent version, so one compromised credential cannot destroy every copy); expire noncurrent versions after 30 days
-and remove expired delete markers. Without that rule, the bucket never frees the space of what the mirror deletes,
+and remove expired delete markers. Size the bucket for that window (`docs/operations/capacity.md`, "Backup
+repository") and state the longer deletion lag in your privacy notice (`docs/compliance/retention.md`, "Deletion
+lag"). Without that rule, the bucket never frees the space of what the mirror deletes,
 and the listing slows down with every deleted object, because some S3 servers walk them all before they return a
 page. Paddock cannot check the rule for you, because the target's credential does not need the bucket-level
 permissions to read it.
@@ -293,7 +298,8 @@ stops the copying. Nothing is deleted because `manifest.json` no longer names it
 repository are in `docs/operations/restore.md`.
 
 **Deletion lag.** A row that a retention purge deletes still exists in the backups until their retention has passed
-(14 full backups by default, OpenBao snapshots and Fleet dumps 30 days), and a restore brings it back until the next
+(14 full backups by default, OpenBao snapshots and Fleet dumps 30 days; on a versioned S3 target up to 30 days more, its
+noncurrent-version window, 60 days with the recommended rule), and a restore brings it back until the next
 purge run deletes it again (ADR 0032, residual risk RR-94).
 
 ## Sizing

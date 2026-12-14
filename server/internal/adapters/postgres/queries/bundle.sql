@@ -72,3 +72,31 @@ VALUES (@device_id, @version, @organization_id, @content_sha256, @envelope_sha25
 
 -- name: ListLatestBundles :many
 SELECT DISTINCT ON (device_id) * FROM bundle ORDER BY device_id, version DESC;
+
+-- The publish that makes a version its device's third-newest marks it due at @due_at (plan M17 amendment w point 1).
+-- The version is found from the rows, never computed: versions have gaps after a restore (admin raise-bundle-seq).
+-- name: MarkBundleObjectSuperseded :exec
+UPDATE bundle SET object_prune_due_at = @due_at::timestamptz
+WHERE device_id = @device_id::uuid AND object_prune_due_at IS NULL
+  AND version = (SELECT b.version FROM bundle b WHERE b.device_id = @device_id::uuid AND b.version < @new_version::bigint
+                 ORDER BY b.version DESC OFFSET 1 LIMIT 1);
+
+-- name: ListDueBundleObjects :many
+SELECT device_id, version FROM bundle
+WHERE object_prune_due_at IS NOT NULL AND object_prune_due_at <= @now::timestamptz
+ORDER BY object_prune_due_at, device_id, version
+LIMIT @row_limit;
+
+-- The pairs are zipped with two unnest calls in the select list: sqlc cannot type the multi-argument unnest.
+-- name: ClearBundleObjectsPruned :execrows
+UPDATE bundle SET object_prune_due_at = NULL
+FROM (SELECT unnest(@device_ids::uuid[]) AS device_id, unnest(@versions::bigint[]) AS version) AS p
+WHERE bundle.device_id = p.device_id AND bundle.version = p.version AND bundle.object_prune_due_at IS NOT NULL;
+
+-- name: CountDueBundleObjects :one
+SELECT count(*) FROM bundle WHERE object_prune_due_at IS NOT NULL AND object_prune_due_at <= @now::timestamptz;
+
+-- name: DeferBundleObjectsPrune :execrows
+UPDATE bundle SET object_prune_due_at = @due_at::timestamptz
+FROM (SELECT unnest(@device_ids::uuid[]) AS device_id, unnest(@versions::bigint[]) AS version) AS p
+WHERE bundle.device_id = p.device_id AND bundle.version = p.version AND bundle.object_prune_due_at IS NOT NULL;

@@ -397,10 +397,55 @@ func TestSessionLoginsUnresolvedLogsUIDOnly(t *testing.T) {
 	if !strings.Contains(out, "session.login not reported") || !strings.Contains(out, "uid=811622788") {
 		t.Fatalf("no warning with the session's UID: %q", out)
 	}
+	// The second poll logs the session as skipped ("already reported"); that line must not carry the name either.
+	a.trackSessions(ctx)
+	out = buf.String()
+	if !strings.Contains(out, "session not reported") || !strings.Contains(out, "already reported") {
+		t.Fatalf("no skip line on the second poll: %q", out)
+	}
 	for _, leak := range []string{"dave", "1234", "error="} {
 		if strings.Contains(out, leak) {
 			t.Fatalf("log carries %q: %q", leak, out)
 		}
+	}
+}
+
+// TestSkippedSessionsLoggedOncePerSessionAndReason (PDK-774): a skipped session is logged on the first poll that sees
+// it, not on the polls after, and again when its reason changes.
+func TestSkippedSessionsLoggedOncePerSessionAndReason(t *testing.T) {
+	ctx := context.Background()
+	a := newAgent(t, testgw.New(t))
+	sys := withSystem(t, a)
+	sys.Files["/etc/passwd"] = &fakesys.File{Data: []byte("paddock:x:1000:1000::/home/paddock:/bin/bash\n"), Mode: 0o644}
+	sys.Sessions = []fakesys.Session{
+		{ID: "c1", UID: 60578, User: "gdm-greeter", Class: "greeter"},
+		{ID: "4", UID: 1000, User: "paddock", Class: "user"},
+	}
+	a.d.Now = func() time.Time { return time.Date(2026, 10, 4, 8, 0, 0, 0, time.UTC) }
+	login, err := bundle.LoginResource(bundle.LoginSpec{Provider: bundle.ProviderHimmelblau, Himmelblau: bundle.HimmelblauSpec{Domain: "acme.test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.current = &bundle.Bundle{Resources: []bundle.Resource{login}}
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	for range 3 {
+		a.trackSessions(ctx)
+	}
+	out := buf.String()
+	if n := strings.Count(out, "reason=\"local account\""); n != 1 {
+		t.Fatalf("local account skip logged %d times, want 1: %q", n, out)
+	}
+	if n := strings.Count(out, "reason=\"not a user session\""); n != 1 {
+		t.Fatalf("greeter skip logged %d times, want 1: %q", n, out)
+	}
+	buf.Reset()
+	sys.Sessions = sys.Sessions[:1]
+	a.trackSessions(ctx)
+	if strings.Contains(buf.String(), "session not reported") {
+		t.Fatalf("a session already logged was logged again: %q", buf.String())
 	}
 }
 

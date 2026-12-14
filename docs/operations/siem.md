@@ -256,7 +256,8 @@ The decoders hand the JSON body to Wazuh's `JSON_Decoder`, so every key is a fie
 `event.params.<name>`, `forward_seq`, `commit_seq`, and `organization` (the slug from `PROCID`). A line of the pull
 loop is taken by Wazuh's built-in `json` decoder and yields the same names, so a pushed and a pulled event fire the
 same rule (100900 is the base of the push, 100901 of the pull). Levels: tamper and revocation 12, reveals and root
-grants 10, denied 7, sign-in and configuration 5. The rules key on the full `event.code` of the message body, never on
+grants 10, denied 7, four-eyes approval events (change requests, switching four-eyes on or off) 7, sign-in and
+configuration 5. The rules key on the full `event.code` of the message body, never on
 the `MSGID`, so the nine aliased codes behave like all others. `audit.event_after_retirement` (an event of an organization
 whose audit log is closed) fires rule 100916 at level 10: outside a deletion it means the log of an organization still
 in use was closed. A replayed event that the audit index no longer holds

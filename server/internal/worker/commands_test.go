@@ -276,3 +276,71 @@ func TestCommandRoundRemovesCancelled(t *testing.T) {
 		}
 	}
 }
+
+// TestReleaseFileStoredAtPublish (plan M20 decision 36, §8): publishing an uninstall with delivery release_file stores
+// the very envelope it writes to cmd:<device_id>; other commands store none; once the command has its result, the
+// command round deletes the file.
+func TestReleaseFileStoredAtPublish(t *testing.T) {
+	w := newCommandWorld(t)
+	ctx := context.Background()
+	insert := func(typ, params string) uuid.UUID {
+		id := uuid.Must(uuid.NewV7())
+		if _, err := w.super.Exec(ctx, `INSERT INTO device_command (id, organization_id, device_id, type, params, status, issued_at, expires_at)
+			VALUES ($1, $2, $3, $4, $5::jsonb, 'pending', now(), now() + interval '7 days')`, id, w.org, w.device, typ, params); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	released := insert(command.TypeUninstall, `{"mode":"leave","delivery":"release_file"}`)
+	online := insert(command.TypeUninstall, `{"mode":"leave"}`)
+	for _, id := range []uuid.UUID{released, online} {
+		if o := w.c.issued(ctx, id.String(), issuedBody(t, w.org, id)); o != ack {
+			t.Fatalf("issued: outcome %v", o)
+		}
+	}
+	files := func() map[uuid.UUID][]byte {
+		rows, err := w.super.Query(ctx, "SELECT command_id, envelope FROM device_release_file WHERE device_id = $1", w.device)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[uuid.UUID][]byte{}
+		for rows.Next() {
+			var id uuid.UUID
+			var env []byte
+			if err := rows.Scan(&id, &env); err != nil {
+				t.Fatal(err)
+			}
+			out[id] = env
+		}
+		return out
+	}
+	got := files()
+	cmds, err := w.cache.Commands(ctx, w.device, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || string(got[released]) != string(cmds[released].Envelope) {
+		t.Fatalf("stored files %v", got)
+	}
+	cmd, err := command.Verify(got[released], w.trust, w.device.String(), w.org.String(), time.Now())
+	if err != nil || cmd.CommandID != released.String() || cmd.Type != command.TypeUninstall {
+		t.Fatalf("stored envelope: %+v %v", cmd, err)
+	}
+	if err := w.c.Round(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(files()) != 1 {
+		t.Fatal("the round deleted the file of an open command")
+	}
+	body, _ := json.Marshal(ingest.CommandResult{DeviceID: w.device, OrganizationID: w.org, CommandID: released,
+		Status: devicecommand.StatusSucceeded, Result: json.RawMessage(`{"accepted":true}`), ReceivedAt: time.Now()})
+	if o := w.c.result(ctx, released.String()+":succeeded", body); o != ack {
+		t.Fatalf("result: outcome %v", o)
+	}
+	if err := w.c.Round(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(files()) != 0 {
+		t.Fatal("the file outlived its command")
+	}
+}

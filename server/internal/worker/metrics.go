@@ -13,15 +13,18 @@ import (
 func RegisterMetrics(reg prometheus.Registerer) error {
 	for _, c := range []prometheus.Collector{
 		metricOffboardingStepFailing, metricOffboardingRetryCapped, metricOffboardingCapReached, metricOffboardingFinalizeBusy,
-		metricOffboardingStepYields, metricOffboardingRoundOverruns,
+		metricOffboardingStepYields, metricOffboardingRoundOverruns, metricOffboardingIssuing, metricOffboardingIssuingOldest,
+		metricOffboardingIssueFailures,
 		metricRetentionLastSuccess, metricRetentionDeleted, metricRetentionStores,
 		metricAutoUnsealEnabled, metricAutoUnsealSharesPresent, metricAutoUnsealUnsealerUp,
 		metricDirectoryRefusals, metricUnknownEvents, metricDropped, metricConfigRollouts, metricUnmappedHosts, metricPolicyUnanswered,
-		metricHostBindings, metricClaimWatchSuppressed, metricBindingsSuspended, metricPreviousHosts, metricFleetSilentSuppressed,
+		metricHostBindings, metricClaimWatchSuppressed, metricBindingsSuspended, metricPreviousHosts, metricFleetSilentSuppressed, metricHardwareUUIDShared,
 		metricHostsSkipped,
 		metricOSVLastSuccess, metricOSVStale, metricOSVEntries,
 		metricOpenBaoSealed, metricOpenBaoReachable, metricTLSExpiry, metricTLSProbeSuccess, metricTLSProbeHosts,
 		metricReconcileWrites,
+		metricTicketArmed, metricTicketLaddered, metricTicketOldest, metricTicketMissing, metricTicketRatio, metricTicketOutdated,
+		metricTicketProbeSuccess,
 	} {
 		if err := reg.Register(c); err != nil {
 			return fmt.Errorf("worker: register metrics: %w", err)

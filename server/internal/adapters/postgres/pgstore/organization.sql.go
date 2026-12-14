@@ -15,7 +15,7 @@ import (
 const advanceOrganizationOffboardingStep = `-- name: AdvanceOrganizationOffboardingStep :one
 UPDATE organization SET offboarding_step = $1, offboarding_error_code = NULL, updated_at = now()
 WHERE id = $2 AND status = 'deleting' AND offboarding_step = $3
-RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded
+RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
 `
 
 type AdvanceOrganizationOffboardingStepParams struct {
@@ -58,6 +58,8 @@ func (q *Queries) AdvanceOrganizationOffboardingStep(ctx context.Context, arg Ad
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }
@@ -65,9 +67,10 @@ func (q *Queries) AdvanceOrganizationOffboardingStep(ctx context.Context, arg Ad
 const cancelOrganizationDeletion = `-- name: CancelOrganizationDeletion :one
 UPDATE organization
 SET deletion_requested_at = NULL, deletion_requested_by = NULL, deletion_reason = NULL, delete_after = NULL,
-    deletion_uninstalls_issued = NULL, deletion_uninstalls_skipped = NULL, updated_at = now()
+    deletion_uninstalls_issued = NULL, deletion_uninstalls_skipped = NULL, deletion_uninstalls_issued_at = NULL,
+    deletion_issue_cursor = NULL, offboarding_failures_recorded = '{}', updated_at = now()
 WHERE id = $1 AND status IN ('active', 'provisioning_failed') AND delete_after IS NOT NULL
-RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded
+RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
 `
 
 func (q *Queries) CancelOrganizationDeletion(ctx context.Context, id uuid.UUID) (Organization, error) {
@@ -104,6 +107,8 @@ func (q *Queries) CancelOrganizationDeletion(ctx context.Context, id uuid.UUID) 
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }
@@ -111,7 +116,7 @@ func (q *Queries) CancelOrganizationDeletion(ctx context.Context, id uuid.UUID) 
 const claimOrganizationAuditRetirement = `-- name: ClaimOrganizationAuditRetirement :one
 UPDATE organization SET audit_retirement_requested_at = now(), updated_at = now()
 WHERE id = $1 AND status = 'deleting' AND offboarding_step = 'audit_final' AND audit_retirement_requested_at IS NULL
-RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded
+RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
 `
 
 // Step audit_final (plan M17 amendment o point 1): the claim of the one organization.audit_retirement_requested,
@@ -150,6 +155,8 @@ func (q *Queries) ClaimOrganizationAuditRetirement(ctx context.Context, id uuid.
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }
@@ -166,7 +173,7 @@ func (q *Queries) ClearOrganizationIdentityEnsured(ctx context.Context, id uuid.
 const closeOrganizationOffboarding = `-- name: CloseOrganizationOffboarding :one
 UPDATE organization SET offboarding_step = NULL, updated_at = now()
 WHERE id = $1 AND status = 'deleted' AND offboarding_step = 'tombstone'
-RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded
+RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
 `
 
 // organization.deleted is recorded exactly once, together with this: the tombstone no longer waits for its event.
@@ -204,6 +211,64 @@ func (q *Queries) CloseOrganizationOffboarding(ctx context.Context, id uuid.UUID
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
+	)
+	return i, err
+}
+
+const completeOrganizationDeletionUninstalls = `-- name: CompleteOrganizationDeletionUninstalls :one
+UPDATE organization
+SET deletion_uninstalls_issued_at = now(),
+    delete_after = GREATEST(delete_after, now() + (delete_after - deletion_requested_at)), updated_at = now()
+WHERE id = $1 AND status IN ('active', 'provisioning_failed') AND delete_after IS NOT NULL
+  AND deletion_uninstalls_issued_at IS NULL AND deletion_requested_at = $2
+RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
+`
+
+type CompleteOrganizationDeletionUninstallsParams struct {
+	ID          uuid.UUID
+	RequestedAt *time.Time
+}
+
+// The end of the issue phase starts the grace period (amendment x-3.5): delete_after only ever moves later. No row when
+// the request was cancelled, completed already or replaced by a newer one.
+func (q *Queries) CompleteOrganizationDeletionUninstalls(ctx context.Context, arg CompleteOrganizationDeletionUninstallsParams) (Organization, error) {
+	row := q.db.QueryRow(ctx, completeOrganizationDeletionUninstalls, arg.ID, arg.RequestedAt)
+	var i Organization
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Domains,
+		&i.DeletionRequestedAt,
+		&i.DeletionRequestedBy,
+		&i.DeletionReason,
+		&i.DeleteAfter,
+		&i.OffboardingStep,
+		&i.OffboardingErrorCode,
+		&i.DeletedAt,
+		&i.IdpEnsuredAt,
+		&i.IdpEnsureRevision,
+		&i.DeletionUninstallsIssued,
+		&i.DeletionUninstallsSkipped,
+		&i.DeletingCommittedAt,
+		&i.OffboardingWaitVxids,
+		&i.OffboardingWaitTakenAt,
+		&i.RecoveryExports,
+		&i.RecoveryExportsSince,
+		&i.OffboardingCounts,
+		&i.AuditRetirementRequestedAt,
+		&i.AuditFinalVerifiedAt,
+		&i.AuditFinalOutcome,
+		&i.OffboardingDbOrder,
+		&i.OffboardingCursor,
+		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }
@@ -214,7 +279,7 @@ SET offboarding_step = $1, offboarding_error_code = NULL, offboarding_cursor = N
     offboarding_counts = offboarding_counts || jsonb_build_object($2::text,
       coalesce((offboarding_counts ->> $2::text)::bigint, 0) + $3::bigint)
 WHERE id = $4 AND status = 'deleting' AND offboarding_step = $2
-RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded
+RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
 `
 
 type CompleteOrganizationOffboardingStepParams struct {
@@ -265,6 +330,8 @@ func (q *Queries) CompleteOrganizationOffboardingStep(ctx context.Context, arg C
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }
@@ -299,7 +366,7 @@ SET offboarding_error_code = $1, updated_at = now(),
     offboarding_counts = offboarding_counts || jsonb_build_object($2::text,
       coalesce((offboarding_counts ->> $2::text)::bigint, 0) + $3::bigint)
 WHERE id = $4 AND status = 'deleting' AND offboarding_step = $2
-RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded
+RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
 `
 
 type FailOrganizationOffboardingStepParams struct {
@@ -349,12 +416,14 @@ func (q *Queries) FailOrganizationOffboardingStep(ctx context.Context, arg FailO
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }
 
 const getOrganization = `-- name: GetOrganization :one
-SELECT id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded FROM organization WHERE id = $1
+SELECT id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor FROM organization WHERE id = $1
 `
 
 func (q *Queries) GetOrganization(ctx context.Context, id uuid.UUID) (Organization, error) {
@@ -391,12 +460,14 @@ func (q *Queries) GetOrganization(ctx context.Context, id uuid.UUID) (Organizati
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }
 
 const getOrganizationBySlug = `-- name: GetOrganizationBySlug :one
-SELECT id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded FROM organization WHERE slug = $1 AND status <> 'deleted'
+SELECT id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor FROM organization WHERE slug = $1 AND status <> 'deleted'
 `
 
 // A deleted organization's tombstone keeps its slug (plan M17 decision 17); only a live organization owns it.
@@ -434,6 +505,8 @@ func (q *Queries) GetOrganizationBySlug(ctx context.Context, slug string) (Organ
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }
@@ -441,7 +514,7 @@ func (q *Queries) GetOrganizationBySlug(ctx context.Context, slug string) (Organ
 const insertOrganization = `-- name: InsertOrganization :one
 INSERT INTO organization (id, slug, name, status)
 VALUES ($1, $2, $3, $4)
-RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded
+RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
 `
 
 type InsertOrganizationParams struct {
@@ -490,12 +563,14 @@ func (q *Queries) InsertOrganization(ctx context.Context, arg InsertOrganization
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }
 
 const listDeletingOrganizations = `-- name: ListDeletingOrganizations :many
-SELECT id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded FROM organization WHERE status = 'deleting' ORDER BY delete_after, id
+SELECT id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor FROM organization WHERE status = 'deleting' ORDER BY delete_after, id
 `
 
 func (q *Queries) ListDeletingOrganizations(ctx context.Context) ([]Organization, error) {
@@ -538,6 +613,8 @@ func (q *Queries) ListDeletingOrganizations(ctx context.Context) ([]Organization
 			&i.OffboardingDbOrder,
 			&i.OffboardingCursor,
 			&i.OffboardingFailuresRecorded,
+			&i.DeletionUninstallsIssuedAt,
+			&i.DeletionIssueCursor,
 		); err != nil {
 			return nil, err
 		}
@@ -551,12 +628,12 @@ func (q *Queries) ListDeletingOrganizations(ctx context.Context) ([]Organization
 
 const listDueOrganizationDeletions = `-- name: ListDueOrganizationDeletions :many
 SELECT id FROM organization
-WHERE status IN ('active', 'provisioning_failed') AND delete_after <= now() AND deletion_uninstalls_issued IS NOT NULL
+WHERE status IN ('active', 'provisioning_failed') AND delete_after <= now() AND deletion_uninstalls_issued_at IS NOT NULL
 ORDER BY delete_after, id
 `
 
-// A request whose uninstalls are still being issued (counts NULL) is not due yet: the deletion never starts before
-// every device was told to leave.
+// A request whose uninstalls are still being issued is not due yet: the deletion never starts before every device was
+// told to leave.
 func (q *Queries) ListDueOrganizationDeletions(ctx context.Context) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listDueOrganizationDeletions)
 	if err != nil {
@@ -577,8 +654,41 @@ func (q *Queries) ListDueOrganizationDeletions(ctx context.Context) ([]uuid.UUID
 	return items, nil
 }
 
+const listIssuingOrganizationDeletions = `-- name: ListIssuingOrganizationDeletions :many
+SELECT id, slug, deletion_requested_at FROM organization
+WHERE status IN ('active', 'provisioning_failed') AND delete_after IS NOT NULL AND deletion_uninstalls_issued_at IS NULL
+ORDER BY deletion_requested_at, id
+`
+
+type ListIssuingOrganizationDeletionsRow struct {
+	ID                  uuid.UUID
+	Slug                string
+	DeletionRequestedAt *time.Time
+}
+
+// The pending deletions whose uninstalls the worker still issues (plan M17 amendment x), oldest request first.
+func (q *Queries) ListIssuingOrganizationDeletions(ctx context.Context) ([]ListIssuingOrganizationDeletionsRow, error) {
+	rows, err := q.db.Query(ctx, listIssuingOrganizationDeletions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListIssuingOrganizationDeletionsRow{}
+	for rows.Next() {
+		var i ListIssuingOrganizationDeletionsRow
+		if err := rows.Scan(&i.ID, &i.Slug, &i.DeletionRequestedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOffboardingOrganizations = `-- name: ListOffboardingOrganizations :many
-SELECT id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded FROM organization
+SELECT id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor FROM organization
 WHERE status = 'deleting' OR (status = 'deleted' AND offboarding_step = 'tombstone')
 ORDER BY delete_after, id
 `
@@ -625,6 +735,8 @@ func (q *Queries) ListOffboardingOrganizations(ctx context.Context) ([]Organizat
 			&i.OffboardingDbOrder,
 			&i.OffboardingCursor,
 			&i.OffboardingFailuresRecorded,
+			&i.DeletionUninstallsIssuedAt,
+			&i.DeletionIssueCursor,
 		); err != nil {
 			return nil, err
 		}
@@ -688,7 +800,7 @@ func (q *Queries) ListOrganizationSlugs(ctx context.Context) ([]string, error) {
 
 const listOrganizations = `-- name: ListOrganizations :many
 
-SELECT id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded FROM organization
+SELECT id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor FROM organization
 WHERE ($1::text IS NULL
        OR slug ILIKE $1::text ESCAPE '\'
        OR name ILIKE $1::text ESCAPE '\')
@@ -761,6 +873,8 @@ func (q *Queries) ListOrganizations(ctx context.Context, arg ListOrganizationsPa
 			&i.OffboardingDbOrder,
 			&i.OffboardingCursor,
 			&i.OffboardingFailuresRecorded,
+			&i.DeletionUninstallsIssuedAt,
+			&i.DeletionIssueCursor,
 		); err != nil {
 			return nil, err
 		}
@@ -807,7 +921,7 @@ func (q *Queries) ListOrganizationsClaimingDomains(ctx context.Context, arg List
 }
 
 const lockOrganization = `-- name: LockOrganization :one
-SELECT id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded FROM organization WHERE id = $1 FOR NO KEY UPDATE
+SELECT id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor FROM organization WHERE id = $1 FOR NO KEY UPDATE
 `
 
 // Cancelling a deletion holds the organization row while it withdraws the uninstalls, so the worker cannot start the
@@ -848,6 +962,8 @@ func (q *Queries) LockOrganization(ctx context.Context, id uuid.UUID) (Organizat
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }
@@ -955,9 +1071,10 @@ const requestOrganizationDeletion = `-- name: RequestOrganizationDeletion :one
 
 UPDATE organization
 SET deletion_requested_at = now(), deletion_requested_by = $1, deletion_reason = $2,
-    delete_after = now() + make_interval(days => $3::int), updated_at = now()
+    delete_after = now() + make_interval(days => $3::int), deletion_uninstalls_issued = 0,
+    deletion_uninstalls_skipped = 0, deletion_uninstalls_issued_at = NULL, deletion_issue_cursor = NULL, updated_at = now()
 WHERE id = $4 AND status IN ('active', 'provisioning_failed') AND delete_after IS NULL
-RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded
+RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
 `
 
 type RequestOrganizationDeletionParams struct {
@@ -1009,6 +1126,8 @@ func (q *Queries) RequestOrganizationDeletion(ctx context.Context, arg RequestOr
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }
@@ -1124,70 +1243,10 @@ func (q *Queries) SetOrganizationAuditFinal(ctx context.Context, arg SetOrganiza
 	return result.RowsAffected(), nil
 }
 
-const setOrganizationDeletionUninstalls = `-- name: SetOrganizationDeletionUninstalls :one
-UPDATE organization
-SET deletion_uninstalls_issued = $1::int, deletion_uninstalls_skipped = $2::int, updated_at = now()
-WHERE id = $3 AND status IN ('active', 'provisioning_failed') AND deletion_requested_at = $4
-  AND deletion_uninstalls_issued IS NULL
-RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded
-`
-
-type SetOrganizationDeletionUninstallsParams struct {
-	Issued      int32
-	Skipped     int32
-	ID          uuid.UUID
-	RequestedAt *time.Time
-}
-
-// The request's second transaction records the uninstall counts (plan M17 amendment c item 1); it finds no row when
-// the request it belongs to no longer is the pending one.
-func (q *Queries) SetOrganizationDeletionUninstalls(ctx context.Context, arg SetOrganizationDeletionUninstallsParams) (Organization, error) {
-	row := q.db.QueryRow(ctx, setOrganizationDeletionUninstalls,
-		arg.Issued,
-		arg.Skipped,
-		arg.ID,
-		arg.RequestedAt,
-	)
-	var i Organization
-	err := row.Scan(
-		&i.ID,
-		&i.Slug,
-		&i.Name,
-		&i.Status,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Domains,
-		&i.DeletionRequestedAt,
-		&i.DeletionRequestedBy,
-		&i.DeletionReason,
-		&i.DeleteAfter,
-		&i.OffboardingStep,
-		&i.OffboardingErrorCode,
-		&i.DeletedAt,
-		&i.IdpEnsuredAt,
-		&i.IdpEnsureRevision,
-		&i.DeletionUninstallsIssued,
-		&i.DeletionUninstallsSkipped,
-		&i.DeletingCommittedAt,
-		&i.OffboardingWaitVxids,
-		&i.OffboardingWaitTakenAt,
-		&i.RecoveryExports,
-		&i.RecoveryExportsSince,
-		&i.OffboardingCounts,
-		&i.AuditRetirementRequestedAt,
-		&i.AuditFinalVerifiedAt,
-		&i.AuditFinalOutcome,
-		&i.OffboardingDbOrder,
-		&i.OffboardingCursor,
-		&i.OffboardingFailuresRecorded,
-	)
-	return i, err
-}
-
 const setOrganizationOffboardingError = `-- name: SetOrganizationOffboardingError :one
 UPDATE organization SET offboarding_error_code = $1, updated_at = now()
 WHERE id = $2 AND status = 'deleting'
-RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded
+RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
 `
 
 type SetOrganizationOffboardingErrorParams struct {
@@ -1229,6 +1288,8 @@ func (q *Queries) SetOrganizationOffboardingError(ctx context.Context, arg SetOr
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }
@@ -1237,8 +1298,8 @@ const startOrganizationDeletion = `-- name: StartOrganizationDeletion :one
 UPDATE organization
 SET status = 'deleting', offboarding_step = $1, offboarding_error_code = NULL, updated_at = now()
 WHERE id = $2 AND status IN ('active', 'provisioning_failed') AND delete_after <= now()
-  AND deletion_uninstalls_issued IS NOT NULL
-RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded
+  AND deletion_uninstalls_issued_at IS NOT NULL
+RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
 `
 
 type StartOrganizationDeletionParams struct {
@@ -1280,6 +1341,8 @@ func (q *Queries) StartOrganizationDeletion(ctx context.Context, arg StartOrgani
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }
@@ -1289,7 +1352,7 @@ UPDATE organization
 SET status = 'deleted', deleted_at = now(), domains = '{}', offboarding_error_code = NULL, idp_ensured_at = NULL,
     idp_ensure_revision = NULL, updated_at = now()
 WHERE id = $1 AND status = 'deleting'
-RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded
+RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
 `
 
 func (q *Queries) TombstoneOrganization(ctx context.Context, id uuid.UUID) (Organization, error) {
@@ -1326,13 +1389,15 @@ func (q *Queries) TombstoneOrganization(ctx context.Context, id uuid.UUID) (Orga
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }
 
 const updateOrganizationDomains = `-- name: UpdateOrganizationDomains :one
 UPDATE organization SET domains = $1, idp_ensured_at = NULL, updated_at = now()
-WHERE id = $2 AND status NOT IN ('deleting', 'deleted') RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded
+WHERE id = $2 AND status NOT IN ('deleting', 'deleted') RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
 `
 
 type UpdateOrganizationDomainsParams struct {
@@ -1377,6 +1442,8 @@ func (q *Queries) UpdateOrganizationDomains(ctx context.Context, arg UpdateOrgan
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }
@@ -1384,7 +1451,7 @@ func (q *Queries) UpdateOrganizationDomains(ctx context.Context, arg UpdateOrgan
 const updateOrganizationStatus = `-- name: UpdateOrganizationStatus :one
 UPDATE organization SET status = $1, name = $2, idp_ensured_at = NULL, updated_at = now()
 WHERE id = $3
-RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded
+RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
 `
 
 type UpdateOrganizationStatusParams struct {
@@ -1429,6 +1496,8 @@ func (q *Queries) UpdateOrganizationStatus(ctx context.Context, arg UpdateOrgani
 		&i.OffboardingDbOrder,
 		&i.OffboardingCursor,
 		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
 	)
 	return i, err
 }

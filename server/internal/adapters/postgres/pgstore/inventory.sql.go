@@ -76,6 +76,16 @@ func (q *Queries) ClearFleetSilence(ctx context.Context, deviceIds []uuid.UUID) 
 	return err
 }
 
+const clearHardwareUUIDShared = `-- name: ClearHardwareUUIDShared :exec
+UPDATE device SET hardware_uuid_shared_since = NULL, hardware_uuid_shared_reported_at = NULL
+WHERE id = ANY($1::uuid[]) AND hardware_uuid_shared_since IS NOT NULL
+`
+
+func (q *Queries) ClearHardwareUUIDShared(ctx context.Context, deviceIds []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearHardwareUUIDShared, deviceIds)
+	return err
+}
+
 const countDeviceInventory = `-- name: CountDeviceInventory :one
 SELECT coalesce((SELECT r.external_id FROM device_inventory_ref r WHERE r.device_id = $1), '')::text AS external_id,
        (SELECT count(*) FROM installed_software s WHERE s.device_id = $1)::bigint AS software,
@@ -825,6 +835,48 @@ func (q *Queries) InventoryRejectionDue(ctx context.Context, arg InventoryReject
 	return i, err
 }
 
+const inventorySharedUUIDs = `-- name: InventorySharedUUIDs :many
+SELECT s.device_id::uuid AS device_id, s.organization_id::uuid AS organization_id, s.affected::boolean AS affected,
+       coalesce(s.shared_since, 'epoch')::timestamptz AS shared_since,
+       coalesce(s.reported_at, 'epoch')::timestamptz AS reported_at
+FROM paddock_inventory_shared_uuids() s ORDER BY s.device_id
+`
+
+type InventorySharedUUIDsRow struct {
+	DeviceID       uuid.UUID
+	OrganizationID uuid.UUID
+	Affected       bool
+	SharedSince    time.Time
+	ReportedAt     time.Time
+}
+
+// A device that shares its hardware UUID and has not named its inventory host (plan M5a amendment 2026-12-08 g).
+func (q *Queries) InventorySharedUUIDs(ctx context.Context) ([]InventorySharedUUIDsRow, error) {
+	rows, err := q.db.Query(ctx, inventorySharedUUIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []InventorySharedUUIDsRow{}
+	for rows.Next() {
+		var i InventorySharedUUIDsRow
+		if err := rows.Scan(
+			&i.DeviceID,
+			&i.OrganizationID,
+			&i.Affected,
+			&i.SharedSince,
+			&i.ReportedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAgentBinaryUnknown = `-- name: ListAgentBinaryUnknown :many
 SELECT r.device_id, i.policy_updated_at::timestamptz AS evaluated_at, s.agent_version
 FROM inventory_policy_result r JOIN device d ON d.id = r.device_id
@@ -1411,6 +1463,24 @@ func (q *Queries) MarkFleetSilentReported(ctx context.Context, arg MarkFleetSile
 	return result.RowsAffected(), nil
 }
 
+const markHardwareUUIDSharedReported = `-- name: MarkHardwareUUIDSharedReported :execrows
+UPDATE device SET hardware_uuid_shared_reported_at = $1::timestamptz
+WHERE id = $2 AND hardware_uuid_shared_since IS NOT NULL AND hardware_uuid_shared_reported_at IS NULL
+`
+
+type MarkHardwareUUIDSharedReportedParams struct {
+	At       time.Time
+	DeviceID uuid.UUID
+}
+
+func (q *Queries) MarkHardwareUUIDSharedReported(ctx context.Context, arg MarkHardwareUUIDSharedReportedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markHardwareUUIDSharedReported, arg.At, arg.DeviceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const markLeftInventoryHostAttempted = `-- name: MarkLeftInventoryHostAttempted :exec
 UPDATE device_inventory_left_host SET attempted_at = now() WHERE device_id = $1 AND host_id = $2
 `
@@ -1588,6 +1658,21 @@ type StartFleetSilenceParams struct {
 // A held Start records the reset announcement whose hold it grants (plan M5a amendment f, F-15.1).
 func (q *Queries) StartFleetSilence(ctx context.Context, arg StartFleetSilenceParams) error {
 	_, err := q.db.Exec(ctx, startFleetSilence, arg.At, arg.HeldIds, arg.DeviceIds)
+	return err
+}
+
+const startHardwareUUIDShared = `-- name: StartHardwareUUIDShared :exec
+UPDATE device SET hardware_uuid_shared_since = $1::timestamptz
+WHERE id = ANY($2::uuid[]) AND hardware_uuid_shared_since IS NULL
+`
+
+type StartHardwareUUIDSharedParams struct {
+	At        time.Time
+	DeviceIds []uuid.UUID
+}
+
+func (q *Queries) StartHardwareUUIDShared(ctx context.Context, arg StartHardwareUUIDSharedParams) error {
+	_, err := q.db.Exec(ctx, startHardwareUUIDShared, arg.At, arg.DeviceIds)
 	return err
 }
 

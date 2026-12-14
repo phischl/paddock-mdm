@@ -20,9 +20,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # lint-migrations-frozen compares with the previous release tag
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache-dependency-path: "**/go.sum"
       # The lint image builds, golangci-lint, govulncheck and go-licenses take the workspace's dependencies, govulncheck
       # included, from the runner's module cache instead of the module proxy (PDK-540, PDK-516, PDK-550). go.work makes
@@ -46,9 +46,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache-dependency-path: "**/go.sum"
       - run: make test
       - run: make fuzz
@@ -102,9 +102,9 @@ jobs:
           path: ~/.cache/trivy
           key: trivy-db-${{ github.run_id }}
           restore-keys: trivy-db-
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache-dependency-path: "**/go.sum"
       - run: make scan-fs
       # The scanned images take the server module's dependencies from the runner's module cache, like the stack builds
@@ -195,9 +195,9 @@ jobs:
         with:
           fetch-depth: 0 # baseline tags for compatibility gates (e.g. baseline/m3b-agent)
       - uses: ./.github/actions/free-disk
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache-dependency-path: "**/go.sum"
       - run: make dev-secrets
       # The image builds take the server module's dependencies from the runner's module cache instead of the module
@@ -251,15 +251,15 @@ jobs:
     needs: [acceptance-scope, lint, test, web, secrets, trivy]
     if: (github.event_name != 'pull_request' || github.base_ref == 'main') && needs.acceptance-scope.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40 # make up 8 min + disruptive 6 min + e2e 10 min + logs
+    timeout-minutes: 60 # make up 8 min + disruptive 6 min + ladder gates 23 min + e2e 10 min + logs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: ./.github/actions/free-disk
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache-dependency-path: "**/go.sum"
       - run: make dev-secrets
       # The image builds take the server module's dependencies from the runner's module cache instead of the module
@@ -276,7 +276,7 @@ jobs:
       # End every portal session, empty the platform administrators' group and restart OpenBao, so they run alone (plan
       # M8s gate S13, PDK-534, plan M8u gate U4).
       - name: Disruptive acceptance gates
-        run: PADDOCK_ACCEPTANCE_DISRUPTIVE=1 make acceptance T='TestSessionsEndAll|TestSessionsPlatformEmptied|TestAutoUnsealRestart'
+        run: PADDOCK_ACCEPTANCE_DISRUPTIVE=1 make acceptance T='TestSessionsEndAll|TestSessionsPlatformEmptied|TestAutoUnsealRestart|TestTimeTicketLadderStall'
       - run: make e2e
       # Screenshots and page snapshots of failed e2e tests (PDK-351). The traces stay out: they hold the login helper's
       # request bodies with this run's development passwords, and this public repository's artifacts are readable by
@@ -338,9 +338,9 @@ jobs:
         with:
           fetch-depth: 0 # the previous tag: its bundle, and its devicesim package built from its checkout
       - uses: ./.github/actions/free-disk
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache-dependency-path: "**/go.sum"
       - name: Previous release (gh release download, cosign verify-blob)
         id: previous
@@ -449,9 +449,9 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/free-disk
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache-dependency-path: "**/go.sum"
       - name: Pinned binfmt and BuildKit images (deploy/compose/versions.env)
         id: pins

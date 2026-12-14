@@ -32,13 +32,14 @@ import (
 )
 
 // flakyStore fails uploads while broken is set, stalls them until their context ends while stall is set, and counts
-// the uploads by key.
+// the uploads by key. deletes, when set, answers DeleteObjects in place of the store.
 type flakyStore struct {
-	store  *objectstore.Store
-	broken atomic.Bool
-	stall  atomic.Bool
-	mu     sync.Mutex
-	puts   map[string]int
+	store   *objectstore.Store
+	broken  atomic.Bool
+	stall   atomic.Bool
+	mu      sync.Mutex
+	puts    map[string]int
+	deletes func(ctx context.Context, keys []string) (map[string]string, error)
 }
 
 func (f *flakyStore) Put(ctx context.Context, key, contentType, cacheControl string, body []byte) error {
@@ -65,6 +66,16 @@ func (f *flakyStore) Size(ctx context.Context, key string) (int64, bool, error) 
 	return f.store.Size(ctx, key)
 }
 
+func (f *flakyStore) DeleteObjects(ctx context.Context, keys []string) (map[string]string, error) {
+	f.mu.Lock()
+	deletes := f.deletes
+	f.mu.Unlock()
+	if deletes != nil {
+		return deletes(ctx, keys)
+	}
+	return f.store.DeleteObjects(ctx, keys)
+}
+
 func (f *flakyStore) putCount(key string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -79,6 +90,7 @@ type world struct {
 	store  *flakyStore
 	s3     *s3test.RustFS
 	super  *pgx.Conn
+	pool   *db.OrgPool
 	trust  bundle.Trust
 	org    uuid.UUID
 	g1, g2 uuid.UUID
@@ -187,7 +199,7 @@ func newWorldWith(t *testing.T, change func(*compiler.Config), ownBao bool) *wor
 	rfs := infra.s3
 	vk := infra.valkey
 	w := &world{
-		t: t, cache: devicecache.New(vk), valkey: vk, s3: rfs, super: super, bao: b,
+		t: t, cache: devicecache.New(vk), valkey: vk, s3: rfs, super: super, pool: pool, bao: b,
 		store: &flakyStore{store: objectstore.New(rfs.Endpoint, s3test.RootUser, s3test.RootPassword, rfs.Bucket)},
 		trust: bundle.Trust{Keys: map[string]ed25519.PublicKey{"bundle-signing:v1": keys[1]}},
 		org:   uuid.Must(uuid.NewV7()), g1: uuid.Must(uuid.NewV7()), g2: uuid.Must(uuid.NewV7()),

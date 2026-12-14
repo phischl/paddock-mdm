@@ -104,6 +104,7 @@ pgb() { pgbackrest --stanza="$STANZA" "$@"; }
 push_spool() {
   local f
   [[ -f "$STATE/stanza" && "$(cat "$STATE/repo-path" 2>/dev/null)" == "$REPO_PATH" ]] || return 0
+  # shellcheck disable=SC2010 # WAL segment names are plain hex; a missing spool must list as empty, not fail
   for f in $(ls -1 "$SPOOL" 2>/dev/null | grep -v '^restore$' | sort); do
     [[ -f "$SPOOL/$f" ]] || continue
     if pgb archive-push "$SPOOL/$f" >/dev/null; then
@@ -198,6 +199,7 @@ full_due() {
 
 # pusher keeps pushing the spool in the background: a backup waits for WAL segments that only the spool delivers.
 # A file pushed twice (by the service and a one-off backup) is accepted by pgBackRest with the same checksum.
+# shellcheck disable=SC2120 # $1 is optional and not passed by the callers
 pusher() {
   while true; do
     if load_runtime "${1:-}" 2>/dev/null; then push_spool || true; fi
@@ -207,6 +209,7 @@ pusher() {
 
 case "${1:-serve}" in
   serve)
+    # shellcheck disable=SC2119 # pusher reads an optional $1; none is passed on purpose
     pusher &
     waiting=false
     while true; do
@@ -245,6 +248,7 @@ case "${1:-serve}" in
     require_runtime
     switch_repo_path
     ensure_stanza
+    # shellcheck disable=SC2119 # pusher reads an optional $1; none is passed on purpose
     pusher &
     trap 'kill $! 2>/dev/null || true' EXIT
     # The service may be taking its scheduled backup: wait for the stanza's lock for up to 15 minutes. flock(1) sees

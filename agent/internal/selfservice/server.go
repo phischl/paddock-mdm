@@ -263,6 +263,7 @@ func (s *Service) Handler() http.Handler {
 		}
 		reply(w, http.StatusOK, op, nil)
 	}))
+	s.rebootHandlers(mux)
 	mux.HandleFunc("/", s.limited(func(w http.ResponseWriter, _ *http.Request, _ int) {
 		reply(w, 0, nil, &Problem{Status: http.StatusNotFound, Code: CodeNotFound, Detail: "no such endpoint"})
 	}))

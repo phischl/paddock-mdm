@@ -74,13 +74,20 @@ func TestAgentPackagesPublic(t *testing.T) {
 	expectStatus(t, uploadPackage(t, root, v, "paddock-supervisor", deb, signRevokePackage(t, revokeKey, deb, v)), http.StatusBadRequest, "invalid_request")
 	bin := []byte("gate binary " + v)
 	expectStatus(t, uploadArtifact(t, root, v, bin, signBinary(t, bin, v)), http.StatusOK, "")
-	for _, path := range []string{"/paddock-agent-artifacts/releases/" + v + "/amd64/paddockd", "/paddock-agent-artifacts/?list-type=2",
-		"/paddock-agent-artifacts/?list-type=2&prefix=packages/", "/packages/", "/packages/some/dir/", "/packages/" + v + "/",
-		"/packages", "/packages//", "/packages/a//", "/packages/a%2F", "/packages/?list-type=2",
-		"/packages/some/dir/..", "/packages/some/dir/%2e%2e", "/packages/some/.", "/PACKAGES/", "//packages/", "/./packages/"} {
-		for _, method := range []string{http.MethodGet, http.MethodHead} {
-			if status, _ := do(method, path); status != http.StatusForbidden {
-				t.Errorf("%s %s without credentials: HTTP %d, want 403", method, path, status)
+	// The edge refuses a path that differs from its cleaned form with 400 before it proxies (PDK-1119); a clean path
+	// without credentials is a 403 of the store. Caddy matches the decoded path, so "%2F" decodes to a clean "/".
+	for want, paths := range map[int][]string{
+		http.StatusForbidden: {"/paddock-agent-artifacts/releases/" + v + "/amd64/paddockd", "/paddock-agent-artifacts/?list-type=2",
+			"/paddock-agent-artifacts/?list-type=2&prefix=packages/", "/packages/", "/packages/some/dir/", "/packages/" + v + "/",
+			"/packages", "/packages/a%2F", "/packages/?list-type=2", "/PACKAGES/"},
+		http.StatusBadRequest: {"/packages//", "/packages/a//", "/packages/some/dir/..", "/packages/some/dir/%2e%2e",
+			"/packages/some/.", "//packages/", "/./packages/"},
+	} {
+		for _, path := range paths {
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				if status, _ := do(method, path); status != want {
+					t.Errorf("%s %s without credentials: HTTP %d, want %d", method, path, status, want)
+				}
 			}
 		}
 	}

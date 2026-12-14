@@ -16,6 +16,7 @@ pg_image="$(grep '^POSTGRES_IMAGE=' "$here/../versions.env" | cut -d= -f2-)"
 image="${PADDOCK_PGBACKREST_IMAGE:-paddock-pgbackrest:dev}"
 id="paddock-pgbackrest-test-$$"
 failures=0
+# shellcheck disable=SC2317 # cleanup runs from the EXIT trap
 cleanup() {
   kill "${pusher_pid:-}" 2>/dev/null || true
   docker rm -f "$id-pg" "$id-pg2" "$id-serve" "$id-lock" >/dev/null 2>&1 || true

@@ -65,7 +65,9 @@ command -v python3 >/dev/null || {
   exit 1
 }
 for kind in bundles escrow; do
+  # shellcheck disable=SC2178 # a plain string that shellcheck misreads as an array
   problems="$(policy_problems "$kind" "$("offboard_${kind}_statements" bkt)")"
+  # shellcheck disable=SC2128 # a plain string that shellcheck misreads as an array
   if [[ -z "$problems" ]]; then
     ok "$kind offboard policy: list and delete below the organizations' prefixes, no GetObject"
   else
@@ -391,6 +393,7 @@ m_info="$(K="$stale_m" S="" rcx 'rc admin user info --json -- t "$K"' 2>&1 || tr
 if [[ "$m_info" == *'"paddock-bundles-gateway"'* && "$m_info" != *'"paddock-bundles-offboard"'* ]]; then
   ok "a stale holder with another policy keeps its account and that policy, and loses only the offboarding policy"
 else
+  # shellcheck disable=SC2001 # a regular expression, not a fixed pattern
   fail "the multi-policy stale holder after the cleanup: $(sed 's/"secret[^,]*,//' <<<"$m_info" | tr -d '\n ')"
 fi
 grep -qF "warning: the user $stale_m holds paddock-bundles-offboard and other policies" "$work/out" &&

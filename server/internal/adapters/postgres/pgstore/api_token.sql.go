@@ -32,6 +32,19 @@ func (q *Queries) ClaimCreatorInactiveRecord(ctx context.Context, arg ClaimCreat
 	return result.RowsAffected(), nil
 }
 
+const complianceActiveApiTokens = `-- name: ComplianceActiveApiTokens :one
+SELECT paddock_compliance_active_api_tokens($1::int)::bigint AS active
+`
+
+// The active tokens for the compliance snapshot, counted by a definer function in the worker role (plan M21
+// amendment 2026-12-08 b).
+func (q *Queries) ComplianceActiveApiTokens(ctx context.Context, countLimit int32) (int64, error) {
+	row := q.db.QueryRow(ctx, complianceActiveApiTokens, countLimit)
+	var active int64
+	err := row.Scan(&active)
+	return active, err
+}
+
 const countApiTokens = `-- name: CountApiTokens :one
 SELECT count(*) FROM (
   SELECT 1 FROM api_token_listed

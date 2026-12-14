@@ -26,13 +26,18 @@ the platform portal. Body: `confirm_slug`, `reason` (2 to 500 characters), `grac
   90; with 0 there is no recovery export window.
 - Only an `active` or `provisioning_failed` organization can be deleted. A second request, or one for an organization
   that is `deleting` or `deleted`, is refused with 409 `invalid_state`.
-- The request records `organization.deletion_requested` in the platform audit log (slug, reason, `grace_days`,
-  `delete_after`, `uninstalls_issued`, `uninstalls_skipped`). In the same action it issues the signed uninstall
-  `leave` to every active device. A device with an open uninstall or an open Lock or Destroy is skipped and counted.
-- **A request that failed after the uninstalls went out.** If the failure event carries `uninstalls_issued` and the
-  organization shows a deletion pending without counts, the uninstalls are live but the deletion never started. Wait
-  10 minutes, cancel the deletion (this withdraws the uninstalls that were not delivered), then request it again. A
-  cancel within the 10 minutes is refused.
+- The request records `organization.deletion_requested` in the platform audit log (slug, reason, `grace_days`, and
+  `delete_after`, a provisional date) and answers at once, for any number of devices.
+- **Issue phase.** The worker then issues the signed uninstall `leave` to every active device, page by page. A device
+  with an open uninstall or an open Lock or Destroy is skipped and counted. The organization shows the deletion as
+  requested with the number of devices told so far. When the last page is done, the worker records
+  `organization.deletion_uninstalls_issued` (slug, `uninstalls_issued`, `uninstalls_skipped`, `delete_after`) and the
+  grace period starts: `delete_after` moves to the end of the issue phase plus `grace_days`, never earlier than the
+  provisional date. A page that fails is retried in the next round and recorded once per error code as
+  `organization.deletion_step_failed` with `step` `uninstalls`; an issue phase that lasts more than 30 minutes raises
+  `PaddockOrganizationDeletionIssueStuck`. A cancel during the issue phase stops it and withdraws what was issued.
+- Events of `organization.deletion_requested` before 0.1.0-alpha.12 also carry `uninstalls_issued` and
+  `uninstalls_skipped`, because that release issued the uninstalls in the request itself.
 
 ## Grace period
 
@@ -91,8 +96,8 @@ no configuration, agent update or time ticket; its final report `agent.uninstall
   administrator issued, which is valid for 7 days) is replaced at the step `devices` by one with the same mode that
   is valid for the full period; the deletion request's own removal is kept.
 - The count `devices_offboarded` of `organization.deleted` is an upper bound (RR-143).
-- A device that refused the removal (unfinished in-place encryption, a revocation just handed to `paddock-revoke`)
-  keeps an inert agent (RR-142): remove the packages by hand, `sudo apt purge paddock-agent paddock-supervisor`.
+- A device that refuses the removal tries again at every contact (RR-142); see [Devices that refuse the
+  removal](#devices-that-refuse-the-removal).
 - **Devices still pending approval get no removal** (RR-141): they never received a bundle and cannot verify a command.
   Before the deletion, approve and then delete them (they then receive the removal), or have their owners run
   `sudo apt purge paddock-agent paddock-supervisor`; the grace-period banner counts them. After the deletion their
@@ -100,6 +105,23 @@ no configuration, agent update or time ticket; its final report `agent.uninstall
   the agent keeps polling at its maximum interval, harmlessly and inert, until the packages are purged. The number is `devices_pending_dropped` in
   `organization.deleted` (PDK-1061).
 - Monitor `platform.offboarded_device_uninstalled` in the platform audit log to see devices return.
+
+### Devices that refuse the removal
+
+A device of a deleted organization may refuse the removal when it receives it: a revocation (Lock or Destroy) was
+handed to `paddock-revoke` in the last 24 hours, an in-place disk encryption is in progress, or the removal could not
+be prepared. It may also fail to delete its dead man's switch token. Such a device tries again at every check-in
+until the removal and the disarm succeed; the same rules apply at every attempt, so a removal never starts within 24
+hours of a Lock or Destroy. A removal with invalid parameters is not retried.
+
+The gateway counts every refused or failed result in `paddock_gateway_offboarded_command_failures_total{type,reason}`
+(`type` `uninstall` or `delete_self_lock`; `reason` `revocation_pending`, `conversion_pending`, `helper_failed`,
+`invalid_params`, `remove_failed` or `other`) and logs it at `Warn` with the device and command ID. A device that
+retries shows a count that rises at each of its check-ins. Alert `PaddockOffboardedDisarmFailing` fires while a disarm
+fails: until it succeeds, the device still holds an armed self-lock token and no server renews its time tickets.
+
+There is nothing to do on the server. The device's owner can read the cause with `journalctl -u paddock-supervisor`;
+a device that keeps refusing can be cleaned up by hand with `sudo apt purge paddock-agent paddock-supervisor`.
 
 ## The steps and their failures
 
@@ -111,6 +133,11 @@ round without any action; `organization.deletion_step_failed` is recorded once p
 succeeds, so a repeated identical failure does not flood the log. A finished step records
 `organization.deletion_step_completed` with its count. The last event is `organization.deleted` with the counts per
 store.
+For each page of devices the step `devices` hands over, the worker logs `organization deletion handed over a page of
+devices` with the time spent reading the page (`list`), freeing its live cache entries (`free`), signing (`sign`),
+caching (`cache`) and recording (`record`); when the step completes it logs `organization deletion step devices
+finished` with its `duration`, the `reissue`, the number of `yields` and the `remainder` no page line accounts for
+(PDK-1193).
 
 | Error code | Step | Meaning | Operator action |
 | --- | --- | --- | --- |
@@ -181,9 +208,50 @@ events survive it. After such a restore:
    data and Authentik objects again. Repeat the recovery export step only if the customer is still active.
 3. Record each repeated deletion in your ISMS together with the restore it follows.
 
+## An organization stuck in provisioning
+
+**Symptom.** A new organization stays in status `provisioning` for more than a few minutes. Requesting its deletion
+is refused with 409 `invalid_state`, and creating it again is refused because the slug is taken.
+
+**Cause.** The API stopped (restart, crash, host reboot) while it created the organization, after it had stored the
+organization and before it recorded the result. The organization is left in `provisioning` with no create running.
+The organization is typically in this state after an interrupted create (rarely, also when the final status write
+failed); one that failed normally shows `provisioning_failed` and can be created again or deleted. The original
+`organization.created` event ends with the outcome `unknown` (recorded up to 10 minutes later) or `failure`.
+
+A later release recovers such organizations automatically. Until then, mark the organization as failed by hand:
+
+1. Check that no create is running for the slug: the organization's `organization.created` event in the audit log has
+   the outcome `unknown` or `failure`, and no platform administrator is creating an organization right now. Wait until
+   the API has been running or healthy for longer than 5 minutes.
+2. Run the statement as the PostgreSQL superuser `postgres` (the organization table enforces row-level security, so
+   another role changes nothing), in one transaction, with the slug of the stuck organization:
+
+   ```bash
+   ./paddock compose exec -T postgres psql -U postgres -d paddock -v ON_ERROR_STOP=1 -v slug='<slug>' <<'SQL'
+   BEGIN;
+   UPDATE organization SET status = 'provisioning_failed', updated_at = now()
+   WHERE slug = :'slug' AND status = 'provisioning' AND updated_at < now() - interval '5 minutes';
+   COMMIT;
+   SQL
+   ```
+
+   It must report `UPDATE 1`. Any other result (`UPDATE 0`: the organization is not in `provisioning` or was touched
+   in the last 5 minutes): stop, nothing changed.
+3. The organization can now be created again with the same slug, which re-provisions it, or its deletion can be
+   requested. Both work from `provisioning_failed`.
+
+Paddock does not audit this step. Record it in your change log: who ran it, when, for which slug and why.
+
+**Residual risk.** An API process that was frozen for more than 5 minutes and resumes after the update can still
+finish its original create and overwrite the state of a newer create of the same slug. Run the statement only when no
+organization create is in progress and the API has been restarted or healthy for longer than the 5 minutes the
+statement guards.
+
 ## Evidence for auditors and customers
 
-- Deletion evidence: `organization.deletion_requested`, `organization.deletion_step_completed` per step,
+- Deletion evidence: `organization.deletion_requested`, `organization.deletion_uninstalls_issued`,
+  `organization.deletion_step_completed` per step,
   `organization.deleted` (slug, `devices_offboarded`, `rows_deleted`, `objects_deleted`, `authentik_objects_deleted`,
   `fleet_hosts_deleted`) in the platform audit log.
 - Kept evidence: the organization's audit log and export (above).

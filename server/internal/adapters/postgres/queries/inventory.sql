@@ -405,6 +405,25 @@ WHERE device_id = ANY(@device_ids::uuid[]);
 UPDATE device_inventory_ref SET fleet_claim_reported_at = @at::timestamptz
 WHERE device_id = @device_id AND fleet_claim_reported_at IS NULL;
 
+-- A device that shares its hardware UUID and has not named its inventory host (plan M5a amendment 2026-12-08 g).
+-- name: InventorySharedUUIDs :many
+SELECT s.device_id::uuid AS device_id, s.organization_id::uuid AS organization_id, s.affected::boolean AS affected,
+       coalesce(s.shared_since, 'epoch')::timestamptz AS shared_since,
+       coalesce(s.reported_at, 'epoch')::timestamptz AS reported_at
+FROM paddock_inventory_shared_uuids() s ORDER BY s.device_id;
+
+-- name: StartHardwareUUIDShared :exec
+UPDATE device SET hardware_uuid_shared_since = @at::timestamptz
+WHERE id = ANY(@device_ids::uuid[]) AND hardware_uuid_shared_since IS NULL;
+
+-- name: ClearHardwareUUIDShared :exec
+UPDATE device SET hardware_uuid_shared_since = NULL, hardware_uuid_shared_reported_at = NULL
+WHERE id = ANY(@device_ids::uuid[]) AND hardware_uuid_shared_since IS NOT NULL;
+
+-- name: MarkHardwareUUIDSharedReported :execrows
+UPDATE device SET hardware_uuid_shared_reported_at = @at::timestamptz
+WHERE id = @device_id AND hardware_uuid_shared_since IS NOT NULL AND hardware_uuid_shared_reported_at IS NULL;
+
 -- The fleetd silence watch (plan M5a amendments 2026-11-16 c and d).
 -- name: FleetWatchDevices :many
 SELECT w.device_id::uuid AS device_id, w.organization_id::uuid AS organization_id,

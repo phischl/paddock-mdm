@@ -34,10 +34,7 @@ func (h *handlers) ListManagedFiles(ctx context.Context, req adminapi.ListManage
 }
 
 func (h *handlers) CreateManagedFile(ctx context.Context, req adminapi.CreateManagedFileRequestObject) (adminapi.CreateManagedFileResponseObject, error) {
-	f, err := h.managed.CreateFile(ctx, app.FileInput{
-		DeviceGroupID: req.Body.DeviceGroupId, Path: &req.Body.Path, Mode: req.Body.Mode, Owner: req.Body.Owner,
-		Group: req.Body.Group, Content: &req.Body.Content,
-	}, rolloutOptions(req.Params.Urgent, req.Params.Reason))
+	f, err := h.managed.CreateFile(ctx, newFileOf(*req.Body), rolloutOptions(req.Params.Urgent, req.Params.Reason))
 	if err != nil {
 		return nil, err
 	}
@@ -49,6 +46,16 @@ func (h *handlers) CreateManagedFile(ctx context.Context, req adminapi.CreateMan
 	return adminapi.CreateManagedFile201JSONResponse{
 		Body: toManagedFile(f, roots), Headers: adminapi.CreateManagedFile201ResponseHeaders{Location: &loc},
 	}, nil
+}
+
+// newFileOf maps the body of createManagedFile to the use case's input, for the handler and the registry.
+func newFileOf(b adminapi.ManagedFileCreate) app.FileInput {
+	return app.FileInput{DeviceGroupID: b.DeviceGroupId, Path: &b.Path, Mode: b.Mode, Owner: b.Owner, Group: b.Group, Content: &b.Content}
+}
+
+// fileUpdateOf maps the body of updateManagedFile to the use case's input, for the handler and the registry.
+func fileUpdateOf(b adminapi.ManagedFileUpdate) app.FileInput {
+	return app.FileInput{Path: b.Path, Mode: b.Mode, Owner: b.Owner, Group: b.Group, Content: b.Content}
 }
 
 func (h *handlers) GetManagedFile(ctx context.Context, req adminapi.GetManagedFileRequestObject) (adminapi.GetManagedFileResponseObject, error) {
@@ -64,9 +71,7 @@ func (h *handlers) GetManagedFile(ctx context.Context, req adminapi.GetManagedFi
 }
 
 func (h *handlers) UpdateManagedFile(ctx context.Context, req adminapi.UpdateManagedFileRequestObject) (adminapi.UpdateManagedFileResponseObject, error) {
-	f, err := h.managed.UpdateFile(ctx, req.Id, app.FileInput{
-		Path: req.Body.Path, Mode: req.Body.Mode, Owner: req.Body.Owner, Group: req.Body.Group, Content: req.Body.Content,
-	}, rolloutOptions(req.Params.Urgent, req.Params.Reason))
+	f, err := h.managed.UpdateFile(ctx, req.Id, fileUpdateOf(*req.Body), rolloutOptions(req.Params.Urgent, req.Params.Reason))
 	if err != nil {
 		return nil, err
 	}

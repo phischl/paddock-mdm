@@ -156,17 +156,42 @@ func preparedStatements(t *testing.T, p *db.OrgPool, org uuid.UUID, pattern stri
 }
 
 const (
-	planSmallDevices = 5
-	planLargeDevices = 70000
-	planEventsPerDev = 10
-	// planBound is the time bound of one execution in the large organization (ADR 0055 decision 5).
-	planBound = time.Second
+	planSmallDevices  = 5
+	planLargeDevices  = 70000
+	planEventsPerDev  = 10
+	planMarkedDevices = 3
+	// planDeadline ends one execution early: a plan built for the small organization ran for minutes in the large one.
+	planDeadline = 30 * time.Second
 )
 
-// planOrgs seeds a small organization and one of planLargeDevices devices, each device with status, a bundle and
-// planEventsPerDev seen events, set-based like the devstack's; it returns both organizations and a device of each.
+// planSeeded lists the tables planOrgs and planStatsOrgs fill, in the order that removes their rows (foreign keys).
+var planSeeded = []string{"device_event_seen", "bundle", "inventory_policy_result", "device_inventory_ref", "device_command",
+	"vulnerability_finding", "device_status", "device"}
+
+// planOrgs seeds a small organization and one of planLargeDevices devices, each device with status, a bundle,
+// planEventsPerDev seen events, an inventory reference and the passing results of the agent's two inventory policies,
+// set-based like the devstack's; it returns both organizations and a device of each. In the large organization
+// planMarkedDevices devices have a reported fleetd silence and planMarkedDevices an alerted unknown agent binary, so
+// the attention branches fleetd_silent and agent_binary_changed have rows (plan M5a amendment 2026-12-09 i, I-5).
 // The rows are removed again in Cleanup: the package's tests share one database.
 func planOrgs(t *testing.T) (small, large, smallDevice, largeDevice uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	super, small, large := planSeedOrgs(t)
+	planSeedOrg(t, super, small, planSmallDevices, false)
+	planSeedOrg(t, super, large, planLargeDevices, false)
+	// VACUUM, not only ANALYZE: the first read of freshly inserted rows sets their hint bits and took seconds, which
+	// a long-lived organization's rows do not cost.
+	for _, table := range planSeeded {
+		if _, err := super.Exec(ctx, "VACUUM ANALYZE "+table); err != nil {
+			t.Fatalf("vacuum %s: %v", table, err)
+		}
+	}
+	return small, large, planFirstDevice(t, super, small), planFirstDevice(t, super, large)
+}
+
+// planSeedOrgs inserts the two organizations of planOrgs and registers the removal of everything the seed adds.
+func planSeedOrgs(t *testing.T) (super *pgx.Conn, small, large uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
 	super, err := pgx.Connect(ctx, sharedPaddock(t).Super)
@@ -178,8 +203,8 @@ func planOrgs(t *testing.T) (small, large, smallDevice, largeDevice uuid.UUID) {
 	orgs := []uuid.UUID{small, large}
 	t.Cleanup(func() {
 		// The settings rows come from the organization insert triggers (migrations 00007, 00074, 00130).
-		for _, table := range []string{"device_event_seen", "bundle", "device_status", "device",
-			"organization_login_settings", "organization_privacy_settings", "organization_patch_sla"} {
+		for _, table := range append(append([]string{}, planSeeded...),
+			"organization_login_settings", "organization_privacy_settings", "organization_patch_sla") {
 			if _, err := super.Exec(ctx, "DELETE FROM "+table+" WHERE organization_id = ANY($1)", orgs); err != nil {
 				t.Errorf("remove the seeded %s rows: %v", table, err)
 			}
@@ -187,55 +212,96 @@ func planOrgs(t *testing.T) (small, large, smallDevice, largeDevice uuid.UUID) {
 		if _, err := super.Exec(ctx, "DELETE FROM organization WHERE id = ANY($1)", orgs); err != nil {
 			t.Errorf("remove the seeded organizations: %v", err)
 		}
-		if _, err := super.Exec(ctx, "ANALYZE device; ANALYZE device_status; ANALYZE bundle; ANALYZE device_event_seen"); err != nil {
-			t.Errorf("analyze after removing the seed: %v", err)
+		for _, table := range planSeeded {
+			if _, err := super.Exec(ctx, "ANALYZE "+table); err != nil {
+				t.Errorf("analyze %s after removing the seed: %v", table, err)
+			}
 		}
 	})
-	for _, stmt := range []struct {
+	if _, err := super.Exec(ctx, "INSERT INTO organization (id, slug, name, status) VALUES ($1, $3, $3, 'active'), ($2, $4, $4, 'active')",
+		small, large, "plan-s-"+small.String()[24:], "plan-l-"+large.String()[24:]); err != nil {
+		t.Fatal(err)
+	}
+	return super, small, large
+}
+
+// planSeedOrg fills one organization with n devices as planOrgs describes. The large organization (marked) also gets
+// the rare rows of the attention branches planMarkedDevices at a time: fleetd_silent, agent_binary_changed and, when
+// rare is set, uninstall_pending (a device_command row each) and patch_sla_breached (a vulnerability_finding row each,
+// past the organization's default critical SLA); ADR 0055 amendment 2026-12-09 (8), condition 7.
+func planSeedOrg(t *testing.T, super *pgx.Conn, org uuid.UUID, n int, rare bool) {
+	t.Helper()
+	stmts := []struct {
 		sql  string
 		args []any
 	}{
-		{"INSERT INTO organization (id, slug, name, status) VALUES ($1, $3, $3, 'active'), ($2, $4, $4, 'active')",
-			[]any{small, large, "plan-s-" + small.String()[24:], "plan-l-" + large.String()[24:]}},
 		{"INSERT INTO device (id, organization_id, hostname, state, bundle_seq) SELECT gen_random_uuid(), $1, 'plan-' || i, 'active', 1 " +
-			"FROM generate_series(1, $2::int) i", []any{small, planSmallDevices}},
-		{"INSERT INTO device (id, organization_id, hostname, state, bundle_seq) SELECT gen_random_uuid(), $1, 'plan-' || i, 'active', 1 " +
-			"FROM generate_series(1, $2::int) i", []any{large, planLargeDevices}},
+			"FROM generate_series(1, $2::int) i", []any{org, n}},
 		{"INSERT INTO device_status (device_id, organization_id, schema_versions, agent_version, last_contact_at, applied_bundle_version) " +
-			"SELECT id, organization_id, '{1,2}', '1.0.0', now(), 1 FROM device WHERE organization_id = ANY($1)", []any{orgs}},
+			"SELECT id, organization_id, '{1,2}', '1.0.0', now(), 1 FROM device WHERE organization_id = $1", []any{org}},
 		{"INSERT INTO bundle (device_id, version, organization_id, content_sha256, envelope_sha256, object_key, schema_version, created_at) " +
 			"SELECT id, 1, organization_id, sha256(id::text::bytea), sha256(id::text::bytea), 'k', 2, now() - interval '2 hours' " +
-			"FROM device WHERE organization_id = ANY($1)", []any{orgs}},
+			"FROM device WHERE organization_id = $1", []any{org}},
 		{"INSERT INTO device_event_seen (device_id, event_seq, organization_id, received_at) " +
 			"SELECT d.id, s, d.organization_id, now() - interval '1 day' FROM device d, generate_series(1, $2::int) s " +
-			"WHERE d.organization_id = ANY($1)", []any{orgs, planEventsPerDev}},
-	} {
-		if _, err := super.Exec(ctx, stmt.sql, stmt.args...); err != nil {
+			"WHERE d.organization_id = $1", []any{org, planEventsPerDev}},
+		{"INSERT INTO device_inventory_ref (device_id, organization_id, external_id) " +
+			"SELECT id, organization_id, 'plan-' || id FROM device WHERE organization_id = $1", []any{org}},
+		{"INSERT INTO inventory_policy_result (device_id, organization_id, policy_key, passing, updated_at) " +
+			"SELECT d.id, d.organization_id, k, true, now() FROM device d, " +
+			"unnest(ARRAY['paddock_agent_running', 'paddock_agent_binary_known']) k WHERE d.organization_id = $1", []any{org}},
+	}
+	if n == planLargeDevices {
+		stmts = append(stmts, []struct {
+			sql  string
+			args []any
+		}{
+			{"UPDATE device_inventory_ref SET fleet_silent_reported_at = now() " +
+				"WHERE device_id IN (SELECT id FROM device WHERE organization_id = $1 ORDER BY id LIMIT $2)", []any{org, planMarkedDevices}},
+			{"UPDATE inventory_policy_result SET passing = false, failing_since = now(), alerted_at = now() " +
+				"WHERE policy_key = 'paddock_agent_binary_known' " +
+				"AND device_id IN (SELECT id FROM device WHERE organization_id = $1 ORDER BY id DESC LIMIT $2)", []any{org, planMarkedDevices}},
+		}...)
+	}
+	if rare {
+		stmts = append(stmts, []struct {
+			sql  string
+			args []any
+		}{
+			{"WITH t AS (SELECT id, organization_id FROM device WHERE organization_id = $1 ORDER BY id OFFSET $2 LIMIT $2), " +
+				"c AS (INSERT INTO device_command (id, organization_id, device_id, type, status, expires_at) " +
+				"SELECT gen_random_uuid(), organization_id, id, 'uninstall', 'pending', now() + interval '1 day' FROM t RETURNING id, device_id) " +
+				"UPDATE device SET uninstall_requested_at = now(), uninstall_mode = 'leave', uninstall_command_id = c.id " +
+				"FROM c WHERE device.id = c.device_id", []any{org, planMarkedDevices}},
+			{"INSERT INTO vulnerability_finding (device_id, organization_id, cve, software_name, software_version, cvss_score, severity, " +
+				"fixed_version, first_seen_at) SELECT id, organization_id, 'CVE-2000-0001', 'plan', '1', 9.8, 'critical', '2', " +
+				"now() - interval '400 days' FROM device WHERE organization_id = $1 ORDER BY id OFFSET $2 * 2 LIMIT $2", []any{org, planMarkedDevices}},
+		}...)
+	}
+	for _, stmt := range stmts {
+		if _, err := super.Exec(context.Background(), stmt.sql, stmt.args...); err != nil {
 			t.Fatalf("seed: %s: %v", stmt.sql, err)
 		}
 	}
-	// VACUUM, not only ANALYZE: the first read of freshly inserted rows sets their hint bits and took seconds, which
-	// a long-lived organization's rows do not cost.
-	for _, table := range []string{"device", "device_status", "bundle", "device_event_seen"} {
-		if _, err := super.Exec(ctx, "VACUUM ANALYZE "+table); err != nil {
-			t.Fatalf("vacuum %s: %v", table, err)
-		}
+}
+
+func planFirstDevice(t *testing.T, super *pgx.Conn, org uuid.UUID) (device uuid.UUID) {
+	t.Helper()
+	if err := super.QueryRow(context.Background(), "SELECT id FROM device WHERE organization_id = $1 LIMIT 1", org).Scan(&device); err != nil {
+		t.Fatal(err)
 	}
-	for org, dev := range map[uuid.UUID]*uuid.UUID{small: &smallDevice, large: &largeDevice} {
-		if err := super.QueryRow(ctx, "SELECT id FROM device WHERE organization_id = $1 LIMIT 1", org).Scan(dev); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return small, large, smallDevice, largeDevice
+	return device
 }
 
 // TestOrganizationPoolPlansPerExecution is the regression test of PDK-1079 (ADR 0055 decision 5): on one pooled
 // connection, each query that was catastrophic with a plan built for a small organization runs six times in a small
-// organization and then once in an organization of 70 000 devices, and that run stays within 1 s. Afterwards no
+// organization and then once in an organization of 70 000 devices, and that run reads at most its budget of tuples.
+// The budget stands in for the 1 s bound of decision 5: a wall-clock bound failed on a loaded host without a
+// regression (PDK-1243), while the tuples a plan reads depend only on the plan and the data. Afterwards no
 // statement of the connection holds a generic plan, and a parameterless statement run six times in the small
 // organization is planned for the large one when it runs there. Every device has a status row, so the attention
-// view's plan in the large organization costs more than PostgreSQL's JIT thresholds: the pools run as in production,
-// and the 1 s bound also proves that organization pools do not JIT-compile (ADR 0055 decision 7).
+// view's plan in the large organization costs more than PostgreSQL's JIT thresholds, and the test asserts that the
+// organization pool does not JIT-compile it (ADR 0055 decision 7).
 func TestOrganizationPoolPlansPerExecution(t *testing.T) {
 	if testing.Short() {
 		t.Skip("seeds 70 000 devices")
@@ -260,69 +326,148 @@ func TestOrganizationPoolPlansPerExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	device := map[uuid.UUID]uuid.UUID{small: smallDevice, large: largeDevice}
+	// The per-execution plans read a few tuples per device of the large organization: the attention view about 8,
+	// the device lists about 4, including the other organizations' rows a sequential scan passes. The plans built in
+	// the small organization read 14 to 20 per device or ran into the deadline (PDK-1243, with the pool forced to
+	// pgx's statement cache). The event queries read one event of one device; the generic plan reads all of the
+	// device's events.
+	const (
+		attentionBudget = 10 * planLargeDevices
+		deviceBudget    = 5 * planLargeDevices
+		eventBudget     = planEventsPerDev / 2
+	)
 	queries := []struct {
 		name string
 		pool *db.OrgPool
-		run  func(ctx context.Context, q *pgstore.Queries, device uuid.UUID) error
+		// budget is the most tuples one execution in the large organization may read (tupleCount.total).
+		budget int64
+		run    func(ctx context.Context, q *pgstore.Queries, device uuid.UUID) error
 	}{
-		{"CountAttention", pool, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
+		{"CountAttention", pool, attentionBudget, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
 			_, err := q.CountAttention(ctx, pgstore.CountAttentionParams{CountLimit: 10001})
 			return err
 		}},
-		{"ListAttention", pool, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
+		{"ListAttention", pool, attentionBudget, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
 			_, err := q.ListAttention(ctx, pgstore.ListAttentionParams{Sort: "since", MaxRows: 50})
 			return err
 		}},
-		{"ListAttentionConditionKeys", pool, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
+		{"ListAttentionConditionKeys", pool, attentionBudget, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
 			_, err := q.ListAttentionConditionKeys(ctx)
 			return err
 		}},
-		{"ListDevicesWithOutdatedSchema", compilerPool, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
+		{"ListDevicesWithOutdatedSchema", compilerPool, deviceBudget, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
 			_, err := q.ListDevicesWithOutdatedSchema(ctx)
 			return err
 		}},
-		{"ListConfigRolloutDevices", pool, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
+		{"ListConfigRolloutDevices", pool, deviceBudget, func(ctx context.Context, q *pgstore.Queries, _ uuid.UUID) error {
 			_, err := q.ListConfigRolloutDevices(ctx, nil)
 			return err
 		}},
-		{"MaxDeviceEventSeenBefore", pool, func(ctx context.Context, q *pgstore.Queries, d uuid.UUID) error {
+		{"MaxDeviceEventSeenBefore", pool, eventBudget, func(ctx context.Context, q *pgstore.Queries, d uuid.UUID) error {
 			_, err := q.MaxDeviceEventSeenBefore(ctx, pgstore.MaxDeviceEventSeenBeforeParams{DeviceID: d, Before: time.Now()})
 			return err
 		}},
-		{"ListDeviceEventSeenAbove", pool, func(ctx context.Context, q *pgstore.Queries, d uuid.UUID) error {
+		{"ListDeviceEventSeenAbove", pool, eventBudget, func(ctx context.Context, q *pgstore.Queries, d uuid.UUID) error {
 			_, err := q.ListDeviceEventSeenAbove(ctx, pgstore.ListDeviceEventSeenAboveParams{DeviceID: d, Above: planEventsPerDev - 1})
 			return err
 		}},
 	}
 	for _, query := range queries {
 		t.Run(query.name, func(t *testing.T) {
-			timed := func(org uuid.UUID) time.Duration {
-				// A plan built for the small organization ran for minutes here; the deadline keeps a failure short.
-				runCtx, cancel := context.WithTimeout(orgCtx(org), 30*time.Second)
+			measured := func(org uuid.UUID) (time.Duration, tupleCount) {
+				runCtx, cancel := context.WithTimeout(orgCtx(org), planDeadline)
 				defer cancel()
 				var elapsed time.Duration
-				err := query.pool.InOrg(runCtx, func(ctx context.Context, q *pgstore.Queries) error {
+				var read tupleCount
+				err := db.InOrgTx(query.pool, runCtx, func(tx pgx.Tx) error {
+					// pg_stat_xact_* counts only this backend's reads; with no workers launched a parallel plan keeps
+					// its shape but the leader reads every tuple itself, so the budget sees all of them.
+					if _, err := tx.Exec(runCtx, "SET LOCAL max_parallel_workers = 0"); err != nil {
+						return err
+					}
+					before, err := tuplesRead(runCtx, tx)
+					if err != nil {
+						return err
+					}
 					start := time.Now()
-					err := query.run(ctx, q, device[org])
+					err = query.run(runCtx, pgstore.New(tx), device[org])
 					elapsed = time.Since(start)
+					if err != nil {
+						return err
+					}
+					after, err := tuplesRead(runCtx, tx)
+					read = after.minus(before)
 					return err
 				})
 				if err != nil {
 					t.Fatalf("%s after %s: %v", query.name, elapsed, err)
 				}
-				return elapsed
+				return elapsed, read
 			}
 			for range 6 {
-				timed(small)
+				measured(small)
 			}
-			if elapsed := timed(large); elapsed > planBound {
-				t.Fatalf("%s in the large organization after six runs in the small one: %s, want at most %s",
-					query.name, elapsed, planBound)
-			} else {
-				t.Logf("%s in the large organization: %s", query.name, elapsed)
+			elapsed, read := measured(large)
+			if read.total() > query.budget {
+				t.Fatalf("%s in the large organization after six runs in the small one read %d heap tuples and %d index "+
+					"entries, want at most %d in total", query.name, read.Heap, read.Index, query.budget)
 			}
+			t.Logf("%s in the large organization: %d heap tuples, %d index entries, %s", query.name, read.Heap, read.Index, elapsed)
 		})
 	}
+
+	t.Run("attention view not JIT-compiled", func(t *testing.T) {
+		// The view is a Function Scan, so JIT would act on the statement the function executes (ADR 0055 amendment
+		// 2026-12-10 (8c)): the test plans that statement, read from the function's source, with the function's own
+		// setting.
+		const open, closing = "EXECUTE $q$", "$q$"
+		statement := func(tx pgx.Tx) string {
+			var source string
+			if err := tx.QueryRow(ctx, "SELECT prosrc FROM pg_proc WHERE proname = 'paddock_attention_conditions'").Scan(&source); err != nil {
+				t.Fatalf("read the attention function: %v", err)
+			}
+			start := strings.Index(source, open)
+			end := strings.LastIndex(source, closing)
+			if start < 0 || end <= start+len(open) {
+				t.Fatalf("the attention function has no constant EXECUTE $q$ ... $q$ statement:\n%s", source)
+			}
+			return source[start+len(open) : end]
+		}
+		jitted := func(tx pgx.Tx) bool {
+			for _, setting := range []string{"enable_nestloop = off", "jit_above_cost = 0"} {
+				if _, err := tx.Exec(ctx, "SET LOCAL "+setting); err != nil {
+					t.Fatalf("set %s: %v", setting, err)
+				}
+			}
+			var raw []byte
+			if err := tx.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+statement(tx)).Scan(&raw); err != nil {
+				t.Fatalf("EXPLAIN the attention function's statement: %v", err)
+			}
+			var plan []map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 {
+				t.Fatalf("EXPLAIN the attention function's statement: %s %v", raw, err)
+			}
+			_, ok := plan[0]["JIT"]
+			return ok
+		}
+		err := db.InOrgTx(pool, orgCtx(large), func(tx pgx.Tx) error {
+			if jitted(tx) {
+				t.Errorf("the organization pool JIT-compiles the attention function's statement in the large organization")
+			}
+			// The thresholds are 0 above, so every plan qualifies; without this the check would also pass if the plan could
+			// not be JIT-compiled at all, which proves nothing.
+			if _, err := tx.Exec(ctx, "SET LOCAL jit = on"); err != nil {
+				return err
+			}
+			if !jitted(tx) {
+				t.Errorf("with jit = on and jit_above_cost = 0 the attention function's statement is not JIT-compiled: the check cannot see JIT")
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
 
 	t.Run("no generic plan cached", func(t *testing.T) {
 		for _, p := range []*db.OrgPool{pool, compilerPool} {
@@ -414,4 +559,24 @@ func noGenericPlan(t *testing.T, p *db.OrgPool, org uuid.UUID) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// tupleCount is what the executor read in a transaction: heap tuples read by sequential scans or fetched by index
+// scans (Heap), and index entries returned by index scans, index-only ones included (Index).
+type tupleCount struct{ Heap, Index int64 }
+
+func (c tupleCount) minus(o tupleCount) tupleCount {
+	return tupleCount{c.Heap - o.Heap, c.Index - o.Index}
+}
+
+func (c tupleCount) total() int64 { return c.Heap + c.Index }
+
+// tuplesRead returns the tuples the user tables and indexes have served tx so far (pg_stat_xact_*: the counts of the
+// transaction's own backend, not yet flushed, so other sessions do not add to them).
+func tuplesRead(ctx context.Context, tx pgx.Tx) (tupleCount, error) {
+	var c tupleCount
+	err := tx.QueryRow(ctx, `SELECT
+  (SELECT coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0) FROM pg_stat_xact_user_tables),
+  (SELECT coalesce(sum(pg_stat_get_xact_tuples_returned(indexrelid)), 0) FROM pg_stat_user_indexes)`).Scan(&c.Heap, &c.Index)
+	return c, err
 }

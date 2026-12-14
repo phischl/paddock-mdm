@@ -2,7 +2,8 @@
 # Bootstrap of the control-plane buckets on the bundled RustFS (plan M7b decision 19): paddock-bundles (plan M2a
 # decision 3) and paddock-agent-artifacts (plan M2b decision 19; public-read below packages/, plan M4b decision 1), both
 # without versioning and without Object Lock, and paddock-escrow (plan M4b decision 13, versioning on, no Object Lock); a
-# user for the compiler with read/write on bundles, a user for the api with read/write on artifacts and, on escrow, read
+# user for the compiler with read/write on bundles and, through a second policy, delete on the bundle versions below
+# org/*/devices/*/bundles/ only, so that it prunes superseded versions (plan M17 amendment w point 2), a user for the api with read/write on artifacts and, on escrow, read
 # on headers and diagnostics bundles and list and delete on diagnostics bundles only (ADR 0048), a user for the worker
 # with read on escrow and delete on diagnostics bundles (ADR 0048), a user for the gateway with read-only access to
 # bundles and artifacts and write access to escrowed headers and diagnostics bundles only (the gateway only computes
@@ -16,7 +17,8 @@
 # --add-missing (./paddock upgrade) only adds what is missing: an existing bucket keeps its versioning and bucket
 # policy, an existing policy its statements and an existing user its secret and policies, so an upgrade never rewrites
 # what an installation already holds (the escrowed headers above all); it only removes the known-obsolete policies
-# below. Without it, every policy and secret is set again.
+# below and attaches the compiler's prune policy next to the compiler's other policies. Without it, every policy and
+# secret is set again.
 set -euo pipefail
 
 ADD_MISSING=
@@ -132,6 +134,10 @@ user() {
 policy paddock-bundles-compiler "[
   {\"Effect\":\"Allow\",\"Action\":[\"s3:PutObject\",\"s3:GetObject\"],\"Resource\":[\"arn:aws:s3:::$BUCKET/*\"]},
   {\"Effect\":\"Allow\",\"Action\":[\"s3:ListBucket\"],\"Resource\":[\"arn:aws:s3:::$BUCKET\"]}]"
+# A policy of its own, not a changed paddock-bundles-compiler: --add-missing never rewrites an existing policy, but it
+# can attach a new one (plan M17 amendment w point 2). No icons, no packages.
+policy paddock-bundles-compiler-prune "[
+  {\"Effect\":\"Allow\",\"Action\":[\"s3:DeleteObject\"],\"Resource\":[\"arn:aws:s3:::$BUCKET/org/*/devices/*/bundles/*\"]}]"
 policy paddock-bundles-gateway "[
   {\"Effect\":\"Allow\",\"Action\":[\"s3:GetObject\"],\"Resource\":[\"arn:aws:s3:::$BUCKET/*\",\"arn:aws:s3:::$ARTIFACTS_BUCKET/*\"]},
   {\"Effect\":\"Allow\",\"Action\":[\"s3:PutObject\"],\"Resource\":[\"arn:aws:s3:::$ESCROW_BUCKET/org/*/devices/*/luks-header/*\",\"arn:aws:s3:::$ESCROW_BUCKET/org/*/devices/*/diagnostics/*\"]}]"
@@ -161,6 +167,17 @@ policy paddock-bundles-api "[
 policy paddock-bundles-worker "[
   {\"Effect\":\"Allow\",\"Action\":[\"s3:PutObject\"],\"Resource\":[\"arn:aws:s3:::$BUCKET/apt/*/dists/*\"]}]"
 user COMPILER_ACCESS_KEY paddock-bundles-compiler
+rc_ensure_policies rc bundles COMPILER_ACCESS_KEY paddock-bundles-compiler paddock-bundles-compiler-prune
+# Version 0 is never published and the nil organization holds no devices, so the probe deletes nothing; RustFS answers
+# a delete of a missing key with success only when the grant allows it. Only the outcome is printed, never a key.
+if ! AWS_ACCESS_KEY_ID="$COMPILER_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$COMPILER_SECRET_KEY" aws s3api delete-object \
+  --bucket "$BUCKET" \
+  --key org/00000000-0000-0000-0000-000000000000/devices/00000000-0000-0000-0000-000000000000/bundles/0.dsse \
+  >/dev/null 2>&1; then
+  echo "the compiler's credential cannot delete superseded bundle versions in $BUCKET: run ./paddock bootstrap buckets" >&2
+  exit 1
+fi
+echo "compiler prune credential of $BUCKET verified"
 user GATEWAY_ACCESS_KEY paddock-bundles-gateway
 user ARTIFACTS_ACCESS_KEY paddock-artifacts-api
 user BUNDLES_API_ACCESS_KEY paddock-bundles-api

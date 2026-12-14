@@ -37,10 +37,22 @@ var orgCleaner struct {
 	steppedUp time.Time
 }
 
-// withCleanupSession runs fn on the cleanup session, signing in and stepping up first when due.
+// withCleanupSession runs fn on the cleanup session, signing in and stepping up first when due. The session of a long
+// single-process run expires: on 401 it signs in again once and retries, a second 401 is the error.
 func withCleanupSession(ctx context.Context, fn func(p *env.Portal) error) error {
 	orgCleaner.mu.Lock()
 	defer orgCleaner.mu.Unlock()
+	err := runOnCleanupSession(ctx, fn)
+	if err != nil && strings.Contains(err.Error(), "HTTP 401") {
+		orgCleaner.portal = nil
+		orgCleaner.steppedUp = time.Time{}
+		err = runOnCleanupSession(ctx, fn)
+	}
+	return err
+}
+
+// runOnCleanupSession is withCleanupSession's single attempt; the caller holds orgCleaner.mu.
+func runOnCleanupSession(ctx context.Context, fn func(p *env.Portal) error) error {
 	if orgCleaner.portal == nil {
 		p, err := env.Login(ctx, env.PlatformAdmin, "")
 		if err != nil {

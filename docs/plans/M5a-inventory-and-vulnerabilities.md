@@ -5574,3 +5574,687 @@ last seen at 0.
   becomes about **480**. That is about 10 above the cap of F-11, so main needs to raise the cap to about 485 for this
   addendum.
 - Tests about +110 lines.
+
+## Amendment 2026-12-08 g (architect, PDK-1122i) — a device that has not named its inventory host and shares its hardware UUID
+
+Status: Accepted (main, 2026-12-08, decisions-alpha12 §5; main chose to include a group with a named member, G-2).
+Binding. It implements the second follow-up of ADR 0057 ("a report when two devices claim one hardware UUID and
+neither is bound"), extended to an unnamed device whose group has a named member, and changes nothing of amendment
+e's mapping rules.
+
+### G-1 Goal
+
+`paddock_inventory_devices` maps a hardware UUID to a device only if exactly one active or quarantined device holds
+it (ADR 0057 amendment, decisions 3 and 4). When two or more devices report one hardware UUID and none of them has
+named its inventory host over its device connection (agents before 0.1.0-alpha.11, or a device that keeps an older
+agent), none of them is mapped, and the inventory, vulnerability findings, hardware facts and policy results of all
+of them stop updating. When one of them has named its host, that one keeps its inventory and the others' stops.
+Nobody is told in either case. After this amendment each unnamed device of such a group gets a tamper finding in its
+own organization, so its administrators see why its inventory stopped.
+
+### G-2 Terms
+
+- **Holder**: a device in state `active` or `quarantined` whose `lower(hardware_uuid)` is non-empty.
+- **Shared group**: two or more holders with one `lower(hardware_uuid)`, across all organizations.
+- **Named**: the device has a `device_fleet_binding` row with `host_id IS NOT NULL` (amendment e; a suspended
+  binding still counts as named).
+- **Affected device**: a member of a shared group that is not named itself, whose organization's status is neither
+  `deleting` nor `deleted`. This covers both cases in which an unnamed member is mapped to no host: every member is
+  unnamed (nothing is stored for any of them), and another member is named (the named one keeps its inventory through
+  its binding, ADR 0057 amendment decision 3; the unnamed ones get none). A named member is never affected.
+
+### G-3 Binding decisions
+
+1. **Every affected device is reported, not only the older one.** Reason: the enrollment order does not show which
+   record is the current one, and every member of the group loses its inventory, so every member's administrators
+   need to know (typical causes: a cloned image, a reinstalled machine whose old record was not retired, firmware
+   with a constant UUID). It costs one finding per member.
+2. **Pure database condition.** The condition is evaluated from Paddock's tables only, once per inventory round, at
+   the start of `worker.Inventory.Round` (before the first Fleet call), so it works while Fleet is unreachable and
+   does not depend on which hosts Fleet lists.
+3. **Confirmation window.** A device is reported when it has been affected for `inventory.HardwareUUIDSharedConfirm`
+   (60 minutes, the same length as `ClaimQuiet`). Reason: a machine re-enrolled with a current agent names its host
+   within that time (ADR 0057, announced reset), which ends the condition without a report.
+4. **One report per episode.** An episode starts when a device becomes affected
+   (`device.hardware_uuid_shared_since = now`), is reported once (`hardware_uuid_shared_reported_at`), and ends when
+   the device is no longer affected (both columns cleared, no event). A later episode is reported again. The tamper
+   finding stays open until an administrator closes it (plan M9 decision 31).
+5. **New audit code `device.tamper_hardware_uuid_shared`** (closed registry), actor system, outcome `success`, target
+   the device, recorded in the device's organization through `ActionRunner.RecordOnce` with the mark as the claim and
+   `UpsertTamperFinding` (subject `""`) as the after-function, as `ApplyClaimWatch` does it. The only param is
+   `shared_since` (`hardware_uuid_shared_since`, RFC 3339). There is no count, neither of the whole group nor of the
+   device's own organization: beyond "another enrolled device", the event reveals nothing about where the other
+   holders are (an administrator can count the own organization's devices in its device list). The event and every
+   log line and metric carry no identifier of a device, host or organization other
+   than the reported device and its own organization. Registry Description: "Another enrolled device reports the same
+   hardware UUID as this device, and this device has not named its inventory host yet (actor: system). The inventory
+   system's data of this device is not stored until it is the only active device with this hardware UUID, or it runs
+   an agent that names its host. shared_since is when the worker first saw the condition." Note:
+   "Recorded once per episode, after the condition has lasted 60 minutes; the episode ends when the device no longer
+   shares its hardware UUID with another device or names its host." Messages: en "{target} shares its hardware
+   identity with another enrolled device; its inventory is paused", de "{target} teilt seine Hardware-Kennung mit
+   einem anderen registrierten Gerät; sein Inventar ist angehalten".
+6. **Operator view.** Gauge `paddock_inventory_hardware_uuid_shared_devices` (no labels): devices in an open episode,
+   set every round. No alert rule: the findings are the signal. `docs/operations/monitoring.md` names the gauge.
+7. **Not covered (explicit).** A retired device that still holds the UUID (ADR 0057 amendment, decision 4) and a
+   named device (it keeps its inventory) are not reported by this amendment. A group with a named member IS covered
+   for its unnamed members (G-2).
+
+### G-4 Data model
+
+Migration `server/migrations/paddock/<next free>_hardware_uuid_shared.sql`, forward-only:
+
+```sql
+ALTER TABLE device
+  ADD COLUMN hardware_uuid_shared_since timestamptz,
+  ADD COLUMN hardware_uuid_shared_reported_at timestamptz,
+  ADD CONSTRAINT device_hardware_uuid_shared_consistent
+    CHECK (hardware_uuid_shared_reported_at IS NULL OR hardware_uuid_shared_since IS NOT NULL);
+
+-- Every device that is affected (G-2) or still carries an episode, across organizations; platform pool only.
+CREATE FUNCTION paddock_inventory_shared_uuids()
+  RETURNS TABLE (device_id uuid, organization_id uuid, affected boolean,
+                 shared_since timestamptz, reported_at timestamptz)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+  WITH holder AS (
+    SELECT d.id, d.organization_id, lower(d.hardware_uuid) AS hw,
+           EXISTS (SELECT 1 FROM public.device_fleet_binding b WHERE b.device_id = d.id AND b.host_id IS NOT NULL) AS named
+    FROM public.device d
+    WHERE d.state IN ('active', 'quarantined') AND coalesce(d.hardware_uuid, '') <> ''),
+  counted AS (
+    SELECT h.*, (count(*) OVER (PARTITION BY h.hw))::int AS n FROM holder h),
+  affected AS (
+    SELECT c.id, c.organization_id
+    FROM counted c JOIN public.organization o ON o.id = c.organization_id
+    WHERE c.n >= 2 AND NOT c.named AND o.status NOT IN ('deleting', 'deleted'))
+  SELECT d.id, d.organization_id, a.id IS NOT NULL,
+         d.hardware_uuid_shared_since, d.hardware_uuid_shared_reported_at
+  FROM public.device d LEFT JOIN affected a ON a.id = d.id
+  WHERE a.id IS NOT NULL OR d.hardware_uuid_shared_since IS NOT NULL $$;
+REVOKE ALL ON FUNCTION paddock_inventory_shared_uuids() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION paddock_inventory_shared_uuids() TO paddock_platform;
+```
+
+`n` counts every holder of the group (named ones included); the window function MUST be computed over `holder`
+before the `named` and organization-status filters. The implementer MAY restructure the SQL as long as the result is
+exactly G-2 and this paragraph; the function returns no count.
+The paddock_worker already has `UPDATE` on `device` (00003); no grant is added.
+
+### G-5 Interfaces
+
+```sql
+-- queries/inventory.sql
+-- name: InventorySharedUUIDs :many           (platform pool)
+SELECT * FROM paddock_inventory_shared_uuids();
+-- name: StartHardwareUUIDShared :exec         (organization pool, worker)
+UPDATE device SET hardware_uuid_shared_since = @at::timestamptz
+WHERE id = ANY(@device_ids::uuid[]) AND hardware_uuid_shared_since IS NULL;
+-- name: ClearHardwareUUIDShared :exec
+UPDATE device SET hardware_uuid_shared_since = NULL, hardware_uuid_shared_reported_at = NULL
+WHERE id = ANY(@device_ids::uuid[]) AND hardware_uuid_shared_since IS NOT NULL;
+-- name: MarkHardwareUUIDSharedReported :execrows
+UPDATE device SET hardware_uuid_shared_reported_at = @at::timestamptz
+WHERE id = @device_id AND hardware_uuid_shared_since IS NOT NULL AND hardware_uuid_shared_reported_at IS NULL;
+```
+
+```go
+// server/internal/inventory/shared.go (new)
+const HardwareUUIDSharedConfirm = 60 * time.Minute
+
+type SharedDevice struct {
+    DeviceID, OrganizationID uuid.UUID
+    Affected                 bool
+    Since, ReportedAt        *time.Time
+}
+
+// SharedWatch is one round's decision per organization: Start (affected, no episode), Clear (episode, no longer
+// affected), Report (affected, episode since at least HardwareUUIDSharedConfirm, not reported).
+type SharedWatch struct {
+    Start, Clear []uuid.UUID
+    Report       []SharedDevice
+}
+
+func DecideShared(devices []SharedDevice, now time.Time) map[uuid.UUID]SharedWatch // keyed by organization
+
+// server/internal/app/inventory.go
+func (s *InventorySync) InventorySharedUUIDs(ctx context.Context) ([]inventory.SharedDevice, error) // platform pool
+// ApplySharedWatch applies Start and Clear in one organization transaction, then records
+// device.tamper_hardware_uuid_shared with its tamper finding per Report device (RecordOnce, claim =
+// MarkHardwareUUIDSharedReported returning 1). It returns the reported devices.
+func (s *InventorySync) ApplySharedWatch(ctx context.Context, w inventory.SharedWatch, now time.Time) ([]uuid.UUID, error)
+
+// server/internal/worker/inventory.go: Round calls i.watchSharedUUIDs(ctx, start) first; per organization it uses
+// systemContext(ctx, org, "inventory-sync"); it sets paddock_inventory_hardware_uuid_shared_devices.
+```
+
+`DecideShared` reports a device in the same round that starts its episode only if `Since` was already set (it never
+is on Start), so the earliest report is one full confirmation window after the first observation. The `now` used for
+Start, for the window and for the mark is the round's `start`.
+
+### G-6 Tests
+
+| Test | Level | Asserts |
+| --- | --- | --- |
+| `TestDecideShared` | unit (`inventory`) | Start for affected without episode; no Report before 60 min, Report at 60 min; Clear when no longer affected; a reported device is not reported again in the same episode; a new episode after Clear is reported again |
+| `TestInventorySharedUUIDs` | integration (`app`) | two unnamed active devices in org A and B with one UUID (case differs): both affected; three in one org: all three affected; one named and one unnamed member: only the unnamed one affected; a retired or pending device does not count; empty or NULL UUID never matches; a device of a deleting organization is not affected but still makes the other a member of a shared group; the function returns no column with the size of the whole group |
+| `TestSharedUUIDReportedOncePerEpisode` | integration | after 60 min of rounds (clock injected) one event and one tamper finding per affected device, each in its own organization; the params are exactly `shared_since` (no count, no other device's or organization's ID); retiring one device clears the other's episode without an event; a new duplicate later reports again |
+| `TestSharedUUIDNamedEndsEpisode` | integration | two unnamed members; a binding with `host_id` set on one of them before 60 min: no event for that member, its episode is cleared; the other member is reported at 60 min (bound case) |
+| `TestSharedUUIDBoundDuplicate` | integration | a named device in org A and an unnamed device with the same UUID in org B: B's device is reported after 60 min (params only `shared_since`); A's device is never reported and keeps its stored inventory |
+| negative isolation | integration | the event and finding of org A's device are invisible in org B (`TestOrganizationIsolation` style query) |
+| worker round | unit | `watchSharedUUIDs` runs before `ApplyPolicies`; a Fleet error later in the round does not undo it; the gauge is set |
+| registry | unit | `device.tamper_hardware_uuid_shared` is in `tamperFindingCodes` with subject `""`; msgid/i18n tests pass |
+
+### G-7 Files
+
+| Path | Action |
+| --- | --- |
+| `server/migrations/paddock/<next free>_hardware_uuid_shared.sql` | new |
+| `server/internal/adapters/postgres/queries/inventory.sql` | change (G-5) |
+| `server/internal/inventory/shared.go`, `shared_test.go` | new |
+| `server/internal/app/inventory.go`, `findings.go` | change |
+| `server/internal/app/inventory_shared_integration_test.go` | new |
+| `server/internal/worker/inventory.go`, `inventory_shared_test.go` | change / new |
+| `server/internal/domain/audit/codes.go`, `server/web/src/locales/{en,de}.json` | change |
+| `docs/operations/monitoring.md`, `changelog.d/PDK-1122i.added.md` | change / new |
+| generated (`make gen`): pgstore, `auditCodes.gen.ts`, `docs/compliance/audit-codes.md` | change |
+
+Not touched: `paddock_inventory_devices` and every mapping rule of amendment e; the claim watch and the fleetd silence
+watch; the device API; `agent/`; `docs/adr/`; `docs/architecture.md` (its event table gets the new code with the next
+architect-approved edit of that file; until then `docs/compliance/audit-codes.md` is the reference).
+
+### G-8 Texts (neutral)
+
+Public texts (changelog, commit, PR, docs) say: "A device that reports the same hardware identity as another device and has
+not yet named its inventory host is now reported, because its inventory pauses." They MUST NOT describe how a duplicate
+can be produced or what it can be used for.
+
+### G-9 Size
+
+About 170 production lines (migration 45, queries 15, `shared.go` 50, app 40, worker 20) and about 300 test lines.
+Risk medium. Stop at more than 250 production lines.
+
+## Amendment 2026-12-08 h (architect, PDK-1122i review 1) — one index-only pass for the shared hardware UUID watch, and organizations that are being deleted
+
+Status: Accepted (architect, 2026-12-08). Binding. It replaces the function body of amendment g, G-4, adds two
+indexes, and settles how the watch treats an organization that is deleting or deleted. G-1, G-2, G-3, G-5, G-7 and
+G-8 stay; G-6 and G-9 are amended below.
+
+### H-1 Context
+
+Review 1 of PDK-1122i measured the G-4 function on `postgres:18.7` with 220 000 devices: two full scans of `device`
+(the `holder` CTE and the outer `FROM public.device d LEFT JOIN affected` for the episode rows), an external-merge
+sort on `lower(hardware_uuid)` that spills about 11 MB, and a hashed SubPlan over `device_fleet_binding`. The planner
+cost (about 1.8 M) is above `jit_above_cost`, and the platform pool keeps the server's JIT setting (ADR 0055 sets
+`jit = off` only on the organization pools): 755–1077 ms with JIT, 530–555 ms without, 487 ms without JIT and with
+`work_mem = 32MB`. The ticket's stop condition (more than one scan of `device` per round, or more than 500 ms at
+220 000 devices) was hit on both counts.
+
+The same review found that the function returns episode rows of organizations in status `deleting` or `deleted`;
+`DecideShared` then emits `Clear` for them, `ApplySharedWatch` runs it through `InOrg`, whose gate refuses such an
+organization with `OrganizationUnavailable`, and `Round` returns before `ApplyPolicies` for every organization.
+
+### H-2 Options considered
+
+| Option | Measured (220 000 devices, warm, host load 17–24 on 22 cores) | Assessment |
+| --- | --- | --- |
+| (1) `SET jit = off` on the G-4 function only | 530–555 ms (review), 431–754 ms (architect) | − still two scans and a spilling sort; above the 500 ms limit under load |
+| (2) G-4 plus `work_mem = 32MB` | 487 ms (review) | − a per-function memory raise that grows with the fleet; still two scans |
+| (3) single seq scan with a filtered window count over `state IN (...) OR hardware_uuid_shared_since IS NOT NULL` | not better than (1): the sort over every holder remains, and the `OR` keeps the seq scan | − one scan, but the sort and its spill stay |
+| (4) `GROUP BY lower(hardware_uuid) HAVING count(*) >= 2` over a plain table scan, then joins | 380–531 ms | − hash aggregate spills (7.6 MB); the planner estimates a third of all holders as shared and seq-scans `device` again for the joins |
+| (5) **covering partial expression index on `lower(hardware_uuid)` (holders only, `INCLUDE (hardware_uuid, id)`), window count over its index-only scan, primary-key lookups for the few members, a partial index for the episode rows, `SET jit = off`** | **79–103 ms** (first, cold run 373 ms); 167–255 ms with one group of 20 000 devices | + the table is not scanned at all; no sort (the index delivers the order); no spill; no JIT; − two indexes (24 MB and a few pages at 220 000 devices) and their write cost |
+
+The partial index on `hardware_uuid_shared_since` and the expression index on `lower(hardware_uuid)` raised in the
+review are both part of (5); neither alone removes the second scan or the sort. Architect measurements: throwaway
+`postgres:18.7` container (`deploy/compose/versions.env` digest), default configuration (`work_mem` 4 MB, `jit` on,
+two parallel workers), 200 organizations (two `deleting`, one `deleted`, one `suspended`), 220 000 devices (92 %
+active, 2 % quarantined, 3 % retired, 2 % pending, 1 % rejected; upper-case dmidecode-style UUIDs, about 1 % empty or
+NULL; `os_release` with a 300-byte filler, table 132 MB), 60 shared groups of 2 to 4 members across organizations
+with differing case, about 70 % of active and quarantined devices with a bound host and a further 10 % with a pending
+token only, 40 open episodes (10 on retired devices), `VACUUM ANALYZE` after the seed. The result set of (5) equals
+G-4's row for row (device, organization, `affected`, `shared_since`, `reported_at`) except the episode rows of
+deleting or deleted organizations, which (5) drops on purpose (H-3 decision 3).
+
+Degraded case, recorded as a risk (H-7): with an empty visibility map (every row updated, autovacuum off, 33 847
+pages) the planner falls back from the index-only scan to a table scan with a sort for the window (about 600 ms for
+that step alone, 0.7–3 s for the whole function under load); G-4 took 1.0–1.9 s in the same state. Autovacuum ends
+that state; the watch is a once-per-round read and its delay does not block the round.
+
+### H-3 Binding decisions
+
+1. **Option (5).** The function body, the two indexes and `SET jit = off` of H-4 replace G-4's function exactly. The
+   implementer MUST NOT restructure the SQL further (G-4's "MAY restructure" is withdrawn); a deviation is a stop
+   condition (H-8).
+2. **`jit = off` on the function, not on the platform pool.** Reason: the platform pool's other statements are not
+   part of this ticket, and the plan of (5) costs far below `jit_above_cost`; the function-level setting keeps a
+   future statistics change from bringing back the 460 ms of compilation.
+3. **The function returns no row of an organization whose status is `deleting` or `deleted`** — neither an affected
+   device nor an episode row. A holder of such an organization still counts towards its group (the window runs over
+   every holder before the organization filter), so G-2 holds unchanged: such a device is never affected, and it still
+   makes another holder a member of a shared group. Its open episode stays in its row until the offboarding deletes
+   the row; no `Clear` is ever issued for it. An organization in any other status (`suspended` included) is evaluated
+   as before; `InOrg` admits it.
+4. **The worker skips an organization that turned unavailable between the read and the write.** In
+   `server/internal/worker/inventory.go::watchSharedUUIDs`, an error from `ApplySharedWatch` for which
+   `db.IsOrganizationUnavailable(err)` is true MUST be logged at `info` with only the attribute `organization_id` (the
+   organization's ID, the attribute name the worker uses elsewhere) and the message `inventory: shared hardware UUID watch skips an unavailable organization`, and
+   the loop MUST continue with the next organization; the gauge counts the other organizations' open episodes. Any
+   other error keeps G-5's behaviour (returned, the round stops). Reason: decision 3 removes the steady-state case; the
+   race between the function read and the organization's status change remains, and this is the worker's existing
+   pattern for inactive organizations (`worker.go::unavailable`, `cachesync.go`).
+5. **Binding budget.** On the H-2 seed (220 000 devices) after `VACUUM ANALYZE`, as the `paddock_platform` role
+   without session settings (JIT on at the server, as the platform pool has it): every one of five consecutive warm
+   executions of `SELECT * FROM paddock_inventory_shared_uuids()` takes at most 500 ms, and their median at most
+   200 ms; with one shared group of 20 000 devices added to the seed, the median of five warm executions is at most
+   500 ms. The plan (`auto_explain` with `log_nested_statements = on`, `log_analyze = on`, `log_settings = on`) has no
+   `Seq Scan` and no `Parallel Seq Scan` on `device`, no `Sort` node, an `Index Only Scan using
+   device_hardware_uuid_holder_idx` below the `WindowAgg`, and `jit = 'off'` in its settings. This is measured once
+   by the implementer on a throwaway container (never the devstack) and recorded in the result document with the
+   host load; the integration test of H-6 (`TestSharedUUIDsIndexOnly`) guards the structure in CI.
+
+### H-4 Data model (replaces the function of G-4; same migration file)
+
+The unmerged migration `server/migrations/paddock/00166_hardware_uuid_shared.sql` of PR #755 is changed in place (it
+has never been on a released branch). Its `ALTER TABLE` stays exactly as in G-4; the function and the grants become:
+
+```sql
+-- Holders (G-2) in group order, so the watch counts each group from the index without reading or sorting the table
+-- (plan M5a amendment h). INCLUDE carries the columns the window and the member list read.
+CREATE INDEX device_hardware_uuid_holder_idx ON device (lower(hardware_uuid)) INCLUDE (hardware_uuid, id)
+  WHERE state IN ('active', 'quarantined') AND hardware_uuid <> '';
+-- Devices with an open episode; almost always none.
+CREATE INDEX device_hardware_uuid_shared_idx ON device (id) WHERE hardware_uuid_shared_since IS NOT NULL;
+
+-- +goose StatementBegin
+-- Every device that is affected (G-2) or still carries an episode, across organizations, except in organizations that
+-- are deleting or deleted; the platform pool only. It returns no size of any group (plan M5a amendments g and h).
+CREATE FUNCTION paddock_inventory_shared_uuids()
+  RETURNS TABLE (device_id uuid, organization_id uuid, affected boolean,
+                 shared_since timestamptz, reported_at timestamptz)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp SET jit = off AS $$
+  WITH member AS MATERIALIZED (
+    SELECT c.id
+    FROM (SELECT h.id, count(*) OVER (PARTITION BY lower(h.hardware_uuid)) AS n
+          FROM public.device h
+          WHERE h.state IN ('active', 'quarantined') AND h.hardware_uuid <> '') c
+    WHERE c.n >= 2),
+  candidate AS (
+    SELECT d.id, d.organization_id, d.hardware_uuid_shared_since, d.hardware_uuid_shared_reported_at,
+           m.id IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM public.device_fleet_binding b
+                             WHERE b.device_id = d.id AND b.host_id IS NOT NULL) AS affected
+    FROM public.device d
+    LEFT JOIN member m ON m.id = d.id
+    WHERE d.id = ANY (ARRAY(SELECT m2.id FROM member m2
+                            UNION
+                            SELECT e.id FROM public.device e WHERE e.hardware_uuid_shared_since IS NOT NULL)))
+  SELECT c.id, c.organization_id, c.affected, c.hardware_uuid_shared_since, c.hardware_uuid_shared_reported_at
+  FROM candidate c
+  JOIN public.organization o ON o.id = c.organization_id
+  WHERE o.status NOT IN ('deleting', 'deleted')
+    AND (c.affected OR c.hardware_uuid_shared_since IS NOT NULL) $$;
+REVOKE ALL ON FUNCTION paddock_inventory_shared_uuids() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION paddock_inventory_shared_uuids() TO paddock_platform;
+-- +goose StatementEnd
+```
+
+Why each part is shaped this way (the implementer MUST keep all of it):
+- `h.hardware_uuid <> ''` (not `coalesce(...)`) so the predicate matches the partial index; NULL is excluded by it.
+- The window has no `ORDER BY`, so `count(*)` is the size of the whole group; it runs over every holder, before the
+  binding and organization filters (G-4's rule).
+- `d.id = ANY (ARRAY(...))` makes the candidate lookup an `Index Scan using device_pkey` regardless of the planner's
+  estimate for `n >= 2` (it assumes a third of all holders; a join on `member` would seq-scan `device`).
+- `affected` comes from the `LEFT JOIN member`, not from a second `= ANY (ARRAY(...))` test: an array test per row is
+  quadratic in the number of members (1.3–1.7 s with one group of 20 000; the join takes 167–255 ms).
+- `CREATE INDEX` without `CONCURRENTLY`: goose runs the migration in a transaction. Measured build time at 220 000
+  devices: 414 ms and 48 ms; writes to `device` wait that long during the upgrade.
+
+Query `InventorySharedUUIDs` (G-5) is unchanged. sqlc reads the schema from `server/migrations/paddock`; indexes do
+not change generated code, so `make gen` MUST show no diff caused by this amendment.
+
+### H-5 Interfaces
+
+No signature of G-5 changes. `watchSharedUUIDs` changes as H-3 decision 4.
+
+### H-6 Tests (amend G-6)
+
+| Test | Level | Change |
+| --- | --- | --- |
+| `TestInventorySharedUUIDs` | integration (`app`) | the case "a device of a deleting organization is not affected but still makes the other a member" now asserts that the deleting organization's device is **not returned at all** and the other holder is affected; new case: a device with an open episode in a `deleted` organization is not returned; a device with an open episode in a `suspended` organization is returned with `affected` as G-2 says |
+| `TestSharedUUIDClearInDeletingOrganization` | integration (`app`) | MUST call `OrgPool.RefreshOrganizationStatus` after the status `UPDATE` and before the round; asserts that the round returns no error, that no `Clear` reaches the deleting organization (its row keeps `hardware_uuid_shared_since`), and that a second organization's device in the same round is still started or reported |
+| `TestInventoryRoundSharedUnavailableOrganization` (new) | unit (`worker`) | `ApplySharedWatch` fake returns `db.OrganizationUnavailable(org, "deleting")` for one organization: the round continues to the next organization and to `ApplyPolicies`, returns no error, and logs one info line with only that organization's ID; any other error from `ApplySharedWatch` still stops the round |
+| `TestSharedUUIDsIndexOnly` (new) | integration (`app`) | in one transaction as the superuser, rolled back: seed three holders with one UUID and at least 200 non-holder devices (retired, or with an empty UUID), `SET LOCAL enable_seqscan = off`, `SET LOCAL track_counts = on`, run `SELECT * FROM paddock_inventory_shared_uuids()`, then assert, reading `pg_stat_xact_user_tables` for `device` before and after the call in the same transaction, that (1) `seq_scan` did not increase and (2) the `idx_tup_fetch` delta stays below the number of non-holders. Reason: a small test database prefers table scans, so the test proves the function **can** run without reading `device` as a whole. Under `enable_seqscan = off` a body that needs a table scan (an `OR` over two row sets, a join on `member`) is planned as an unqualified full `Index Scan` on `device_pkey`, which does not count as `seq_scan` (review of PR #760, measured); it does fetch every row, which assertion (2) catches |
+| `TestInventoryRoundNotLeaderResetsClaimGauge` | unit (`worker`) | also asserts that `paddock_inventory_hardware_uuid_shared_devices` is reset (review 1 minor 3) |
+
+The budget of H-3 decision 5 is a manual measurement recorded in the result document, not a CI test.
+
+### H-7 Risks
+
+- **Visibility map.** The index-only scan needs an up-to-date visibility map of `device`. A mass update of `device`
+  (a bundle sequence bump for every device of a large organization) clears it until autovacuum runs; until then the
+  planner chooses the table scan and sort (H-2 degraded case), as slow as G-4 without JIT. Accepted: the watch reads
+  once per round, the state is transient, and G-3 decision 3's 60-minute window absorbs a slow round.
+- **Index write cost.** The new indexes add `hardware_uuid` and `hardware_uuid_shared_since` to the indexed columns
+  of `device` (`state` and `id` already are). An update that changes either is no longer a HOT update: a device's
+  hardware UUID changes rarely, and the episode columns change only through the watch's own writes. Every other
+  `device` update keeps its HOT eligibility.
+
+### H-8 Stop conditions (in addition to the ticket's)
+
+- The measured median or the plan shape of H-3 decision 5 is not met with the SQL of H-4 → stop, report the
+  `auto_explain` output and the host load; do not tune settings or rewrite the SQL.
+- `TestSharedUUIDsIndexOnly` cannot be made to pass with the SQL of H-4 → stop, report.
+- Any change to `paddock_inventory_devices`, to the platform pool's settings, or a further index → stop, report.
+
+### H-9 Size (amends G-9)
+
+The migration grows by about 15 lines; the worker by about 8. Production lines stay under G-9's stop at 250.
+
+## Amendment 2026-12-09 i (architect, PDK-1122e) — attention kinds for a silent fleetd and an unknown agent binary
+
+Status: Accepted (architect, 2026-12-09). Binding. It replaces the last bullet of amendment 2026-11-16 c, E6 ("No new
+attention kind"), and the sentence "a tamper finding and no attention kind" of ADR 0056 amendment c, **for the
+attention page only**: the audit codes, the tamper findings and the watch stay as they are. Implementation: PDK-1122e
+(PR #787, head `1b34b28f` reviewed here). The PR's choices are kept where I-3 says so and changed where I-3 says so.
+
+### I-1 Context
+
+- The attention view `attention_condition` (newest definition: migration 00169) is read per execution on the
+  organization pools (ADR 0055 decisions 1 and 7: `QueryExecModeCacheDescribe`, `jit = off`) by `ListAttention`,
+  `CountAttention`, `ListAttentionDevices`, `CountAttentionDevices` and the worker's findings loop
+  (`ListAttentionConditionKeys`). `TestOrganizationPoolPlansPerExecution` bounds the list and the count at 1 s in a
+  70 000-device organization.
+- The fleetd silence watch (amendments c, d and f) writes three columns of `device_inventory_ref`.
+  `MarkFleetSilentReported` sets `fleet_silent_reported_at` only `WHERE fleet_silent_reported_at IS NULL`, in the
+  transaction of `device.tamper_fleetd_silent`. `ResetFleetSilence` (the device stopped checking in) clears
+  `fleet_silent_since` and `fleet_silent_checkin_at` and keeps `fleet_silent_reported_at`. Only `ClearFleetSilence`,
+  issued when the device's fleetd is fresh again, sets it to NULL. A deleted inventory reference
+  (`DeleteDeviceInventory` without `keep_ref`) removes the row.
+- The agent binary check (amendment 2026-11-16, A3) keeps its open state in `inventory_policy_result`: the row with
+  `policy_key = 'paddock_agent_binary_known'`, `passing = false` and `alerted_at` set by `MarkAgentNotRunningReported`
+  (`now()`) in the transaction of `device.tamper_agent_binary_changed`. `UpsertPolicyResult` sets `alerted_at = NULL`
+  when the policy passes again; `DeleteMissingPolicyResults` keeps an alerted row whose policy is unanswered. This is
+  the same mechanism the existing kind `agent_not_running` reads (`policy_key = 'paddock_agent_running'`).
+- E6 rejected attention kinds because a kind rewrites the attention view in a migration and extends the admin API
+  enum. PDK-1122e pays that cost anyway, so a second kind in the same migration costs one more branch.
+
+### I-2 Measurements (throwaway `postgres:18.7` container of `deploy/compose/versions.env`, PR #787's migrations)
+
+Seed: one organization with 70 000 active devices, one with 5. Every device has a `device_status` row, a bundle, a
+`device_inventory_ref` row and 6 policy results (420 030 rows). 3 devices of the large organization and 2 of the
+small one are silent; 2 and 1 have an alerted unknown binary. The reads ran as `paddock_api` with
+`set_config('paddock.org_id', …, true)` and `jit = off`, with real parameter values (per-execution planning). Autovacuum
+was off on the seeded tables. Times are the second of two runs. The 1-minute host load was 6 to 19 (22 cores).
+
+States:
+- **no statistics**: never analyzed, `VACUUM` only;
+- **current**: `VACUUM ANALYZE` after the seed;
+- **stale**: analyzed while no device was silent and no binary was alerted, then a new 5-device organization was
+  added and the marks were set again without `ANALYZE` (the worst case of ADR 0055 amendment 3).
+
+Run 1 used the PR's index `device_inventory_ref (device_id) WHERE fleet_silent_reported_at IS NOT NULL`. Run 2 used
+the indexes of I-3 decision 3 and added a third organization of 30 000 devices, all silent and all with an alerted
+binary (mass silence), in the "no statistics" and "current" states.
+
+Single branches (the branch's SELECT alone):
+
+| Branch, large organization | no statistics | current | stale |
+| --- | --- | --- | --- |
+| `fleetd_silent`, run 1 (PR index) | 50 ms: nested loop over the organization's 70 000 devices, each probing the partial index (71 267 buffers) | 0.03 ms: partial index scan, the RLS filter drops the other organization's 2 rows, then `device_pkey` (23 buffers) | 0.04 ms, same plan |
+| `fleetd_silent`, run 2 (I-3 index) | 95 ms: the same loop; the probe's index condition is organization and device (210 003 buffers) | 47 ms: under mass silence the estimate is 21 041 rows, so a hash join with a seq scan of `device` (1 725 buffers); the partial index itself reads 4 buffers | 0.02 ms: index condition on the organization, no rows from other organizations |
+| `agent_binary_changed`, run 1 (no index) | more than 60 s (statement timeout) | 12.2 ms: parallel seq scan of `inventory_policy_result` (4 345 buffers) | 11.7 ms |
+| `agent_binary_changed`, run 2 (I-3 index) | more than 60 s | 0.04 ms: `inventory_policy_result_alerted_idx` | 0.02 ms |
+| `agent_not_running` (existing branch), run 1 | more than 60 s | 12.1 ms | 11.3 ms |
+| `agent_not_running` (existing branch), run 2 (I-3 index) | more than 60 s | 0.02 ms | 0.01 ms |
+
+Every branch takes under 0.1 ms in the 5-device organizations, in every state and in both runs.
+
+Whole queries, large organization. Each cell lists the view of 00169, then 00169 plus `fleetd_silent`, then I-3's view
+with both kinds:
+
+| Query | current, run 1 | stale, run 1 | current, run 2 | stale, run 2 |
+| --- | --- | --- | --- | --- |
+| `ListAttention` (since, 50) | 388 / 372 / 437 ms | 379 / 359 / 391 ms | 534 / 600 / 378 ms | 351 / 400 / 424 ms |
+| `CountAttention` | 340 / 369 / 360 ms | 375 / 308 / 379 ms | 442 / 378 / 441 ms | 386 / 408 / 427 ms |
+| `ListAttentionConditionKeys` | 334 / 403 / 370 ms | 375 / 372 / 353 ms | 478 / 517 / 557 ms | 585 / 423 / 368 ms |
+| `ListAttention` with both new kinds as filter | 46 / 48 / 78 ms | 48 / 51 / 75 ms | 81 / 89 / 116 ms | 55 / 76 / 56 ms |
+
+Run-to-run variation under the host load is about ±100 ms. The new branches add less than that, and every value stays
+under ADR 0055's 1 s bound. The 5-device organizations stay under 1 ms.
+
+**Pre-existing finding (not caused by this ticket).** With no statistics, `ListAttention` in the 70 000-device
+organization exceeds a 20 s statement timeout for **every** variant, the 00169 view included. An earlier run without
+a timeout was still running after more than 5 minutes. The `agent_not_running` branch alone exceeds 60 s: the planner
+estimates 2 active devices, loops over all 70 000, and for each device builds a `BitmapAnd` over
+`inventory_policy_result_org_idx`, which holds the organization's 420 000 rows. The I-3 partial index does not change
+that plan. The state lasts until autovacuum's first `ANALYZE` of a bulk-loaded table, about a minute (ADR 0055
+amendment 4, decision 17). It is listed under I-7 for a separate ticket.
+
+### I-3 Binding decisions
+
+1. **`fleetd_silent` is right as implemented**, in all of these points:
+   - the kind name `fleetd_silent` (the kind mirrors the audit code `device.tamper_fleetd_silent`, as
+     `agent_not_running` mirrors `device.tamper_agent_not_running`);
+   - the condition `d.state = 'active' AND i.fleet_silent_reported_at IS NOT NULL`;
+   - `since = fleet_silent_reported_at`;
+   - `detail = ''`;
+   - the id `'fleetd_silent:' || d.id::text`;
+   - the portal status `warn`.
+
+   Reasons:
+   - `since` is stable. It is written once per silence (I-1) and survives a reset when the device stops checking in.
+     `fleet_silent_since` does not survive that reset, so it would make `since` jump; it is rejected.
+   - The report time matches `agent_not_running`, whose `since` is also the report time.
+   - The detail stays empty because the watch persists no reason. `reason` and `fleetd_seen_at` exist only in the
+     audit event, and the device's tamper finding links to it.
+
+   The condition ends:
+   - when `ClearFleetSilence` runs (fleetd fresh again);
+   - while the device is not `active` (hidden; it shows again on reactivation if the silence was not cleared);
+   - when the inventory reference is deleted.
+
+   The attention finding the worker opens for the condition is in addition to the tamper finding, as for
+   `agent_not_running`. This is intended.
+2. **`device.tamper_agent_binary_changed` gets an attention kind in the same migration: `agent_binary_changed`.** The
+   PR's reason for leaving it out ("no persisted open state") is wrong; see I-1. Definition:
+   - condition: `d.state = 'active' AND r.policy_key = 'paddock_agent_binary_known' AND NOT r.passing AND
+     r.alerted_at IS NOT NULL`;
+   - `since = r.alerted_at` (the report time, stable until the policy passes);
+   - `detail = ''` (the agent version the device reports may be forged by a replaced agent, ADR 0056 amendment A3);
+   - id `'agent_binary_changed:' || d.id::text`;
+   - portal status `warn`, the same rank as `agent_not_running`. `ListAttentionDevices` ranks every kind not named in
+     its `CASE` as 1, so its SQL does not change.
+
+   Reason: a replaced agent binary is at least as relevant to the organization admin as a stopped one, the open state
+   already exists, and the marginal cost is one branch and one partial index.
+3. **Indexes. The PR's index changes.** Both indexes are partial, carry the organization as the first key column and
+   the device as the second:
+
+   ```sql
+   CREATE INDEX CONCURRENTLY device_inventory_ref_fleet_silent_idx
+     ON device_inventory_ref (organization_id, device_id) WHERE fleet_silent_reported_at IS NOT NULL;
+   CREATE INDEX CONCURRENTLY inventory_policy_result_alerted_idx
+     ON inventory_policy_result (organization_id, device_id) WHERE alerted_at IS NOT NULL;
+   ```
+
+   Reasons:
+   - With the organization in the index condition, a branch reads only its own organization's marked rows. The PR's
+     `(device_id)` index reads the marked rows of **every** organization and drops the others in the RLS filter
+     (run 1: "Rows Removed by Filter"). That cost grows with the installation-wide count of silent devices, which the
+     majority guard (E3) allows to reach almost half of the live devices.
+   - The device as the second column serves the device-driven nested loop that the planner chooses without
+     statistics (run 2: index condition on organization and device).
+   - It also satisfies the admission rule of ADR 0055 amendment 3 (an index led by `organization_id` contains the
+     lookup key as its second column), should a statement on these tables ever be cached.
+   - The second index also serves the existing `agent_not_running` branch: 12 ms becomes 0.02 ms in the large
+     organization.
+4. **Two migrations, the indexes first.**
+   - **Indexes**: `server/migrations/paddock/<N>_attention_inventory_indexes.sql` uses `-- +goose NO TRANSACTION` and
+     follows `00149_inventory_policy_result_org_index.sql` exactly: for each index, `DROP INDEX CONCURRENTLY IF
+     EXISTS <name>;` and then the `CREATE INDEX CONCURRENTLY` of decision 3, with no Down migration. Reason:
+     `inventory_policy_result` holds devices × policies rows (millions at 220 000 devices), and a plain `CREATE INDEX`
+     blocks the inventory round's writes for the whole build.
+   - **View**: `server/migrations/paddock/<N+1>_attention_fleetd_silent.sql` (transactional) holds only `CREATE OR
+     REPLACE VIEW attention_condition WITH (security_invoker = true) AS`. Its body is 00169's view with every branch
+     unchanged, then the `fleetd_silent` branch of PR #787 unchanged, then this branch:
+
+     ```sql
+       UNION ALL
+       -- since is when device.tamper_agent_binary_changed was recorded for the current failure; the condition ends when
+       -- the policy passes again (UpsertPolicyResult clears alerted_at).
+       SELECT 'agent_binary_changed', d.id, d.hostname, r.alerted_at, '', 'agent_binary_changed:' || d.id::text
+       FROM inventory_policy_result r JOIN device d ON d.id = r.device_id
+       WHERE d.state = 'active' AND r.policy_key = 'paddock_agent_binary_known' AND NOT r.passing
+         AND r.alerted_at IS NOT NULL;
+     ```
+
+   - `<N>` and `<N+1>` are the next two free numbers when the PR merges. The PR's provisional `00190` becomes `<N+1>`.
+   - The header comment of the view migration names both kinds and this amendment. The sentence "The partial index
+     keeps the new branch from scanning …" moves to the index migration.
+5. **Statistics and write load: no further measure.**
+   - A partial index on plain columns has no statistics of its own. The planner uses the table's `null_frac` of
+     `fleet_silent_reported_at` or `alerted_at` and the `organization_id` statistics. I-2 shows bounded plans in all
+     three states: without statistics, a loop over the organization's devices that is linear in the organization's
+     size; with stale statistics, the index; with current statistics under mass silence, a hash join over the
+     organization's devices.
+   - No `ANALYZE` step, statistics target or `n_distinct` override is added (ADR 0055 amendment 3, option 3).
+   - Write load: the predicate columns join the indexed columns. An update that **changes**
+     `fleet_silent_reported_at` or `alerted_at` is no longer a HOT update. These are the report and clear writes, at
+     most two per silence or failure per device.
+   - Every other write keeps its HOT eligibility: the round's writes of `last_seen_at`, `policy_updated_at`,
+     `synced_at`, the silence columns, `passing`, `updated_at` and `failing_since`, and `UpsertPolicyResult`, which
+     writes `alerted_at` unchanged while the state does not change.
+   - The indexes hold only marked rows: a few pages.
+6. **Admin API (additive)** in `api/openapi/admin.yaml`:
+   - `AttentionKind` gets `agent_binary_changed` after `fleetd_silent`.
+   - The `since` description of `Attention` ends with "…; for fleetd_silent when the silence of fleetd was reported;
+     for agent_binary_changed when the unknown agent binary was reported)."
+   - The `detail` description stays ("otherwise empty" covers both kinds).
+   - `make gen` regenerates the server, portal and MCP catalog artifacts.
+7. **Portal**:
+   - `server/web/src/lib/status.ts`: `agent_binary_changed` returns `warn`.
+   - `server/web/src/lib/updates.ts`: `attentionKinds` gets `'agent_binary_changed'` after `'fleetd_silent'`.
+   - `server/web/src/locales/en.json`: `attention.kinds.agent_binary_changed` = "Agent binary unknown" and
+     `attention.action.agent_binary_changed` = "Open device".
+   - `server/web/src/locales/de.json`: `attention.kinds.agent_binary_changed` = "Agent-Binärdatei unbekannt" and
+     `attention.action.agent_binary_changed` = "Gerät öffnen".
+   - The `fleetd_silent` texts of the PR stay.
+8. **Changelog**: `changelog.d/pdk-1122e.added.md` also names `agent_binary_changed` ("a device whose agent binary
+   matches no published release, until the check passes again").
+
+### I-4 Required code changes in PR #787
+
+| Path | Change |
+| --- | --- |
+| `server/migrations/paddock/<N>_attention_inventory_indexes.sql` | new, I-3 decision 4 |
+| `server/migrations/paddock/00190_attention_fleetd_silent.sql` | renumber to `<N+1>`; drop the `CREATE INDEX`; add the `agent_binary_changed` branch; header per I-3 decision 4 |
+| `api/openapi/admin.yaml` + `make gen` outputs | I-3 decision 6 |
+| `server/web/src/lib/status.ts`, `server/web/src/lib/updates.ts`, `server/web/src/locales/en.json`, `server/web/src/locales/de.json`, `server/web/src/__tests__/status.test.ts`, `server/web/src/__tests__/updates.test.ts` | I-3 decision 7 |
+| `changelog.d/pdk-1122e.added.md` | I-3 decision 8 |
+| `server/internal/app/attention_fleetd_silent_integration_test.go` | I-5 |
+| `test/acceptance/attention_devices_test.go` | I-5 |
+| `server/internal/platform/db/planning_test.go` | I-5 |
+
+Not touched: the watch (`server/internal/inventory/fleetwatch.go`, the `inventory.sql` queries), the audit registry,
+`tamperFindingCodes`, `ListAttentionDevices`' rank `CASE`, and the other branches of the view.
+
+### I-5 Tests
+
+| Test | Level | Asserts |
+| --- | --- | --- |
+| `TestAttentionFleetdSilent` (app) | integration | as in the PR, plus:<br>- `since` equals the `At` of the first `MarkFleetSilentReported`;<br>- a second `MarkFleetSilentReported` with a later `At` returns 0 rows and leaves `since` unchanged;<br>- after `ResetFleetSilence` the row is still listed with the same `since`;<br>- a `quarantined` device with a reported silence is not listed as `fleetd_silent` |
+| `TestAttentionAgentBinaryChanged` (app, same file or a sibling `attention_agent_binary_integration_test.go`) | integration | with the PR's transaction and `paddock_api` pattern:<br>- a failing `paddock_agent_binary_known` row without `alerted_at` is not listed;<br>- after `MarkAgentNotRunningReported` it is listed once, with `id = agent_binary_changed:<device>`, `detail = ''` and `since` equal to `alerted_at`;<br>- an alerted `paddock_agent_running` row of the same device is listed as `agent_not_running` only, and the binary row as `agent_binary_changed` only;<br>- another organization does not see it;<br>- after `UpsertPolicyResult` with `passing = true` it is gone |
+| `TestAttentionAgentBinaryChanged` (acceptance) | acceptance | mirrors `TestAttentionAgentNotRunning` with `policy_key = 'paddock_agent_binary_known'` and kind `agent_binary_changed`: listed, grouped, not visible to Carol, gone after the policy passes |
+| `TestOrganizationPoolPlansPerExecution` | integration (`db`) | `planOrgs` also seeds, for every device:<br>- one `device_inventory_ref` row;<br>- two `inventory_policy_result` rows (`paddock_agent_running` and `paddock_agent_binary_known`, passing).<br>In the large organization it sets `fleet_silent_reported_at` on 3 devices and fails and alerts `paddock_agent_binary_known` on 3 devices. Both tables join the `VACUUM ANALYZE` list and the cleanup list, before `device_status`. The 1 s bound and the assertions stay unchanged |
+
+### I-6 Stop conditions
+
+- `TestOrganizationPoolPlansPerExecution` exceeds 1 s for an attention query with the new seed → stop and report the
+  plan. Do not change the bound or the seed size.
+- A branch of 00169 differs from the text in the PR's migration → stop and report.
+- Any change to the watch, to the audit registry or to another attention branch appears necessary → stop and report.
+
+### I-7 Risks and follow-up
+
+- **Never-analyzed large organization (pre-existing, I-2).** The attention view times out for a large organization
+  whose tables have never been analyzed, because of the `agent_not_running` branch and possibly others. This exists
+  since 00169 and is not caused by this amendment; the new `agent_binary_changed` branch has the same plan shape in
+  that state. It is bounded to the minute before autovacuum's first `ANALYZE` after a bulk load. Follow-up ticket:
+  find every branch of the view that is superlinear without statistics, and remove the superlinear plan from the SQL
+  without a statistics measure.
+- **Mass silence.** With current statistics and many silent devices installation-wide, the `fleetd_silent` branch
+  plans a hash join over the organization's devices (47 ms at 70 000). This is bounded and accepted.
+- **Other tamper codes.** `device.tamper_fleet_host_claimed` (an event per claim) and
+  `device.tamper_hardware_uuid_shared` (amendment g) keep no attention kind. That is not decided here; it is not part
+  of PDK-1122e.
+
+## Amendment 2026-12-09 j (architect, PDK-1122e stop at I-6; PDK-1283) — the inventory results get an index on organization and passing, and the attention view is bounded without statistics
+
+Status: Accepted for PDK-1122e (architect, 2026-12-09; within amendment i, no new dependency, no raised budget, but it
+replaces an index of plan M17, so main is informed);
+decision J-3 is Proposed together with ADR 0055 amendment 2026-12-09 (8). It amends amendment i: I-3 decision 4 (the
+index migration gains one index), I-5 (the `planOrgs` row holds), I-6 and I-7 (the never-analyzed risk is closed by
+PDK-1283).
+
+### J-1 Finding (the PDK-1122e stop)
+
+With the `planOrgs` seed of I-5 (an inventory reference and two passing policy results per device), the attention
+queries of `TestOrganizationPoolPlansPerExecution` read 700 107 to 700 110 tuples against the budget of 700 000
+(ADR 0055 amendment (7), decision 22); before the seed 560 058. The new branches read 3 rows each through their
+partial indexes. The cost is the `baseline_failed` branch of 00169: to find failing baseline results it reads every
+inventory policy result of the organization (`policy_key LIKE 'bl\_%' AND NOT passing AND failing_since < now() -
+interval '24 hours'` is no index condition); in the measured plan it is a sequential scan of the table (all
+organizations, 140 010 rows removed by the filter). In production every device carries the results of all its
+policies (the 20 baseline checks of plan M21 plus Paddock's own), so the branch reads many rows per device.
+
+The seed is not shrunk and the budget is not raised: the seed is the realistic minimum, and the branch's cost is a
+defect of its own.
+
+### J-2 Decision for PDK-1122e
+
+1. **The organization index of `inventory_policy_result` gains `passing`.** The index migration of I-3 decision 4
+   adds, after its two indexes, in the same pattern:
+
+   ```sql
+   DROP INDEX CONCURRENTLY IF EXISTS inventory_policy_result_org_passing_idx;
+   CREATE INDEX CONCURRENTLY inventory_policy_result_org_passing_idx
+     ON inventory_policy_result (organization_id, passing);
+   DROP INDEX CONCURRENTLY IF EXISTS inventory_policy_result_org_idx;
+   ```
+
+   The view text of `baseline_failed` does not change: its `NOT r.passing` becomes an index condition, so the branch
+   reads the organization's failing results only. The deletion's lookups by organization (plan M17 amendment q point
+   1, migration 00149) use the index's first column as before. An index led by `organization_id` alone would stay
+   a trap without statistics (ADR 0055 amendment 2026-12-09 (8), decision 27): the planner then takes it instead of
+   any partial index. The header comment of the index migration names this amendment and says that the third index
+   replaces the one of 00149.
+2. **The I-5 `planOrgs` row stays as written** (the implementer's seed patch, unchanged) and the attention budget
+   stays 10 × `planLargeDevices`.
+3. **Measured on the throwaway container** (schema of 45a643db plus this index, current statistics):
+   the `baseline_failed` branch alone reads 6 tuples (heap and index) instead of 144 010, with current and with
+   stale statistics. The whole queries are expected at about 700 107 − 144 010 ≈ 556 000 tuples in the test (not
+   measured with the test's exact seed; the container held several large organizations).
+4. **I-6 stop condition, reworded:** if the attention queries still exceed the budget with this index and the I-5
+   seed, stop and report the plan of each branch (`EXPLAIN (ANALYZE, BUFFERS)`); do not change the budget, the seed
+   or another branch.
+5. **Write load.** `passing` becomes an indexed column, so an update that flips `passing` is no longer a HOT update;
+   that happens once per change of a policy's state. The round's other writes of the table (`updated_at`,
+   `failing_since`, `alerted_at` unchanged) keep their HOT eligibility. The index is about a third larger than the
+   one it replaces (3.9 MB for 210 000 results).
+6. **Stop condition for PDK-1122e:** an offboarding test whose read bound or plan involves
+   `inventory_policy_result` fails after the swap → stop and report; do not keep both indexes.
+
+What the PDK-1122e implementer changes: the index migration (J-2.1) and its header comment; the seed patch
+(`planOrgs`, I-5) is applied as it is; nothing else.
+
+### J-3 Decision for PDK-1283 (never-analyzed and stale statistics)
+
+I-7's risk is wider than I-2 found: before an organization is in the statistics (bulk load into an analyzed
+database, "stale") the attention queries in an organization of 70 000 devices run for minutes as well, not only in a
+never-analyzed database. ADR 0055 amendment 2026-12-09 (8) decides the fix: the view is computed by the function
+`paddock_attention_conditions()` with a function-local `enable_nestloop = off`, its body reads `device` and
+`device_status` once as materialized CTEs and contains no `LATERAL` and no correlated subquery. PDK-1283 implements
+it after PDK-1122e has merged; the measurements are in that amendment. I-7's first bullet is closed by it.
+
+Note 2026-12-09 (acceptance of amendment j): the index swap of J-2.1 ships as a migration of its own, after the
+migration with the two partial indexes of I-3 decision 3 and before the view migration; it is still built and dropped
+concurrently, outside a transaction. Everything else in J-2 is unchanged.

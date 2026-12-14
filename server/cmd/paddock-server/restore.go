@@ -26,8 +26,8 @@ import (
 // except backup target-export, whose output the host script writes into a 0600 file.
 
 // backupManifest prints what a restore needs of the set in dir as name=value lines (validated values only, so the
-// host script reads them without a JSON parser): the key, the schema versions, the stanzas and the newest snapshot
-// and dump at or before --at.
+// host script reads them without a JSON parser): the key, the schema versions in force at --at (with schema.exact,
+// plan M19 D2), the stanzas and the newest snapshot and dump at or before --at.
 func backupManifest(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("backup manifest", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -52,10 +52,12 @@ func backupManifest(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return printSetInfo(out, info)
+	return printSetInfo(out, info, !at.IsZero())
 }
 
-func printSetInfo(out io.Writer, info backuprole.SetInfo) error {
+// printSetInfo prints info; at adds schema.exact, only for a restore point: without one the schema is the newest, and
+// the scripts that read schema.* lines without --at (upgrade.sh's rollback record) know no such line.
+func printSetInfo(out io.Writer, info backuprole.SetInfo, at bool) error {
 	m := info.Manifest
 	lines := []string{
 		"installation_id=" + m.InstallationID,
@@ -73,8 +75,11 @@ func printSetInfo(out io.Writer, info backuprole.SetInfo) error {
 		"fleet="+info.Fleet,
 		fmt.Sprintf("escrow=%d", len(m.Contents.Escrow)),
 	)
-	for _, name := range slices.Sorted(maps.Keys(m.SchemaVersions)) {
-		lines = append(lines, fmt.Sprintf("schema.%s=%d", name, m.SchemaVersions[name]))
+	for _, name := range slices.Sorted(maps.Keys(info.Schema)) {
+		lines = append(lines, fmt.Sprintf("schema.%s=%d", name, info.Schema[name]))
+	}
+	if at {
+		lines = append(lines, fmt.Sprintf("schema.exact=%t", info.SchemaExact))
 	}
 	_, err := fmt.Fprintln(out, strings.Join(lines, "\n"))
 	return err

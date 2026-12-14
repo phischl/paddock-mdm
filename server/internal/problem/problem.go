@@ -176,6 +176,15 @@ var (
 	// and rolled it back (plan M17 amendment r point 5). Answered 503 with Retry-After: TransactionTimeoutRetryAfter;
 	// recorded as failure.
 	TransactionTimeout = &Error{Code: "transaction_timeout", Status: http.StatusServiceUnavailable}
+	// Four-eyes approval (plan M21 §6.5, ADR 0061): a gated change while four-eyes is on (recorded as failure), switching
+	// four-eyes on with fewer than two active organization administrators, and the requester approving the own change
+	// request (recorded as denied).
+	ApprovalRequired    = &Error{Code: "approval_required", Status: http.StatusConflict}
+	SecondAdminRequired = &Error{Code: "second_admin_required", Status: http.StatusConflict}
+	// ApprovalUnavailable: the change needs a second administrator's approval and cannot be requested (plan M21
+	// amendment 2026-12-09 b).
+	ApprovalUnavailable = &Error{Code: "approval_unavailable", Status: http.StatusConflict}
+	SelfApproval        = &Error{Code: "self_approval", Status: http.StatusForbidden}
 )
 
 // TransactionTimeoutRetryAfter is the Retry-After, in seconds, of a 503 transaction_timeout.

@@ -11,6 +11,7 @@ import (
 	"github.com/phischl/paddock-mdm/agent/internal/client"
 	"github.com/phischl/paddock-mdm/agent/internal/state"
 	"github.com/phischl/paddock-mdm/pkg/bundle"
+	"github.com/phischl/paddock-mdm/pkg/command"
 	"github.com/phischl/paddock-mdm/pkg/protocol"
 )
 
@@ -31,7 +32,7 @@ func (a *Agent) handleCommands(ctx context.Context, envelopes []json.RawMessage)
 		slog.WarnContext(ctx, "commands not executed", "error", err)
 	}
 	for _, r := range results {
-		a.st.CommandResults = append(a.st.CommandResults, state.CommandResult{CommandID: r.CommandID, Status: r.Status, Result: r.Result})
+		a.st.CommandResults = append(a.st.CommandResults, state.CommandResult{CommandID: r.CommandID, Status: r.Status, Result: r.Result, Type: r.Type})
 	}
 	if len(results) > 0 {
 		a.saveState()
@@ -41,7 +42,9 @@ func (a *Agent) handleCommands(ctx context.Context, envelopes []json.RawMessage)
 // postResults reports the kept command results in order. A result the server refuses as unknown (404, e.g. the
 // command expired meanwhile) or conflicting (409) is dropped; any other failure is retried at the next check-in. The
 // result of a pending uninstall marks it reported when accepted and withdraws it when refused: a refusal means the
-// command was cancelled or expired, so the removal must not start.
+// command was cancelled or expired, so the removal must not start. Only a succeeded result marks it reported. An
+// accepted refusal of the removal or failed disarm forgets the command ID, so the next check-in that serves the
+// command runs it again under the same refusal rules (plan M17 amendment y decision 4).
 func (a *Agent) postResults(ctx context.Context) {
 	for len(a.st.CommandResults) > 0 {
 		r := a.st.CommandResults[0]
@@ -53,12 +56,16 @@ func (a *Agent) postResults(ctx context.Context) {
 		}
 		switch {
 		case err == nil:
-			if pending != nil {
+			if pending != nil && r.Status == protocol.CommandSucceeded {
 				pending.Reported = true
+			}
+			if retryable(r) {
+				delete(a.st.ExecutedCommands, r.CommandID)
 			}
 		case errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusConflict):
 			slog.WarnContext(ctx, "command result refused; dropped", "command_id", r.CommandID, "error", err)
-			if pending != nil {
+			// A removal released by file may have started before its result reached the server; it is not undone.
+			if pending != nil && pending.LaunchedAt == nil {
 				a.withdrawUninstall(ctx)
 			}
 		default:
@@ -68,4 +75,26 @@ func (a *Agent) postResults(ctx context.Context) {
 		a.st.CommandResults = a.st.CommandResults[1:]
 		a.saveState()
 	}
+}
+
+// retryable reports whether a command may run again once the server accepted its result: a refused uninstall whose
+// cause can pass (a revocation handed over in the last 24 hours, a running conversion, a failed preparation) and a
+// failed disarm. invalid_params is final for the server, and a result without a type comes from an older agent.
+func retryable(r state.CommandResult) bool {
+	if r.Status != protocol.CommandFailed {
+		return false
+	}
+	switch r.Type {
+	case command.TypeDeleteSelfLock:
+		return true
+	case command.TypeUninstall:
+		var res struct {
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal(r.Result, &res) != nil {
+			return false
+		}
+		return res.Reason == "revocation_pending" || res.Reason == "conversion_pending" || res.Reason == "helper_failed"
+	}
+	return false
 }

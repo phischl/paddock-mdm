@@ -155,9 +155,13 @@ func (q *Queries) SetDeviceLoginState(ctx context.Context, arg SetDeviceLoginSta
 
 const upsertDeviceStatus = `-- name: UpsertDeviceStatus :exec
 INSERT INTO device_status (device_id, organization_id, last_contact_at, applied_bundle_version, agent_version, last_seq, health,
-                           schema_versions, arch, components_outdated, clock_offset_s, event_seq_high)
+                           schema_versions, arch, components_outdated, clock_offset_s, event_seq_high,
+                           reboot_pending_since, reboot_due_at, reboot_deferrals_used)
 VALUES ($1, $2, $3, $4, $5, $6, $7,
-        $8, $9, $10::text[], $11, $12)
+        $8, $9, $10::text[], $11, $12,
+        CASE WHEN $13::boolean THEN coalesce($14::timestamptz, $3) END,
+        CASE WHEN $13::boolean THEN $15::timestamptz END,
+        CASE WHEN $13::boolean THEN $16::int END)
 ON CONFLICT (device_id) DO UPDATE
 SET last_contact_at = EXCLUDED.last_contact_at, applied_bundle_version = EXCLUDED.applied_bundle_version,
     agent_version = EXCLUDED.agent_version, last_seq = greatest(device_status.last_seq, EXCLUDED.last_seq),
@@ -166,7 +170,10 @@ SET last_contact_at = EXCLUDED.last_contact_at, applied_bundle_version = EXCLUDE
       THEN EXCLUDED.health || jsonb_build_object('revoke_capabilities', device_status.health -> 'revoke_capabilities')
       ELSE EXCLUDED.health END,
     schema_versions = EXCLUDED.schema_versions, arch = EXCLUDED.arch, components_outdated = EXCLUDED.components_outdated,
-    clock_offset_s = EXCLUDED.clock_offset_s, event_seq_high = EXCLUDED.event_seq_high
+    clock_offset_s = EXCLUDED.clock_offset_s, event_seq_high = EXCLUDED.event_seq_high,
+    reboot_pending_since = CASE WHEN $13::boolean
+      THEN coalesce($14::timestamptz, device_status.reboot_pending_since, EXCLUDED.last_contact_at) END,
+    reboot_due_at = EXCLUDED.reboot_due_at, reboot_deferrals_used = EXCLUDED.reboot_deferrals_used
 WHERE device_status.last_contact_at IS NULL OR device_status.last_contact_at <= EXCLUDED.last_contact_at
 `
 
@@ -183,6 +190,10 @@ type UpsertDeviceStatusParams struct {
 	ComponentsOutdated   []string
 	ClockOffsetS         *int64
 	EventSeqHigh         int64
+	RebootRequired       bool
+	RebootPendingSince   *time.Time
+	RebootDueAt          *time.Time
+	RebootDeferralsUsed  *int32
 }
 
 // Worker heartbeat materialization (plan M2a decision 12); an older heartbeat never overwrites a newer one.
@@ -190,6 +201,9 @@ type UpsertDeviceStatusParams struct {
 // time (PDK-009, review round 1), which must not change the volumes of its tokens.
 // event_seq_high is taken as reported, never the greater one: an agent whose state was reset reports a lower number
 // (plan M8b decision 12).
+// The reboot columns (plan M20 decision 18): nothing is pending while reboot_required is false; the pending time is the
+// agent's reboot.pending_since, else the stored one, else this check-in's time; due time and deferrals are the agent's
+// reboot object, NULL without one.
 func (q *Queries) UpsertDeviceStatus(ctx context.Context, arg UpsertDeviceStatusParams) error {
 	_, err := q.db.Exec(ctx, upsertDeviceStatus,
 		arg.DeviceID,
@@ -204,6 +218,10 @@ func (q *Queries) UpsertDeviceStatus(ctx context.Context, arg UpsertDeviceStatus
 		arg.ComponentsOutdated,
 		arg.ClockOffsetS,
 		arg.EventSeqHigh,
+		arg.RebootRequired,
+		arg.RebootPendingSince,
+		arg.RebootDueAt,
+		arg.RebootDeferralsUsed,
 	)
 	return err
 }

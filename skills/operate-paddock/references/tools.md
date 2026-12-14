@@ -11,6 +11,16 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `getApiToken` | read | no | GET /api/v1/api-tokens/{id} |
 | `listApiTokens` | read | no | GET /api/v1/api-tokens |
 
+## approvals
+
+| Tool | Class | Destructive | Summary |
+| --- | --- | --- | --- |
+| `cancelChangeRequest` | write | yes | POST /api/v1/change-requests/{id}/cancel |
+| `getApprovalSettings` | read | no | Whether a second organization administrator must approve every change that grants administrator rights on devices in effect or writes a sensitive file (four-eyes approval, ADR 0061). |
+| `getChangeRequest` | read | no | One change request. |
+| `listChangeRequests` | read | no | The organization's change requests of four-eyes approval with their stored operation, path parameters and body, reason and decision. |
+| `rejectChangeRequest` | write | yes | POST /api/v1/change-requests/{id}/reject |
+
 ## audit
 
 | Tool | Class | Destructive | Summary |
@@ -47,11 +57,14 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `createDeviceGroup` | write | no | POST /api/v1/device-groups |
 | `deleteDeviceGroup` | write | yes | While a configuration rollout is open, a group that scopes one of its staged items or is its canary group is refused with 409 rollout_conflict; the items of a deleted group are removed from every device at once (plan M11 amendment R6.13). |
 | `deleteDeviceGroupMaintenanceWindow` | write | yes | Removes the group's window: its devices apply their software policy at the next pass unless another group of theirs has a window. |
+| `deleteDeviceGroupRebootPolicy` | write | yes | Removes the group's reboot policy: its devices follow the organization's settings again. |
 | `getDeviceGroup` | read | no | GET /api/v1/device-groups/{id} |
 | `getDeviceGroupMaintenanceWindow` | read | no | GET /api/v1/device-groups/{id}/maintenance-window |
+| `getDeviceGroupRebootPolicy` | read | no | The group's reboot policy override (ADR 0058). |
 | `listDeviceGroupDevices` | read | no | The members of a device group. |
 | `listDeviceGroups` | read | no | GET /api/v1/device-groups |
 | `setDeviceGroupMaintenanceWindow` | write | no | Sets or replaces the group's maintenance window (plan M13c decision 4): the group's devices install and remove the software of their policy only inside the union of the windows of their groups; urgent assignments, the users' own self-service operations and source files do not wait. |
+| `setDeviceGroupRebootPolicy` | write | no | Sets or replaces the group's reboot policy (ADR 0058 decision 1). |
 | `updateDeviceGroup` | write | no | While a configuration rollout is open, renaming a group that scopes one of its staged items or is its canary group is refused with 409 rollout_conflict (plan M11 amendment R6.13). |
 
 ## devices
@@ -66,6 +79,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `getDeviceLocalAdmin` | read | no | The managed local administrator of the device (plan M4a decision 17): the active and a pending password generation (stored by the server, not yet confirmed by the device), the last rotation and the last failed one. |
 | `getDeviceUpdates` | read | no | The update state of the device (plan M5b decision 12): its last security and regular update runs, whether a reboot is pending, the holds that apply to it and the packages held with different versions (the smallest version wins). |
 | `getDiagnostics` | read | no | One diagnostics bundle; org_auditor: 403. |
+| `handOverDevice` | write | no | Hands an active device over to other people in one audited action: the owners are replaced by new_owner_ids (0 to 10 users), with move_login_assignments (default true) the previous owners' direct login assignments are removed and the new owners' added (group assignments stay; the directory group follows as for the login assignment), and with rotate_local_admin (default true) a rotate_admin_password command is issued. |
 | `listAttention` | read | no | The conditions that need an administrator, one row per open condition of a device (plan M5b decision 11): staleness warning and critical (the organization's thresholds), presumed lost, quarantined (clone suspected), disk encryption not compliant, agent not the current release, the latest login or sudo configuration failed, a Lock or Destroy waiting, or expired within the last 30 days, an agent release whose rollback failed and is still pending on the device (ADR 0024), a device clock more than 60 s off the server's, measured at check-in and cleared once it is back within 30 s (clock_drift, plan M8b decision 15), a hole in a device's event numbering still open after two further check-ins (event_gap, plan M8b decision 23). |
 | `listAttentionDevices` | read | no | The attention list grouped by device: one item per device with an open condition, its conditions most severe first. |
 | `listConfigStatus` | read | no | The fleet view of the apply status (plan M11 decision 14): one item per resource ID with the number of active devices per status and when a device last reported it failed. |
@@ -73,6 +87,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `listDeviceCommands` | read | no | The commands issued to the device (plan M4a decision 1). |
 | `listDeviceConfigStatus` | read | no | The apply status of the device's resources as its agent last reported them (plan M11 decision 14): one item per resource ID with its status, the message of a failure and, for a report-only apply, what would change (pending). |
 | `listDeviceDiagnostics` | read | no | The diagnostics bundles of the device (ADR 0048 decision 4); org_auditor: 403. |
+| `listDeviceHandovers` | read | no | The hand-overs of the device, newest first (plan M20 decision 31). |
 | `listDeviceLogins` | read | no | The login history of the device (plan M8d decision 18): every session start of a directory user while the organization's login history is on, for login_history_days. |
 | `listDevices` | read | no | GET /api/v1/devices |
 | `listDiagnostics` | read | no | Every diagnostics bundle of the organization (ADR 0048 decision 4); org_auditor: 403. |
@@ -84,6 +99,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `retireDevice` | write | yes | POST /api/v1/devices/{id}/retire |
 | `rotateDeviceLocalAdmin` | write | no | Issues the command rotate_admin_password (valid 7 days) to an active device; another state is 409 invalid_state. |
 | `setDeviceGroups` | write | no | Replaces the device group memberships. |
+| `setDeviceHandoverChecklist` | write | no | Records what was done by hand after a hand-over: whether the boot PIN was changed and whether the previous user's data was handled. |
 | `setDeviceLoginAssignment` | write | no | Replaces the users and groups that may log in on the device. |
 | `setDeviceName` | write | no | Sets or clears the managed name of a device. |
 | `setDeviceOwners` | write | no | Replaces the owners of the device: the users responsible for it (at most 20; duplicates are collapsed). |
@@ -114,7 +130,10 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 
 | Tool | Class | Destructive | Summary |
 | --- | --- | --- | --- |
+| `getBaseline` | read | no | The baseline checks with the organization's exceptions and, over its active devices, how many pass, fail or have not answered each check (plan M21 decision 9). |
 | `getVulnerabilitySummary` | read | no | The numbers of the start page tile (plan M5a decision 10). |
+| `listBaselineCheckDevices` | read | no | The organization's active devices by result of one check; result defaults to failing. |
+| `listDeviceBaseline` | read | no | The baseline checks that apply to the organization with the device's result of each: passing, failing or unanswered. |
 | `listDeviceSoftware` | read | no | The packages installed on the device as the inventory system reported them at the last sync (plan M5a decision 9). |
 | `listDeviceVulnerabilities` | read | no | The CVEs matched to the device's packages, with Ubuntu's priority, fixed version and CVSS vector for the device's release (ADR 0020). |
 | `listSoftware` | read | no | The organization's packages per name and version. |
@@ -154,9 +173,12 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 
 | Tool | Class | Destructive | Summary |
 | --- | --- | --- | --- |
+| `getComplianceCurrent` | read | no | The compliance numbers of the organization computed now, in the shape of a stored snapshot (schema paddock.compliance.v1, plan M21 §3.5 and amendment 2026-12-08 a): the same computation as the daily snapshot, not stored and not recorded. |
+| `getComplianceSnapshot` | read | no | The snapshot of one UTC day. |
 | `getOverview` | read | no | The numbers of the overview page, computed in one transaction; never cached. |
 | `getPatchCompliance` | read | no | The patch compliance report of the organization (plan M13c decision 18 and amendment 2026-11-14) against its patch SLA: the state at generated_at, with no period. |
 | `getSecurityReview` | read | no | The review of existing data (ADR 0034 decision 7): effectively Full permission profiles and managed files on sensitive paths that no organization administrator has confirmed with a step-up yet, and managed files on denied paths, which are not shipped to devices. |
+| `listComplianceSnapshots` | read | no | The stored daily compliance snapshots of the organization (plan M21 §3.5), newest day first by default; from and to bound the day (inclusive). |
 
 ## platform
 
@@ -219,18 +241,22 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 
 | Tool | Class | Destructive | Summary |
 | --- | --- | --- | --- |
+| `getBaselineSettings` | read | no | Whether the organization uses the compliance baseline and the checks that do not apply to it, with their reasons (plan M21 decisions 6 and 7). |
 | `getDMSSettings` | read | no | The dead man's switch; off with the defaults until changed. |
 | `getLoginSettings` | read | no | GET /api/v1/settings/login |
 | `getManagedFileSettings` | read | no | The operator roots of the managed files (ADR 0034 amendment 2026-10-16); empty until changed. |
 | `getPatchSlaSettings` | read | no | The patch SLA (plan M13c decision 17): days a vulnerability with a fixed version may stay open per severity, 0 = no SLA; the defaults 7/30/90/0 until changed. |
 | `getPrivacySettings` | read | no | The privacy settings (ADR 0032 §2); the defaults until changed. |
+| `getRebootSettings` | read | no | The organization's reboot policy (ADR 0058); mode off with the default numbers until changed. |
 | `getRolloutSettings` | read | no | The settings of staged configuration rollouts (plan M11 decision 24); the defaults (rollouts off) until changed. |
 | `getUpdateSettings` | read | no | The update settings (plan M5b decisions 1 and 9); the defaults until changed. |
 | `getWatchedUnits` | read | no | The third-party systemd services of the presence policy: the agents report when one of them stops. |
+| `updateBaselineSettings` | write | no | Replaces the selection: enabled and the exceptions, each a check_key of the baseline catalog with a reason of 2 to 500 characters (listed once). |
 | `updateDMSSettings` | write | no | Replaces the dead man's switch settings (plan M4c decision 15): period_days 7–365 (the portal warns below 30), distinct warn_days below the period. |
 | `updateLoginSettings` | write | no | Replaces the login settings; every device is recompiled. |
 | `updatePatchSlaSettings` | write | no | Replaces the patch SLA: critical_days, high_days, medium_days and low_days, each 0 to 365 (0 = the severity has no SLA). |
 | `updatePrivacySettings` | write | no | Replaces the privacy settings: retired_inventory_days (1–365; the inventory of a retired device, in Paddock and in Fleet, is deleted that many days after retirement), audit_search_recorded (searches of the audit log are recorded as audit.searched, once per administrator, hour and set of filters) and inventory_view_recorded (views of a device's software and vulnerabilities are recorded as device.inventory_viewed, once per administrator, device and day). |
+| `updateRebootSettings` | write | no | Replaces the reboot policy (ADR 0058): what devices do once a restart is pending. |
 | `updateRolloutSettings` | write | no | Replaces the rollout settings: enabled, waves (1 to 10 strictly increasing integers between 1 and 100, ending with 100), min_wave_minutes (at least 15; 1 in a development stack), failure_threshold_percent (0–100), failure_threshold_min (at least 0), the optional canary device group, whose devices always go first, and the optional wave_success_threshold_percent (1–100) and stall_warning_hours (1–720), which keep their stored values when absent. |
 | `updateUpdateSettings` | write | no | Replaces the update settings: security_daily_at (HH:MM, local device time), regular_schedule (a subset of systemd OnCalendar: optional comma-separated weekdays Mon…Sun, then HH:MM; anything else is 422 invalid_schedule), regular_updates_enabled, max_random_delay_min (0–720), staleness_warning_h (1–720) and staleness_critical_h (above the warning, at most 2160; 400 invalid_request otherwise). |
 
@@ -283,11 +309,14 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `deleteUserGroup` | write | yes | Deletes the group in Authentik and Paddock with its login and profile assignments. |
 | `getUser` | read | no | GET /api/v1/users/{id} |
 | `getUserGroup` | read | no | GET /api/v1/user-groups/{id} |
+| `getUserOffboarding` | read | no | GET /api/v1/user-offboardings/{id} |
+| `getUserOffboardingPlan` | read | no | What is attached to the user and the offboarding steps in their fixed order (plan M20 decision 23): owned devices (at most 500 listed, owned_devices_count counts all), the devices the user signed in on in the last 365 days, direct login and profile assignments, group memberships (owned_upstream for groups mirrored from an upstream directory, which the offboarding cannot change), the portal roles (information only: remove them in the identity provider) and the live API tokens of administrator accounts named like the user. |
 | `listAccounts` | read | no | The organization's administrator accounts that are not disabled (the assignee picker of findings, plan M9 decision 34). |
 | `listUpstreamGroups` | read | no | Authentik groups outside Paddock's namespace with at least one member of the organization; they can be imported. |
 | `listUserDevices` | read | no | The devices the user owns (plan M8d decision 4). |
 | `listUserGroupMembers` | read | no | The members of a user group. |
 | `listUserGroups` | read | no | Local groups and imported upstream groups. |
+| `listUserOffboardings` | read | no | The user offboardings of the organization (plan M20 decision 27); kept 400 days after they finished. |
 | `listUserSoftware` | read | no | The software assignments that target the user (plan M13b decision 6): directly (user_group_id null) or through a user group the user is a member of, with the intent. |
 | `listUsers` | read | no | Local and synced users of the organization. |
 | `lockUser` | write | yes | Locks the user: the affected devices get the lock in their next bundle (priority lane), and in Authentik the user joins paddock.<slug>.locked and loses its refresh tokens, access tokens and sessions. |
@@ -303,6 +332,7 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | Operation | Tag | Summary |
 | --- | --- | --- |
 | `abandonBackupRestorePlan` | platform | Marks a running plan as abandoned when the host never reported its end (the host crashed, or the database was unreachable when the restore stopped): the plan no longer blocks a new one, its outcome_detail names the administrator, and the host's later report for it is refused (409). |
+| `approveChangeRequest` | approvals | POST /api/v1/change-requests/{id}/approve |
 | `approveRevocationRequest` | revocation | POST /api/v1/revocation-requests/{id}/approve |
 | `cancelBackupRestorePlan` | platform | Cancels an approved plan: it is expired and the host refuses it. |
 | `cancelDeviceEncryption` | devices | Cancels the open in-place encryption before the device restarts (plan M8e decision 8): while the encrypt_disk command has not reached the device (pending, failed or expired) it is withdrawn and the conversion is cancelled at once; once the device received it, or while the conversion is prepared, the device is sent the signed command encrypt_disk_abort and the conversion keeps its phase until the device reports the abort (cancelled) or refuses it (abort_refused_reason). |
@@ -314,6 +344,7 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `createAuditExport` | audit | Requests a signed evidence package for the recording days from_day..to_day (both sealed: 422 day_not_sealed otherwise; to_day at most 400 days after from_day: 400 range_too_large; a missing day, from_day after to_day, or an empty purpose or one with control characters other than tab, newline and carriage return, C1 controls (U+0080–U+009F) or bidi controls (U+202A–U+202E, U+2066–U+2069): 400 invalid_request). |
 | `createBackupRestorePlan` | platform | Approves a restore plan, which the host executes within 24 hours with ./paddock restore --plan <id> (host_command). |
 | `createBackupTarget` | platform | Adds a target. |
+| `createChangeRequest` | approvals | Stores an operation that four-eyes approval refused (409 approval_required) for a second administrator's approval: operation is the operation ID of the admin API, path_params its path parameters, body its request body, decoded strictly with the operation's own request type. |
 | `createDeletedOrganizationAuditExport` | platform | Requests the signed evidence package of a deleted organization for its auditors, with the body, checks and answers of POST /api/v1/audit/exports; the package verifies offline with paddockctl audit verify-export. |
 | `createIpAllowlistEntry` | platform | Adds a range. |
 | `createNotificationDestination` | notifications | Creates a destination. |
@@ -323,7 +354,7 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `deleteBackupTarget` | platform | Deletes the target; the backup sets already on it stay. |
 | `deleteIpAllowlistEntry` | platform | Removes the entry. |
 | `deleteNotificationDestination` | notifications | Deletes the destination with its delivery state and history. |
-| `deleteOrganization` | platform | Starts the deletion of the organization (ADR 0052): it stays active and usable until deletion.delete_after = now + grace_days, then the worker deletes its data and leaves a tombstone in status deleted. |
+| `deleteOrganization` | platform | Starts the deletion of the organization (ADR 0052): it stays active and usable until deletion.delete_after, then the worker deletes its data and leaves a tombstone in status deleted. |
 | `deletePlatformNotificationDestination` | platform | Deletes the destination with its delivery state and history. |
 | `deleteSoftwarePackage` | software | Removes a stored package from the repository, which is rebuilt without it. |
 | `deleteSoftwareSource` | software | Removes the source; the devices remove its source file and keyring with their next bundle. |
@@ -332,6 +363,7 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `disableBackupTarget` | platform | Disables an enabled target: the backup role no longer writes to it. |
 | `discardBackupKey` | platform | Discards a key that is not confirmed, e.g. |
 | `downloadDeviceHeader` | devices | Returns a stored LUKS header backup of a LUKS volume of the device (the root volume unless volume is given), decrypted (the newest generation unless generation is given), as the file <hostname>-luks-header-<volume>-<generation>.img (<hostname>-luks-header-<generation>.img for a root header without a volume) for cryptsetup luksHeaderRestore; confirm_hostname must equal the device's hostname. |
+| `downloadDeviceReleaseFile` | devices | Returns the release file of the device's open uninstall requested with delivery release_file (plan M20 decision 37, ADR 0059 decision 3): the signed uninstall command as the worker published it, which root runs with `paddockd unenroll --release <file>` on a device that cannot reach the server. |
 | `downloadDiagnostics` | devices | The escrow-reader unwraps the bundle's key for purpose diagnostics; the response is the decrypted archive (paddock-diagnostics-<hostname>-<id>.tar.gz). |
 | `enableAutoUnseal` | platform | Records the typed acknowledgement of the current disclaimer and enables the setting; the unsealer on the host acts only while it is enabled. |
 | `enableBackupTarget` | platform | Enables a disabled target; 409 invalid_state when it is enabled. |
@@ -359,6 +391,7 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `testNotificationDestination` | notifications | Requests a test delivery. |
 | `testPlatformNotificationDestination` | platform | Requests a test delivery. |
 | `uninstallDevice` | devices | Issues the signed command uninstall (lifetime 7 days, plan M8d decision 37): the device removes Paddock at its next check-in and is retired by its report. |
+| `updateApprovalSettings` | approvals | Switching four-eyes on needs at least two active members of the organization's administrators group in the identity provider, counted at the request (409 second_admin_required; 502 upstream_unavailable when the identity provider does not list them, nothing changes). |
 | `updateBackupTarget` | platform | Replaces the settings; the type cannot change (400 invalid_request). |
 | `updateIpAllowlistEntry` | platform | Changes the range and/or the label (at least one). |
 | `updateManagedFileSettings` | settings | Replaces the operator roots: directories of the form /etc/<name>/, /usr/local/etc/<name>/ or /opt/<name>/ (trailing slash), outside the denied and sensitive paths and the never-operator directories (422 path_not_allowed naming the root), at most 50. |
@@ -382,6 +415,7 @@ Revoking API tokens, the MCP settings and opt-in, uploads and downloads that are
 | `downloadDeletedOrganizationAuditExport` | platform | Streams the package of a ready export of a deleted organization, with the headers and answers of GET /api/v1/audit/exports/{id}/download (409 export_not_ready). |
 | `enforceDevice` | devices | Ends the report-only mode of an adopted device (plan M11 decision 42): its next bundle quarantines foreign sudoers files, removes unexpected members of privileged groups (never the last administrator), installs the login component and applies every managed resource. |
 | `exportAccessReview` | overview | The access review as a download: format json (the same object as the view) or csv (one file for every section, told apart by the section column; cells that a spreadsheet could run as a formula carry a leading apostrophe). |
+| `exportComplianceSnapshots` | overview | The snapshots of the days from to to (inclusive, at most 400 days; a longer range is 422 invalid_request, a range that ends before it starts 400 invalid_request) as a download: format json (an object with from, to and the snapshots as the single-day view returns them) or csv (a header and one line per stored day with the day, taken_at, metrics_sha256, sealed_event_id and the headline numbers). |
 | `exportPatchCompliance` | overview | The patch compliance report as a download, with every device (no cap): format json (the report object) or csv (one file for every section, told apart by the section column: summary, severity, group, one breach row per breached finding, catalog; cells that a spreadsheet could run as a formula carry a leading apostrophe). |
 | `exportPlatformAccessReview` | platform | The access review as a download: format json (the same object as the view) or csv (one file for every section, told apart by the section column; cells that a spreadsheet could run as a formula carry a leading apostrophe). |
 | `feedAuditEvents` | audit | Commit-ordered cursor feed of the organization's audit events for a SIEM pull (ADR 0031): repeat with after = next_after to read every event exactly once. |
@@ -396,6 +430,8 @@ Revoking API tokens, the MCP settings and opt-in, uploads and downloads that are
 | `getSoftwareCatalogIcon` | software | The entry's icon as image/png (Cache-Control: private, max-age=300); 404 not_found without an icon or for another organization's entry. |
 | `listDeletedOrganizationAuditEvents` | platform | The retained audit log of a deleted organization (ADR 0052 decision 7), with the sort, search and filters of /api/v1/audit-events. |
 | `listDeletedOrganizationAuditExports` | platform | The evidence exports of a deleted organization, as /api/v1/audit/exports. |
+| `offboardUser` | users | Offboards the user (plan M20 decisions 24–26, ADR 0059 decision 1): runs the chosen steps in the fixed order lock_user, remove_group_memberships, remove_login_assignments, remove_profile_assignments, remove_device_ownership, rotate_local_admin, revoke_api_tokens, delete_user, each through its own audited action under the correlation ID of user.offboarding_started, and returns the finished record. |
+| `retryUserOffboarding` | users | Runs the failed steps of the offboarding again with the same rules (plan M20 decision 27) and returns the finished record. |
 | `revokeApiToken` | api-tokens | A request made with an API token cannot revoke (403 forbidden). |
 | `setSoftwareCatalogIcon` | software | Sets or replaces the entry's icon. |
 | `updateMe` | me | PATCH /api/v1/me |

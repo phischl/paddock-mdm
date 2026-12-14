@@ -1,6 +1,7 @@
 package sink
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/textproto"
@@ -10,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/phischl/paddock-mdm/test/acceptance/internal/tunnel"
 )
 
 // DefaultSMTPPort is where the development stack's notifier delivers e-mail (compose.dev.yaml PADDOCK_SMTP_PORT);
@@ -50,20 +53,26 @@ func ListenSMTP(addr string) (*SMTPSink, error) {
 	if err != nil {
 		return nil, fmt.Errorf("smtp sink: listen %s: %w", addr, err)
 	}
+	return ServeSMTP(ln), nil
+}
+
+// ServeSMTP starts a receiver on ln.
+func ServeSMTP(ln net.Listener) *SMTPSink {
 	s := &SMTPSink{ln: ln, open: map[net.Conn]struct{}{}}
 	s.wg.Add(1)
 	go s.accept()
-	return s, nil
+	return s
 }
 
-// StartSMTP listens on SMTPPort of every interface of the test host (the stack's containers arrive through the
-// Docker bridge gateway) and stops when the test ends.
+// StartSMTP makes a receiver reachable on the compose network as Host:SMTPPort (where the notifier delivers e-mail,
+// PDK-1065) and stops it when the test ends.
 func StartSMTP(t testing.TB) *SMTPSink {
 	t.Helper()
-	s, err := ListenSMTP(":" + strconv.Itoa(SMTPPort()))
+	ln, err := tunnel.Listen(context.Background(), Host, SMTPPort())
 	if err != nil {
-		t.Fatalf("%v (is another acceptance run using the port?)", err)
+		t.Fatalf("smtp sink: %v", err)
 	}
+	s := ServeSMTP(ln)
 	t.Cleanup(s.Close)
 	return s
 }

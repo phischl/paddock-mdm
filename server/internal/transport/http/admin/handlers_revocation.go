@@ -150,11 +150,16 @@ func (h *handlers) GetDMSSettings(ctx context.Context, _ adminapi.GetDMSSettings
 }
 
 func (h *handlers) UpdateDMSSettings(ctx context.Context, req adminapi.UpdateDMSSettingsRequestObject) (adminapi.UpdateDMSSettingsResponseObject, error) {
-	s, err := h.dms.Update(ctx, app.DMSSettings{Enabled: req.Body.Enabled, PeriodDays: req.Body.PeriodDays, WarnDays: req.Body.WarnDays})
+	s, err := h.dms.Update(ctx, dmsSettingsOf(*req.Body))
 	if err != nil {
 		return nil, err
 	}
 	return adminapi.UpdateDMSSettings200JSONResponse(toDMSSettings(s)), nil
+}
+
+// dmsSettingsOf maps the body of updateDMSSettings to the use case's input, for the handler and the registry.
+func dmsSettingsOf(b adminapi.DMSSettingsUpdate) app.DMSSettings {
+	return app.DMSSettings{Enabled: b.Enabled, PeriodDays: b.PeriodDays, WarnDays: b.WarnDays}
 }
 
 func toDMSSettings(s app.DMSSettings) adminapi.DMSSettings {

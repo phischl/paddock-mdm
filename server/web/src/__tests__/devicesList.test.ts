@@ -16,10 +16,11 @@ const base = {
   enrolled_at: now, state_changed_at: now, bundle_version: 1, last_contact_at: now, applied_bundle_version: 1, agent_version: '1.0.0',
   owners: [], hardware: null, components: [], components_outdated: [],
   enrollment_method: 'unknown', config_mode: 'enforce', config_mode_changed_at: null,
+  reboot_pending_since: null, reboot_due_at: null, reboot_deferrals_used: null,
 }
 const items = [
   { ...base, id: 'd1', hostname: 'ubuntu', name: 'lap-0421', name_state: 'pending' },
-  { ...base, id: 'd2', hostname: 'lap-0422', name: 'lap-0422', name_state: 'applied' },
+  { ...base, id: 'd2', hostname: 'lap-0422', name: 'lap-0422', name_state: 'applied', reboot_pending_since: '2026-12-01T08:00:00Z' },
   { ...base, id: 'd3', hostname: 'desk-07', name: null, name_state: 'unmanaged' },
 ] as Device[]
 
@@ -67,6 +68,16 @@ async function settle(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 50))
 }
 const tooltipOpen = () => tooltip().classList.contains('v-overlay--active')
+
+describe('device list restart column (plan M20 decision 19)', () => {
+  it('shows since when a device waits for a restart, and a dash for the others', async () => {
+    await mountList()
+    expect(document.body.textContent).toContain('Restart pending since')
+    const cells = document.querySelectorAll<HTMLElement>('[data-testid="device-reboot-pending"]')
+    expect(cells).toHaveLength(1)
+    expect(cells[0].getAttribute('datetime')).toBe('2026-12-01T08:00:00Z')
+  })
+})
 
 describe('device list name-pending tooltip (browser check of PDK-332)', () => {
   it('names the role=tooltip element, which Vuetify keeps in the page while closed (axe aria-tooltip-name)', async () => {

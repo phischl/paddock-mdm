@@ -1,0 +1,25 @@
+title: Paddock four-eyes approval event
+id: ae0dd033-6f0d-46d9-b8df-adcd25381056
+status: experimental
+description: A four-eyes change request was requested, approved, rejected, cancelled or expired, or four-eyes approval was switched on or off.
+references:
+  - https://github.com/phischl/paddock-mdm/blob/main/docs/operations/siem.md
+author: Paddock
+date: 2026-12-08
+tags:
+  - paddock.wazuh_100970
+logsource:
+  product: paddock
+  service: audit
+detection:
+  selection:
+    code|startswith:
+      - 'change_request.'
+  selection_settings:
+    code:
+      - 'settings.approvals_changed'
+      - 'organization.four_eyes_disabled_by_platform'
+  condition: selection or selection_settings
+falsepositives:
+  - Routine four-eyes approvals of planned changes.
+level: medium

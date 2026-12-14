@@ -82,11 +82,7 @@ func toUserGroupRef(g pgstore.UserGroup) adminapi.UserGroupRef {
 }
 
 func (h *handlers) CreateUser(ctx context.Context, req adminapi.CreateUserRequestObject) (adminapi.CreateUserResponseObject, error) {
-	email := ""
-	if req.Body.Email != nil {
-		email = *req.Body.Email
-	}
-	created, err := h.users.Create(ctx, app.NewUser{Username: req.Body.Username, DisplayName: req.Body.DisplayName, Email: email})
+	created, err := h.users.Create(ctx, newUserOf(*req.Body))
 	if err != nil {
 		return nil, err
 	}
@@ -95,6 +91,11 @@ func (h *handlers) CreateUser(ctx context.Context, req adminapi.CreateUserReques
 		Body:    adminapi.UserCreated{User: toUser(created.User, created.Domains), RecoveryLink: created.RecoveryLink},
 		Headers: adminapi.CreateUser201ResponseHeaders{Location: &loc},
 	}, nil
+}
+
+// newUserOf maps the body of createUser to the use case's input, for the handler and the registry.
+func newUserOf(b adminapi.UserCreate) app.NewUser {
+	return app.NewUser{Username: b.Username, DisplayName: b.DisplayName, Email: deref(b.Email, "")}
 }
 
 func (h *handlers) ListUserDevices(ctx context.Context, req adminapi.ListUserDevicesRequestObject) (adminapi.ListUserDevicesResponseObject, error) {
@@ -206,7 +207,7 @@ func toUserGroup(slug string, g pgstore.UserGroup) adminapi.UserGroup {
 }
 
 func (h *handlers) CreateUserGroup(ctx context.Context, req adminapi.CreateUserGroupRequestObject) (adminapi.CreateUserGroupResponseObject, error) {
-	g, err := h.userGroups.Create(ctx, app.NewUserGroup{Slug: req.Body.Slug, Name: req.Body.Name, UpstreamPK: req.Body.UpstreamGroupId})
+	g, err := h.userGroups.Create(ctx, newUserGroupOf(*req.Body))
 	if err != nil {
 		return nil, err
 	}
@@ -218,6 +219,11 @@ func (h *handlers) CreateUserGroup(ctx context.Context, req adminapi.CreateUserG
 	return adminapi.CreateUserGroup201JSONResponse{
 		Body: toUserGroup(slug, g), Headers: adminapi.CreateUserGroup201ResponseHeaders{Location: &loc},
 	}, nil
+}
+
+// newUserGroupOf maps the body of createUserGroup to the use case's input, for the handler and the registry.
+func newUserGroupOf(b adminapi.UserGroupCreate) app.NewUserGroup {
+	return app.NewUserGroup{Slug: b.Slug, Name: b.Name, UpstreamPK: b.UpstreamGroupId}
 }
 
 func (h *handlers) GetUserGroup(ctx context.Context, req adminapi.GetUserGroupRequestObject) (adminapi.GetUserGroupResponseObject, error) {
@@ -407,12 +413,7 @@ func toPermissionProfile(p pgstore.PermissionProfile) adminapi.PermissionProfile
 }
 
 func (h *handlers) CreatePermissionProfile(ctx context.Context, req adminapi.CreatePermissionProfileRequestObject) (adminapi.CreatePermissionProfileResponseObject, error) {
-	b := req.Body
-	in := privilege.Profile{
-		Name: b.Name, Class: privilege.Class(b.Class), Commands: deref(b.Commands, nil), RequirePassword: deref(b.RequirePassword, true),
-		TimestampTimeoutMin: deref(b.TimestampTimeoutMin, 5), Lecture: privilege.Lecture(deref(b.Lecture, adminapi.LectureOnce)),
-	}
-	p, err := h.privileges.CreateProfile(ctx, in)
+	p, err := h.privileges.CreateProfile(ctx, newProfileOf(*req.Body))
 	if err != nil {
 		return nil, err
 	}
@@ -420,6 +421,14 @@ func (h *handlers) CreatePermissionProfile(ctx context.Context, req adminapi.Cre
 	return adminapi.CreatePermissionProfile201JSONResponse{
 		Body: toPermissionProfile(p), Headers: adminapi.CreatePermissionProfile201ResponseHeaders{Location: &loc},
 	}, nil
+}
+
+// newProfileOf maps the body of createPermissionProfile to the use case's profile, for the handler and the registry.
+func newProfileOf(b adminapi.PermissionProfileCreate) privilege.Profile {
+	return privilege.Profile{
+		Name: b.Name, Class: privilege.Class(b.Class), Commands: deref(b.Commands, nil), RequirePassword: deref(b.RequirePassword, true),
+		TimestampTimeoutMin: deref(b.TimestampTimeoutMin, 5), Lecture: privilege.Lecture(deref(b.Lecture, adminapi.LectureOnce)),
+	}
 }
 
 func deref[T any](v *T, def T) T {
@@ -438,17 +447,7 @@ func (h *handlers) GetPermissionProfile(ctx context.Context, req adminapi.GetPer
 }
 
 func (h *handlers) UpdatePermissionProfile(ctx context.Context, req adminapi.UpdatePermissionProfileRequestObject) (adminapi.UpdatePermissionProfileResponseObject, error) {
-	b := req.Body
-	patch := app.ProfilePatch{Name: b.Name, Commands: b.Commands, RequirePassword: b.RequirePassword, TimestampTimeoutMin: b.TimestampTimeoutMin}
-	if b.Class != nil {
-		c := privilege.Class(*b.Class)
-		patch.Class = &c
-	}
-	if b.Lecture != nil {
-		l := privilege.Lecture(*b.Lecture)
-		patch.Lecture = &l
-	}
-	p, err := h.privileges.UpdateProfile(ctx, req.Id, patch)
+	p, err := h.privileges.UpdateProfile(ctx, req.Id, profilePatchOf(*req.Body))
 	if err != nil {
 		return nil, err
 	}
@@ -495,10 +494,7 @@ func toProfileAssignment(a pgstore.ProfileAssignment) adminapi.ProfileAssignment
 }
 
 func (h *handlers) CreateProfileAssignment(ctx context.Context, req adminapi.CreateProfileAssignmentRequestObject) (adminapi.CreateProfileAssignmentResponseObject, error) {
-	b := req.Body
-	a, err := h.privileges.CreateAssignment(ctx, app.NewAssignment{
-		ProfileID: b.ProfileId, SubjectType: privilege.SubjectType(b.SubjectType), SubjectID: b.SubjectId, DeviceGroupID: b.DeviceGroupId,
-	})
+	a, err := h.privileges.CreateAssignment(ctx, newAssignmentOf(*req.Body))
 	if err != nil {
 		return nil, err
 	}
@@ -506,6 +502,13 @@ func (h *handlers) CreateProfileAssignment(ctx context.Context, req adminapi.Cre
 	return adminapi.CreateProfileAssignment201JSONResponse{
 		Body: toProfileAssignment(a), Headers: adminapi.CreateProfileAssignment201ResponseHeaders{Location: &loc},
 	}, nil
+}
+
+// newAssignmentOf maps the body of createProfileAssignment to the use case's input, for the handler and the registry.
+func newAssignmentOf(b adminapi.ProfileAssignmentCreate) app.NewAssignment {
+	return app.NewAssignment{
+		ProfileID: b.ProfileId, SubjectType: privilege.SubjectType(b.SubjectType), SubjectID: b.SubjectId, DeviceGroupID: b.DeviceGroupId,
+	}
 }
 
 func (h *handlers) GetProfileAssignment(ctx context.Context, req adminapi.GetProfileAssignmentRequestObject) (adminapi.GetProfileAssignmentResponseObject, error) {

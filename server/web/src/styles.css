@@ -203,6 +203,7 @@ a.pd-pill:hover { filter: brightness(0.95); }
 .pd-nav-item .pd-icon { flex: none; }
 .pd-nav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pd-nav-shortcut { color: var(--pd-text-muted); }
+.pd-nav-count { margin-left: auto; }
 .pd-nav--rail .pd-nav-item { justify-content: center; padding: 0; }
 .pd-nav--rail .pd-nav-label, .pd-nav--rail .pd-nav-shortcut { display: none; }
 .pd-nav-version { color: var(--pd-text-muted); padding: 8px 16px 12px; overflow-wrap: anywhere; }

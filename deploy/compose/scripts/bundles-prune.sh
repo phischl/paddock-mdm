@@ -24,6 +24,30 @@ BUNDLES_PRUNE_AWK_KEY='function is_bundle(key,   p, n) {
     length(p[4]) == 36 && p[4] ~ /^[0-9a-f-]+$/ && p[5] == "bundles" && p[6] ~ /^[0-9]+[.]dsse$/
 }'
 
+# bundles_prune_hint <deleted> <limit>: prints the hint to the runbook when more than 20 000 objects per GiB of the
+# store's memory limit (a compose mem_limit such as 2g or 512m) were deleted: the usage cache RustFS then keeps describes
+# a bucket larger than the limit is sized for (PDK-1107, RR-147). An unreadable limit counts as the default of 2g.
+bundles_prune_hint() {
+  local deleted="$1" limit="$2" bytes
+  bytes="$(LC_ALL=C awk -v v="$limit" 'BEGIN {
+    v = tolower(v)
+    if (!match(v, /^[0-9]+/)) exit 1
+    n = substr(v, 1, RLENGTH); u = substr(v, RLENGTH + 1)
+    if (u == "") u = "b"
+    if (length(u) > 1) sub(/i?b$/, "", u)
+    f["b"] = 1; f["k"] = 1024; f["m"] = 1024 ^ 2; f["g"] = 1024 ^ 3; f["t"] = 1024 ^ 4
+    if (!(u in f)) exit 1
+    printf "%.0f\n", n * f[u]
+  }')" || bytes=2147483648
+  ((bytes > 0)) || bytes=2147483648
+  # deleted x 2^30 > 20 000 x bytes, without a product that overflows for a large limit.
+  if ((deleted > 20000 * (bytes / 1073741824) + 20000 * (bytes % 1073741824) / 1073741824)); then
+    echo "hint: $deleted objects were deleted, more than 20 000 per GiB of PADDOCK_RUSTFS_MEM_LIMIT ($limit); the object store" \
+      "can now be OOM-killed in a loop by its stale usage cache: see docs/operations/capacity.md, \"Object store after a" \
+      "large deletion\""
+  fi
+}
+
 bundles_prune_usage() {
   echo "usage: bundles-prune.sh [--keep N] [--yes]   (N is a number from 2 to 1000, default 2)" >&2
   exit 2
@@ -180,9 +204,11 @@ bundles_prune_main() {
     else
       echo "deleted $deleted of $listed bundle objects of $devices devices; $failed keys failed" >&2 || true
     fi
+    bundles_prune_hint "$deleted" "$(env_value PADDOCK_RUSTFS_MEM_LIMIT)" >&2 || true
     return 1
   fi
   echo "deleted $deleted of $listed bundle objects of $devices devices" || true
+  bundles_prune_hint "$deleted" "$(env_value PADDOCK_RUSTFS_MEM_LIMIT)" || true
   ((recorded)) || return 1
   return 0
 }

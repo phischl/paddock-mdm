@@ -151,6 +151,10 @@ done
 # make dev-secrets up to rotate it.
 secret escrow_reader_token
 
+# Seals the pre-signed time tickets at rest (ADR 0065 decision 7). Deliberately not needed for a restore: a new key
+# only means the compiler rebuilds the ladder in its next round.
+secret time_ticket_ladder_key
+
 # Valkey: one ACL user per role (plan M12h §14.6.3); the container stores only the SHA-256 of each password. The
 # user acceptance exists in the development and CI stack only (compose.dev.yaml).
 for user in api gateway worker compiler escrow_reader revocation_issuer healthcheck acceptance; do

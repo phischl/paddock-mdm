@@ -448,3 +448,106 @@ func TestPurgeObjectsRustFS(t *testing.T) {
 		t.Fatalf("left %v, %v", left, err)
 	}
 }
+
+// TestDeleteObjectsRustFS (PDK-1100b): DeleteObjects deletes exactly the listed keys in one request, a key that does
+// not exist is no failure, more than PurgeBatch keys is an error before any request, and no keys make no request.
+func TestDeleteObjectsRustFS(t *testing.T) {
+	ctx := context.Background()
+	r := s3test.StartPlain(t, "paddock-bundles")
+	endpoint, batches := countingProxy(t, r.Endpoint)
+	store := objectstore.New(endpoint, s3test.RootUser, s3test.RootPassword, r.Bucket)
+	putMany(t, store, []string{"org/o/devices/d/bundles/1.dsse", "org/o/devices/d/bundles/2.dsse",
+		"org/o/devices/d/bundles/3.dsse", "org/o/icons/x.png"})
+
+	failed, err := store.DeleteObjects(ctx, []string{"org/o/devices/d/bundles/1.dsse", "org/o/devices/d/bundles/2.dsse",
+		"org/o/devices/d/bundles/9.dsse"})
+	if err != nil || len(failed) != 0 {
+		t.Fatalf("DeleteObjects = %v, %v; want two deleted and the missing key no failure", failed, err)
+	}
+	if n := batches.Load(); n != 1 {
+		t.Fatalf("%d DeleteObjects requests, want 1", n)
+	}
+	left, err := store.List(ctx, "")
+	if err != nil || !slices.Equal(left, []string{"org/o/devices/d/bundles/3.dsse", "org/o/icons/x.png"}) {
+		t.Fatalf("left %v, %v", left, err)
+	}
+
+	tooMany := make([]string, objectstore.PurgeBatch+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("org/o/devices/d/bundles/%d.dsse", i+3)
+	}
+	if _, err := store.DeleteObjects(ctx, tooMany); err == nil {
+		t.Fatal("1 001 keys: no error")
+	}
+	if failed, err := store.DeleteObjects(ctx, nil); err != nil || failed != nil {
+		t.Fatalf("no keys: %v, %v", failed, err)
+	}
+	if n := batches.Load(); n != 1 {
+		t.Fatalf("%d DeleteObjects requests after the refused and the empty call, want still 1", n)
+	}
+	if left, err := store.List(ctx, ""); err != nil || len(left) != 2 {
+		t.Fatalf("left %v, %v; want the 1 001-key call to delete nothing", left, err)
+	}
+}
+
+// TestDeleteObjectsReportsRefusedKeys (PDK-1100b): a per-key error maps the key to its code, NoSuchKey counts as
+// deleted, no key falls back to a single delete, and a refused request is an error without a result.
+func TestDeleteObjectsReportsRefusedKeys(t *testing.T) {
+	f := newFakeVersioned()
+	f.refuse = map[string]bool{"a": true, "b": true}
+	f.code, f.message = "AccessDenied", "Access Denied."
+	missing := &noSuchKeyStore{fakeVersionedStore: f, missing: "c"}
+	srv := httptest.NewServer(missing)
+	defer srv.Close()
+	store := objectstore.New(srv.URL, "k", "s", "b")
+	ctx := context.Background()
+	failed, err := store.DeleteObjects(ctx, []string{"a", "b", "c", "d"})
+	if err != nil || len(failed) != 2 || failed["a"] != "AccessDenied" || failed["b"] != "AccessDenied" {
+		t.Fatalf("DeleteObjects = %v, %v; want a and b AccessDenied, c (NoSuchKey) and d deleted", failed, err)
+	}
+	if f.batches != 1 || f.singles != 0 || !slices.Equal(f.deleted, []string{"d"}) {
+		t.Fatalf("%d batches, %d single deletes, deleted %v; want one request, no single delete, d deleted", f.batches, f.singles, f.deleted)
+	}
+
+	f.status, f.code = http.StatusServiceUnavailable, "ServiceUnavailable"
+	if failed, err := store.DeleteObjects(ctx, []string{"e"}); err == nil || failed != nil {
+		t.Fatalf("refused request = %v, %v; want an error and no result", failed, err)
+	}
+}
+
+// noSuchKeyStore answers the key missing in a DeleteObjects request with a per-key NoSuchKey, as some stores do for
+// a key that does not exist, and passes the other keys to the fake.
+type noSuchKeyStore struct {
+	*fakeVersionedStore
+	missing string
+}
+
+func (n *noSuchKeyStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !r.URL.Query().Has("delete") || n.status != 0 {
+		n.fakeVersionedStore.ServeHTTP(w, r)
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	var req deleteRequest
+	if err := xml.Unmarshal(body, &req); err != nil || !req.Quiet {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.batches++
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><DeleteResult>`)
+	for _, o := range req.Objects {
+		switch {
+		case o.Key == n.missing:
+			fmt.Fprintf(&b, `<Error><Key>%s</Key><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>`, o.Key)
+		case n.refuse[o.Key]:
+			fmt.Fprintf(&b, `<Error><Key>%s</Key><Code>%s</Code><Message>%s</Message></Error>`, o.Key, n.code, n.message)
+		default:
+			n.deleted = append(n.deleted, o.Key)
+		}
+	}
+	b.WriteString(`</DeleteResult>`)
+	_, _ = w.Write([]byte(b.String()))
+}

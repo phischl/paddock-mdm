@@ -39,6 +39,12 @@ export const configModeFilter: ListFilter = {
   options: configModes.map((value) => ({ value, title: 'devices.adoption.modes.' + value })),
 }
 
+/** The restart filter of the device list (plan M20 decision 19): devices that wait for a restart. */
+export const rebootPendingFilter: ListFilter = {
+  kind: 'enum', key: 'reboot_pending', label: 'devices.reboot.filter',
+  options: [{ value: 'true', title: 'devices.reboot.pending' }],
+}
+
 export const securityFilter: ListFilter = {
   kind: 'enum', key: 'security_updates', label: 'devices.securityFilter', options: [{ value: 'overdue', title: 'devices.securityUpdates.overdue' }],
 }
@@ -71,6 +77,7 @@ export async function listDevices(p: ListParams): Promise<Page<Device>> {
           owner_id: ((p.owner_id as string[] | undefined) ?? [])[0],
           component_outdated: ((p.component_outdated as string[] | undefined) ?? [])[0] === 'true' ? true : undefined,
           enrollment_method: p.enrollment_method as EnrollmentMethod[], config_mode: p.config_mode as ConfigMode[],
+          reboot_pending: ((p.reboot_pending as string[] | undefined) ?? [])[0] === 'true' ? true : undefined,
         },
       },
     }),

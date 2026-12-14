@@ -697,3 +697,36 @@ func TestSoftwareAvailableStatus(t *testing.T) {
 		t.Fatalf("apt calls %q", aptCalls(sys))
 	}
 }
+
+// TestFlatpakListRejectsForeignOutput (PDK-1127a, rule of PDK-892): a log line on flatpak's stdout, as Himmelblau's NSS
+// client prints while himmelblaud is down, is no application. The listing is an error, so nothing is read as installed,
+// removed or reported, and a clean listing works again at the next pass.
+func TestFlatpakListRejectsForeignOutput(t *testing.T) {
+	sys, s, events, _ := flatpakFixture(t)
+	ctx := context.Background()
+	sys.FlatpakSystem = fakesys.NewFlatpakInstallation()
+	sys.FlatpakSystem.Apps = map[string]string{gimp: "2.10"}
+	noise := "\x1b[2m2026-11-08T05:01:13.152453Z\x1b[0m \x1b[31mERROR\x1b[0m Unix socket stream setup error while connecting to " +
+		"/var/run/himmelblaud/socket -> Os { code: 111, kind: ConnectionRefused }\n"
+	list := "flatpak list --system --app --columns=application,version"
+	r := softwareResource(t, nil, bundle.SoftwarePackage{FlatpakRef: gimp, Intent: bundle.SoftwareForbid, CatalogEntryID: otherEntry})
+	for _, out := range []string{noise + gimp + "\t2.10\n", gimp + "\t2.10\n" + noise, noise} {
+		sys.FlatpakScript = map[string]fakesys.OutputReply{list: {Data: []byte(out)}}
+		s.Apply(ctx, r)
+		if got := flatpakCalls(sys, "flatpak uninstall"); len(got) != 0 {
+			t.Fatalf("listing %q: uninstall calls %q", out, got)
+		}
+		it := status(t, s, gimpItem)
+		if it.State != protocol.SoftwareStateFailed || it.Reason != protocol.SoftwareFlatpakFailed {
+			t.Fatalf("listing %q: item %+v", out, it)
+		}
+		if strings.Contains(strings.Join(typesOf(*events), " "), protocol.EventSoftwareRemoved) {
+			t.Fatalf("listing %q: events %v", out, *events)
+		}
+	}
+	sys.FlatpakScript = nil
+	s.Apply(ctx, r)
+	if got := flatpakCalls(sys, "flatpak uninstall"); len(got) != 1 {
+		t.Fatalf("clean listing: uninstall calls %q", got)
+	}
+}

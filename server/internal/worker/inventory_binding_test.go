@@ -459,10 +459,12 @@ func TestInventoryRoundNotLeaderResetsClaimGauge(t *testing.T) {
 	}()
 	metricClaimWatchSuppressed.WithLabelValues("device").Set(4)
 	metricBindingsSuspended.Set(3)
+	metricHardwareUUIDShared.Set(2)
 	done := make(chan error, 1)
 	go func() { done <- r.inv.RunSync(ctx) }()
 	deadline := time.Now().Add(30 * time.Second)
-	for testutil.ToFloat64(metricClaimWatchSuppressed.WithLabelValues("device"))+testutil.ToFloat64(metricBindingsSuspended) != 0 {
+	for testutil.ToFloat64(metricClaimWatchSuppressed.WithLabelValues("device"))+testutil.ToFloat64(metricBindingsSuspended)+
+		testutil.ToFloat64(metricHardwareUUIDShared) != 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("the gauge kept its value without the lock")
 		}

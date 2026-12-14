@@ -4,11 +4,16 @@ import { api, problemCode, type DeviceUninstall, type DeviceUninstallRequest } f
 export type UninstallMode = DeviceUninstallRequest['mode']
 export const uninstallModes: UninstallMode[] = ['leave', 'reset']
 
+/** The deliveries of an uninstall (plan M20 decision 35): online, or also as a release file. */
+export type UninstallDelivery = NonNullable<DeviceUninstallRequest['delivery']>
+export const uninstallDeliveries: UninstallDelivery[] = ['online', 'release_file']
+
 /** The answer of the uninstall dialog. */
 export interface UninstallAnswer {
   mode: UninstallMode
   clearTpm: boolean
   keepLocalAdmin: boolean
+  delivery: UninstallDelivery
   reason: string
 }
 
@@ -46,7 +51,7 @@ export async function requestUninstall(id: string, hostname: string, answer: Uni
   const reset = answer.mode === 'reset'
   const body: DeviceUninstallRequest = {
     mode: answer.mode, confirm_hostname: hostname, reason: answer.reason,
-    clear_tpm: reset && answer.clearTpm, keep_local_admin: reset && answer.keepLocalAdmin,
+    clear_tpm: reset && answer.clearTpm, keep_local_admin: reset && answer.keepLocalAdmin, delivery: answer.delivery,
   }
   const { error } = await api.POST('/api/v1/devices/{id}/uninstall', {
     params: { path: { id }, header: { 'X-Paddock-CSRF': '1' } }, body,
@@ -58,4 +63,33 @@ export async function requestUninstall(id: string, hostname: string, answer: Uni
 export async function cancelUninstall(id: string): Promise<string | null> {
   const { error } = await api.POST('/api/v1/devices/{id}/uninstall/cancel', { params: { path: { id }, header: { 'X-Paddock-CSRF': '1' } } })
   return error ? problemCode(error) : null
+}
+
+/** Whether a pending uninstall offers a release file to download: requested with delivery release_file, still running. */
+export function releaseFileOffered(u: DeviceUninstall | null | undefined): boolean {
+  return !!u && uninstallRunning(u) && u.delivery === 'release_file'
+}
+
+/** A downloaded release file. */
+export interface ReleaseFile {
+  blob: Blob
+  filename: string
+  expiresAt: string
+}
+
+/** Downloads the release file of a device's open uninstall (step-up, plan M20 decision 37); the file or the problem code. */
+export async function downloadReleaseFile(id: string, hostname: string): Promise<ReleaseFile | string> {
+  const { data, error, response } = await api.GET('/api/v1/devices/{id}/uninstall/release-file', {
+    params: { path: { id } }, parseAs: 'text',
+  })
+  if (error || data === undefined) return problemCode(error)
+  const text = data as unknown as string
+  const match = /filename="?([^";]+)"?/.exec(response.headers.get('Content-Disposition') ?? '')
+  let expiresAt = ''
+  try {
+    expiresAt = (JSON.parse(text) as { expires_at?: string }).expires_at ?? ''
+  } catch {
+    // The file is served as the server signed it; a body that does not parse is still saved unchanged.
+  }
+  return { blob: new Blob([text], { type: 'application/json' }), filename: match?.[1] ?? 'paddock-release-' + hostname + '.json', expiresAt }
 }

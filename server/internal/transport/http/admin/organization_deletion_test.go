@@ -89,10 +89,27 @@ func TestOrganizationDeletionAPI(t *testing.T) {
 	e.expectEvent(requested, "organization.deletion_requested:success:")
 	var o adminapi.Organization
 	requested.decode(t, &o)
-	if o.Status != "active" || o.Deletion == nil || o.Deletion.UninstallsIssued != 2 || o.Deletion.UninstallsSkipped != 0 ||
-		o.Deletion.Reason != "contract ended" || o.Deletion.RequestedBy != "root@test" || o.Deletion.Step != nil ||
-		o.Deletion.DeleteAfter.Sub(o.Deletion.RequestedAt) != 30*24*time.Hour {
+	if o.Status != "active" || o.Deletion == nil || o.Deletion.UninstallsIssued != 0 || o.Deletion.UninstallsSkipped != 0 ||
+		o.Deletion.UninstallsIssuedAt != nil || o.Deletion.Reason != "contract ended" || o.Deletion.RequestedBy != "root@test" ||
+		o.Deletion.Step != nil || o.Deletion.DeleteAfter.Sub(o.Deletion.RequestedAt) != 30*24*time.Hour {
 		t.Fatalf("organization %+v deletion %+v", o, o.Deletion)
+	}
+	// The request only makes the deletion pending; the worker issues the uninstalls (plan M17 amendment x), here one
+	// page of its function on the superuser connection.
+	issueTx, err := e.super.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var issued int
+	if _, err := issueTx.Exec(context.Background(), "SELECT set_config('paddock.org_id', $1, true)", e.acme.String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := issueTx.QueryRow(context.Background(), "SELECT issued FROM paddock_offboard_issue_uninstalls($1, 1000)", e.acme).
+		Scan(&issued); err != nil || issued != 2 {
+		t.Fatalf("issue page: %d %v", issued, err)
+	}
+	if err := issueTx.Commit(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 	if r := e.do(call{method: "POST", path: path + "/delete", cookie: stepped, body: body(slug, 30)}); r.status != http.StatusConflict ||
 		r.problemCode(t) != "invalid_state" {

@@ -56,6 +56,8 @@ type directory struct {
 	deviceListFail error
 	// ensures counts the EnsureOrganization calls (PDK-1021).
 	ensures int
+	// memberFail makes AddMember fail.
+	memberFail error
 }
 
 func newDirectory() *directory {
@@ -184,6 +186,9 @@ func (d *directory) DeleteGroup(_ context.Context, pk string) error {
 func (d *directory) AddMember(_ context.Context, g, u string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.memberFail != nil {
+		return d.memberFail
+	}
 	if !slices.Contains(d.members[g], u) {
 		d.members[g] = append(d.members[g], u)
 	}

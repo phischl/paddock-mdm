@@ -3,12 +3,13 @@ import { computed, nextTick, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ComponentPublicInstance } from 'vue'
 import { reducedMotion } from '../lib/pageContext'
-import { uninstallModes, type UninstallAnswer, type UninstallMode } from '../lib/uninstall'
+import { uninstallDeliveries, uninstallModes, type UninstallAnswer, type UninstallDelivery, type UninstallMode } from '../lib/uninstall'
 
 /**
  * The confirmation of Remove Paddock (plan M8d decision 42), laid out like ConfirmDialog: the mode with its
  * explanation, the reset options (clearing the TPM is disabled while a disk unlocks with it), the reason and the
- * typed hostname; while an in-place encryption is active the removal is refused (plan M8e §14.5 decision 36). Focus starts on Cancel; Esc cancels; Enter in the fields never submits.
+ * typed hostname, and the delivery: online, or also as a release file for a device without a connection (plan M20
+ * decision 35); while an in-place encryption is active the removal is refused (plan M8e §14.5 decision 36). Focus starts on Cancel; Esc cancels; Enter in the fields never submits.
  */
 const props = defineProps<{ modelValue: boolean; hostname: string; diskTpm: boolean; conversionActive?: boolean }>()
 const emit = defineEmits<{ confirm: [answer: UninstallAnswer]; cancel: [] }>()
@@ -18,6 +19,7 @@ const id = useId()
 const mode = ref<UninstallMode>('leave')
 const clearTpm = ref(false)
 const keepLocalAdmin = ref(false)
+const delivery = ref<UninstallDelivery>('online')
 const reason = ref('')
 const typed = ref('')
 const cancelButton = ref<ComponentPublicInstance | null>(null)
@@ -41,6 +43,7 @@ watch(
     mode.value = 'leave'
     clearTpm.value = false
     keepLocalAdmin.value = false
+    delivery.value = 'online'
     reason.value = ''
     typed.value = ''
     if (open) void nextTick(focusCancel)
@@ -53,7 +56,7 @@ function onConfirm(): void {
   const reset = mode.value === 'reset'
   emit('confirm', {
     mode: mode.value, clearTpm: reset && clearTpm.value && !props.diskTpm, keepLocalAdmin: reset && keepLocalAdmin.value,
-    reason: reason.value.trim(),
+    delivery: delivery.value, reason: reason.value.trim(),
   })
 }
 </script>
@@ -130,6 +133,22 @@ function onConfirm(): void {
             data-testid="uninstall-keep-local-admin"
           />
         </template>
+        <v-radio-group
+          v-model="delivery"
+          :label="t('devices.uninstall.delivery.label')"
+          data-testid="uninstall-delivery"
+        >
+          <v-radio
+            v-for="d in uninstallDeliveries"
+            :key="d"
+            :value="d"
+            :label="t('devices.uninstall.delivery.' + d + '.label')"
+            :data-testid="'uninstall-delivery-' + d"
+          />
+        </v-radio-group>
+        <p data-testid="uninstall-delivery-explanation">
+          {{ t('devices.uninstall.delivery.' + delivery + '.explanation') }}
+        </p>
         <v-textarea
           v-model="reason"
           :label="t('devices.revocation.reason')"

@@ -1,10 +1,13 @@
 package system
 
 import (
+	"encoding/json"
 	"errors"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 // inhibitList is `systemd-inhibit --list --no-pager` on paddock-u2604 during the agent's first APT run (PDK-462),
@@ -119,3 +122,125 @@ func TestShouldRetrySSHUnit(t *testing.T) {
 		})
 	}
 }
+
+// TestRebootStateEditUnit: the reboot gates backdate times of reboot.json and keep every other field the agent wrote;
+// a missing or malformed time is an error, not a zero time.
+func TestRebootStateEditUnit(t *testing.T) {
+	raw := []byte(`{"pending_since":"2026-12-09T10:00:00.123456789Z","deferrals_used":1,"warned":{"target":"2026-12-10T10:00:00Z","levels":[86400000000000]},"inhibited_since":"2026-12-09T11:00:00Z","last_notified":{"208074":"2026-12-09T10:01:00Z"}}`)
+	since, err := rebootStateTime(raw, "inhibited_since")
+	if err != nil || !since.Equal(time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC)) {
+		t.Fatalf("rebootStateTime = %s, %v", since, err)
+	}
+	pending := time.Date(2026, 12, 1, 9, 30, 15, 999, time.FixedZone("CET", 3600))
+	out, err := editRebootState(raw, map[string]time.Time{"pending_since": pending, "inhibited_since": since.Add(-24 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st rebootState
+	if err := json.Unmarshal(out, &st); err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, 12, 1, 8, 30, 15, 0, time.UTC); !st.PendingSince.Equal(want) {
+		t.Errorf("pending_since %s, want %s (UTC, whole seconds)", st.PendingSince, want)
+	}
+	if st.InhibitedSince == nil || !st.InhibitedSince.Equal(time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC)) {
+		t.Errorf("inhibited_since %v, want a day earlier", st.InhibitedSince)
+	}
+	if st.DeferralsUsed != 1 || len(st.Warned.Levels) != 1 || st.Warned.Levels[0] != 24*time.Hour {
+		t.Errorf("untouched fields changed: %s", out)
+	}
+	if !strings.Contains(string(out), `"last_notified":{"208074":"2026-12-09T10:01:00Z"}`) {
+		t.Errorf("last_notified lost: %s", out)
+	}
+	for _, bad := range []string{`{}`, `{"inhibited_since":null}`, `{"inhibited_since":"yesterday"}`, `not json`} {
+		if _, err := rebootStateTime([]byte(bad), "inhibited_since"); err == nil {
+			t.Errorf("rebootStateTime(%s) = nil error", bad)
+		}
+	}
+	if _, err := editRebootState([]byte("not json"), nil); err == nil {
+		t.Error("editRebootState of no JSON = nil error")
+	}
+}
+
+// monitorLog is dbus-monitor output of ssNotifyMonitor: the connection line, a restart notice with the notification
+// server's hand-on of it, two restart warnings (one in German) and a foreign notification whose body names the
+// warning's summary.
+const monitorLog = `signal time=1765274400.1 sender=org.freedesktop.DBus -> destination=:1.80 serial=2 path=/org/freedesktop/DBus; interface=org.freedesktop.DBus; member=NameAcquired
+   string ":1.80"
+method call time=1765274460.2 sender=:1.81 -> destination=:1.20 serial=7 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "notify-send"
+   uint32 0
+   string ""
+   string "Paddock: restart needed"
+   string "Updates were installed that need a restart. Please restart this device when it suits you."
+method call time=1765274460.3 sender=:1.20 -> destination=:1.10 serial=30 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "notify-send"
+   uint32 0
+   string ""
+   string "Paddock: restart needed"
+   string "Updates were installed that need a restart. Please restart this device when it suits you."
+method call time=1765274520.3 sender=:1.82 -> destination=:1.20 serial=7 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "notify-send"
+   uint32 0
+   string ""
+   string "Paddock: restart scheduled"
+   string "This device restarts on 2026-12-09 10:15 to finish installing updates."
+method call time=1765274580.4 sender=:1.83 -> destination=:1.20 serial=7 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "notify-send"
+   uint32 0
+   string ""
+   string "Paddock: Neustart geplant"
+   string "Dieses Gerät startet neu."
+method call time=1765274640.5 sender=:1.84 -> destination=:1.20 serial=7 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "evolution"
+   uint32 0
+   string ""
+   string "Mail"
+   string "Paddock: restart scheduled soon"
+`
+
+// TestRebootNotificationsUnit: the gates count a notification by its summary argument only, in either language.
+func TestRebootNotificationsUnit(t *testing.T) {
+	if n := notificationCount(monitorLog, rebootNoticeSummaries); n != 1 {
+		t.Errorf("notices %d, want 1", n)
+	}
+	if n := notificationCount(monitorLog, rebootWarningSummaries); n != 2 {
+		t.Errorf("warnings %d, want 2", n)
+	}
+	if n := notificationCount("", rebootWarningSummaries); n != 0 {
+		t.Errorf("empty log: %d", n)
+	}
+	// A notice the agent really sends twice must count twice, also when each one is handed on, so the gate fails.
+	if n := notificationCount(doubledLog, rebootNoticeSummaries); n != 2 {
+		t.Errorf("doubled notices %d, want 2", n)
+	}
+	// The agent sends each notification through a fresh notify-send connection, so a real double comes from two senders.
+	twoSenders := strings.Replace(doubledLog, "time=1765274461.2 sender=:1.81", "time=1765274461.2 sender=:1.82", 1)
+	if n := notificationCount(twoSenders, rebootNoticeSummaries); n != 2 {
+		t.Errorf("doubled notices from two connections %d, want 2", n)
+	}
+}
+
+// doubledLog is the same restart notice sent twice by one agent connection (:1.81), each handed on by the
+// notification server (:1.20) to the shell (:1.10).
+const doubledLog = `method call time=1765274460.2 sender=:1.81 -> destination=:1.20 serial=7 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "notify-send"
+   uint32 0
+   string ""
+   string "Paddock: restart needed"
+method call time=1765274460.3 sender=:1.20 -> destination=:1.10 serial=30 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "notify-send"
+   uint32 0
+   string ""
+   string "Paddock: restart needed"
+method call time=1765274461.2 sender=:1.81 -> destination=:1.20 serial=8 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "notify-send"
+   uint32 0
+   string ""
+   string "Paddock: restart needed"
+method call time=1765274461.3 sender=:1.20 -> destination=:1.10 serial=31 path=/org/freedesktop/Notifications; interface=org.freedesktop.Notifications; member=Notify
+   string "notify-send"
+   uint32 0
+   string ""
+   string "Paddock: restart needed"
+`

@@ -98,8 +98,21 @@ func NewRetention(a *app.Retention, history *app.LoginHistory, pool *db.OrgPool,
 			{store: app.StoreChangeSetBefore, purge: func(ctx context.Context, now time.Time, _ *app.RetentionRound) (int64, error) {
 				return a.PurgeChangeSetBefore(ctx, now)
 			}},
+			{store: app.StoreChangeRequest, purge: func(ctx context.Context, now time.Time, _ *app.RetentionRound) (int64, error) {
+				return a.PurgeChangeRequests(ctx, now)
+			}},
 			{store: app.StoreDeviceDiagnostics, purge: func(ctx context.Context, now time.Time, _ *app.RetentionRound) (int64, error) {
 				return a.PurgeDiagnostics(ctx, now)
+			}},
+			// Interrupted runs are closed first (plan M20 decision 28a); closing deletes nothing, so only the purge counts.
+			{store: app.StoreUserOffboarding, purge: func(ctx context.Context, now time.Time, _ *app.RetentionRound) (int64, error) {
+				if _, err := a.CloseInterruptedOffboardings(ctx, now); err != nil {
+					return 0, err
+				}
+				return a.PurgeUserOffboardings(ctx, now)
+			}},
+			{store: app.StoreComplianceSnapshot, purge: func(ctx context.Context, now time.Time, _ *app.RetentionRound) (int64, error) {
+				return a.PurgeComplianceSnapshots(ctx, now)
 			}},
 		},
 		pool: pool, platform: platform, interval: interval, now: time.Now,

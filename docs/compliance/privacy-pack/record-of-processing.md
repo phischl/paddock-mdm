@@ -22,7 +22,8 @@ activity; one row per data category, with the retention and legal basis of the s
 - **WORM retention** is `PADDOCK_AUDIT_RETENTION_DAYS` (at least 400 days): [configured days]. **Index retention**
   is `PADDOCK_AUDIT_INDEX_RETENTION_DAYS` (default = WORM retention, never less): [configured days].
 - **Backups** hold copies of every store except the WORM bucket: 14 full backups (14 days) plus WAL; bucket
-  noncurrent versions and `openbao/`, `fleet/` objects 30 days (residual risk RR-94).
+  noncurrent versions and `openbao/`, `fleet/` objects 30 days; a versioned S3 backup target keeps deleted backup
+  files up to 30 days more (its noncurrent-version window) (residual risk RR-94).
 
 ## Device management
 

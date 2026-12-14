@@ -36,6 +36,7 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/domain/statechange"
 	"github.com/phischl/paddock-mdm/server/internal/platform/bao"
 	"github.com/phischl/paddock-mdm/server/internal/platform/db"
+	"github.com/phischl/paddock-mdm/server/internal/platform/objectstore"
 	"github.com/phischl/paddock-mdm/server/internal/principal"
 	"github.com/phischl/paddock-mdm/server/internal/problem"
 	"github.com/phischl/paddock-mdm/server/internal/revocationsign"
@@ -59,11 +60,13 @@ type Signer interface {
 	SignBatch(ctx context.Context, key string, messages [][]byte) ([]bao.RawSignature, error)
 }
 
-// Store uploads bundle objects (objectstore.Store).
+// Store uploads and deletes bundle objects (objectstore.Store).
 type Store interface {
 	Put(ctx context.Context, key, contentType, cacheControl string, body []byte) error
 	// Size tells whether an object exists; the compiler only checks content-addressed catalog icons with it.
 	Size(ctx context.Context, key string) (size int64, found bool, err error)
+	// DeleteObjects deletes the objects of superseded bundle versions in one request (plan M17 amendment w point 5).
+	DeleteObjects(ctx context.Context, keys []string) (failed map[string]string, err error)
 }
 
 // Config is the configuration of the schema v2 content (plan M3a decisions 15 and 16).
@@ -90,6 +93,9 @@ type Config struct {
 	// Credentials decrypts the read credential of an organization's Paddock repository (Transit key
 	// software-repo-credential, plan M13c decision 15); nil leaves the Paddock source out of every bundle.
 	Credentials CredentialDecrypter
+	// TicketLadder is the grid and keyring of pre-signed time tickets (ADR 0065); zero grid means production, nil
+	// keyring means no ladder is written.
+	TicketLadder devicecache.TicketLadder
 }
 
 // CredentialDecrypter decrypts a ciphertext of a derived Transit key for an organization and field (bao.Client).
@@ -124,13 +130,37 @@ type Compiler struct {
 	writeBatch int
 	// afterRead runs between a compile's snapshot read and its render; tests use it to change a device concurrently.
 	afterRead func()
+	// pruneBatch, prunePages, pruneBudget and pruneLimit are objectstore.PurgeBatch, PrunePagesPerOrg,
+	// PruneRoundBudget and PruneRoundLimit; tests lower them to cross page and round boundaries with few versions.
+	pruneBatch, prunePages  int
+	pruneBudget, pruneLimit time.Duration
+	// pruneClock is the stopwatch of a prune round (elapsed and page times), separate from now, the clock of due times,
+	// so tests can advance a round's time alone.
+	pruneClock func() time.Time
+	// pruneLast is the organization the previous prune round ended with (owned by Prune).
+	pruneLast uuid.UUID
+	// ladderBudget is devicecache.MaxRungsPerRound; tests lower it to reach the budget with few organizations.
+	ladderBudget int
+	// ladderRecheck re-reads whether an organization is laddered after its ladder was written (plan M4c.2 decision
+	// 6 step 6); tests replace it to make the re-read fail.
+	ladderRecheck func(ctx context.Context, org uuid.UUID) (laddered bool, err error)
 }
 
 // New creates a compiler.
 func New(pool *db.OrgPool, signer Signer, store Store, cache *devicecache.Cache, cfg Config) *Compiler {
 	cfg.AuthentikURL = strings.TrimRight(cfg.AuthentikURL, "/")
-	return &Compiler{pool: pool, signer: signer, store: store, cache: cache, cfg: cfg, now: time.Now, iconsStored: map[string]bool{},
-		approvalAgent: approvalAgent, writeBatch: writeBatchSize}
+	if cfg.TicketLadder.Grid <= 0 {
+		cfg.TicketLadder = devicecache.LadderFor(false, cfg.TicketLadder.Keyring)
+	}
+	c := &Compiler{pool: pool, signer: signer, store: store, cache: cache, cfg: cfg, now: time.Now, iconsStored: map[string]bool{},
+		approvalAgent: approvalAgent, writeBatch: writeBatchSize,
+		pruneBatch: objectstore.PurgeBatch, prunePages: PrunePagesPerOrg, pruneBudget: PruneRoundBudget,
+		pruneLimit: PruneRoundLimit, pruneClock: time.Now, ladderBudget: devicecache.MaxRungsPerRound}
+	c.ladderRecheck = func(ctx context.Context, org uuid.UUID) (bool, error) {
+		laddered, _, err := c.ladderSettings(systemContext(ctx, org))
+		return laddered, err
+	}
+	return c
 }
 
 // ObjectKey is the object of a bundle version (architecture §7.1).
@@ -258,6 +288,9 @@ func (c *Compiler) readInputs(ctx context.Context, org uuid.UUID, events []state
 		if in.keys.Updates, err = loadUpdates(ctx, q); err != nil {
 			return err
 		}
+		if in.keys.Reboot, err = loadReboot(ctx, q); err != nil {
+			return err
+		}
 		if in.keys.Disk, err = loadDisk(ctx, q); err != nil {
 			return err
 		}
@@ -336,6 +369,11 @@ var errSeqConflict = errors.New("bundle_seq changed concurrently")
 // left alone by that write; it is compiled again from a new snapshot, so its bundle reflects the latest inputs and no
 // update is lost (plan M17 amendment r point 7).
 func (c *Compiler) compileOrg(ctx context.Context, org uuid.UUID, events []statechange.Event) error {
+	if slices.ContainsFunc(events, func(ev statechange.Event) bool { return ev.Scope == statechange.ScopeOrg }) {
+		if err := c.dropLadderIfOff(ctx, org); err != nil {
+			return fmt.Errorf("time-ticket ladder: %w", err)
+		}
+	}
 	for round := 1; ; round++ {
 		conflicts, err := c.compileOrgOnce(ctx, org, events)
 		if err != nil || len(conflicts) == 0 {
@@ -600,6 +638,7 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 	var v2 v2Trust
 	var updatesSection *bundle.UpdatesSpec
 	var diskSection *bundle.DiskSpec
+	var rebootSection *bundle.Reboot
 	var softwareSection *bundle.SoftwareSpec
 	var warnings []compileWarning
 	agent := bundle.AgentCfg{CheckinIntervalS: CheckinIntervalS}
@@ -638,6 +677,11 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		if keys.Disk != nil {
 			diskSection = keys.Disk.section(groups)
 		}
+		var windows []bundle.SoftwareWindow
+		if keys.Software != nil {
+			windows = keys.Software.deviceWindows(ctx, t.id, groups)
+		}
+		rebootSection = keys.Reboot.section(groups, t.agent, windows)
 		bundle.SortResources(resources)
 	}
 	b := bundle.Bundle{
@@ -653,6 +697,7 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		b.Hostname = hostnameSection(ctx, t)
 		b.Watch = v2.Watch
 		b.Software = softwareSection
+		b.Reboot = rebootSection
 	}
 	content, err := bundle.ContentSHA256(b)
 	if err != nil {
@@ -684,6 +729,8 @@ type v2Trust struct {
 	Supervisor *supervisorRelease `json:"supervisor"`
 	// Updates are the organization's update settings and holds (plan M5b decision 4), not part of the digest.
 	Updates *orgUpdates `json:"-"`
+	// Reboot is the organization's reboot policy and its groups' overrides (ADR 0058), not part of the digest.
+	Reboot *orgReboot `json:"-"`
 	// Disk is the organization's disk unlock mode and its groups' overrides (plan M8d decision 46), not part of the
 	// digest.
 	Disk *orgDisk `json:"-"`
@@ -836,6 +883,11 @@ func (c *Compiler) commit(ctx context.Context, org uuid.UUID, r rendered, envelo
 			DeviceID: r.device, Version: version, OrganizationID: org, ContentSha256: r.content[:],
 			EnvelopeSha256: sum[:], ObjectKey: key, SchemaVersion: int32(r.schema), //nolint:gosec // 1 or 2
 			ConfigRolloutID: r.rollout, Icons: icons,
+		}); err != nil {
+			return err
+		}
+		if err := q.MarkBundleObjectSuperseded(ctx, pgstore.MarkBundleObjectSupersededParams{
+			DeviceID: r.device, NewVersion: version, DueAt: c.now().Add(PruneGrace),
 		}); err != nil {
 			return err
 		}

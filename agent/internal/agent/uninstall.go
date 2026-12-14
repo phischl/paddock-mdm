@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/fsutil"
+	"github.com/phischl/paddock-mdm/agent/internal/release"
 	"github.com/phischl/paddock-mdm/agent/internal/state"
 	"github.com/phischl/paddock-mdm/agent/internal/uninstall"
 	"github.com/phischl/paddock-mdm/pkg/command"
@@ -35,7 +36,8 @@ func (a *Agent) uninstallCommand(ctx context.Context, c *command.Command) (strin
 	dec := json.NewDecoder(bytes.NewReader(c.Params))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&p) != nil || (p.Mode != command.UninstallLeave && p.Mode != command.UninstallReset) ||
-		(p.Mode == command.UninstallLeave && (p.ClearTPM || p.KeepLocalAdmin)) {
+		(p.Mode == command.UninstallLeave && (p.ClearTPM || p.KeepLocalAdmin)) ||
+		(p.Delivery != "" && p.Delivery != command.DeliveryOnline && p.Delivery != command.DeliveryReleaseFile) {
 		return protocol.CommandFailed, map[string]any{"accepted": false, "reason": "invalid_params"}
 	}
 	now := a.d.Now()
@@ -95,7 +97,8 @@ func (a *Agent) removeUninstallPreparation(ctx context.Context) {
 	uninstall.Discard(ctx, a.d.Layout.UninstallPlan(), a.d.Layout.UninstallBinary())
 }
 
-// launchUninstall starts the accepted removal once the server accepted its command result (2xx), exactly once.
+// launchUninstall starts the accepted removal once the server accepted its command result (2xx), or at once for a
+// removal released by file (plan M20 decision 38), exactly once.
 // LaunchedAt is saved only after systemd-run succeeded, so a crash before the start retries it. A start that fails is
 // reported as agent.uninstalled with outcome helper_failed, and the mark is cleared. The start waits while a supervisor
 // upgrade runs: its helper restores and restarts the previous supervisor on a rollback, which would bring back what
@@ -107,11 +110,11 @@ func (a *Agent) launchUninstall(ctx context.Context) {
 		a.reapStoppedUninstall(ctx)
 		return
 	}
-	if p == nil || !p.Reported ||
-		slices.ContainsFunc(a.st.CommandResults, func(r state.CommandResult) bool { return r.CommandID == p.CommandID }) {
+	if p == nil || (!p.Released && (!p.Reported ||
+		slices.ContainsFunc(a.st.CommandResults, func(r state.CommandResult) bool { return r.CommandID == p.CommandID }))) {
 		return
 	}
-	if a.supervisorUpgradeRuns(ctx, p.CommandID) {
+	if a.uninstallHold(ctx, p.CommandID) != "" {
 		return
 	}
 	if err := a.helperExecutable(); err != nil {
@@ -199,17 +202,28 @@ func (a *Agent) helperExecutable() error {
 	return nil
 }
 
-// supervisorUpgradeRuns reports whether a supervisor upgrade holds back the removal (see supervisorUpgradeHolds); the
-// removal must not wait longer than the 30 minutes of the ADR 0037 amendment.
-func (a *Agent) supervisorUpgradeRuns(ctx context.Context, commandID string) bool {
+// uninstallHold names what holds back the removal, "" when nothing does: an agent update waiting for the supervisor or
+// in its A/B trial (agentUpdateRuns, shared with rebootBlocked), or a supervisor upgrade (see supervisorUpgradeHolds;
+// the removal must not wait longer than the 30 minutes of the ADR 0037 amendment). The probation normally ends by
+// itself, with a pass or the supervisor's rollback, also offline; after a failed rollback (RollbackPending) it stays
+// until the supervisor's retried flip succeeds. That hold is unbounded by design: removing Paddock under an agent the
+// supervisor is still switching away from is the unsafe direction, waiting is the safe one.
+func (a *Agent) uninstallHold(ctx context.Context, commandID string) string {
+	hold := ""
 	holds, err := a.supervisorUpgradeHolds()
-	if holds {
-		slog.InfoContext(ctx, "removal of Paddock waits for the running supervisor upgrade", "command_id", commandID, "error", err)
-		return true
-	}
-	if err != nil {
+	switch {
+	case a.agentUpdateRuns():
+		hold = release.ReasonAgentUpdate
+	case holds:
+		hold = release.ReasonSupervisorUpgrade
+	case err != nil:
 		slog.WarnContext(ctx, "unreadable supervisor upgrade marker is stale; starting the removal of Paddock",
 			"command_id", commandID, "error", err)
 	}
-	return false
+	// The released removal is retried every 10 s; the wait is logged once per change, not on every tick.
+	if hold != "" && hold != a.uninstallWait {
+		slog.InfoContext(ctx, "removal of Paddock waits", "command_id", commandID, "reason", hold, "error", err)
+	}
+	a.uninstallWait = hold
+	return hold
 }

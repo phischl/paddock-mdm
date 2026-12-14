@@ -12,14 +12,16 @@ from typing import Any, Callable, Protocol
 
 from .client import AgentUnavailable, Client, Problem
 from .i18n import _
-from .model import AppView, Operation, Status
+from .model import AppView, Operation, RebootView, Status
 from .notice import DEFAULT_NOTICE, NoticeState, display_text
-from .presenter import Activity, Card, card, reason_text
+from .presenter import Activity, Card, RebootBanner, card, reason_text, reboot_banner
 
 # One poll every POLL_SECONDS for all active operations together, round robin: 30 requests a minute however many
 # operations the agent queued (MaxQueuedPerUser = 5).
 POLL_SECONDS = 2
 RETRY_SECONDS = 10
+# The window asks for the pending restart this often (the banner of a scheduled restart).
+REBOOT_POLL_SECONDS = 60
 
 
 class Scheduler(Protocol):
@@ -46,6 +48,9 @@ class View(Protocol):
     def show_message(self, text: str) -> None:
         """A short message about the last action (a refusal with its reason)."""
 
+    def show_reboot(self, banner: RebootBanner | None) -> None:
+        """Show the banner of a scheduled restart; None hides it."""
+
 
 class Controller:
     def __init__(self, client: Client, view: View, scheduler: Scheduler, notice_state: NoticeState) -> None:
@@ -58,6 +63,7 @@ class Controller:
         self._turn = 0
         self._notice_raw = ""
         self._acting: set[str] = set()
+        self._deferring = False
         self.status: Status | None = None
         self.apps: list[AppView] = []
         self.activity: list[Activity] = []
@@ -84,6 +90,42 @@ class Controller:
         if raw != self._notice_raw and self._notice_state.needs(raw):
             self._notice_raw = raw
             self._view.show_notice(display_text(status.notice))
+
+    def refresh_reboot(self) -> None:
+        """Load the pending restart for the banner, within the request budget. The view calls it every
+        REBOOT_POLL_SECONDS. An agent that cannot be asked, or an old one without the endpoint, hides the banner; the
+        main banner already says what is wrong."""
+        if self._client.budget.wait() > 0:
+            return
+        self._sched.submit(self._client.reboot, self._reboot_loaded)
+
+    def _reboot_loaded(self, view: Any, error: BaseException | None) -> None:
+        if error is not None and not isinstance(error, (AgentUnavailable, Problem)):
+            raise error
+        self._view.show_reboot(None if error is not None else reboot_banner(view))
+
+    def defer_reboot(self) -> None:
+        """Postpone the restart (the Later button), once at a time; the banner then shows the new time. A refusal is
+        shown with its reason and the banner reloaded."""
+        if self._deferring:
+            return
+
+        def done(view: Any, error: BaseException | None) -> None:
+            self._deferring = False
+            if error is None:
+                self._view.show_reboot(reboot_banner(view))
+                self._view.show_message(_("The restart was postponed"))
+                return
+            if isinstance(error, Problem) and error.status in (403, 409, 429):
+                self._view.show_message(reason_text(error.code))
+            elif isinstance(error, AgentUnavailable):
+                self._view.show_message(banner_text(error))
+            else:
+                raise error
+            self.refresh_reboot()
+
+        self._deferring = True
+        self._sched.submit(self._client.defer_reboot, done)
 
     def _unavailable(self, error: BaseException) -> None:
         self._view.show_banner(banner_text(error))

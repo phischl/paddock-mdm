@@ -16,6 +16,11 @@ const (
 	StepTombstone  = "tombstone"
 )
 
+// StepUninstalls is the step value of organization.deletion_step_failed for a failed page of the worker's issue of a
+// pending deletion's uninstalls (plan M17 amendment x-3.7). It is no step of the deletion and not in Steps: the issue
+// phase precedes the deletion, and offboarding_step never holds it.
+const StepUninstalls = "uninstalls"
+
 // Steps is the order in which the job runs the steps (plan M17 decision 6): the sessions end first, so nobody acts
 // on the organization while it is deleted; the outbox is drained before anything that the audit trail of the
 // organization still describes is gone; the database goes after every store that is found through its rows.

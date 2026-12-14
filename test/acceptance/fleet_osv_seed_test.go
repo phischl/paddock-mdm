@@ -14,10 +14,7 @@ import (
 // into Fleet's OSVArtifact (v4.96.0) and lists each gate package version for its CVE, so that Fleet's exact version
 // match finds it; Fleet refuses an artifact without vulnerabilities (PDK-1093).
 func TestFleetOSVArtifactMatchesTheGateFindings(t *testing.T) {
-	findings := []fleetOSVFinding{
-		{acmeVulnerable[0], acmeVulnerable[1], acmeCVE, time.Date(2022, 5, 17, 18, 0, 0, 0, time.UTC)},
-		{globexVulnerable[0], globexVulnerable[1], globexCVE, time.Date(2024, 2, 5, 15, 15, 0, 0, time.UTC)},
-	}
+	findings := f3OSVFindings
 	raw, err := fleetOSVArtifact(findings)
 	if err != nil {
 		t.Fatal(err)
@@ -68,4 +65,43 @@ func TestFleetOSVArtifactMatchesTheGateFindings(t *testing.T) {
 func isFleetOSVArtifactName(name string) bool {
 	const prefix, ext = "osv-ubuntu-2404-", ".json.gz"
 	return strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ext) && !strings.Contains(name, "delta")
+}
+
+// TestFleetOSVArtifactMissingFindsDrift checks without a stack that the gate recognises an artifact of Fleet's that no
+// longer lists a seeded record, the way Fleet's data of 2026-12-09 dropped CVE-2023-7216 for cpio (PDK-1274), and
+// accepts one that lists every record.
+func TestFleetOSVArtifactMissingFindsDrift(t *testing.T) {
+	acme, globex := f3OSVFindings[0], f3OSVFindings[1]
+	otherVersion := globex
+	otherVersion.Version += ".1"
+	otherCVE := globex
+	otherCVE.CVE = "CVE-2023-7216"
+	for _, tc := range []struct {
+		name     string
+		artifact []fleetOSVFinding
+		missing  []fleetOSVFinding
+	}{
+		{"seed", f3OSVFindings, nil},
+		{"more records", append([]fleetOSVFinding{otherCVE, otherVersion}, f3OSVFindings...), nil},
+		{"record withdrawn", []fleetOSVFinding{acme}, []fleetOSVFinding{globex}},
+		{"other version", []fleetOSVFinding{acme, otherVersion}, []fleetOSVFinding{globex}},
+		{"other CVE", []fleetOSVFinding{otherCVE}, f3OSVFindings},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := fleetOSVArtifact(tc.artifact)
+			if err != nil {
+				t.Fatal(err)
+			}
+			missing, err := fleetOSVArtifactMissing(raw, f3OSVFindings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(missing, tc.missing) {
+				t.Errorf("missing %+v, want %+v", missing, tc.missing)
+			}
+		})
+	}
+	if _, err := fleetOSVArtifactMissing([]byte("not gzip"), f3OSVFindings); err == nil {
+		t.Error("an artifact that is not gzip has no error")
+	}
 }

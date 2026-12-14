@@ -19,6 +19,7 @@ import (
 	"github.com/phischl/paddock-mdm/pkg/timeticket"
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
 	"github.com/phischl/paddock-mdm/server/internal/compiler"
+	"github.com/phischl/paddock-mdm/server/internal/devicecache"
 	"github.com/phischl/paddock-mdm/server/internal/domain/agentrelease"
 	"github.com/phischl/paddock-mdm/server/internal/domain/statechange"
 	"github.com/phischl/paddock-mdm/server/internal/platform/bao"
@@ -425,7 +426,8 @@ func TestTimeTickets(t *testing.T) {
 	if err := w.comp.IssueTimeTickets(ctx); err != nil {
 		t.Fatal(err)
 	}
-	env, err := w.cache.TimeTicket(ctx, w.org)
+	served, err := w.cache.TimeTicket(ctx, w.org, time.Now(), devicecache.TicketLadder{})
+	env := served.Envelope
 	if err != nil || env == nil {
 		t.Fatalf("tt: %v", err)
 	}

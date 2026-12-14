@@ -1,21 +1,27 @@
-// Package sink is the acceptance gates' webhook receiver (plan M9 decision 26, amendment B0.5): an HTTP server on the
-// test host, on a port the test chooses, which the stack's notifier reaches as acceptance-host through the Docker host
-// gateway. It records every request and answers with a status the test sets.
+// Package sink is the acceptance gates' webhook receiver (plan M9 decision 26): an HTTP server in the test process
+// that the stack's notifier reaches under a network alias of the compose network, through a relay container (package
+// tunnel, PDK-1065), so no host firewall is involved. It records every request and answers with a status the test sets.
 package sink
 
 import (
+	"context"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/phischl/paddock-mdm/test/acceptance/internal/tunnel"
 )
 
-// Host is the name under which the development stack's notifier reaches the test host (compose.dev.yaml extra_hosts).
+// Host is the alias under which the SMTP sink is reachable; compose.dev.yaml points the notifier's PADDOCK_SMTP_HOST
+// at it. Webhook sinks get an alias of their own, so that several of them can run side by side.
 const Host = "acceptance-host"
+
+// webhookPort is the port inside the relay container; every sink has its own alias, so it never clashes.
+const webhookPort = 8080
 
 // Request is one received request.
 type Request struct {
@@ -27,6 +33,7 @@ type Request struct {
 // Sink is a running receiver.
 type Sink struct {
 	srv  *httptest.Server
+	host string
 	port int
 
 	mu       sync.Mutex
@@ -36,16 +43,16 @@ type Sink struct {
 	hold     time.Duration
 }
 
-// Start listens on an ephemeral port of every interface of the test host (two development stacks may share the host,
-// PDK-519) and stops when the test ends. It answers 204 until Respond changes it.
+// Start makes the sink reachable on the compose network under an alias of its own (two development stacks may share
+// the host, PDK-519) and stops when the test ends. It answers 204 until Respond changes it.
 func Start(t testing.TB) *Sink {
 	t.Helper()
-	// Every interface: the stack's containers arrive through the Docker bridge gateway, not through loopback.
-	ln, err := net.Listen("tcp", ":0") //nolint:gosec // a test receiver on the test host only
+	host := tunnel.Alias()
+	ln, err := tunnel.Listen(context.Background(), host, webhookPort)
 	if err != nil {
 		t.Fatalf("sink: listen: %v", err)
 	}
-	s := &Sink{status: http.StatusNoContent, port: ln.Addr().(*net.TCPAddr).Port}
+	s := &Sink{status: http.StatusNoContent, host: host, port: webhookPort}
 	s.srv = &httptest.Server{Listener: ln, Config: &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}}
 	s.srv.Start()
 	t.Cleanup(func() {
@@ -57,14 +64,14 @@ func Start(t testing.TB) *Sink {
 }
 
 // URL is the webhook URL of the sink as the stack reaches it.
-func (s *Sink) URL() string { return fmt.Sprintf("http://%s:%d/hook", Host, s.port) }
+func (s *Sink) URL() string { return fmt.Sprintf("http://%s:%d/hook", s.host, s.port) }
 
 // Respond makes the sink answer every following request with status; a 3xx carries a Location.
 func (s *Sink) Respond(status int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.status = status
-	s.location = fmt.Sprintf("http://%s:%d/elsewhere", Host, s.port)
+	s.location = fmt.Sprintf("http://%s:%d/elsewhere", s.host, s.port)
 }
 
 // Hold delays every following answer by d (after the request was recorded).

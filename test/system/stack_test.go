@@ -1,9 +1,29 @@
 package system
 
 import (
+	"regexp"
 	"slices"
 	"testing"
 )
+
+// serverVersion mirrors agentrelease.ValidateVersion, which a test outside server/ cannot import.
+var serverVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
+
+// TestVersionUnique (PDK-1202): releases derived in the same second by parallel VM runs differ, and each is a version
+// the server accepts.
+func TestVersionUnique(t *testing.T) {
+	seen := map[string]bool{}
+	for range 200 {
+		v := version(4, "installed")
+		if seen[v] {
+			t.Fatalf("version %s derived twice", v)
+		}
+		seen[v] = true
+		if len(v) > 64 || !serverVersion.MatchString(v) {
+			t.Fatalf("version %s is not a valid release version", v)
+		}
+	}
+}
 
 // TestWithBackup (PDK-018): a restart keeps the backup overlay of a stack that runs with it, unless BACKUP is set
 // explicitly.

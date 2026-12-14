@@ -808,7 +808,7 @@ func TestCheckinCommands(t *testing.T) {
 	}
 	// Plan M4c decision 14: every check-in carries the organization's newest time ticket, quarantined devices too.
 	ticket := []byte(`{"payloadType":"application/vnd.paddock.time-ticket.v1+json","payload":"e30=","signatures":[{"keyid":"time-ticket:v1","sig":"c2ln"}]}`)
-	if err := e.cache.PutTimeTicket(ctx, e.org, ticket); err != nil {
+	if err := e.cache.PutTimeTicket(ctx, e.org, ticket, e.now, e.now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 

@@ -70,6 +70,22 @@ func offboardingRows(ctx context.Context, t *testing.T, super *pgx.Conn, org uui
 	return total
 }
 
+// offboardingKeyRows counts org's rows in the key tables (ADR 0055 amendment 2026-11-16 (4) decision 14): the delete
+// triggers of their parents remove them, so a batch does not count them among the rows it deleted.
+func offboardingKeyRows(ctx context.Context, t *testing.T, super *pgx.Conn, org uuid.UUID) int64 {
+	t.Helper()
+	var total int64
+	for _, parent := range orgKeyParents {
+		var n int64
+		if err := super.QueryRow(ctx, "SELECT count(*) FROM "+parent+"_org_key WHERE organization_id = $1", org).
+			Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		total += n
+	}
+	return total
+}
+
 func setDeleting(ctx context.Context, t *testing.T, super *pgx.Conn, org uuid.UUID) {
 	t.Helper()
 	if _, err := super.Exec(ctx, `UPDATE organization SET status = 'deleting', deletion_requested_at = now(),
@@ -142,6 +158,7 @@ func TestOffboardDeleteBatch(t *testing.T) {
 
 	setDeleting(ctx, t, super, gone)
 	goneRows := offboardingRows(ctx, t, super, gone)
+	goneKeys := offboardingKeyRows(ctx, t, super, gone)
 
 	t.Run("no other role may execute it", func(t *testing.T) {
 		for name, dsn := range map[string]string{"paddock_api": env.API, "paddock_compiler": env.Compiler,
@@ -199,8 +216,8 @@ func TestOffboardDeleteBatch(t *testing.T) {
 				t.Fatal("the deletion does not end")
 			}
 		}
-		if total != goneRows {
-			t.Errorf("deleted %d rows, want %d", total, goneRows)
+		if total != goneRows-goneKeys {
+			t.Errorf("deleted %d rows, want %d (%d rows less their %d keys)", total, goneRows-goneKeys, goneRows, goneKeys)
 		}
 		if calls < 4 {
 			t.Errorf("%d calls for %d rows, want the 2500 watched units split over at least three batches", calls, goneRows)
@@ -293,8 +310,9 @@ func TestOffboardDeleteBatch(t *testing.T) {
 			}
 			return n
 		}
-		// device_group comes last in the registry: delete everything else first, so its row is the last one left.
-		for calls := 0; offboardingRows(ctx, t, super, org) > groups(); calls++ {
+		// device_group and its key come last in the registry: delete everything else first, so they are the last rows
+		// left.
+		for calls := 0; offboardingRows(ctx, t, super, org) > 2*groups(); calls++ {
 			if _, err := batch(org, 1000); err != nil || calls > 100 {
 				t.Fatalf("call %d: %v", calls+1, err)
 			}

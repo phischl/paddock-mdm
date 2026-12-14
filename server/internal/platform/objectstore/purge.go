@@ -216,3 +216,39 @@ func retainedError(err error) bool {
 	var resp *awshttp.ResponseError
 	return !errors.As(err, &resp) || resp.HTTPStatusCode() == http.StatusForbidden || resp.HTTPStatusCode() == http.StatusBadRequest
 }
+
+// DeleteObjects deletes keys (1..PurgeBatch) in one quiet DeleteObjects request of an unversioned bucket. failed maps
+// each key the store refused to its error code; NoSuchKey is no failure. err is a request-level error (no key is known
+// deleted then). More than PurgeBatch keys is an error before any request; no keys make no request.
+// It does not fall back to single deletes: the bucket it serves has no Object Lock, so deleteBatch's retention probe
+// does not apply, and an AccessDenied per key is a missing grant (plan M17 amendment w point 5).
+func (s *Store) DeleteObjects(ctx context.Context, keys []string) (failed map[string]string, err error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	if len(keys) > PurgeBatch {
+		return nil, fmt.Errorf("objectstore: %d keys in one DeleteObjects request, at most %d", len(keys), PurgeBatch)
+	}
+	ids := make([]types.ObjectIdentifier, 0, len(keys))
+	for _, k := range keys {
+		ids = append(ids, types.ObjectIdentifier{Key: aws.String(k)})
+	}
+	ctx, cancel := context.WithTimeout(ctx, PurgeRequestTimeout)
+	defer cancel()
+	res, err := s.client.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: &s.bucket,
+		Delete: &types.Delete{Objects: ids, Quiet: aws.Bool(true)}})
+	if err != nil {
+		return nil, fmt.Errorf("objectstore: delete %d objects: %w", len(keys), err)
+	}
+	for _, e := range res.Errors {
+		code := aws.ToString(e.Code)
+		if code == "NoSuchKey" {
+			continue
+		}
+		if failed == nil {
+			failed = map[string]string{}
+		}
+		failed[aws.ToString(e.Key)] = code
+	}
+	return failed, nil
+}

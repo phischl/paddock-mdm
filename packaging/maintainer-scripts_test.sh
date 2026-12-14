@@ -66,6 +66,7 @@ offenders() {
 
 # The detector itself: every form of account creation or lookup is caught, and the commands the scripts use today
 # are not.
+# shellcheck disable=SC2016 # the entries are literal command text matched as written, not expanded here
 forbidden=(
   'useradd --system paddock'
   'adduser --system --group paddock'
@@ -103,6 +104,7 @@ forbidden=(
   '/bin/dash -e -c "true"'
   'bash -ec "true"'
 )
+# shellcheck disable=SC2016 # the entries are literal command text matched as written, not expanded here
 allowed=(
   'pam-auth-update --package --enable paddock-deny'
   'systemctl enable paddock-disk-setup.service'

@@ -32,9 +32,28 @@ type fakeOffboarder struct {
 	done func(org uuid.UUID) bool
 	// deadline is the round deadline the last Advance got.
 	deadline time.Time
+	// calls is the order of the round's calls of IssueUninstalls and StartDue.
+	calls []string
+	// issue answers IssueUninstalls; nil issues nothing.
+	issue func(until time.Time) ([]uuid.UUID, error)
+	// issuing is what Issuing lists.
+	issuing []pgstore.ListIssuingOrganizationDeletionsRow
+}
+
+func (f *fakeOffboarder) IssueUninstalls(_ context.Context, until time.Time) ([]uuid.UUID, error) {
+	f.calls = append(f.calls, "issue")
+	if f.issue == nil {
+		return nil, nil
+	}
+	return f.issue(until)
+}
+
+func (f *fakeOffboarder) Issuing(context.Context) ([]pgstore.ListIssuingOrganizationDeletionsRow, error) {
+	return f.issuing, nil
 }
 
 func (f *fakeOffboarder) StartDue(context.Context) ([]uuid.UUID, error) {
+	f.calls = append(f.calls, "start")
 	f.started++
 	return nil, nil
 }
@@ -857,5 +876,71 @@ func TestOffboardingRoundOverrun(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(metricOffboardingRoundOverruns) - before; got != 1 {
 		t.Fatalf("a round of %v counted %v overruns, want 1", s.cost, got)
+	}
+}
+
+// TestOffboardingRoundIssuesUninstalls (plan M17 amendment x-3.2, x-3.7): the round issues the pending deletions'
+// uninstalls within its deadline before it starts the due deletions; a failing organization is counted and neither
+// stops the round nor the deletions being advanced; the issuing gauges follow the organizations still issuing and are
+// reset when another replica leads.
+func TestOffboardingRoundIssuesUninstalls(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	deleting := uuid.New()
+	requested := now.Add(-90 * time.Second)
+	f := &fakeOffboarder{attempts: map[uuid.UUID][]time.Time{}, now: func() time.Time { return now },
+		pending: []pgstore.Organization{deletingOrg(deleting, offboarding.StepFleet, "")},
+		advance: func(uuid.UUID) error { return nil },
+		issuing: []pgstore.ListIssuingOrganizationDeletionsRow{
+			{ID: uuid.New(), DeletionRequestedAt: &requested}, {ID: uuid.New(), DeletionRequestedAt: &now}}}
+	var until time.Time
+	f.issue = func(u time.Time) ([]uuid.UUID, error) {
+		until = u
+		return []uuid.UUID{uuid.New()}, errors.Join(errors.New("org a: down"), errors.New("org b: down"))
+	}
+	lock := &fakeLock{}
+	r := NewOffboarding(f, lock).WithClock(func() time.Time { return now })
+	failures := testutil.ToFloat64(metricOffboardingIssueFailures)
+	if err := r.Round(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.calls) != 2 || f.calls[0] != "issue" || f.calls[1] != "start" {
+		t.Fatalf("calls %v, want issue before start", f.calls)
+	}
+	if !until.Equal(now.Add(OffboardingRoundBudget)) || !f.deadline.Equal(until) {
+		t.Fatalf("issue until %s, steps until %s; want the round's deadline %s", until, f.deadline, now.Add(OffboardingRoundBudget))
+	}
+	if len(f.attempts[deleting]) != 1 {
+		t.Fatalf("the deleting organization was advanced %d times", len(f.attempts[deleting]))
+	}
+	if got := testutil.ToFloat64(metricOffboardingIssueFailures) - failures; got != 2 {
+		t.Fatalf("issue failures counted %v, want 2", got)
+	}
+	if got := testutil.ToFloat64(metricOffboardingIssuing); got != 2 {
+		t.Fatalf("issuing gauge %v, want 2", got)
+	}
+	if got := testutil.ToFloat64(metricOffboardingIssuingOldest); got != 90 {
+		t.Fatalf("oldest issuing gauge %v, want 90", got)
+	}
+
+	f.issuing = nil
+	if err := r.Round(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if testutil.ToFloat64(metricOffboardingIssuing) != 0 || testutil.ToFloat64(metricOffboardingIssuingOldest) != 0 {
+		t.Fatal("the issuing gauges did not return to 0")
+	}
+
+	f.issuing = []pgstore.ListIssuingOrganizationDeletionsRow{{ID: uuid.New(), DeletionRequestedAt: &requested}}
+	if err := r.Round(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	lock.held = true
+	f.calls = nil
+	if err := r.Round(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.calls) != 0 || testutil.ToFloat64(metricOffboardingIssuing) != 0 || testutil.ToFloat64(metricOffboardingIssuingOldest) != 0 {
+		t.Fatalf("without the lock: calls %v, gauges %v/%v; want none and reset", f.calls,
+			testutil.ToFloat64(metricOffboardingIssuing), testutil.ToFloat64(metricOffboardingIssuingOldest))
 	}
 }
