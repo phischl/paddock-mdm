@@ -13,8 +13,8 @@ Entries of merged changes that are not released yet are in `changelog.d/`.
 
 An installation of 0.1.0-alpha.11 upgrades with `./paddock upgrade <old dir>` and goes back with
 `./paddock rollback <old dir>` (ADR 0047; `docs/operations/upgrade.md`, "0.1.0-alpha.12, from 0.1.0-alpha.11"). The
-release adds no OpenBao keys or policies and changes no third-party image, so the upgrade needs no `BAO_TOKEN`. The
-upgrade's step `secrets` (`./paddock secrets`) creates the new secret file `.secrets/time_ticket_ladder_key` by itself;
+release adds no OpenBao keys or policies and changes no third-party runtime image, so the upgrade needs no `BAO_TOKEN`.
+The upgrade's step `secrets` (`./paddock secrets`) creates the new secret file `.secrets/time_ticket_ladder_key` by itself;
 the gateway and the compiler seal the pre-signed time tickets of the dead man's switch with it, and with the switch on
 Valkey needs up to about 28 KB more per organization. The step `buckets` lets the compiler delete superseded
 configuration versions; the compiler then removes the backlog in the background, and an installation whose bundles
@@ -26,7 +26,8 @@ Migrations 00184, 00189 and 00190 build indexes concurrently. Nothing changes fo
 the restart policy defaults to Off, and four-eyes approval and the compliance baseline are off by default. Upgrade the
 server first, then roll out this release's agent. Agents of 0.1.0-alpha.10 and 0.1.0-alpha.11 keep working in the
 meantime; agents of 0.1.0-alpha.9 and older are outside this release's window and receive only the agent update offer,
-no configuration and no commands, until they run a supported release. Restart policies reach agents from
+no configuration and no ordinary commands (safety commands still reach them), until they run a supported
+release. Restart policies reach agents from
 0.1.0-alpha.12 on, and older agents refuse a removal requested with a release file. Installations of 0.1.0-alpha.10
 upgrade to 0.1.0-alpha.11 first. Server, agent and tools are built with Go 1.27.5, which fixes four standard-library
 advisories (see *Security*).
