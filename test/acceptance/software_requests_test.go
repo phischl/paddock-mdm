@@ -169,7 +169,7 @@ func requestEvent(t *testing.T, viewer *env.Portal, code, id string) env.AuditEv
 // TestSoftwareRequests is the gate of plan M13c decisions 8 to 10 (C3) on the server side, with the agent gate of
 // architect decision A10-17 at the release that ships PDK-811 (PDK-811a) and the denials of A10-27. A devicesim reports
 // the software.request event the agent sends.
-//   - Agent gate: a devicesim (a development build) and an alpha.10 agent get the approval-required package; while
+//   - Agent gate: a devicesim (a development build) and an alpha.11 agent get the approval-required package; while
 //     another entry offers the same package to everyone without approval, it carries no approval, and once that offer
 //     is gone it carries approval required.
 //   - A request opens one request (also when repeated) with the justification the device sent as plain text (Q7),
@@ -194,9 +194,11 @@ func TestSoftwareRequests(t *testing.T) {
 	merged := gateEntry(t, alice, "", packageRef("ubuntu", "*", pkg))
 	mergedAssignment := assign(t, alice, map[string]any{"catalog_entry_id": merged, "device_group_id": f.group, "intent": "available"})
 	f.offer(t, free, "none")
-	alpha10 := activeDevice(t, alice, f.group, "swreq-a10-"+suffix)
-	alpha10.SchemaVersions, alpha10.AgentVersion = []int{bundle.SchemaVersion, bundle.SchemaVersion2}, "0.1.0-alpha.10"
-	devices := []*devicesim.Device{f.device, alpha10}
+	// A released agent at or above the approval gate (0.1.0-alpha.10) that is still inside the agent window of the release
+	// under development: since the 0.1.0-alpha.12 prep an alpha.10 agent is outside it and gets no bundle at all.
+	alpha11 := activeDevice(t, alice, f.group, "swreq-a11-"+suffix)
+	alpha11.SchemaVersions, alpha11.AgentVersion = []int{bundle.SchemaVersion, bundle.SchemaVersion2}, "0.1.0-alpha.11"
+	devices := []*devicesim.Device{f.device, alpha11}
 	for _, d := range devices {
 		b := latestBundle(t, d, 2*time.Minute, func(b *bundle.Bundle) bool { return hasPackage(free)(b) && hasPackage(pkg)(b) })
 		if p, _ := softwarePackage(b, pkg); p.Approval != "" {

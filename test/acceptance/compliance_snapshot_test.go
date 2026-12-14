@@ -59,21 +59,24 @@ func TestComplianceSnapshot(t *testing.T) {
 	if snapshot.Schema != "paddock.compliance.v1" || snapshot.MetricsSHA256 != hex.EncodeToString(sum[:]) {
 		t.Fatalf("snapshot %s: schema %q, hash %s, metrics hash to %x", snapshot.Day, snapshot.Schema, snapshot.MetricsSHA256, sum)
 	}
-	events, err := admin.AuditEvents(testContext(t, time.Minute), "compliance.snapshot_recorded")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sealed := false
-	for _, e := range events {
-		if e.EventID == snapshot.SealedEventID {
-			sealed = true
-			if e.Params["metrics_sha256"] != snapshot.MetricsSHA256 || e.Params["day"] != today {
-				t.Fatalf("the sealing event holds %v, the snapshot %s of %s", e.Params, snapshot.MetricsSHA256, snapshot.Day)
+	// The sealing event travels outbox → relay → audit writer after the snapshot row is committed, so it can be
+	// listed a little later than the snapshot.
+	var sealing *env.AuditEvent
+	waitOSV(t, "the compliance.snapshot_recorded event "+snapshot.SealedEventID, 2*time.Minute, 5*time.Second, func() bool {
+		events, err := admin.AuditEvents(testContext(t, time.Minute), "compliance.snapshot_recorded")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range events {
+			if events[i].EventID == snapshot.SealedEventID {
+				sealing = &events[i]
+				return true
 			}
 		}
-	}
-	if !sealed {
-		t.Fatalf("no compliance.snapshot_recorded event %s among %d", snapshot.SealedEventID, len(events))
+		return false
+	})
+	if sealing.Params["metrics_sha256"] != snapshot.MetricsSHA256 || sealing.Params["day"] != today {
+		t.Fatalf("the sealing event holds %v, the snapshot %s of %s", sealing.Params, snapshot.MetricsSHA256, snapshot.Day)
 	}
 
 	tokens := call(t, admin, http.MethodGet, "/api/v1/api-tokens?status=active&page_size=10", nil)

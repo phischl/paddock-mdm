@@ -9,6 +9,288 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries of merged changes that are not released yet are in `changelog.d/`.
 
+## [0.1.0-alpha.12] - 2026-12-14
+
+An installation of 0.1.0-alpha.11 upgrades with `./paddock upgrade <old dir>` and goes back with
+`./paddock rollback <old dir>` (ADR 0047; `docs/operations/upgrade.md`, "0.1.0-alpha.12, from 0.1.0-alpha.11"). The
+release adds no OpenBao keys or policies and changes no third-party runtime image, so the upgrade needs no `BAO_TOKEN`.
+The upgrade's step `secrets` (`./paddock secrets`) creates the new secret file `.secrets/time_ticket_ladder_key` by itself;
+the gateway and the compiler seal the pre-signed time tickets of the dead man's switch with it, and with the switch on
+Valkey needs up to about 28 KB more per organization. The step `buckets` lets the compiler delete superseded
+configuration versions; the compiler then removes the backlog in the background, and an installation whose bundles
+bucket held more than 20 000 objects per GiB of `PADDOCK_RUSTFS_MEM_LIMIT` follows "Object store after a large
+deletion" (`docs/operations/capacity.md`) once `./paddock bundles prune` reports `would delete 0`. The first start runs
+migration 00165 without a transaction: it fills ten new key tables and moves 58 foreign keys onto them, which can take
+several minutes on a large installation; do not interrupt it (the next `./paddock up` completes an interrupted run).
+Migrations 00184, 00189 and 00190 build indexes concurrently. Nothing changes for organizations until they choose to:
+the restart policy defaults to Off, and four-eyes approval and the compliance baseline are off by default. Upgrade the
+server first, then roll out this release's agent. Agents of 0.1.0-alpha.10 and 0.1.0-alpha.11 keep working in the
+meantime; agents of 0.1.0-alpha.9 and older are outside this release's window and receive only the agent update offer,
+no configuration and no ordinary commands (safety commands still reach them), until they run a supported
+release. Restart policies reach agents from
+0.1.0-alpha.12 on, and older agents refuse a removal requested with a release file. Installations of 0.1.0-alpha.10
+upgrade to 0.1.0-alpha.11 first. Server, agent and tools are built with Go 1.27.5, which fixes four standard-library
+advisories (see *Security*).
+
+Restarts after updates (plan M20, ADR 0058): an organization decides per organization or device group whether a device
+that needs a restart does nothing, tells its users or restarts after a deadline inside its maintenance window; users can
+postpone a restart within the organization's limits, and the portal shows pending and overdue restarts. User offboarding
+and device hand-over (plan M20, ADR 0059): organization administrators offboard a leaving user in one recorded workflow,
+hand a device over to new owners in one step, and can release a device that cannot reach the server with a signed
+release file. Compliance baseline and record (plan M21, ADR 0060): an organization can switch on 17 CIS- and
+BSI-oriented baseline checks with documented exceptions, and the worker records the organization's compliance numbers
+once a day as a snapshot sealed in the audit chain, shown on the new *Compliance* page and exportable for audits.
+Four-eyes approval (plan M21, ADR 0061): an organization with at least two administrators can require that a second
+administrator approves every change that grants administrator rights on devices or writes a sensitive file. The dead
+man's switch no longer counts a stall in time-ticket issuance as silence (see *Fixed*); no agent update is needed.
+
+Agents: the agent changes in this release (restarts, the offline release file, session reporting); the supervisor and
+`paddock-revoke` do not. Revocation (Lock, Destroy, dead man's switch) stays disabled behind
+`PADDOCK_REVOCATION_ENABLED`.
+
+Schema: migrations 00165–00192 (control-plane database; 00166 and 00170–00179 are unused numbers; new tables, columns, constraints, functions, triggers, policies, grants and indexes and a recreated attention view, 00165 runs without a transaction, fills its ten new key tables and moves 58 foreign keys onto them, 00184 marks superseded bundle versions for deletion, 00188 fills the new deletion columns of pending organization deletions, 00184, 00189 and 00190 build indexes concurrently); audit unchanged.
+Upgrade: from 0.1.0-alpha.11: steps: ./paddock upgrade creates .secrets/time_ticket_ladder_key itself; with the dead man's switch on, Valkey needs up to about 28 KB more per organization; once ./paddock bundles prune reports would delete 0, follow "Object store after a large deletion" if the bundles bucket held more than 20 000 objects per GiB of PADDOCK_RUSTFS_MEM_LIMIT; after a rollback, run ./paddock bundles prune --yes once after the next upgrade
+Agents: supports 0.1.0-alpha.10, 0.1.0-alpha.11, 0.1.0-alpha.12
+
+### Added
+
+- `./paddock check --online` warns when the object store (`rustfs`, on the audit host `audit-rustfs`) was killed for lack
+  of memory, restarted within the last hour or uses more than 90 % of its memory limit, and points to the runbook
+  "Object store after a large deletion". `./paddock bundles prune --yes` prints the same pointer when it deleted more than
+  20 000 objects per GiB of `PADDOCK_RUSTFS_MEM_LIMIT`.
+- Operators can provide Fleet's vulnerability data without GitHub's API: an opt-in setting switches Fleet's own download off, and `docs/operations/fleet.md` describes how to fill its data from another machine.
+- An organization can now decide what happens when a device needs a restart: nothing (the default), tell the user, or
+  restart after a deadline. The choice is made per organization under the reboot settings and can be overridden per
+  device group; a device in several groups with their own choice follows the least intrusive one. Devices receive the
+  choice in their signed configuration (agents from 0.1.0-alpha.12 on); with the default nothing changes.
+- Devices now record since when a restart is pending and, under an organization's reboot choice, act on it: with
+  "Notify" the signed-in users are reminded once a day; with "Enforce" they are warned 24 hours, 1 hour and 15 minutes
+  ahead, and the device restarts on its own after the deadline, inside its maintenance window. A device that slept or
+  was off across its deadline warns again 15 minutes before restarting. A device never restarts while a program holds
+  off a shutdown, during a disk encryption, an agent update, a removal or a package installation, or within 10 minutes
+  of starting; if a restart stays impossible for a day, the device reports it and tries again a day later. With the
+  default "Off" nothing changes.
+- The people at a device can now postpone a pending restart under an organization's "Enforce" choice: the warning
+  offers a "Later" button, and the Self-Service app shows a banner with the restart time and the same button. Each
+  postponement moves the restart by the organization's deferral hours, up to the allowed number per pending restart.
+  Any user signed in on the device may postpone; the device reports how many postponements were used, not who used
+  them.
+- The portal shows which devices are waiting for a restart. The device list has the column *Restart pending since*, a
+  filter and a sort for it, and the device page shows since when a restart is pending, when the device restarts and how
+  often users postponed it. A device whose restart has been pending longer than its deadline appears on the attention
+  page as *Restart overdue*, whatever the restart policy is. The new settings page *Restarts* sets what devices do
+  with a pending restart (nothing, tell the user, or restart after a deadline); switching to automatic restarts asks
+  for confirmation and names the devices that are waiting. A device group can override the policy in its edit form.
+  Restarts the users postpone, devices that restarted and restarts that were held back are recorded in the audit log.
+- Organization administrators can offboard a leaving user in one recorded workflow through the admin API: a plan shows
+  the user's devices, group memberships, login and profile assignments, portal roles and API tokens; the chosen steps
+  (lock the user, remove memberships and assignments, remove device ownership, rotate the local administrator password
+  of the user's devices, revoke the user's API tokens, delete the user) run in a fixed order, each recorded in the audit
+  log under one correlation ID, and failed steps can be retried. Offboarding never locks, retires or uninstalls a
+  device and deletes no data on devices. The records are kept 400 days after they finish.
+- The portal offers *Offboard user* on the user page for organization administrators: a confirmation shows the plan
+  with one checkbox per step (deleting the user stays unchecked), the devices the user owns and the notice that portal
+  roles are removed in the identity provider; the user's name and a reason are required. Afterwards the result per step
+  is shown with *Retry failed steps*. A new page *User offboardings* lists the recorded offboardings, also for auditors.
+- A device can now be handed over to other people in one step. An administrator or operator names the new owners, and
+  the device's owners, the direct login assignments and the local administrator password change together. The
+  hand-over is recorded with a checklist for what Paddock cannot do: changing the boot PIN and dealing with the
+  previous user's data. Nothing on the device is deleted, so reinstall the device if the new user must not reach the
+  previous user's files.
+- Offline release of a device (plan M20 §3.7, ADR 0059 decision 3): *Remove Paddock* can now also offer the signed removal command as a release file (`delivery: release_file` on `POST /api/v1/devices/{id}/uninstall`). An organization administrator downloads it after a step-up and typing the device name (`GET /api/v1/devices/{id}/uninstall/release-file`, audited as `device.release_file_downloaded`; not available to API tokens or MCP sessions), and root runs `sudo paddockd unenroll --release <file>` on a device that cannot reach the server. The agent checks the file like a delivered command (signature, device, organization, expiry, not run before) and removes Paddock as requested; a file for another device is refused and changes nothing. The file stays downloadable only while the removal is open and cannot be recalled once downloaded. Agents older than this release refuse a removal requested with a release file. Exit codes: 0 started; 1 refused; 2 usage; 3 deferred — the removal is accepted and starts by itself, also offline, once a running agent or supervisor update has ended — or pending, a removal accepted earlier that waits for the server; 4 the file was not used, but the device shows a removal pending, running or ran; 5 outcome unknown — the agent took the file but its answer did not arrive.
+- Operators get runbooks for the device lifecycle: restarts after updates (`docs/operations/reboots.md`: the three modes,
+  deadline, maintenance window, postponements, inhibitors and how to read a restart that does not happen), offboarding
+  a leaving user (`docs/operations/user-offboarding.md`) and handing a device over to another person
+  (`docs/operations/device-handover.md`). The removal runbook describes the offline release file and its exit codes.
+  The retention schedule, privacy notes, residual risks (RR-154 to RR-160) and the ISO 27001 mapping (A.6.5, A.7.14, A.8.8)
+  describe the data and the risks of these features.
+- A catalog of 16 CIS- and BSI-oriented baseline checks (firewall, AppArmor, Secure Boot, account and kernel
+  hardening) is now pushed to the inventory system as pass/fail policies next to the existing ones; with
+  `disk_encrypted` the baseline has 17 checks, listed in `docs/compliance/baseline.md`. Selecting them per
+  organization follows in a later release.
+- An organization can switch the compliance baseline on and exclude checks that do not apply to it, each with a
+  reason an auditor can read (`GET`/`PUT /api/v1/settings/baseline`, audited as `settings.baseline_changed`).
+  Results of checks an organization did not choose are not kept. `GET /api/v1/baseline` shows per check how many
+  active devices pass, fail or have not answered, and the new attention condition `baseline_failed` flags a device
+  with a check failing for more than 24 hours.
+- The portal has a *Baseline* page (Inventory group, `/compliance/baseline`): every baseline check with its severity,
+  ISO/CIS/BSI references, the Paddock feature that sets it, and how many devices pass, fail or have not answered.
+  Administrators switch the baseline on and off and record or remove an exception with a reason; operators and
+  auditors read. A failing count opens the devices of that check, and each device has a *Baseline* tab with its
+  results and failing-since. Every check has a title and a how-to-fix text in English and German.
+- The worker records each organization's compliance numbers once per UTC day (schema `paddock.compliance.v1`):
+  devices by state, disk encryption, agent release, stale contact, overdue security updates, critical and high CVEs,
+  devices past the patch SLA, baseline results, open tamper findings, failed configuration, role members and active
+  API tokens. The snapshot holds counts only, no device or person. It is sealed in the audit chain by the new event
+  `compliance.snapshot_recorded`, which carries the day, the headline numbers and the SHA-256 of the snapshot's
+  canonical JSON. A later change to a stored snapshot is therefore detectable. Snapshots are kept for 1095 days and
+  then deleted by the retention round (`retention.purged`, store `compliance_snapshot`).
+- The new portal page *Compliance* (`/compliance`, for administrators, operators and auditors) shows the compliance
+  numbers of one day: live for today, as stored for a past day, with the day's hash and the link to the audit event that
+  sealed it. One trend per headline number covers 30, 90 or 365 days, and the baseline checks of the day are listed with
+  their counts (an excepted check is labelled as excepted). The stored days can be exported as JSON or CSV for a
+  management review or an audit (`GET /api/v1/compliance/current`, `/snapshots`, `/snapshots/{day}` and
+  `/snapshots/export`, at most 400 days per export). Every export is recorded as the new audit event
+  `compliance.exported` with the range and the format. The API role may now run the count of active API tokens
+  (database migration), which the live numbers need; it gains no access to token rows.
+- Four-eyes approval: an organization with at least two active administrators can require that a second
+  administrator approves every change that grants administrator rights on devices in effect or writes a sensitive
+  file (`GET`/`PUT /api/v1/settings/approvals`, audited as `settings.approvals_changed`). While it is on, such a
+  change answers 409 `approval_required`; the administrator requests it with a reason
+  (`POST /api/v1/change-requests`), a second administrator approves it with a step-up and Paddock executes it at
+  once, or rejects it; the requester can cancel it, and an open request expires after 7 days. Requests, approvals,
+  rejections, cancellations and expiries are audited (`change_request.*`), the executed change names the request,
+  and new requests reach the security preset of notification destinations. The declarative configuration answers
+  409 for such changes while four-eyes is on. The platform operator can switch four-eyes off for an organization
+  that lost its second administrator with `paddock-server admin four-eyes disable --org <slug> --reason <text>`.
+  The Wazuh rules and Sigma detections classify four-eyes events at medium severity (rule 100970).
+- Four-eyes approval covers every change it blocks: a change request can carry the creation and change of
+  permission profiles and profile assignments, the creation of users and user groups, adding a group member,
+  changing a device's groups, approving a device or releasing it from quarantine, the creation and change of managed
+  files and software sources, and the dead man's switch, operator root and approval settings. Once approved, the
+  change runs exactly as it was entered; a request for any other operation, or with a field the operation does not
+  know, is refused with 422. A user created through an approved request gets its setup link from the user's page.
+- While four-eyes approval is on, an enrollment token for a device group that grants administrator rights is refused
+  with 409 `approval_unavailable`, because its secret is shown only once and cannot pass through an approval: create
+  the token without that group and request the change of the enrolled device's groups instead.
+- The portal handles four-eyes approval: a save that a second administrator must approve opens the dialog *Request
+  approval* (reason, optional reference) and files the request; the new *Approvals* page lists the requests waiting
+  for you, your own and all of them, shows what a request contains, and lets another administrator approve or reject
+  it and the requester cancel it. The navigation shows how many requests wait for you, and *Approval setting* holds
+  the switch.
+- The admin API names the requester of a change request (`requested_by_id`) and filters the list by `requested_by_id`
+  and `waiting_for_me`.
+- Operators and auditors get two runbooks for the compliance features: `docs/operations/compliance.md` (the baseline,
+  exceptions, the daily sealed snapshots, the dashboard and the export with its 400-day bound) and
+  `docs/operations/approvals.md` (four-eyes approval: switching it on and off including the platform switch-off,
+  requests, approval, expiry, stale and interrupted requests, enrollment tokens and the approver's duties). The privacy
+  notes list every baseline check and state that Fleet keeps baseline results of every host. The retention schedule, the
+  ISO 27001 mapping (A.8.9, A.8.32, A.5.3, clause 9.1) and the residual risks (RR-161 to RR-164) describe the data and
+  the risks of these features.
+- Alerts for the dead man's switch's time tickets: `PaddockTimeTicketIssuanceStalled` (no ticket issued for 30
+  minutes), `PaddockTimeTicketIssuanceStalledLong` (24 hours), `PaddockTimeTicketLadderShort` (less than half of
+  an organization's pre-signed tickets left), `PaddockTimeTicketMissing`, `PaddockTimeTicketLadderUnreadable` (the gateway cannot
+  read or open the pre-signed tickets), `PaddockTimeTicketLadderDisabled` (the gateway or the compiler runs without
+  `.secrets/time_ticket_ladder_key`) and `PaddockTimeTicketProbeStale`, backed by the worker's
+  `paddock_time_ticket_*` metrics and the `paddock_time_ticket_ladder_enabled` gauge of the gateway and the
+  compiler. The runbook sections "Time-ticket issuance stalled" and "Rotating the time-ticket keys" in
+  `docs/operations/revocation.md` say what to do, including how long a rebuild of the pre-signed tickets takes;
+  RR-15 states that the stored tickets could extend a device's switch by at most 8 periods (3 at the default
+  settings; up to 16 for one round during a settings change or key rotation with several compilers).
+- The offboarding runbook describes how to release an organization that stays in status `provisioning` after an
+  interrupted create (`docs/operations/organization-offboarding.md`, section "An organization stuck in provisioning"),
+  with the guarded statement, its check and the residual risk. A later release recovers such organizations
+  automatically.
+- A device whose fleetd stopped working with the inventory system while the device keeps checking in
+  (`device.tamper_fleetd_silent`) now also shows on the attention page as the new condition `fleetd_silent` until fleetd
+  answers again, like a stopped agent does as `agent_not_running`.
+- A device whose agent binary matches no published release (`device.tamper_agent_binary_changed`) now also shows on the
+  attention page as the new condition `agent_binary_changed`, until the check passes again.
+- A device that reports the same hardware identity as another device and has not yet named its inventory host is now reported, because its inventory pauses.
+
+### Changed
+
+- The agent now logs session detection to the supervisor journal (`journalctl -u paddock-supervisor`): each new directory-user session, each `session.login` queued for reporting and, once per session, each session it does not report with the reason. The gateway logs a `session.login` it ignores as malformed. This helps trace a login that does not show up in the portal.
+- Requesting the deletion of an organization now answers at once, however many devices it has; the worker tells the
+  devices to remove Paddock in the background, and the grace period starts once every device has been told to leave.
+  The new alert `PaddockOrganizationDeletionIssueStuck` warns when that takes longer than 30 minutes.
+- The documentation now sizes versioned S3 backup targets (the bucket also holds the mirror's deleted files for its noncurrent-version window) and states the backup deletion lag including the bucket's older versions: up to 60 days with the recommended rule.
+- Deleting a large organization hands its devices over faster. The worker logs where the time of each page of devices
+  goes (`organization deletion handed over a page of devices`) and, when the step finishes, the step's total and any
+  time not accounted for by the pages (`organization deletion step devices finished`).
+- The device page now says "Restart" instead of "Reboot" in the health row ("Restart required" / "No restart required"),
+  so it uses the same word as the "Restart pending since" display and the Restarts settings page. The German portal
+  consistently says "Neustart". The overview, the updates card and the "No restart is pending" compliance check use
+  the same wording.
+- The audit log shows changes of the restart policy as "restart policy" (before: "reboot policy"), the same word
+  the portal uses elsewhere. The four-eyes guide names the three audit events of an approved change.
+- Server, agent and portal libraries move to their latest patch and minor releases. Nothing changes for operators; the new versions arrive with the next `./paddock upgrade` and agent update.
+- The configuration compiler's object-store user may now also delete superseded configuration versions, and nothing
+  else; `./paddock upgrade` (step `buckets`) and `./paddock bootstrap buckets` grant this to existing installations and
+  verify it.
+
+### Fixed
+
+- `./paddock restore --at` a point before an upgrade now checks the schema that was in force at that point instead of
+  the schema of the newest backup, so a bundle of this release or later can restore such a point without a rollback
+  record. The backup manifest keeps a history of the schema versions, and a point earlier than that history is
+  refused with a message that names the reason.
+- Writes of an organization stay fast while it is new to the database, for example right after thousands of its devices enrolled or users were imported, instead of slowing down until PostgreSQL has refreshed its statistics.
+- The edge in front of the object store no longer passes on a request whose path contains dot segments (also encoded) or
+  empty segments; it answers 400 instead. Presigned downloads and package downloads are unaffected.
+- A device whose dead man's switch was disarmed (self-lock token deleted) while its applied configuration still had
+  the switch on no longer records the switch as triggered when the period ends; nothing was locked. The missing token
+  is still reported once per silence as `device.revocation_refused` with reason `no_self_lock_token`.
+- A device of a deleted organization that refused the removal of Paddock or failed to disarm its dead man's switch
+  now tries again at every contact instead of staying unmanaged, and operators see such refusals in the monitoring.
+- `./paddock up` now restarts the edge proxy when its configuration file was replaced while the proxy kept running on
+  the old one, so edge changes take effect without a manual container restart.
+- `paddockd unenroll --release` reports the outcome truthfully if placing the request fails on a corrupt file system, and its usage text no longer claims that exit 1 always checked the device for a removal (not root and another run busy skip that check).
+- The hand-over list of a device accepts the `q` search parameter (previous or new owner, reason, performed by) in the
+  API and shows a search box in the portal, like every other list.
+- The agent no longer repeats the login failure report (`login.apply_failed`) on every reconcile cycle while a file
+  write keeps failing, for example on a read-only or full disk. The failure is reported again only when the cause changes.
+- The attention page, its counts, the overview and the findings loop of a large organization no longer stall for minutes before the database has statistics of it; they answer in well under a second in every state.
+- Approving a change request no longer leaves it claimed when the approving browser disconnects while the change is
+  executing; the request now always ends in its real outcome (executed or failed).
+- Dead man's switch: a stall in time-ticket issuance (for example a sealed OpenBao or a stopped compiler) could be
+  counted as silence, so devices that kept checking in could lock themselves once the stall lasted the switch's
+  period. The compiler now keeps pre-signed time tickets, sealed at rest, for every organization with the switch
+  on, and the gateway hands each one out when it falls due. Their spacing follows the organization's period and
+  warnings (7 days at the default settings, never less than 12 hours), and they reach seven spacings but at most
+  14 days ahead, so devices in contact do not lock during a stall shorter than the period plus at least 3 days
+  (7 days at the default settings). A device that does not reach Paddock still locks after the period; the stored
+  tickets could extend that by at most 8 periods (3 at the default settings; up to 16 for a short time while a
+  setting or key changes with several compilers, see RR-15). No agent update is
+  needed. `./paddock secrets` (and so `./paddock upgrade`) creates the new secret file
+  `.secrets/time_ticket_ladder_key` by itself; Valkey needs up to about 28 KB more per organization with the
+  switch on.
+- The compliance page now says that a CVE count above 10000 shows as ">10000", like the other capped numbers, and shows the hint of the date field as a plain hint instead of an alert that screen readers announce.
+- The baseline check *Host firewall is enabled* now reads the firewall rules loaded on the device and passes when
+  ufw is enabled; it failed on every device before. It recognizes ufw on the nftables backend (Ubuntu's default);
+  devices with another firewall need an exception for the check (`docs/compliance/baseline.md`).
+- The control plane now removes superseded configuration versions from its object store by itself: the compiler keeps
+  every device's current and previous bundle version and deletes the older ones 10 minutes after they were superseded,
+  so the object store no longer grows with every recompile until it runs out of memory. After the upgrade it removes
+  the existing backlog at up to 2 000 versions per organization and minute; the alert `PaddockBundlePruneFailing` warns
+  when the deletions keep failing. The portal's bundle history is unchanged.
+- A logins suspension, and lifting it, now takes effect while an upgrade of the directory login service's packages
+  keeps failing, including during the wait of up to four hours after a timed-out installation. The agent applies the
+  suspended configuration to the installed version, restarts the login service, ends the directory users' sessions
+  and reports the suspension once; before, nothing happened until the upgrade succeeded. A first installation that
+  fails still leaves no configuration behind.
+- A device reports a logins suspension as applied only once its login service has restarted with the suspension in
+  effect. Until then it ends the directory users' sessions at every check-in, so nobody who signs in again in the
+  meantime stays signed in, and a failed restart of the login service is reported as a login failure. The reported
+  number counts every ended session once. If the agent restarts at the moment of the report, the report can appear
+  twice.
+- A restart of the login service that is still outstanding after a change of the login configuration is no longer
+  forgotten when the agent restarts. Resuming logins and a changed list of allowed groups now take effect on the
+  device even when the agent restarted in between.
+- A logins suspension, or its lifting, that arrives together with an upgrade of the login packages is no longer lost
+  when the device cannot write its login deny list on that check-in. Once the deny list can be written again, the
+  device restarts its login service, ends the directory sessions and reports the suspension, without an agent
+  restart.
+- A device that cannot write its login deny list keeps showing *Login configuration failed* on the attention page for
+  as long as the failure lasts, also after it reported another login event in between.
+- The agent no longer mistakes a log line that an unreachable directory service prints into the Flatpak application list for an installed application; such a listing is treated as unreadable and retried at the next pass.
+- Repeated restarts of the supervisor no longer leave the device without the Paddock agent until it is rebooted.
+- A device no longer receives a command again after it has already reported the result, while the server is still
+  recording that result.
+
+### Security
+
+- Go toolchain 1.27.5 (was 1.27.4; build image `golang:1.27.5-trixie`, CI, every module): fixes four standard-library
+  advisories, GO-2026-7052 (CPU use of `httputil.ReverseProxy` with many trailers), GO-2026-7051 (CPU use of IDNA
+  processing in `net/http`), GO-2026-7049 (an HTTP/2 connection through an HTTPS proxy pooled under the target's
+  authority) and GO-2026-7038 (memory use of unused JSON decoding errors). The server's indirect `golang.org/x/net`
+  moves to 0.64.0 for the same IDNA fix (with `golang.org/x/crypto` 0.60.0). Paddock uses no `ReverseProxy`; agents
+  that reach the server through a configured HTTPS proxy are the setup GO-2026-7049 concerns.
+- A user lock now takes effect while the agent cannot write the directory login service's configuration before an
+  installation or upgrade of its packages, for example while `/etc/himmelblau` is not writable. The agent writes the
+  login deny list and runs the lock's session action first and reports the configuration failure afterwards; before,
+  a locked user could still sign in until the configuration could be written.
+
 ## [0.1.0-alpha.11] - 2026-12-08
 
 An installation of 0.1.0-alpha.10 upgrades with `./paddock upgrade <old dir>` and goes back with

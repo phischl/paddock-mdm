@@ -452,7 +452,7 @@ func TestSoftwareSelfServiceFlatpak(t *testing.T) {
 	})
 
 	// The window moved at the 0.1.0-alpha.11 prep: a server of the release under development supports agents from
-	// alpha.10 on, so an agent before alpha.10 is outside the window and gets no bundle at all, and the A10-6 gate (no
+	// alpha.10 on (alpha.11 on since the 0.1.0-alpha.12 prep), so an agent before alpha.10 is outside the window and gets no bundle at all, and the A10-6 gate (no
 	// available packages and no Flatpak content for it) can no longer be reached here. The gate itself stays covered by
 	// TestSoftwareOlderAgentGated (server/internal/compiler).
 	t.Run("A10-6 an agent before alpha.10 is outside the window", func(t *testing.T) {

@@ -263,6 +263,24 @@
       "type": "software.request_withdrawn",
       "occurred_at": "2026-11-04T08:00:43Z",
       "data": {}
+    },
+    {
+      "event_seq": 45,
+      "type": "reboot.deferred",
+      "occurred_at": "2026-11-04T08:00:44Z",
+      "data": {}
+    },
+    {
+      "event_seq": 46,
+      "type": "reboot.performed",
+      "occurred_at": "2026-11-04T08:00:45Z",
+      "data": {}
+    },
+    {
+      "event_seq": 47,
+      "type": "reboot.failed",
+      "occurred_at": "2026-11-04T08:00:46Z",
+      "data": {}
     }
   ]
 }
