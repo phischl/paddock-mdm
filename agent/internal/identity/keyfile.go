@@ -4,7 +4,8 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // Findings of CheckKeyFile.
@@ -30,38 +31,54 @@ type KeyFileCheck struct {
 	RepairErr error
 }
 
-// CheckKeyFile inspects a private key file without following symlinks. A loose mode on a regular file of the
-// effective user is repaired with chmod 0600: the content is unchanged and the file stays usable. A symlink, special
-// file or file of another user is not repaired: whoever owns it or controls its target may have read or replaced the
-// key, so a chown would only legitimize it.
+// CheckKeyFile inspects a private key file. See OpenKeyFile.
 func CheckKeyFile(path string) KeyFileCheck {
-	return checkKeyFile(path, os.Geteuid())
+	c, f := OpenKeyFile(path)
+	if f != nil {
+		_ = f.Close()
+	}
+	return c
 }
 
-func checkKeyFile(path string, euid int) KeyFileCheck {
+// OpenKeyFile opens a private key file without following a symlink and judges the open descriptor, so that type,
+// owner, mode and every later read refer to the same file (no check-then-use race). A loose mode on a regular file
+// of the effective user is repaired with fchmod 0600: the content is unchanged and the file stays usable. A symlink,
+// special file or file of another user is not repaired: whoever owns it or controls its target may have read or
+// replaced the key, so a chown would only legitimize it. The file is returned for reading unless it is absent or
+// refused; the caller closes it.
+func OpenKeyFile(path string) (KeyFileCheck, *os.File) {
+	return openKeyFile(path, os.Geteuid())
+}
+
+func openKeyFile(path string, euid int) (KeyFileCheck, *os.File) {
 	c := KeyFileCheck{Path: path}
-	fi, err := os.Lstat(path)
+	// O_NONBLOCK keeps a FIFO from blocking the open; it has no effect on regular files.
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			c.Finding, c.Refuse = KeyFileNotRegular, true
 		}
-		return c
+		return c, nil
 	}
-	if !fi.Mode().IsRegular() {
+	f := os.NewFile(uintptr(fd), path)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+		_ = f.Close()
 		c.Finding, c.Refuse = KeyFileNotRegular, true
-		return c
+		return c, nil
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != euid {
+	if int(st.Uid) != euid {
+		_ = f.Close()
 		c.Finding, c.Refuse = KeyFileWrongOwner, true
-		return c
+		return c, nil
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
+	if st.Mode&0o077 != 0 {
 		c.Finding = KeyFileLooseMode
-		if err := os.Chmod(path, 0o600); err != nil {
+		if err := f.Chmod(0o600); err != nil {
 			c.RepairErr = err
 		} else {
 			c.Repaired = true
 		}
 	}
-	return c
+	return c, f
 }

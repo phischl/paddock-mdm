@@ -169,3 +169,36 @@ func TestKeyFileSymlinkRefused(t *testing.T) {
 		t.Fatalf("%d key file events, want 1", n)
 	}
 }
+
+// TestSigningKeySymlinkReportedAndUsed: a symlinked sign.key is reported once but stays in use, so the device keeps
+// checking in (design contract 8).
+func TestSigningKeySymlinkReportedAndUsed(t *testing.T) {
+	g := testgw.New(t)
+	a := newAgent(t, g)
+	path := a.d.Layout.IdentityKey()
+	real := path + ".real"
+	if err := os.Rename(path, real); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, path); err != nil {
+		t.Fatal(err)
+	}
+	n := checkins(g)
+	a.Cycle(context.Background())
+	a.Cycle(context.Background())
+	if checkins(g) <= n {
+		t.Fatal("the device stopped checking in")
+	}
+	c := len(keyFileEvents(t, a))
+	for _, e := range eventsOf(g, protocol.EventTamperProtectedFileChanged) {
+		if strings.Contains(string(e.Data), protocol.TamperReasonKeyFileInsecure) && strings.Contains(string(e.Data), "sign.key") {
+			c++
+		}
+	}
+	if c != 1 {
+		t.Fatalf("%d sign.key events, want 1", c)
+	}
+	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink was replaced: %v, %v", fi, err)
+	}
+}
