@@ -28,12 +28,12 @@ as the offline backup copy (see `openbao.md` for the custodian procedure; it ser
 fleetd), and publish only the public key:
 
 ```sh
-minisign -G -p paddock-release.pub -s paddock-release.key   # offline; choose a strong passphrase
+minisign -G -E -p paddock-release.pub -s paddock-release.key   # offline; strong passphrase; -E = Ed25519 (Go tool)
 ```
 
 The key must be an Ed25519 key: the agent accepts signature files of at most 4 KiB (ADR 0043 decision 5). The Go
-minisign command from version 0.4.0 creates post-quantum SLH-DSA keys by default, whose signatures are about 8 KB;
-with that tool add `-E` to `-G`.
+minisign command from version 0.4.0 creates post-quantum SLH-DSA keys by default, whose signatures are about 8 KB,
+so the command above passes `-E`. The reference (C) minisign creates Ed25519 keys and needs no `-E`.
 
 Then give the key to the release workflow (once, and again after a rotation):
 

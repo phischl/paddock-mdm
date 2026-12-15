@@ -157,8 +157,8 @@ v=0.1.0-alpha.1
 rel="$work/rel/$v" signed="$work/signed" keys="$work/keys"
 mkdir -p "$rel" "$keys"
 (cd "$root/agent" && GOTOOLCHAIN=auto go build -o "$keys/minisign" aead.dev/minisign/cmd/minisign)
-printf 'throwaway passphrase\n' | "$keys/minisign" -G -p "$keys/release.pub" -s "$keys/release.key" >/dev/null
-printf 'other passphrase\n' | "$keys/minisign" -G -p "$keys/other.pub" -s "$keys/other.key" >/dev/null
+printf 'throwaway passphrase\n' | "$keys/minisign" -G -E -p "$keys/release.pub" -s "$keys/release.key" >/dev/null
+printf 'other passphrase\n' | "$keys/minisign" -G -E -p "$keys/other.pub" -s "$keys/other.key" >/dev/null
 for arch in amd64 arm64; do echo "paddockd $arch" >"$rel/paddockd_${v}_linux_${arch}-unsigned"; done
 for pkg in paddock-agent paddock-supervisor paddock-revoke; do echo "$pkg" >"$rel/${pkg}_${v}_amd64-unsigned.deb"; done
 echo paddock-self-service >"$rel/paddock-self-service_${v}_all-unsigned.deb"
