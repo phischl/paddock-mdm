@@ -418,6 +418,8 @@ type Device struct {
 	UninstallReason              *string
 	HardwareUuidSharedSince      *time.Time
 	HardwareUuidSharedReportedAt *time.Time
+	SecretsPublicKey             []byte
+	SecretsKeyUpdatedAt          *time.Time
 }
 
 type DeviceAlert struct {
@@ -879,6 +881,8 @@ type ManagedFile struct {
 	UpdatedAt            time.Time
 	SensitiveConfirmedAt *time.Time
 	SensitiveConfirmedBy uuid.NullUUID
+	ContentEncoding      string
+	Triggers             []string
 }
 
 type ManagedUnit struct {

@@ -83,6 +83,16 @@
           "name": "content",
           "before": "sha256:1f206b11c23e28cc250ded7fc0098d3823a8467a54340f1ac4e535cb8544493f (3 bytes)",
           "after": null
+        },
+        {
+          "name": "content_encoding",
+          "before": "text",
+          "after": null
+        },
+        {
+          "name": "triggers",
+          "before": [],
+          "after": null
         }
       ]
     },
@@ -193,6 +203,16 @@
           "name": "content",
           "before": null,
           "after": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 (0 bytes)"
+        },
+        {
+          "name": "content_encoding",
+          "before": null,
+          "after": "text"
+        },
+        {
+          "name": "triggers",
+          "before": null,
+          "after": []
         }
       ]
     },

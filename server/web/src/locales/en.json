@@ -352,6 +352,7 @@
     "unsupported_compression": "The package's control archive uses a compression Paddock does not read. Build it with dpkg-deb -Zgzip or -Zzstd.",
     "repository_not_ready": "The repository's signing key is still being generated. Try again in a minute.",
     "in_use": "This item is still in use. Remove what uses it first.",
+    "limit_reached": "The organization has reached the limit for this kind of item. Remove one first.",
     "path_not_allowed": "This path is not allowed. Use a path below /etc/, /usr/local/etc/ or /opt/ outside the denied paths.",
     "unit_not_allowed": "This unit is not allowed. Units of Paddock, Himmelblau, Fleet, SSH, GDM and systemd itself are protected.",
     "fingerprint_mismatch": "The key's fingerprint does not match the one you entered.",
@@ -610,7 +611,8 @@
       "event_seq_reset": "The event numbering of the device {target} was reset: highest number {reported_high} after {previous_high} (counter reset)",
       "clock_drift": "The clock of the device {target} differs from the server's by {offset_s, number} seconds (threshold {threshold_s, number} seconds)",
       "clock_drift_cleared": "The clock of the device {target} is back within {threshold_s, number} seconds of the server's",
-      "os_release_changed": "The operating system of the device {target} changed from {old_id} {old_version_id} to {new_id} {new_version_id}"
+      "os_release_changed": "The operating system of the device {target} changed from {old_id} {old_version_id} to {new_id} {new_version_id}",
+      "secrets_key_changed": "The encryption key of the device {target} changed from {old_fingerprint} to {new_fingerprint}"
     },
     "revocation": {
       "requested": "{actor} requested to {action, select, lock {lock} destroy {destroy} other {revoke}} {hostname}",

@@ -1,6 +1,7 @@
 package declarative
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -565,7 +566,8 @@ func (f ManagedFile) Key() Key { return scopedKey(f.DeviceGroup, f.Path) }
 
 func (f ManagedFile) fields() []field {
 	return []field{{"path", f.Path}, {"device_group", optional(f.DeviceGroup)}, {"mode", f.Mode}, {"owner", f.Owner},
-		{"group", f.Group}, {"content", ContentSummary(f.Content)}}
+		{"group", f.Group}, {"content", ContentSummary(f.Content)}, {"content_encoding", cmp.Or(f.ContentEncoding, "text")},
+		{"triggers", list(f.Triggers)}}
 }
 
 // Key is the natural key of a managed unit: device group and unit.

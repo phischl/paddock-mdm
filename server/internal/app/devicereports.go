@@ -1,7 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/phischl/paddock-mdm/pkg/escrow"
 	"github.com/phischl/paddock-mdm/pkg/protocol"
+	"github.com/phischl/paddock-mdm/pkg/secretbox"
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
 	"github.com/phischl/paddock-mdm/server/internal/domain/audit"
 	"github.com/phischl/paddock-mdm/server/internal/domain/components"
@@ -67,6 +71,54 @@ func (d *DeviceReports) RecordFleetReport(ctx context.Context, hb ingest.Heartbe
 		return q.RecordFleetEnrollmentReset(ctx, pgstore.RecordFleetEnrollmentResetParams{ResetAt: *hb.FleetEnrollmentResetAt,
 			DeviceID: hb.DeviceID})
 	})
+}
+
+// RecordSecretsKey stores the encryption key a heartbeat carries for a device of the organization in ctx that is not
+// retired or rejected (plan M22 decision 17). Every stored key queues a recompile, so that the device's secrets are
+// sealed to it; the first key is stored without an audit event, a key that replaces a different stored key records
+// device.secrets_key_changed with the fingerprints of both. A heartbeat received before the stored key's, one of a
+// suspected clone and a key that is not secretbox.KeySize bytes change nothing; the last is logged without its value.
+// A quarantined device stores its key too: the agent reports it only until a check-in succeeded, which the gateway
+// already answered.
+func (d *DeviceReports) RecordSecretsKey(ctx context.Context, hb ingest.Heartbeat) error {
+	key := hb.SecretsPublicKey
+	if len(key) == 0 || hb.CloneSuspected {
+		return nil
+	}
+	if len(key) != secretbox.KeySize {
+		slog.WarnContext(ctx, "ignoring a device encryption key of the wrong size", "device_id", hb.DeviceID, "length", len(key))
+		return nil
+	}
+	spec := ActionSpec{Code: audit.CodeDeviceSecretsKeyChanged, Target: &audit.Target{Type: "device", ID: hb.DeviceID.String()}}
+	_, err := d.runner.RecordOnceOrChange(ctx, spec, func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error) {
+		dev, err := q.LockDevice(ctx, hb.DeviceID)
+		if err != nil {
+			return false, notFound(err)
+		}
+		if dev.State == device.StateRetired || dev.State == device.StateRejected || bytes.Equal(dev.SecretsPublicKey, key) ||
+			dev.SecretsKeyUpdatedAt != nil && !dev.SecretsKeyUpdatedAt.Before(hb.ReceivedAt) {
+			return false, nil
+		}
+		if _, err := q.StoreDeviceSecretsKey(ctx, pgstore.StoreDeviceSecretsKeyParams{SecretsPublicKey: key,
+			ReceivedAt: hb.ReceivedAt, DeviceID: hb.DeviceID}); err != nil {
+			return false, err
+		}
+		rec.StateChanged(statechange.ScopeDevice, hb.DeviceID)
+		if dev.SecretsPublicKey == nil {
+			return false, nil
+		}
+		rec.SetParam("old_fingerprint", secretsKeyFingerprint(dev.SecretsPublicKey))
+		rec.SetParam("new_fingerprint", secretsKeyFingerprint(key))
+		return true, nil
+	})
+	return err
+}
+
+// secretsKeyFingerprint is the first 8 hex characters of the SHA-256 of a public key: enough to tell keys apart in the
+// audit trail, and the only key material it holds (plan M22 decision 17).
+func secretsKeyFingerprint(key []byte) string {
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:4])
 }
 
 // RecordStatus materializes a heartbeat into device_status; an older heartbeat never overwrites a newer one. A heartbeat

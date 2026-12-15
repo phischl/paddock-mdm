@@ -29,6 +29,10 @@ SET last_contact_at = EXCLUDED.last_contact_at, applied_bundle_version = EXCLUDE
     reboot_due_at = EXCLUDED.reboot_due_at, reboot_deferrals_used = EXCLUDED.reboot_deferrals_used
 WHERE device_status.last_contact_at IS NULL OR device_status.last_contact_at <= EXCLUDED.last_contact_at;
 
+-- The agent version the device reported last; '' before its first check-in.
+-- name: GetDeviceAgentVersion :one
+SELECT coalesce((SELECT agent_version FROM device_status WHERE device_id = @device_id), '')::text AS agent_version;
+
 -- The clock state of a device (plan M8b decision 14): the offset of its newest materialized check-in and since when
 -- its clock drifts.
 -- name: GetDeviceClockState :one

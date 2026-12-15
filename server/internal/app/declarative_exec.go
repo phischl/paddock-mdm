@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/domain/declarative"
 	"github.com/phischl/paddock-mdm/server/internal/domain/devicegroup"
 	"github.com/phischl/paddock-mdm/server/internal/domain/loginsettings"
+	"github.com/phischl/paddock-mdm/server/internal/domain/managedconfig"
 	"github.com/phischl/paddock-mdm/server/internal/domain/patchsla"
 	"github.com/phischl/paddock-mdm/server/internal/domain/privilege"
 	"github.com/phischl/paddock-mdm/server/internal/domain/software"
@@ -340,7 +342,8 @@ func (ex *configExec) file(ctx context.Context, c declarative.Change) error {
 		return err
 	}
 	f := (*ex.desired.ManagedFiles)[ex.item(c)]
-	next := pgstore.ManagedFile{Path: f.Path, Mode: f.Mode, Owner: f.Owner, Grp: f.Group, Content: f.Content}
+	next := pgstore.ManagedFile{Path: f.Path, Mode: f.Mode, Owner: f.Owner, Grp: f.Group, Content: f.Content,
+		ContentEncoding: cmp.Or(f.ContentEncoding, managedconfig.EncodingText), Triggers: nonNil(f.Triggers)}
 	roots, err := operatorRoots(ctx, ex.q)
 	if err != nil {
 		return err
@@ -350,19 +353,23 @@ func (ex *configExec) file(ctx context.Context, c declarative.Change) error {
 		return err
 	}
 	sensitive := tier == policy.TierSensitive
+	current := uuid.Nil
 	if c.Action == declarative.ActionUpdate {
-		// Changing a file that was on a sensitive path needs the same rule (ADR 0034 decision 2).
-		old, err := ex.q.GetManagedFile(ctx, ex.id(c))
+		current = ex.id(c)
+		// Changing a file that was sensitive needs the same rule (ADR 0034 decision 2).
+		old, err := ex.q.GetManagedFile(ctx, current)
 		if err != nil {
 			return err
 		}
-		oldTier, _ := policy.Classify(old.Path, old.Mode, roots)
-		sensitive = sensitive || (oldTier == policy.TierSensitive && fileChanged(old, next))
+		sensitive = sensitive || (ManagedFileTier(old, roots) == policy.TierSensitive && fileChanged(old, next))
 	}
 	if sensitive {
 		if err := ex.requireAdminApproval(ctx, "may manage files on sensitive paths"); err != nil {
 			return err
 		}
+	}
+	if err := requireBase64Slot(ctx, ex.q, current, next); err != nil {
+		return err
 	}
 	at, by := confirmation(ctx, tier == policy.TierSensitive)
 	if c.Action == declarative.ActionCreate {
@@ -372,13 +379,14 @@ func (ex *configExec) file(ctx context.Context, c declarative.Change) error {
 		}
 		_, err = ex.q.InsertManagedFile(ctx, pgstore.InsertManagedFileParams{
 			ID: uuid.Must(uuid.NewV7()), OrganizationID: ex.p.OrganizationID, DeviceGroupID: nullID(group), Path: next.Path,
-			Mode: next.Mode, Owner: next.Owner, Grp: next.Grp, Content: next.Content, SensitiveConfirmedAt: at,
-			SensitiveConfirmedBy: by,
+			Mode: next.Mode, Owner: next.Owner, Grp: next.Grp, Content: next.Content, ContentEncoding: next.ContentEncoding,
+			Triggers: next.Triggers, SensitiveConfirmedAt: at, SensitiveConfirmedBy: by,
 		})
 	} else {
 		_, err = ex.q.UpdateManagedFile(ctx, pgstore.UpdateManagedFileParams{
 			ID: ex.id(c), Path: next.Path, Mode: next.Mode, Owner: next.Owner, Grp: next.Grp, Content: next.Content,
-			SetSensitive: true, SensitiveConfirmedAt: at, SensitiveConfirmedBy: by,
+			ContentEncoding: next.ContentEncoding, Triggers: next.Triggers, SetSensitive: true, SensitiveConfirmedAt: at,
+			SensitiveConfirmedBy: by,
 		})
 	}
 	if db.IsUniqueViolation(err, "") {

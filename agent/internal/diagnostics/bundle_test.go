@@ -16,7 +16,7 @@ import (
 // credential of the organization's Paddock repository and the content of a managed file, which an administrator may
 // fill with anything.
 var secretBundleFields = []string{"inventory.enroll_secret", "software.repository.password", "resources.spec:file.content",
-	"software.packages.denied.reason"}
+	"resources.spec:file.content_base64", "software.packages.denied.reason"}
 
 // resourceSpecs are the spec types of the resource types the server puts into bundle.Resources.
 var resourceSpecs = map[string]reflect.Type{
