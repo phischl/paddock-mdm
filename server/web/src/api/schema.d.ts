@@ -3160,7 +3160,9 @@ export interface paths {
          *     key or runs an agent before 0.1.0-alpha.13, with secrets_key_invalid when the secret cannot be sealed to the
          *     key the device reported, with secrets_unavailable when the secret could not be read for sealing, and with
          *     secrets_truncated when the device's resources name more secrets than a bundle carries (params resource_id;
-         *     plan M22 decision 23). A software warning names the
+         *     plan M22 decision 23). A resource the device must not lose that way (a network profile) is not left out:
+         *     the device keeps its current bundle with secrets_held (params resource_id and reason, one of the four codes)
+         *     until the cause is fixed. A software warning names the
          *     assignment and catalog entry it concerns.
          *     The search matches the hostname and the code. A device, assignment or entry of another organization matches
          *     nothing.
@@ -8832,9 +8834,9 @@ export interface components {
              * @description The catalog entry of that assignment.
              */
             catalog_entry_id: string | null;
-            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated, secrets_unsupported, secrets_key_invalid, secrets_unavailable or secrets_truncated; the list of codes may grow. */
+            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated or secrets_held; the list of codes may grow. */
             code: string;
-            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, the secrets_ codes resource_id); never user names or secret values. */
+            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, the secrets_ codes resource_id, secrets_held also reason); never user names or secret values. */
             params: {
                 [key: string]: unknown;
             };

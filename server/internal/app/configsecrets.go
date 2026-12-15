@@ -180,9 +180,9 @@ func (c *ConfigSecrets) Rotate(ctx context.Context, id uuid.UUID, value []byte) 
 	return out, err
 }
 
-// Delete removes a secret and the values sealed from it (audited: config_secret.deleted with name and version). A
-// secret a configuration still references (a network profile, PDK-1187) is in_use: their foreign keys refuse the
-// deletion. Nothing carries an unreferenced secret, so nothing is recompiled.
+// Delete removes a secret and the values sealed from it (audited: config_secret.deleted with name and version) and
+// recompiles the organization's devices, so a device that holds its bundle for the secret is compiled again. A secret
+// a configuration still references (a network profile, PDK-1187) is in_use: their foreign keys refuse the deletion.
 func (c *ConfigSecrets) Delete(ctx context.Context, id uuid.UUID) error {
 	spec := SpecConfigSecretDelete
 	spec.Target = &audit.Target{Type: "config_secret", ID: id.String()}
@@ -198,7 +198,15 @@ func (c *ConfigSecrets) Delete(ctx context.Context, id uuid.UUID) error {
 		if db.IsForeignKeyViolation(err) {
 			return problem.InUse.WithDetail("a configuration references the secret; remove the reference first")
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		org, err := orgOf(ctx)
+		if err != nil {
+			return err
+		}
+		rec.StateChanged(statechange.ScopeOrg, org)
+		return nil
 	})
 }
 

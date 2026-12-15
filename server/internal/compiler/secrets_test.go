@@ -2,6 +2,7 @@ package compiler_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	amqp "github.com/rabbitmq/amqp091-go"
 
 	"github.com/phischl/paddock-mdm/pkg/bundle"
 	"github.com/phischl/paddock-mdm/pkg/secretbox"
@@ -24,6 +26,8 @@ type fakeTransit struct {
 	mu     sync.Mutex
 	values map[string]transitEntry
 	calls  int
+	// down makes every decryption of these organizations fail as an unreachable OpenBao would.
+	down map[uuid.UUID]bool
 }
 
 type transitEntry struct {
@@ -36,9 +40,12 @@ func (f *fakeTransit) DecryptContext(_ context.Context, key string, org uuid.UUI
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	if f.down[org] {
+		return nil, errors.New("bao: decrypt: dial tcp: connection refused")
+	}
 	e, ok := f.values[ciphertext]
 	if !ok || key != app.ConfigSecretsKey || e.org != org || e.field != field {
-		return nil, errors.New("bound to another context")
+		return nil, fmt.Errorf("bao: decrypt: %w: bound to another context", bao.ErrRefused)
 	}
 	return []byte(e.value), nil
 }
@@ -60,7 +67,7 @@ type secretsWorld struct {
 
 func newSecretsWorld(t *testing.T) *secretsWorld {
 	t.Helper()
-	tr := &fakeTransit{values: map[string]transitEntry{}}
+	tr := &fakeTransit{values: map[string]transitEntry{}, down: map[uuid.UUID]bool{}}
 	w := &secretsWorld{world: newWorldConfig(t, func(c *compiler.Config) { c.Secrets = tr }), transit: tr,
 		uses: map[uuid.UUID]map[string][]uuid.UUID{}, dropped: map[uuid.UUID][]string{}}
 	w.comp.SetSecretUses(func(device uuid.UUID) map[string][]uuid.UUID {
@@ -271,7 +278,7 @@ func TestSecretsSealFailure(t *testing.T) {
 	}
 }
 
-// TestSecretsUnavailable: a secret Transit cannot decrypt, or one missing from the compile's snapshot, leaves out only
+// TestSecretsUnavailable: a secret Transit refuses to decrypt, or one missing from the compile's snapshot, leaves out only
 // the resources that name it, with secrets_unavailable, on every device that names it; the round succeeds, the other
 // resources keep their secrets, no cache row is written for it and a failed decryption is tried once per round.
 func TestSecretsUnavailable(t *testing.T) {
@@ -341,5 +348,183 @@ func TestSecretsTruncated(t *testing.T) {
 	ws := w.warnings(d)
 	if len(ws) != 1 || ws[0].code != compiler.WarningSecretsTruncated || ws[0].params["resource_id"] != last {
 		t.Fatalf("warnings %+v", ws)
+	}
+}
+
+// TestSecretsTransientFailure (decisions-alpha13 §M22): a Transit failure that may pass on a retry fails the round;
+// the device keeps its published bundle and its cache row, and the next round after recovery publishes the new value.
+func TestSecretsTransientFailure(t *testing.T) {
+	w := newSecretsWorld(t)
+	sid := uuid.New()
+	w.store(sid, 1, "first-marker-value")
+	d, private := w.keyedDevice(compiler.SecretsAgent)
+	w.use(d, "hold:network:wifi:office", sid)
+	w.mustCompile(statechange.ScopeDevice, d)
+	seq := w.version(d)
+	before := w.fetch(d).Secrets
+
+	w.store(sid, 2, "second-marker-value")
+	w.transit.mu.Lock()
+	w.transit.down[w.org] = true
+	w.transit.mu.Unlock()
+	if err := w.compile(statechange.ScopeDevice, d); err == nil {
+		t.Fatal("a Transit outage did not fail the round")
+	}
+	if got := w.version(d); got != seq || !slices.Equal(w.fetch(d).Secrets, before) {
+		t.Fatalf("the bundle moved during the outage: seq %d -> %d", seq, got)
+	}
+	var version int64
+	if err := w.super.QueryRow(context.Background(), "SELECT secret_version FROM device_sealed_secret WHERE device_id = $1", d).Scan(&version); err != nil || version != 1 {
+		t.Fatalf("cache row version %d, %v; want the old row only", version, err)
+	}
+
+	w.transit.mu.Lock()
+	w.transit.down[w.org] = false
+	w.transit.mu.Unlock()
+	w.mustCompile(statechange.ScopeDevice, d)
+	if got := w.version(d); got != seq+1 {
+		t.Fatalf("after recovery seq %d, want %d", got, seq+1)
+	}
+	if v, err := open(t, w.fetch(d), private, sid); err != nil || v != "second-marker-value" {
+		t.Fatalf("after recovery: %q, %v", v, err)
+	}
+}
+
+// TestSecretsHold (decisions-alpha13 §M22): a resource whose reference holds and cannot get its secret, for a permanent
+// reason, keeps the device on its current bundle with secrets_held naming the resource and the reason, while a dropping
+// reference is left out as before. The fix recompiles the device: an agent upgrade through the reconcile loop, a
+// replaced secret through the organization's state change.
+func TestSecretsHold(t *testing.T) {
+	w := newSecretsWorld(t)
+	sid, refused := uuid.New(), uuid.New()
+	w.store(sid, 1, "marker-value")
+	w.exec(`INSERT INTO config_secret (id, organization_id, name, ciphertext) VALUES ($1, $2, 'refused', 'vault:v1:refused')`,
+		refused, w.org)
+	old, private := w.keyedDevice("0.1.0-alpha.12")
+	held, heldKey := w.keyedDevice(compiler.SecretsAgent)
+	dropping, _ := w.keyedDevice(compiler.SecretsAgent)
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	seqOld, seqHeld := w.version(old), w.version(held)
+
+	w.use(old, "hold:network:wifi:office", sid)
+	w.use(held, "hold:network:wifi:guest", refused)
+	w.use(dropping, "network:wifi:guest", refused)
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	for name, c := range map[string]struct {
+		dev    uuid.UUID
+		seq    int64
+		res    string
+		reason string
+	}{
+		"old agent":          {old, seqOld, "hold:network:wifi:office", compiler.WarningSecretsUnsupported},
+		"refused by Transit": {held, seqHeld, "hold:network:wifi:guest", compiler.WarningSecretsUnavailable},
+	} {
+		if got := w.version(c.dev); got != c.seq {
+			t.Errorf("%s: a held device was published: seq %d -> %d", name, c.seq, got)
+		}
+		if got := w.droppedOf(c.dev); len(got) != 0 {
+			t.Errorf("%s: a holding resource was dropped: %v", name, got)
+		}
+		ws := w.warnings(c.dev)
+		if len(ws) != 1 || ws[0].code != compiler.WarningSecretsHeld || ws[0].params["resource_id"] != c.res || ws[0].params["reason"] != c.reason {
+			t.Errorf("%s: warnings %+v", name, ws)
+		}
+		if n := w.sealedRows(c.dev); n != 0 {
+			t.Errorf("%s: %d cache rows", name, n)
+		}
+	}
+	if got := w.droppedOf(dropping); !slices.Equal(got, []string{"network:wifi:guest"}) {
+		t.Fatalf("the dropping resource: %v", got)
+	}
+	if ws := w.warnings(dropping); len(ws) != 1 || ws[0].code != compiler.WarningSecretsUnavailable {
+		t.Fatalf("the dropping device: %+v", ws)
+	}
+
+	// The agent upgrade: the reconcile loop selects the device by its agent version and publishes the secret.
+	w.exec("UPDATE device_status SET agent_version = $2 WHERE device_id = $1", old, compiler.SecretsAgent)
+	if err := w.comp.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := open(t, w.fetch(old), private, sid); err != nil || v != "marker-value" || w.version(old) != seqOld+1 {
+		t.Fatalf("after the agent upgrade: %q, %v, seq %d", v, err, w.version(old))
+	}
+	// The replaced secret: app.ConfigSecrets.Rotate queues the organization's state change (TestConfigSecretsWriteOnly).
+	w.store(refused, 2, "fixed-marker-value")
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	if v, err := open(t, w.fetch(held), heldKey, refused); err != nil || v != "fixed-marker-value" || w.version(held) != seqHeld+1 {
+		t.Fatalf("after the replacement: %q, %v, seq %d", v, err, w.version(held))
+	}
+	if ws := w.warnings(held); len(ws) != 0 {
+		t.Fatalf("warnings after the fix: %+v", ws)
+	}
+}
+
+// ackRecorder records what the consumer did with each delivery.
+type ackRecorder struct {
+	mu      sync.Mutex
+	acked   map[uint64]bool
+	requeue map[uint64]bool
+}
+
+func (a *ackRecorder) Ack(tag uint64, _ bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.acked[tag] = true
+	return nil
+}
+
+func (a *ackRecorder) Nack(tag uint64, _ bool, requeue bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.requeue[tag] = requeue
+	return nil
+}
+
+func (a *ackRecorder) Reject(tag uint64, requeue bool) error { return a.Nack(tag, false, requeue) }
+
+// TestFailedOrganizationDoesNotBlockOthers (decisions-alpha13 §M22): in one batch, an organization whose compile fails
+// (OpenBao unreachable for its secrets) is requeued alone; the other organization's devices are published and its
+// state changes acknowledged.
+func TestFailedOrganizationDoesNotBlockOthers(t *testing.T) {
+	w := newSecretsWorld(t)
+	sid := uuid.New()
+	w.store(sid, 1, "marker-value")
+	d, _ := w.keyedDevice(compiler.SecretsAgent)
+	w.use(d, "hold:network:wifi:office", sid)
+	other := uuid.Must(uuid.NewV7())
+	otherDev := uuid.Must(uuid.NewV7())
+	w.exec("INSERT INTO organization (id, slug, name, status) VALUES ($1, $2, 'O', 'active')", other, "o"+other.String()[24:])
+	w.exec("INSERT INTO device (id, organization_id, hostname, state) VALUES ($1, $2, 'h', 'active')", otherDev, other)
+	w.transit.mu.Lock()
+	w.transit.down[w.org] = true
+	w.transit.mu.Unlock()
+
+	rec := &ackRecorder{acked: map[uint64]bool{}, requeue: map[uint64]bool{}}
+	var batch []amqp.Delivery
+	for i, ev := range []statechange.Event{
+		{OrganizationID: w.org, Scope: statechange.ScopeDevice, ID: d},
+		{OrganizationID: other, Scope: statechange.ScopeDevice, ID: otherDev},
+	} {
+		body, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch = append(batch, amqp.Delivery{Acknowledger: rec, DeliveryTag: uint64(i + 1), Body: body})
+	}
+	if err := w.comp.Process(context.Background(), batch); err != nil {
+		t.Fatal(err)
+	}
+	if !rec.requeue[1] || rec.acked[1] {
+		t.Fatalf("the failing organization's state change: acked %t, requeued %t", rec.acked[1], rec.requeue[1])
+	}
+	if !rec.acked[2] || rec.requeue[2] {
+		t.Fatalf("the other organization's state change: acked %t, requeued %t", rec.acked[2], rec.requeue[2])
+	}
+	var seq int64
+	if err := w.super.QueryRow(context.Background(), "SELECT bundle_seq FROM device WHERE id = $1", otherDev).Scan(&seq); err != nil || seq != 1 {
+		t.Fatalf("the other organization's device: seq %d, %v", seq, err)
+	}
+	if got := w.version(d); got != 0 {
+		t.Fatalf("the failing organization's device was published: seq %d", got)
 	}
 }

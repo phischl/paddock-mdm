@@ -2,9 +2,11 @@ package compiler
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	amqp "github.com/rabbitmq/amqp091-go"
 
 	"github.com/phischl/paddock-mdm/pkg/bundle"
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
@@ -91,14 +93,21 @@ func (c *Compiler) SetLadderRecheck(fn func(ctx context.Context, org uuid.UUID) 
 const SecretsAgent = secretsAgent
 
 // SetSecretUses makes every rendered bundle name the secrets uses returns for its device, as resource IDs with the
-// secret IDs each names, so a test exercises sealing before a section references a secret. dropped receives the
-// resource IDs the compiler left out.
+// secret IDs each names, so a test exercises sealing before a section references a secret; a resource ID starting
+// with "hold:" holds. dropped receives the resource IDs the compiler left out.
 func (c *Compiler) SetSecretUses(uses func(device uuid.UUID) map[string][]uuid.UUID, dropped func(device uuid.UUID, resource string)) {
 	c.secretUses = func(device uuid.UUID, _ *bundle.Bundle) []secretUse {
 		var out []secretUse
 		for resource, ids := range uses(device) {
-			out = append(out, secretUse{resource: resource, secrets: ids, drop: func() { dropped(device, resource) }})
+			out = append(out, secretUse{resource: resource, secrets: ids, drop: func() { dropped(device, resource) },
+				hold: strings.HasPrefix(resource, "hold:")})
 		}
 		return out
 	}
+}
+
+// Process runs one batch through the consumer's processing with a fresh failure streak.
+func (c *Compiler) Process(ctx context.Context, batch []amqp.Delivery) error {
+	var r retryState
+	return c.process(ctx, batch, &r)
 }

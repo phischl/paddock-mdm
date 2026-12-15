@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -52,5 +53,38 @@ func TestCollectDebounces(t *testing.T) {
 	close(closed)
 	if _, open := collect(ctx, closed, time.Millisecond, time.Millisecond, 1); open {
 		t.Fatal("closed channel reported open")
+	}
+}
+
+// TestRetryStreak: the pause before a failed batch is requeued doubles from RetryPause to MaxRetryPause, a failure is
+// a warning only when it starts a streak or its error changes, and success ends the streak (decisions-alpha13 §M22:
+// a long OpenBao seal must not flood the log).
+func TestRetryStreak(t *testing.T) {
+	var r retryState
+	sealed := errors.New("bao: sealed")
+	var pauses []time.Duration
+	var warns []bool
+	for range 7 {
+		p, w := r.failed(sealed)
+		pauses, warns = append(pauses, p), append(warns, w)
+	}
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second,
+		80 * time.Second, 80 * time.Second}
+	for i := range want {
+		if pauses[i] != want[i] {
+			t.Fatalf("pauses %v, want %v", pauses, want)
+		}
+	}
+	if !warns[0] || warns[1] || warns[6] {
+		t.Fatalf("warnings %v, want only the first", warns)
+	}
+	if _, w := r.failed(errors.New("bao: 503")); !w {
+		t.Fatal("a new error was not logged")
+	}
+	if n := r.succeeded(); n != 8 {
+		t.Fatalf("streak of %d, want 8", n)
+	}
+	if p, w := r.failed(sealed); p != RetryPause || !w {
+		t.Fatalf("after recovery: pause %v warn %t", p, w)
 	}
 }

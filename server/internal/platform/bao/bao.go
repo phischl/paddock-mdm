@@ -434,8 +434,14 @@ func (c *Client) writeCiphertext(ctx context.Context, path string, body map[stri
 	return ct, nil
 }
 
+// ErrRefused marks an error of DecryptContext for which OpenBao answered with a client error (4xx): it refused this
+// ciphertext, context or token, and the same request will fail again. Any other error (unreachable, sealed, 5xx,
+// timeout) may pass on a retry.
+var ErrRefused = errors.New("bao: request refused")
+
 // DecryptContext decrypts a ciphertext of Encrypt or WrappedDataKey ("vault:vN:…") with the derived Transit key under
-// the context of the organization and field; a ciphertext made for another organization or field fails.
+// the context of the organization and field; a ciphertext made for another organization or field fails with
+// ErrRefused.
 func (c *Client) DecryptContext(ctx context.Context, key string, org uuid.UUID, field ContextField, ciphertext string) (
 	[]byte, error,
 ) {
@@ -446,6 +452,10 @@ func (c *Client) DecryptContext(ctx context.Context, key string, org uuid.UUID, 
 		"ciphertext": ciphertext,
 		"context":    OrganizationContext(org, field),
 	})
+	var resp *api.ResponseError
+	if errors.As(err, &resp) && resp.StatusCode >= 400 && resp.StatusCode < 500 {
+		return nil, fmt.Errorf("bao: decrypt: %w: %w", ErrRefused, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("bao: decrypt: %w", err)
 	}
