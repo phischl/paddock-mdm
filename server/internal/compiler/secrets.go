@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -24,15 +26,21 @@ import (
 // reference (plan M22 decision 23). An older agent would apply a resource without its secret, so it gets none.
 const secretsAgent = "0.1.0-alpha.13" //nolint:gosec // an agent version, not a credential
 
-// Compile warning codes of the configuration secrets (plan M22 decision 23). params: resource_id.
+// Compile warning codes of the configuration secrets (plan M22 decision 23). params: resource_id. Each leaves the
+// resource out of the device's bundle and never fails the compile of the organization's other devices.
 const (
 	// WarningSecretsUnsupported: the device has reported no encryption key or its agent is older than secretsAgent, so a
 	// resource that names a secret is left out.
 	WarningSecretsUnsupported = "secrets_unsupported" //nolint:gosec // a warning code, not a credential
 	// WarningSecretsKeyInvalid: a secret cannot be sealed to the key the device reported (a low-order X25519 point, for
-	// example), so the resources that name it are left out; the other devices are not affected (PDK-1185 security
-	// review).
+	// example), so the resources that name it are left out (PDK-1185 security review).
 	WarningSecretsKeyInvalid = "secrets_key_invalid" //nolint:gosec // a warning code, not a credential
+	// WarningSecretsUnavailable: a secret could not be read for sealing (Transit refused or failed the decryption, or the
+	// secret is not in the compile's snapshot), so the resources that name it are left out until the next compile.
+	WarningSecretsUnavailable = "secrets_unavailable" //nolint:gosec // a warning code, not a credential
+	// WarningSecretsTruncated: the resources of the device name more secrets than a bundle carries (bundle.MaxSecrets);
+	// in resource ID order, a resource whose secrets would exceed the bound is left out.
+	WarningSecretsTruncated = "secrets_truncated" //nolint:gosec // a warning code, not a credential
 )
 
 // secretUse is a rendered resource that names configuration secrets. drop removes it from the bundle when the device
@@ -53,6 +61,8 @@ type orgSecrets struct {
 	stored map[uuid.UUID]pgstore.ListConfigSecretsForCompileRow
 	sealed map[uuid.UUID]map[uuid.UUID]pgstore.ListDeviceSealedSecretsRow
 	plain  map[uuid.UUID][]byte
+	// unreadable are the secrets whose decryption failed in the round.
+	unreadable map[uuid.UUID]bool
 }
 
 func loadSecrets(ctx context.Context, q *pgstore.Queries, ids []uuid.UUID) (*orgSecrets, error) {
@@ -61,7 +71,8 @@ func loadSecrets(ctx context.Context, q *pgstore.Queries, ids []uuid.UUID) (*org
 		return nil, fmt.Errorf("list config secrets: %w", err)
 	}
 	s := &orgSecrets{stored: make(map[uuid.UUID]pgstore.ListConfigSecretsForCompileRow, len(stored)),
-		sealed: map[uuid.UUID]map[uuid.UUID]pgstore.ListDeviceSealedSecretsRow{}, plain: map[uuid.UUID][]byte{}}
+		sealed: map[uuid.UUID]map[uuid.UUID]pgstore.ListDeviceSealedSecretsRow{}, plain: map[uuid.UUID][]byte{},
+		unreadable: map[uuid.UUID]bool{}}
 	for _, r := range stored {
 		s.stored[r.ID] = r
 	}
@@ -102,52 +113,63 @@ type sealedSecrets struct {
 }
 
 // sealSecrets seals the secrets that uses name to the device's key (plan M22 decisions 21 and 23). A device without a
-// key or with an agent older than secretsAgent gets none: each use is dropped with secrets_unsupported. A secret is
-// taken from the cache while its version and the device key's SHA-256 match the cached row, else decrypted through
-// Transit and sealed anew. A secret that cannot be sealed to the device's key drops its uses with secrets_key_invalid
-// and never fails the compile of other devices; a Transit failure does fail the round, which the consumer retries.
-func (c *Compiler) sealSecrets(ctx context.Context, org uuid.UUID, t compileTarget, uses []secretUse, s *orgSecrets) (sealedSecrets, error) {
+// key or with an agent older than secretsAgent gets none: each use is dropped with secrets_unsupported. Uses are taken
+// in resource ID order until their secrets would exceed bundle.MaxSecrets, the rest are dropped with
+// secrets_truncated. A secret is taken from the cache while its version and the device key's SHA-256 match the cached
+// row, else decrypted through Transit and sealed anew. A secret that cannot be sealed to the device's key drops its
+// uses with secrets_key_invalid, one that cannot be read drops them with secrets_unavailable; neither writes a cache
+// row nor fails the compile of other devices.
+func (c *Compiler) sealSecrets(ctx context.Context, org uuid.UUID, t compileTarget, uses []secretUse, s *orgSecrets) sealedSecrets {
 	var out sealedSecrets
 	if len(uses) == 0 {
-		return out, nil
+		return out
 	}
 	if len(t.secretsKey) != secretbox.KeySize || buildinfo.OlderRelease(t.agent, secretsAgent) {
 		for _, u := range uses {
 			out.warnings = append(out.warnings, resourceWarning(WarningSecretsUnsupported, u.resource))
 			u.drop()
 		}
-		return out, nil
+		return out
+	}
+	uses = slices.SortedFunc(slices.Values(uses), func(a, b secretUse) int { return strings.Compare(a.resource, b.resource) })
+	wanted := map[uuid.UUID]bool{}
+	kept := uses[:0:0]
+	for _, u := range uses {
+		more := 0
+		for _, id := range slices.Compact(slices.SortedFunc(slices.Values(u.secrets), compareIDs)) {
+			if !wanted[id] {
+				more++
+			}
+		}
+		if len(wanted)+more > bundle.MaxSecrets {
+			out.warnings = append(out.warnings, resourceWarning(WarningSecretsTruncated, u.resource))
+			u.drop()
+			continue
+		}
+		for _, id := range u.secrets {
+			wanted[id] = true
+		}
+		kept = append(kept, u)
 	}
 	sum := sha256.Sum256(t.secretsKey)
 	keyHash := hex.EncodeToString(sum[:])
 	sealed := map[uuid.UUID]bundle.Secret{}
-	failed := map[uuid.UUID]bool{}
-	for _, u := range uses {
-		for _, id := range u.secrets {
-			if _, done := sealed[id]; done || failed[id] {
-				continue
-			}
-			sec, write, err := c.sealOne(ctx, org, t, id, keyHash, s)
-			var keyErr *sealKeyError
-			switch {
-			case errors.As(err, &keyErr):
-				slog.WarnContext(ctx, "a configuration secret cannot be sealed to the device's key; its resources are left out",
-					"device_id", t.id, "secret_id", id, "error", keyErr.err)
-				failed[id] = true
-				continue
-			case err != nil:
-				return sealedSecrets{}, err
-			}
-			sealed[id] = sec
-			if write != nil {
-				out.writes = append(out.writes, *write)
-			}
+	failed := map[uuid.UUID]string{}
+	for _, id := range slices.SortedFunc(maps.Keys(wanted), compareIDs) {
+		sec, write, code := c.sealOne(ctx, org, t, id, keyHash, s)
+		if code != "" {
+			failed[id] = code
+			continue
+		}
+		sealed[id] = sec
+		if write != nil {
+			out.writes = append(out.writes, *write)
 		}
 	}
 	carried := map[uuid.UUID]bool{}
-	for _, u := range uses {
-		if slices.ContainsFunc(u.secrets, func(id uuid.UUID) bool { return failed[id] }) {
-			out.warnings = append(out.warnings, resourceWarning(WarningSecretsKeyInvalid, u.resource))
+	for _, u := range kept {
+		if code := failure(u.secrets, failed); code != "" {
+			out.warnings = append(out.warnings, resourceWarning(code, u.resource))
 			u.drop()
 			continue
 		}
@@ -156,62 +178,72 @@ func (c *Compiler) sealSecrets(ctx context.Context, org uuid.UUID, t compileTarg
 		}
 	}
 	out.keep = []uuid.UUID{}
-	for id := range carried {
+	for _, id := range slices.SortedFunc(maps.Keys(carried), compareIDs) {
 		out.list = append(out.list, sealed[id])
 		out.keep = append(out.keep, id)
 	}
 	out.writes = slices.DeleteFunc(out.writes, func(w pgstore.UpsertDeviceSealedSecretParams) bool { return !carried[w.SecretID] })
-	slices.SortFunc(out.list, func(a, b bundle.Secret) int {
-		switch {
-		case a.ID < b.ID:
-			return -1
-		case a.ID > b.ID:
-			return 1
-		}
-		return 0
-	})
-	return out, nil
+	return out
 }
 
-// sealKeyError is a failure of secretbox.Seal: the device's key, not the server, is at fault.
-type sealKeyError struct{ err error }
+// compareIDs orders IDs by their canonical text, the order of Bundle.Secrets.
+func compareIDs(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) }
 
-func (e *sealKeyError) Error() string { return e.err.Error() }
+// failure is the warning code of the first failed secret of ids, or "" when none failed.
+func failure(ids []uuid.UUID, failed map[uuid.UUID]string) string {
+	for _, id := range ids {
+		if code := failed[id]; code != "" {
+			return code
+		}
+	}
+	return ""
+}
 
-// sealOne returns the sealed secret id for the device and, on a cache miss, the cache row to write with the bundle.
+// sealOne returns the sealed secret id for the device and, on a cache miss, the cache row to write with the bundle; on
+// a failure it returns the warning code instead. A failed decryption is remembered for the round, so a Transit outage
+// costs one call per secret, not one per device.
 func (c *Compiler) sealOne(ctx context.Context, org uuid.UUID, t compileTarget, id uuid.UUID, keyHash string, s *orgSecrets) (
-	bundle.Secret, *pgstore.UpsertDeviceSealedSecretParams, error,
+	bundle.Secret, *pgstore.UpsertDeviceSealedSecretParams, string,
 ) {
 	stored, ok := s.stored[id]
 	if !ok {
-		return bundle.Secret{}, nil, fmt.Errorf("configuration secret %s is not in the compile's snapshot", id)
+		slog.WarnContext(ctx, "a configuration secret a resource names is not in the compile's snapshot; its resources are left out",
+			"device_id", t.id, "secret_id", id)
+		return bundle.Secret{}, nil, WarningSecretsUnavailable
 	}
 	// The additional data binds the canonical lower-case UUID text, which the agent's bundle.OpenSecret uses too.
 	secretID, deviceID := id.String(), t.id.String()
 	if row, hit := s.sealed[t.id][id]; hit && row.SecretVersion == stored.Version && row.DeviceKeySha256 == keyHash {
 		return bundle.Secret{ID: secretID, Version: stored.Version, Enc: base64.StdEncoding.EncodeToString(row.Enc),
-			Ciphertext: base64.StdEncoding.EncodeToString(row.Ciphertext)}, nil, nil
+			Ciphertext: base64.StdEncoding.EncodeToString(row.Ciphertext)}, nil, ""
+	}
+	if s.unreadable[id] {
+		return bundle.Secret{}, nil, WarningSecretsUnavailable
 	}
 	plain, ok := s.plain[id]
 	if !ok {
-		if c.cfg.Secrets == nil {
-			return bundle.Secret{}, nil, errors.New("no Transit client for config-secrets configured")
+		err := errors.New("no Transit client for config-secrets configured")
+		if c.cfg.Secrets != nil {
+			plain, err = c.cfg.Secrets.DecryptContext(ctx, app.ConfigSecretsKey, org, bao.ConfigSecretField(id), stored.Ciphertext)
 		}
-		var err error
-		plain, err = c.cfg.Secrets.DecryptContext(ctx, app.ConfigSecretsKey, org, bao.ConfigSecretField(id), stored.Ciphertext)
 		if err != nil {
-			return bundle.Secret{}, nil, fmt.Errorf("decrypt configuration secret %s: %w", id, err)
+			slog.WarnContext(ctx, "decrypting a configuration secret failed; its resources are left out until the next compile",
+				"secret_id", id, "error", err)
+			s.unreadable[id] = true
+			return bundle.Secret{}, nil, WarningSecretsUnavailable
 		}
 		s.plain[id] = plain
 	}
 	enc, ct, err := secretbox.Seal(t.secretsKey, deviceID, secretID, stored.Version, plain)
 	if err != nil {
-		return bundle.Secret{}, nil, &sealKeyError{err: err}
+		slog.WarnContext(ctx, "a configuration secret cannot be sealed to the device's key; its resources are left out",
+			"device_id", t.id, "secret_id", id, "error", err)
+		return bundle.Secret{}, nil, WarningSecretsKeyInvalid
 	}
 	write := &pgstore.UpsertDeviceSealedSecretParams{DeviceID: t.id, SecretID: id, OrganizationID: org,
 		SecretVersion: stored.Version, DeviceKeySha256: keyHash, Enc: enc, Ciphertext: ct}
 	return bundle.Secret{ID: secretID, Version: stored.Version, Enc: base64.StdEncoding.EncodeToString(enc),
-		Ciphertext: base64.StdEncoding.EncodeToString(ct)}, write, nil
+		Ciphertext: base64.StdEncoding.EncodeToString(ct)}, write, ""
 }
 
 func resourceWarning(code, resource string) compileWarning {

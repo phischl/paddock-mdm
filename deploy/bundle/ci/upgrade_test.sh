@@ -338,6 +338,28 @@ fi
 rm "$work/w/prev/cp/.secrets/time_ticket_ladder_key" "$key"
 if out="$(lib ladder_key_generated 2>&1)"; then failed "a missing key passes: $out"; else pass "a missing key fails"; fi
 
+# --- config_secrets_key_present -------------------------------------------------------------------------------------
+# Steps 5 and 9 (PDK-1186): ./paddock check --online with the root token reports the config-secrets item as PASS.
+printf '{"root_token": "s.fixture-root"}\n' >"$work/w/init.json"
+lib_cs() {
+  CHECK_TEXT="$1" lib eval 'cp_paddock() { [[ "$BAO_TOKEN" == s.fixture-root && "$*" == "check --online" ]] || return 3; printf "%s\n" "$CHECK_TEXT"; return 1; }; config_secrets_key_present'
+}
+if out="$(lib_cs 'FAIL  postgres: something else
+PASS  openbao: transit key config-secrets and its policies' 2>&1)" && [[ "$out" == *"present"* && "$out" != *fixture-root* ]]; then
+  pass "a PASS line of the item passes, whatever the other items say"
+else failed "config_secrets_key_present, PASS: $out"; fi
+if out="$(lib_cs 'FAIL  openbao: transit key config-secrets and its policies
+      - the key does not exist' 2>&1)"; then failed "a FAIL of the item passes: $out"; elif [[ "$out" == *"does not exist"* && "$out" != *fixture-root* ]]; then
+  pass "a FAIL of the item fails and names the problem"
+else failed "config_secrets_key_present, FAIL: $out"; fi
+if out="$(lib_cs 'WARN  openbao: transit key config-secrets and its policies' 2>&1)"; then failed "a WARN of the item passes: $out"; else
+  pass "a WARN of the item fails"
+fi
+if out="$(lib_cs 'PASS  postgres: connection budget' 2>&1)"; then failed "a check without the item passes: $out"; else
+  pass "a check without the item fails"
+fi
+rm "$work/w/init.json"
+
 # --- compiler_acl_current -------------------------------------------------------------------------------------------
 # lib_acl <reply>: the three probes against a stubbed Valkey that answers <reply> to every command.
 lib_acl() {

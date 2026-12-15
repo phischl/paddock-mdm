@@ -3,6 +3,7 @@ package compiler_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -267,5 +268,78 @@ func TestSecretsSealFailure(t *testing.T) {
 	}
 	if v, err := open(t, w.fetch(good), private, sid); err != nil || v != "marker-value" {
 		t.Fatalf("the other device: %q, %v", v, err)
+	}
+}
+
+// TestSecretsUnavailable: a secret Transit cannot decrypt, or one missing from the compile's snapshot, leaves out only
+// the resources that name it, with secrets_unavailable, on every device that names it; the round succeeds, the other
+// resources keep their secrets, no cache row is written for it and a failed decryption is tried once per round.
+func TestSecretsUnavailable(t *testing.T) {
+	w := newSecretsWorld(t)
+	good, refused, missing := uuid.New(), uuid.New(), uuid.New()
+	w.store(good, 1, "good-marker-value")
+	w.exec(`INSERT INTO config_secret (id, organization_id, name, ciphertext) VALUES ($1, $2, 'refused', 'vault:v1:not-for-this-context')`,
+		refused, w.org)
+	d1, private := w.keyedDevice(compiler.SecretsAgent)
+	d2, _ := w.keyedDevice(compiler.SecretsAgent)
+	for _, d := range []uuid.UUID{d1, d2} {
+		w.mu.Lock()
+		w.uses[d] = map[string][]uuid.UUID{"network:wifi:a-good": {good}, "network:wifi:b-refused": {good, refused},
+			"network:wifi:c-missing": {missing}}
+		w.mu.Unlock()
+	}
+	if err := w.compile(statechange.ScopeOrg, w.org); err != nil {
+		t.Fatalf("an unreadable secret failed the round: %v", err)
+	}
+	for _, d := range []uuid.UUID{d1, d2} {
+		b := w.fetch(d)
+		if len(b.Secrets) != 1 || b.Secrets[0].ID != good.String() {
+			t.Fatalf("secrets %+v", b.Secrets)
+		}
+		if got := w.droppedOf(d); !slices.Equal(got, []string{"network:wifi:b-refused", "network:wifi:c-missing"}) {
+			t.Fatalf("dropped %v", got)
+		}
+		ws := w.warnings(d)
+		if len(ws) != 2 || ws[0].code != compiler.WarningSecretsUnavailable || ws[1].code != compiler.WarningSecretsUnavailable {
+			t.Fatalf("warnings %+v", ws)
+		}
+		if n := w.sealedRows(d); n != 1 {
+			t.Fatalf("%d cache rows, want only the good secret's", n)
+		}
+	}
+	if v, err := open(t, w.fetch(d1), private, good); err != nil || v != "good-marker-value" {
+		t.Fatalf("the good secret: %q, %v", v, err)
+	}
+	if n := w.transit.decrypts(); n != 2 {
+		t.Fatalf("%d decryptions, want one per secret in the round", n)
+	}
+}
+
+// TestSecretsTruncated: a device whose resources name more secrets than bundle.MaxSecrets keeps the resources in
+// resource ID order up to the bound; the next one is left out with secrets_truncated, so the agent never receives a
+// bundle it refuses.
+func TestSecretsTruncated(t *testing.T) {
+	w := newSecretsWorld(t)
+	d, _ := w.keyedDevice(compiler.SecretsAgent)
+	uses := map[string][]uuid.UUID{}
+	for i := range bundle.MaxSecrets + 1 {
+		id := uuid.New()
+		w.store(id, 1, fmt.Sprintf("value-%d", i))
+		uses[fmt.Sprintf("network:wifi:r-%03d", i)] = []uuid.UUID{id}
+	}
+	w.mu.Lock()
+	w.uses[d] = uses
+	w.mu.Unlock()
+	w.mustCompile(statechange.ScopeDevice, d)
+	if b := w.fetch(d); len(b.Secrets) != bundle.MaxSecrets {
+		t.Fatalf("%d secrets, want %d", len(b.Secrets), bundle.MaxSecrets)
+	}
+	last := fmt.Sprintf("network:wifi:r-%03d", bundle.MaxSecrets)
+	if got := w.droppedOf(d); !slices.Equal(got, []string{last}) {
+		t.Fatalf("dropped %v, want [%s]", got, last)
+	}
+	ws := w.warnings(d)
+	if len(ws) != 1 || ws[0].code != compiler.WarningSecretsTruncated || ws[0].params["resource_id"] != last {
+		t.Fatalf("warnings %+v", ws)
 	}
 }

@@ -717,10 +717,7 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		b.Software = softwareSection
 		b.Reboot = rebootSection
 	}
-	sealed, err := c.sealSecrets(ctx, org, t, c.secretUses(t.id, &b), secrets)
-	if err != nil {
-		return rendered{}, false, nil, err
-	}
+	sealed := c.sealSecrets(ctx, org, t, c.secretUses(t.id, &b), secrets)
 	b.Secrets = sealed.list
 	warnings = append(warnings, sealed.warnings...)
 	content, err := bundle.ContentSHA256(b)

@@ -111,12 +111,15 @@ func (c *ConfigSecrets) Create(ctx context.Context, name string, value []byte) (
 	var out ConfigSecret
 	id := uuid.New()
 	spec := SpecConfigSecretCreate
-	spec.Target = &audit.Target{Type: "config_secret", ID: id.String(), Display: name}
+	// The name is recorded only once it is valid: a value pasted into the name field by mistake must never reach the
+	// immutable audit trail through the failure event.
+	spec.Target = &audit.Target{Type: "config_secret", ID: id.String()}
 	err := c.runner.RunTx(ctx, ScopeOrg, spec, func(ctx context.Context, q *pgstore.Queries, rec Recorder) error {
-		rec.SetParam("name", name)
 		if err := validateConfigSecret(name, value); err != nil {
 			return err
 		}
+		rec.SetTarget(audit.Target{Type: "config_secret", ID: id.String(), Display: name})
+		rec.SetParam("name", name)
 		org, err := orgOf(ctx)
 		if err != nil {
 			return err
