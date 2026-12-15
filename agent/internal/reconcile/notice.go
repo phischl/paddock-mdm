@@ -86,8 +86,37 @@ func gdmProfile(sys System) []byte {
 	return withSystemDB(data, gdmSystemDB)
 }
 
+// gdmProfileStrict is gdmProfile, but a profile that exists and cannot be read is an error: the caller would
+// otherwise overwrite it and drop its lines.
+func gdmProfileStrict(sys System) ([]byte, error) {
+	for _, path := range []string{GDMProfile, gdmProfileDefault} {
+		data, found, err := readProfile(sys, path)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			return withSystemDB(data, gdmSystemDB), nil
+		}
+	}
+	return withSystemDB([]byte("user-db:user\n"), gdmSystemDB), nil
+}
+
+// readProfile reads a dconf profile; found is false only when the file does not exist.
+func readProfile(sys System, path string) (data []byte, found bool, err error) {
+	data, _, err = sys.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, fmt.Errorf("read %s: %w", path, err)
+	case data == nil:
+		return nil, false, fmt.Errorf("read %s: not a regular file", path)
+	}
+	return data, true, nil
+}
+
 // withSystemDB returns profile unchanged if it has the line db, otherwise with it added after the user database
-// (the first database is the writable one) or, without one, first.
+// (the first database is the writable one; after the last such line) or, without one, first.
 func withSystemDB(profile []byte, db string) []byte {
 	lines := strings.SplitAfter(string(profile), "\n")
 	at := 0
@@ -95,7 +124,7 @@ func withSystemDB(profile []byte, db string) []byte {
 		if strings.TrimSpace(line) == db {
 			return profile
 		}
-		if at == 0 && strings.HasPrefix(line, "user-db:") {
+		if strings.HasPrefix(line, "user-db:") {
 			at = i + 1
 		}
 	}

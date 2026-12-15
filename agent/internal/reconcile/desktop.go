@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"strings"
+	"time"
 
 	"github.com/phischl/paddock-mdm/pkg/bundle"
 )
@@ -71,7 +72,7 @@ func desktopKeys(s bundle.Desktop) []dconfKey {
 
 // renderDesktop returns the desired content of every file the policy owns; nil means absent. GDMProfile is
 // included while the greeter setting needs it, as the login notice does.
-func (d *Desktop) renderDesktop(s bundle.Desktop) map[string][]byte {
+func (d *Desktop) renderDesktop(s bundle.Desktop) (map[string][]byte, error) {
 	want := map[string][]byte{}
 	if keys := desktopKeys(s); len(keys) > 0 {
 		var keyfile, locks strings.Builder
@@ -91,23 +92,37 @@ func (d *Desktop) renderDesktop(s bundle.Desktop) map[string][]byte {
 		}
 		want[DesktopLocal] = []byte(keyfile.String())
 		want[DesktopLocks] = []byte(locks.String())
-		want[DesktopUserProfile] = d.userProfile()
+		profile, err := d.userProfile()
+		if err != nil {
+			return nil, err
+		}
+		want[DesktopUserProfile] = profile
 	}
 	if s.HideUserList {
 		want[DesktopGDM] = []byte(managedHeader + "[org/gnome/login-screen]\ndisable-user-list=true\n")
 		// The greeter reads gdm.d only through its own profile; the login notice keeps the same one.
-		want[GDMProfile] = gdmProfile(d.Sys)
+		if d.Sys.PackageInstalled("gdm3") {
+			profile, err := gdmProfileStrict(d.Sys)
+			if err != nil {
+				return nil, err
+			}
+			want[GDMProfile] = profile
+		}
 	}
-	return want
+	return want, nil
 }
 
 // userProfile is the session profile with the local system database: the existing one, else a user database only.
-func (d *Desktop) userProfile() []byte {
-	data, _, err := d.Sys.ReadFile(DesktopUserProfile)
-	if err != nil || data == nil {
+// A profile that exists and cannot be read is an error, so that it is never overwritten without its other lines.
+func (d *Desktop) userProfile() ([]byte, error) {
+	data, found, err := readProfile(d.Sys, DesktopUserProfile)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
 		data = []byte("user-db:user\n")
 	}
-	return withSystemDB(data, desktopSystemDB)
+	return withSystemDB(data, desktopSystemDB), nil
 }
 
 func (d *Desktop) spec(r bundle.Resource) (bundle.Desktop, error) {
@@ -131,21 +146,56 @@ func (d *Desktop) Residue() bool {
 	return false
 }
 
+// compiled are the databases `dconf update` builds from a .d directory, with the Paddock files that go into them.
+var compiled = []struct {
+	db    string
+	files []string
+}{
+	{"/etc/dconf/db/local", []string{DesktopLocal, DesktopLocks}},
+	{"/etc/dconf/db/gdm", []string{DesktopGDM}},
+}
+
 // changes lists the files that differ from want; the profiles are only judged while the policy needs them and are
-// never removed.
-func (d *Desktop) changes(want map[string][]byte) []string {
-	var out []string
+// never removed. stale reports a compiled database that is missing or older than a Paddock file in its .d directory
+// while the policy wants one: a failed `dconf update`, or dconf-cli installed later, must be retried (the compiled
+// database is what makes the keys and locks effective).
+func (d *Desktop) changes(want map[string][]byte) (paths []string, stale bool) {
 	for _, path := range desktopFiles {
 		if !fileIs(d.Sys, path, want[path]) {
-			out = append(out, path)
+			paths = append(paths, path)
 		}
 	}
 	for _, path := range []string{DesktopUserProfile, GDMProfile} {
 		if want[path] != nil && !fileIs(d.Sys, path, want[path]) {
-			out = append(out, path)
+			paths = append(paths, path)
 		}
 	}
-	return out
+	if d.Sys.PackageInstalled("dconf-cli") {
+		for _, c := range compiled {
+			stale = stale || d.dbStale(c.db, c.files, want)
+		}
+	}
+	return paths, stale
+}
+
+// dbStale reports whether the compiled database db predates one of the wanted files.
+func (d *Desktop) dbStale(db string, files []string, want map[string][]byte) bool {
+	wanted := false
+	var newest time.Time
+	for _, path := range files {
+		if want[path] == nil {
+			continue
+		}
+		wanted = true
+		if _, info, err := d.Sys.ReadFile(path); err == nil && info != nil && info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+	}
+	if !wanted {
+		return false
+	}
+	_, info, err := d.Sys.ReadFile(db)
+	return err != nil || info == nil || info.ModTime().Before(newest)
 }
 
 // Plan implements Reconciler.
@@ -154,9 +204,17 @@ func (d *Desktop) Plan(_ context.Context, r bundle.Resource) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	want, err := d.renderDesktop(s)
+	if err != nil {
+		return nil, err
+	}
+	paths, stale := d.changes(want)
 	var out []string
-	for _, path := range d.changes(d.renderDesktop(s)) {
+	for _, path := range paths {
 		out = append(out, "desktop "+path)
+	}
+	if stale {
+		out = append(out, "desktop dconf update")
 	}
 	return out, nil
 }
@@ -167,9 +225,12 @@ func (d *Desktop) Apply(ctx context.Context, r bundle.Resource) Result {
 	if err != nil {
 		return errorResult(r.ID, err)
 	}
-	want := d.renderDesktop(s)
-	changes := d.changes(want)
-	if len(changes) == 0 {
+	want, err := d.renderDesktop(s)
+	if err != nil {
+		return errorResult(r.ID, err)
+	}
+	changes, stale := d.changes(want)
+	if len(changes) == 0 && !stale {
 		return Result{ID: r.ID, Status: OK}
 	}
 	var errs []error

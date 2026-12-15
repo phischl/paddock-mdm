@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile/fakesys"
@@ -15,6 +16,7 @@ func desktopFixture(t *testing.T) (*fakesys.System, *reconcile.Desktop) {
 	t.Helper()
 	sys := fakesys.New()
 	sys.Packages["dconf-cli"] = true
+	sys.Packages["gdm3"] = true
 	return sys, &reconcile.Desktop{Sys: sys}
 }
 
@@ -160,11 +162,12 @@ func TestDesktopUserProfile(t *testing.T) {
 	ctx := context.Background()
 	r := desktopResource(t, bundle.Desktop{LockOnSuspend: true})
 	for name, c := range map[string]struct{ before, after string }{
-		"user only":   {"user-db:user\n", "user-db:user\nsystem-db:local\n"},
-		"other db":    {"user-db:user\nsystem-db:site\n", "user-db:user\nsystem-db:local\nsystem-db:site\n"},
-		"has local":   {"user-db:user\nsystem-db:site\nsystem-db:local\n", "user-db:user\nsystem-db:site\nsystem-db:local\n"},
-		"no newline":  {"user-db:user", "user-db:user\nsystem-db:local\n"},
-		"absent file": {"", "user-db:user\nsystem-db:local\n"},
+		"user only":    {"user-db:user\n", "user-db:user\nsystem-db:local\n"},
+		"other db":     {"user-db:user\nsystem-db:site\n", "user-db:user\nsystem-db:local\nsystem-db:site\n"},
+		"has local":    {"user-db:user\nsystem-db:site\nsystem-db:local\n", "user-db:user\nsystem-db:site\nsystem-db:local\n"},
+		"no newline":   {"user-db:user", "user-db:user\nsystem-db:local\n"},
+		"absent file":  {"", "user-db:user\nsystem-db:local\n"},
+		"two user dbs": {"user-db:user\nuser-db:extra\nsystem-db:site\n", "user-db:user\nuser-db:extra\nsystem-db:local\nsystem-db:site\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sys, d := desktopFixture(t)
@@ -248,5 +251,70 @@ func TestDesktopFailures(t *testing.T) {
 	sys.FailCmd = "dconf update"
 	if res := d.Apply(ctx, desktopResource(t, bundle.Desktop{LockOnSuspend: true})); res.Status != reconcile.Error {
 		t.Fatalf("dconf failure %+v", res)
+	}
+}
+
+// TestDesktopRetriesDconfUpdate: a failed `dconf update`, or dconf-cli installed later, leaves the compiled database
+// missing or stale; the next pass plans and runs the update and reports Changed, then nothing.
+func TestDesktopRetriesDconfUpdate(t *testing.T) {
+	ctx := context.Background()
+	sys, d := desktopFixture(t)
+	r := desktopResource(t, bundle.Desktop{LockOnSuspend: true, HideUserList: true})
+	sys.FailCmd = "dconf update"
+	if res := d.Apply(ctx, r); res.Status != reconcile.Error {
+		t.Fatalf("first apply %+v", res)
+	}
+	sys.FailCmd = ""
+	sys.TakeCalls()
+	if changes, _ := d.Plan(ctx, r); !slices.Equal(changes, []string{"desktop dconf update"}) {
+		t.Fatalf("plan %v", changes)
+	}
+	if res := d.Apply(ctx, r); res.Status != reconcile.Changed {
+		t.Fatalf("retry %+v", res)
+	}
+	if calls := sys.TakeCalls(); !slices.Contains(calls, "dconf update") {
+		t.Fatalf("calls %v", calls)
+	}
+	if res := d.Apply(ctx, r); res.Status != reconcile.OK {
+		t.Fatalf("third apply %+v", res)
+	}
+	// A compiled database older than the keyfile is stale as well.
+	sys.Files[reconcile.DesktopLocal].ModTime = time.Now().Add(time.Hour)
+	if changes, _ := d.Plan(ctx, r); !slices.Equal(changes, []string{"desktop dconf update"}) {
+		t.Fatalf("stale plan %v", changes)
+	}
+	// Without dconf-cli there is nothing to compile with, so nothing is pending.
+	sys.Packages["dconf-cli"] = false
+	if changes, _ := d.Plan(ctx, r); len(changes) != 0 {
+		t.Fatalf("plan without dconf-cli %v", changes)
+	}
+}
+
+// TestDesktopUnreadableProfile: a profile that exists but cannot be read is an error, never overwritten.
+func TestDesktopUnreadableProfile(t *testing.T) {
+	ctx := context.Background()
+	sys, d := desktopFixture(t)
+	sys.Files[reconcile.DesktopUserProfile] = &fakesys.File{Symlink: true, Mode: 0o777}
+	r := desktopResource(t, bundle.Desktop{LockOnSuspend: true})
+	if res := d.Apply(ctx, r); res.Status != reconcile.Error || sys.Files[reconcile.DesktopLocal] != nil || !sys.Files[reconcile.DesktopUserProfile].Symlink {
+		t.Fatalf("apply %+v", res)
+	}
+	if _, err := d.Plan(ctx, r); err == nil {
+		t.Fatal("plan accepted an unreadable profile")
+	}
+	delete(sys.Files, reconcile.DesktopUserProfile)
+	sys.Files[reconcile.GDMProfile] = &fakesys.File{Symlink: true, Mode: 0o777}
+	if res := d.Apply(ctx, desktopResource(t, bundle.Desktop{HideUserList: true})); res.Status != reconcile.Error {
+		t.Fatalf("greeter profile %+v", res)
+	}
+}
+
+// TestDesktopHideUserListWithoutGDM: without gdm3 the greeter profile is not written, as for the login notice.
+func TestDesktopHideUserListWithoutGDM(t *testing.T) {
+	sys, d := desktopFixture(t)
+	sys.Packages["gdm3"] = false
+	d.Apply(context.Background(), desktopResource(t, bundle.Desktop{HideUserList: true}))
+	if sys.Files[reconcile.GDMProfile] != nil {
+		t.Fatal("greeter profile written without gdm3")
 	}
 }
