@@ -1449,7 +1449,7 @@ with a false statement today, while the change of transaction 1 is in force:
 - **(d) A new state `outcome_unknown`.** − Changes the state check, the API enum, the list filter and every client
   for a rare case. Rejected.
 
-### Decisions (P1 to P6; the numbers are local to this amendment)
+### Decisions (P1 to P7; the numbers are local to this amendment)
 P1. **Marker.** `change_request.attempt_action_id uuid NULL` (migration `00193_change_request_attempt.sql`; the
     number is provisional and becomes the next free one at merge). `passApproved` MUST set it to the executing
     action's ID in the deferred branch (context value `externalPrepareKey` present), after the fingerprint check and
@@ -1471,11 +1471,20 @@ P5. **End event.** New audit code `change_request.outcome_unknown` (closed regis
     `success` only, target the change request, params `change_request_id`, `operation`, `reason`, `change_ref`,
     `body_sha256`, `requested_by`, `approved_by` (the stored `decided_by_name`), `attempt_event_id` (the marker).
     Recorded exactly once per request, in the transaction of the guarded update, on both paths (P3 and P4). The event of the attempted action keeps its own outcome (`unknown` from the reaper, or `failure`).
-    The code is not added to a notification preset.
 P6. **Portal.** A `failed` request with `result_code` `outcome_unknown` MUST show the state chip "Outcome unknown"
     with status `warn` in the list and the detail, and in the detail a warning alert (not the error alert, not the
     text "approved but not carried out") that says the change may be in effect and tells the reader to check the
     target before requesting again. The audit log shows the new code through `audit.change_request.outcome_unknown`.
+
+P7. **Notification.** `change_request.outcome_unknown` MUST join the security preset of notification destinations
+    (maintainer decision 2026-12-15): one line `"change_request.outcome_unknown",` in `securityExplicit` in
+    `server/internal/domain/outbound/presets.go`, next to `change_request.requested`. An approved change of
+    administrator rights or of a sensitive file whose effect is unknown is what the security destination must see;
+    the request itself already goes there, and the event is rare. `change_request.expired` stays outside the preset.
+    `TestSecurityCodesContent` in `server/internal/domain/outbound/presets_test.go` lists the new code among the
+    members and `change_request.expired` among the non-members; a `TestMatches` case asserts that
+    `outbound.Matches(outbound.FilterSecurity, nil, ev)` is true for an event with this code and outcome `success`.
+    `docs/operations/approvals.md` and the preset list in `docs/operations/notifications.md` name the code.
 
 ### Data model and signatures
 ```sql
