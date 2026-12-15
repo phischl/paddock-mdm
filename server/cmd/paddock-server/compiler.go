@@ -85,6 +85,8 @@ func serveCompiler(ctx context.Context, l *config.Loader, common config.Common) 
 		// The read credentials of the Paddock repositories (plan M13c decision 15): decrypt on software-repo-credential.
 		Credentials:  signer,
 		TicketLadder: ladder,
+		// The configuration secrets (plan M22 decision 19): decrypt on config-secrets, sealed to each device's key.
+		Secrets: signer,
 	})
 
 	mqCfg := mq.Config{URL: amqpCfg.URL, User: amqpCfg.User, Password: amqpCfg.Password}

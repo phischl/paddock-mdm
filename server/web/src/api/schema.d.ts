@@ -2191,6 +2191,64 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/config-secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description Roles: org_admin. The organization's configuration secrets (plan M22 decision 20, ADR 0063 decision 2): Wi-Fi
+         *     passphrases and VPN preshared keys that configurations name by ID. A secret's value is never returned; the
+         *     server keeps it only encrypted and delivers it sealed to each device's own key.
+         */
+        get: operations["listConfigSecrets"];
+        put?: never;
+        /**
+         * @description Roles: org_admin. Stores a configuration secret at version 1. The value (1 to 4096 bytes, standard base64 in
+         *     the body) is encrypted with the OpenBao Transit key config-secrets before it is stored and is never returned,
+         *     logged or recorded; the body is not kept, and the operation cannot be requested through a change request. A
+         *     name outside ^[a-z0-9][a-z0-9-]{0,62}$ or a value out of bounds is 400 invalid_request, a name in use 409
+         *     name_taken. Needs a step-up within the last 5 minutes (403 step_up_required); API tokens never have one.
+         */
+        post: operations["createConfigSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/config-secrets/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Roles: org_admin. A configuration secret without its value. 404 not_found when it is unknown or another organization's. */
+        get: operations["getConfigSecret"];
+        /**
+         * @description Roles: org_admin. Replaces the value of a configuration secret; its version rises by one and every device that
+         *     carries the secret gets it sealed anew with its next bundle. The value follows the rules of the create; the
+         *     body is not kept, and the operation cannot be requested through a change request. Needs a step-up within the
+         *     last 5 minutes (403 step_up_required). 404 not_found when the secret is unknown or another organization's.
+         */
+        put: operations["replaceConfigSecretValue"];
+        post?: never;
+        /**
+         * @description Roles: org_admin. Deletes a configuration secret and the values sealed from it. 409 in_use while a
+         *     configuration references it. Needs a step-up within the last 5 minutes (403 step_up_required). 404 not_found
+         *     when the secret is unknown or another organization's.
+         */
+        delete: operations["deleteConfigSecret"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/watched-units": {
         parameters: {
             query?: never;
@@ -3097,7 +3155,10 @@ export interface paths {
          *     an available package named more users than a bundle carries; params users, kept) and flatpak_forbidden (an
          *     entry forbids or uninstalls the flatpak package on the device, so its required or available Flatpak
          *     application is left out; params flatpak_ref) and flatpak_users_truncated (a user-scope Flatpak application
-         *     targeted more users on the device than a bundle carries; params users, kept, flatpak_ref). A warning names the
+         *     targeted more users on the device than a bundle carries; params users, kept, flatpak_ref). A resource that
+         *     names a configuration secret is left out with secrets_unsupported when the device has reported no encryption
+         *     key or runs an agent before 0.1.0-alpha.13, and with secrets_key_invalid when the secret cannot be sealed to
+         *     the key the device reported (params resource_id; plan M22 decision 23). A software warning names the
          *     assignment and catalog entry it concerns.
          *     The search matches the hostname and the code. A device, assignment or entry of another organization matches
          *     nothing.
@@ -8769,9 +8830,9 @@ export interface components {
              * @description The catalog entry of that assignment.
              */
             catalog_entry_id: string | null;
-            /** @description audience_truncated, flatpak_forbidden or flatpak_users_truncated; the list of codes may grow. */
+            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated, secrets_unsupported or secrets_key_invalid; the list of codes may grow. */
             code: string;
-            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref); never user names. */
+            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, secrets_unsupported and secrets_key_invalid resource_id); never user names or secret values. */
             params: {
                 [key: string]: unknown;
             };
@@ -8780,6 +8841,50 @@ export interface components {
              * @description The compile that recorded the warning.
              */
             created_at: string;
+        };
+        /** @description A configuration secret. Its value is never part of a response. */
+        ConfigSecret: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /**
+             * Format: int64
+             * @description 1 at creation; each replacement of the value adds one.
+             */
+            version: number;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description The last replacement of the value.
+             */
+            updated_at: string;
+        };
+        ConfigSecretCreate: {
+            name: string;
+            /**
+             * Format: byte
+             * @description The value, standard base64; 1 to 4096 bytes decoded. Never returned.
+             */
+            value: string;
+        };
+        ConfigSecretValue: {
+            /**
+             * Format: byte
+             * @description The new value, standard base64; 1 to 4096 bytes decoded. Never returned.
+             */
+            value: string;
+        };
+        ConfigSecretPage: {
+            items: components["schemas"]["ConfigSecret"][];
+            page: number;
+            page_size: number;
+            /** @description Matching items, counted up to 10000. */
+            total: number;
+            /** @description More than 10000 items match; total is 10000. */
+            total_capped: boolean;
+            /** @description Applied sort. */
+            sort: string;
         };
         CompileWarningPage: {
             items: components["schemas"]["CompileWarning"][];
@@ -11182,6 +11287,8 @@ export interface components {
         SoftwareRequestSort: "requested_at" | "-requested_at" | "username" | "-username" | "state" | "-state" | "expires_at" | "-expires_at";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
         SoftwareCatalogSort: "name" | "-name" | "category" | "-category" | "created_at" | "-created_at" | "updated_at" | "-updated_at";
+        /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+        ConfigSecretSort: "name" | "-name" | "created_at" | "-created_at" | "updated_at" | "-updated_at";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
         CompileWarningSort: "created_at" | "-created_at" | "hostname" | "-hostname" | "code" | "-code";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
@@ -15002,6 +15109,153 @@ export interface operations {
             403: components["responses"]["Problem"];
             409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
+        };
+    };
+    listConfigSecrets: {
+        parameters: {
+            query?: {
+                /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+                /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+                sort?: components["parameters"]["ConfigSecretSort"];
+                /** @description Case-insensitive substring search over the fields listed in x-paddock-list.search. */
+                q?: components["parameters"]["Search"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of configuration secrets, without values. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigSecretPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    createConfigSecret: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigSecretCreate"];
+            };
+        };
+        responses: {
+            /** @description Created; the value is not part of the response. */
+            201: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigSecret"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+        };
+    };
+    getConfigSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The configuration secret, without its value. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigSecret"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    replaceConfigSecretValue: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigSecretValue"];
+            };
+        };
+        responses: {
+            /** @description The secret with its new version, without its value. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigSecret"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    deleteConfigSecret: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
         };
     };
     getWatchedUnits: {

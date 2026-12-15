@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/phischl/paddock-mdm/pkg/bundle"
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
 	"github.com/phischl/paddock-mdm/server/internal/domain/statechange"
 )
@@ -84,4 +85,20 @@ func (c *Compiler) SetLadderBudget(n int) { c.ladderBudget = n }
 // can make it fail.
 func (c *Compiler) SetLadderRecheck(fn func(ctx context.Context, org uuid.UUID) (bool, error)) {
 	c.ladderRecheck = fn
+}
+
+// SecretsAgent is secretsAgent for the tests of the secrets gate.
+const SecretsAgent = secretsAgent
+
+// SetSecretUses makes every rendered bundle name the secrets uses returns for its device, as resource IDs with the
+// secret IDs each names, so a test exercises sealing before a section references a secret. dropped receives the
+// resource IDs the compiler left out.
+func (c *Compiler) SetSecretUses(uses func(device uuid.UUID) map[string][]uuid.UUID, dropped func(device uuid.UUID, resource string)) {
+	c.secretUses = func(device uuid.UUID, _ *bundle.Bundle) []secretUse {
+		var out []secretUse
+		for resource, ids := range uses(device) {
+			out = append(out, secretUse{resource: resource, secrets: ids, drop: func() { dropped(device, resource) }})
+		}
+		return out
+	}
 }

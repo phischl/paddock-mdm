@@ -221,6 +221,14 @@ Never edit the shipped files of a bundle to change behaviour: `./paddock verify`
 One subsection per release from 0.1.0-alpha.8 on, newest first. Each states what B changes for A's installation. The
 older notes are in the *Archive*.
 
+### 0.1.0-alpha.13, from 0.1.0-alpha.12
+
+**Configuration secrets (PDK-1186, ADR 0063).** The release adds the Transit key `config-secrets` and changes the
+policies `paddock-api` (encrypt) and `paddock-compiler` (decrypt). Run `./paddock upgrade` with `BAO_TOKEN` set: its
+step `openbao` creates both through `./paddock bootstrap openbao`. Without `BAO_TOKEN`, run `./paddock bootstrap
+openbao` with the root token afterwards; until then storing a configuration secret fails. `BAO_TOKEN=… ./paddock check
+--online` reports the key and both policies.
+
 ### 0.1.0-alpha.12, from 0.1.0-alpha.11
 
 The release notes of this release carry these lines (the lines of `CHANGELOG.md` are authoritative):

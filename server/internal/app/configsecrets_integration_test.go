@@ -1,0 +1,204 @@
+package app_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/phischl/paddock-mdm/server/internal/app"
+	"github.com/phischl/paddock-mdm/server/internal/domain/audit"
+	"github.com/phischl/paddock-mdm/server/internal/principal"
+	"github.com/phischl/paddock-mdm/server/internal/problem"
+)
+
+// configMarker is a value no other row of the database holds, so finding it anywhere is a leak.
+const configMarker = "cfg-marker-7a1d0f93c2"
+
+type configSecretWorld struct {
+	harness
+	s    *app.ConfigSecrets
+	keys *fakeKeys
+}
+
+func newConfigSecretWorld(t *testing.T) configSecretWorld {
+	t.Helper()
+	h := newHarness(t)
+	keys := &fakeKeys{}
+	return configSecretWorld{harness: h, keys: keys, s: app.NewConfigSecrets(h.runner, h.orgPool, keys)}
+}
+
+func (w configSecretWorld) column(t *testing.T, id uuid.UUID) (string, int64) {
+	t.Helper()
+	var ct string
+	var version int64
+	if err := w.super.QueryRow(context.Background(), "SELECT ciphertext, version FROM config_secret WHERE id = $1", id).Scan(&ct, &version); err != nil {
+		t.Fatal(err)
+	}
+	return ct, version
+}
+
+// leaks fails when the marker appears in any action, outbox or change-set row of the organization.
+func (w configSecretWorld) leaks(t *testing.T) {
+	t.Helper()
+	for _, query := range []string{
+		"SELECT coalesce(string_agg(params::text, ''), '') FROM action WHERE organization_id = $1",
+		"SELECT coalesce(string_agg(payload::text, ''), '') FROM outbox WHERE organization_id = $1",
+		"SELECT coalesce(string_agg(c::text, ''), '') FROM change_set c WHERE organization_id = $1",
+	} {
+		var all string
+		if err := w.super.QueryRow(context.Background(), query, w.org).Scan(&all); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		if strings.Contains(all, configMarker) {
+			t.Fatalf("the value leaked: %s", query)
+		}
+	}
+}
+
+// TestConfigSecretsWriteOnly is plan M22 decision 20: an administrator with a step-up stores a value only as Transit
+// ciphertext under the organization and the secret's ID, reads never return it, a replacement raises the version, and
+// audit params carry name and version only.
+func TestConfigSecretsWriteOnly(t *testing.T) {
+	w := newConfigSecretWorld(t)
+	admin := stepped(w.org, principal.RoleOrgAdmin)
+	s, err := w.s.Create(admin, "office-wifi", []byte(configMarker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Name != "office-wifi" || s.Version != 1 {
+		t.Fatalf("created %+v", s)
+	}
+	ct, _ := w.column(t, s.ID)
+	if !strings.HasPrefix(ct, "vault:v1:") || strings.Contains(ct, configMarker) {
+		t.Fatalf("stored column %q", ct)
+	}
+	if want := "encrypt config-secrets config_secret:" + s.ID.String(); len(w.keys.calls) != 1 || w.keys.calls[0] != want {
+		t.Fatalf("Transit calls %v, want %q", w.keys.calls, want)
+	}
+	if got, err := w.s.Get(admin, s.ID); err != nil || got != s {
+		t.Fatalf("get %+v, %v", got, err)
+	}
+	list, err := w.s.List(admin, app.ListPage{Sort: "name", Limit: 25})
+	if err != nil || list.Count != 1 || list.Items[0].ID != s.ID {
+		t.Fatalf("list %+v, %v", list, err)
+	}
+
+	rotated, err := w.s.Rotate(admin, s.ID, []byte(configMarker+"-2"))
+	if err != nil || rotated.Version != 2 {
+		t.Fatalf("rotate %+v, %v", rotated, err)
+	}
+	if ct2, v := w.column(t, s.ID); ct2 == ct || v != 2 {
+		t.Fatalf("after rotation: %q v%d", ct2, v)
+	}
+	for code, version := range map[audit.Code]float64{audit.CodeConfigSecretCreated: 1, audit.CodeConfigSecretRotated: 2} {
+		evs := w.events(t, w.org, code)
+		if len(evs) != 1 || evs[0].Params["name"] != "office-wifi" || evs[0].Params["version"] != version || len(evs[0].Params) != 2 {
+			t.Fatalf("%s events %+v", code, evs)
+		}
+	}
+	var changes int
+	if err := w.super.QueryRow(context.Background(),
+		"SELECT count(*) FROM outbox WHERE organization_id = $1 AND payload->>'code' = $2", w.org, string(audit.CodeConfigSecretRotated)).Scan(&changes); err != nil || changes != 1 {
+		t.Fatalf("rotation events %d, %v", changes, err)
+	}
+
+	if err := w.s.Delete(admin, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.s.Get(admin, s.ID); !errors.Is(err, problem.NotFound) {
+		t.Fatalf("get after delete: %v", err)
+	}
+	if evs := w.events(t, w.org, audit.CodeConfigSecretDeleted); len(evs) != 1 || evs[0].Params["version"] != float64(2) {
+		t.Fatalf("delete events %+v", evs)
+	}
+	w.leaks(t)
+}
+
+// TestConfigSecretsRules: only an organization administrator with a fresh step-up writes; bounds and names are
+// checked without naming the value; another organization's secret is not_found for every operation.
+func TestConfigSecretsRules(t *testing.T) {
+	w := newConfigSecretWorld(t)
+	admin := stepped(w.org, principal.RoleOrgAdmin)
+	s, err := w.s.Create(admin, "vpn-psk", []byte(configMarker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied := map[string]context.Context{
+		"no step-up": w.admin(principal.RoleOrgAdmin),
+		"operator":   stepped(w.org, principal.RoleOrgOperator),
+		"auditor":    stepped(w.org, principal.RoleOrgAuditor),
+	}
+	for name, ctx := range denied {
+		if _, err := w.s.Create(ctx, "other-"+strings.ReplaceAll(name, " ", "-"), []byte("x")); err == nil {
+			t.Errorf("%s created a secret", name)
+		}
+		if _, err := w.s.Rotate(ctx, s.ID, []byte("x")); err == nil {
+			t.Errorf("%s replaced a value", name)
+		}
+		if err := w.s.Delete(ctx, s.ID); err == nil {
+			t.Errorf("%s deleted a secret", name)
+		}
+	}
+	if _, err := w.s.Create(w.admin(principal.RoleOrgAdmin), "x", []byte("x")); !errors.Is(err, problem.StepUpRequired) {
+		t.Errorf("without step-up: %v", err)
+	}
+	for name, ctx := range map[string]context.Context{"operator": stepped(w.org, principal.RoleOrgOperator), "auditor": stepped(w.org, principal.RoleOrgAuditor)} {
+		if _, err := w.s.Get(ctx, s.ID); err == nil {
+			t.Errorf("%s read a secret", name)
+		}
+	}
+
+	invalid := map[string]struct {
+		name  string
+		value []byte
+	}{
+		"empty value":    {"ok-name", nil},
+		"value too long": {"ok-name", bytes.Repeat([]byte{'a'}, app.MaxConfigSecretValue+1)},
+		"upper case":     {"Office", []byte("x")},
+		"leading hyphen": {"-office", []byte("x")},
+		"too long name":  {strings.Repeat("a", 64), []byte("x")},
+	}
+	for name, tc := range invalid {
+		_, err := w.s.Create(admin, tc.name, tc.value)
+		var p *problem.Error
+		if !errors.As(err, &p) || p.Code != problem.InvalidRequest.Code || strings.Contains(p.Detail, string(tc.value)) && len(tc.value) > 1 {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := w.s.Create(admin, "max", bytes.Repeat([]byte{'a'}, app.MaxConfigSecretValue)); err != nil {
+		t.Errorf("4096 bytes: %v", err)
+	}
+	if _, err := w.s.Create(admin, "vpn-psk", []byte("x")); !errors.Is(err, problem.NameTaken) {
+		t.Errorf("duplicate name: %v", err)
+	}
+	if _, err := w.s.Rotate(admin, s.ID, nil); !errors.Is(err, problem.InvalidRequest) {
+		t.Errorf("rotation to an empty value: %v", err)
+	}
+
+	other := w.otherOrg(t)
+	foreign := stepped(other, principal.RoleOrgAdmin)
+	if _, err := w.s.Get(foreign, s.ID); !errors.Is(err, problem.NotFound) {
+		t.Errorf("get across organizations: %v", err)
+	}
+	if _, err := w.s.Rotate(foreign, s.ID, []byte("x")); !errors.Is(err, problem.NotFound) {
+		t.Errorf("rotate across organizations: %v", err)
+	}
+	if err := w.s.Delete(foreign, s.ID); !errors.Is(err, problem.NotFound) {
+		t.Errorf("delete across organizations: %v", err)
+	}
+	if l, err := w.s.List(foreign, app.ListPage{Sort: "name", Limit: 25}); err != nil || l.Count != 0 {
+		t.Errorf("list of the other organization: %+v %v", l, err)
+	}
+	// The other organization may use the same name.
+	if _, err := w.s.Create(foreign, "vpn-psk", []byte("x")); err != nil {
+		t.Errorf("same name in another organization: %v", err)
+	}
+	if _, v := w.column(t, s.ID); v != 1 {
+		t.Fatalf("a refused write changed the secret: version %d", v)
+	}
+	w.leaks(t)
+}

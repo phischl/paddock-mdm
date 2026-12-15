@@ -55,6 +55,7 @@ type handlers struct {
 	logins           *app.Logins
 	loginSettings    *app.LoginSettings
 	watchedUnits     *app.WatchedUnits
+	configSecrets    *app.ConfigSecrets
 	loginHistory     *app.LoginHistory
 	agentUpdates     *app.AgentUpdates
 	uninstalls       *app.Uninstalls

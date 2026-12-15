@@ -297,3 +297,58 @@ func TestEscrowWrapDecryptBatch(t *testing.T) {
 		t.Fatal("the compiler may decrypt escrowed secrets in a batch")
 	}
 }
+
+// TestConfigSecretsKey checks plan M22 decision 19 against a real OpenBao: the api encrypts a configuration secret with
+// config-secrets and cannot decrypt it, the compiler decrypts it and cannot encrypt, and the context binds the
+// ciphertext to its organization and secret, so it never opens under another secret's ID or another organization.
+func TestConfigSecretsKey(t *testing.T) {
+	b := baotest.Start(t)
+	ctx := context.Background()
+	client := func(name string) *bao.Client {
+		role := b.AppRole(t, name)
+		c, err := bao.New(b.Addr, role.RoleID, role.SecretID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	api, compiler, notifier := client("paddock-api"), client("paddock-compiler"), client("paddock-notifier")
+	const key = "config-secrets"
+	org, other := uuid.New(), uuid.New()
+	id := uuid.New()
+	value := []byte("wifi passphrase 7f3c9a")
+	ct, err := api.Encrypt(ctx, key, org, bao.ConfigSecretField(id), value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(ct, "vault:v1:") || strings.Contains(ct, string(value)) {
+		t.Fatalf("ciphertext %q", ct)
+	}
+	plain, err := compiler.DecryptContext(ctx, key, org, bao.ConfigSecretField(id), ct)
+	if err != nil || string(plain) != string(value) {
+		t.Fatalf("compiler decrypt: %q %v", plain, err)
+	}
+	if _, err := api.DecryptContext(ctx, key, org, bao.ConfigSecretField(id), ct); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("the api decrypted a configuration secret: %v", err)
+	}
+	if _, err := notifier.DecryptContext(ctx, key, org, bao.ConfigSecretField(id), ct); err == nil {
+		t.Fatal("the notifier decrypted a configuration secret")
+	}
+	if _, err := compiler.Encrypt(ctx, key, org, bao.ConfigSecretField(id), value); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("the compiler encrypted: %v", err)
+	}
+	if _, err := compiler.DecryptContext(ctx, key, org, bao.ConfigSecretField(uuid.New()), ct); err == nil {
+		t.Fatal("the ciphertext opened under another secret's ID")
+	}
+	if _, err := compiler.DecryptContext(ctx, key, other, bao.ConfigSecretField(id), ct); err == nil {
+		t.Fatal("the ciphertext opened for another organization")
+	}
+}
+
+// TestConfigSecretField: the field is "config_secret:" and the lowercase canonical secret ID.
+func TestConfigSecretField(t *testing.T) {
+	id := uuid.MustParse("{7D0A3C1E-ABCD-4000-8000-00000000000A}")
+	if got := bao.ConfigSecretField(id); got != "config_secret:7d0a3c1e-abcd-4000-8000-00000000000a" {
+		t.Fatalf("field %q", got)
+	}
+}

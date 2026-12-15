@@ -276,6 +276,11 @@ const (
 	// Replay of a push destination (plan M12 decision 21, §6.4).
 	CodeNotificationReplayRequested Code = "notification.replay_requested"
 
+	// Configuration secrets (plan M22 decision 20, ADR 0063 decision 2).
+	CodeConfigSecretCreated Code = "config_secret.created" //nolint:gosec // an audit code, not a credential
+	CodeConfigSecretRotated Code = "config_secret.rotated" //nolint:gosec // an audit code, not a credential
+	CodeConfigSecretDeleted Code = "config_secret.deleted" //nolint:gosec // an audit code, not a credential
+
 	// Privacy settings per organization (ADR 0032 §2, plan M10 §6.4).
 	CodeSettingsPrivacyChanged Code = "settings.privacy_changed"
 
@@ -2018,6 +2023,27 @@ var registry = map[Code]Definition{
 		Params:      []string{"destination", "destination_id", "from_forward_seq", "to_forward_seq"},
 		Outcomes:    adminOutcomes,
 		Note:        "to_forward_seq is the destination's last forward sequence number at the request. Denied with step_up_required without a fresh step-up (API tokens never have one); failure with invalid_request when from_forward_seq is below 1 or above to_forward_seq, invalid_state while a batch is being retried or a replay of the destination runs.",
+	},
+	CodeConfigSecretCreated: {
+		Code: CodeConfigSecretCreated, Emitted: true,
+		Description: "An administrator stored a new configuration secret (a Wi-Fi passphrase or a VPN preshared key) after a step-up. The value is kept only as Transit ciphertext of config-secrets and never shown again.",
+		Params:      []string{"name", "version"},
+		Outcomes:    adminOutcomes,
+		Note:        "The value is never recorded. Denied with step_up_required without a fresh step-up (API tokens never have one); failure with invalid_request for a name or value out of bounds, name_taken for a name the organization uses.",
+	},
+	CodeConfigSecretRotated: {
+		Code: CodeConfigSecretRotated, Emitted: true,
+		Description: "An administrator replaced the value of a configuration secret after a step-up; its version rose by one and every device that carries it gets it sealed anew.",
+		Params:      []string{"name", "version"},
+		Outcomes:    adminOutcomes,
+		Note:        "version is the new version; the value is never recorded. Denied with step_up_required without a fresh step-up; failure with invalid_request for a value out of bounds, not_found for an unknown secret.",
+	},
+	CodeConfigSecretDeleted: {
+		Code: CodeConfigSecretDeleted, Emitted: true,
+		Description: "An administrator deleted a configuration secret after a step-up, together with the values sealed from it for devices.",
+		Params:      []string{"name", "version"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with in_use while a configuration references the secret, not_found for an unknown secret; denied with step_up_required without a fresh step-up.",
 	},
 	CodeNotificationReplayed: {
 		Code: CodeNotificationReplayed, Emitted: true,

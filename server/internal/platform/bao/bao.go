@@ -351,6 +351,13 @@ const (
 	FieldRepositorySigningKey ContextField = "repository_signing_key"
 )
 
+// ConfigSecretField is the field of the value of configuration secret id (Transit key config-secrets, plan M22 decision
+// 19): with the organization in the context, a ciphertext decrypts for its own organization and secret only, so a
+// row copied onto another secret's ID does not open.
+func ConfigSecretField(id uuid.UUID) ContextField {
+	return ContextField("config_secret:" + strings.ToLower(id.String()))
+}
+
 // OrganizationContext is the Transit context of a derived key (ADR 0031 amendment 2026-10-31): the lowercase canonical
 // organization ID, ":" and the field, base64-encoded as Transit requires. It is the only place that forms a context,
 // so a ciphertext made by the api decrypts in the notifier for the same organization and field only.
