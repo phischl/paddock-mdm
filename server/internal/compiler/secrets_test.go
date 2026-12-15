@@ -595,6 +595,24 @@ func TestSecretsCarryRules(t *testing.T) {
 		}
 	})
 
+	// PDK-1186 security review 2: a carried value sealed to a key the device replaced is still carried, and the
+	// warning says the device cannot open it.
+	t.Run("a carried value sealed to a replaced key says key_changed", func(t *testing.T) {
+		w := newSecretsWorld(t)
+		d, _ := published(w)
+		before := w.fetch(d).Secrets
+		w.rekey(d)
+		w.use(d, res, w.refusedSecret())
+		w.exec("UPDATE device SET name = 'rekeyed' WHERE id = $1", d)
+		w.mustCompile(statechange.ScopeDevice, d)
+		if b := w.fetch(d); !slices.Equal(b.Secrets, before) || len(w.carriedOf(d)) != 1 {
+			t.Fatalf("secrets %+v, carried %v", b.Secrets, w.carriedOf(d))
+		}
+		if ws := w.warnings(d); len(ws) != 1 || ws[0].code != compiler.WarningSecretsCarried || ws[0].params["reason"] != "key_changed" {
+			t.Fatalf("warnings %+v", ws)
+		}
+	})
+
 	t.Run("a missing sealed row drops", func(t *testing.T) {
 		w := newSecretsWorld(t)
 		d, _ := published(w)
@@ -905,6 +923,94 @@ func TestCrashedDirtyOrganizationRecompiledAtStart(t *testing.T) {
 	}
 	if w.version(otherDev) != 1 {
 		t.Fatalf("the recovered organization was republished: seq %d", w.version(otherDev))
+	}
+}
+
+// TestDirtyOrganizationSurvivesReconnect (PDK-1186 review 4): mq.Consumer.Run starts a new session after every
+// reconnect, and an organization that was dirty when its session ended had its state changes acknowledged. The ending
+// session hands it to the reconcile loop, whose next round recompiles it although the keys did not change.
+func TestDirtyOrganizationSurvivesReconnect(t *testing.T) {
+	ctx := context.Background()
+	w := newSecretsWorld(t)
+	sid := uuid.New()
+	w.store(sid, 1, "first-marker-value")
+	d, private := w.keyedDevice(compiler.SecretsAgent)
+	w.use(d, "network:wifi:office", sid)
+	if err := w.comp.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if w.version(d) != 1 {
+		t.Fatalf("setup: seq %d", w.version(d))
+	}
+
+	// The value is replaced while OpenBao is down; the session compiles the state change, fails and ends.
+	w.store(sid, 2, "second-marker-value")
+	w.setDown(w.org, true)
+	rec := &ackRecorder{acked: map[uint64]bool{}, requeue: map[uint64]bool{}}
+	body, err := json.Marshal(statechange.Event{OrganizationID: w.org, Scope: statechange.ScopeOrg, ID: w.org})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveries := make(chan amqp.Delivery, 1)
+	deliveries <- amqp.Delivery{Acknowledger: rec, DeliveryTag: 1, Body: body}
+	close(deliveries)
+	if err := w.comp.HandlePriority(ctx, nil, deliveries); err == nil {
+		t.Fatal("the session did not end with its channel")
+	}
+	if !rec.acked[1] || w.version(d) != 1 {
+		t.Fatalf("session: acked %v, seq %d", rec.acked, w.version(d))
+	}
+
+	// After the reconnect OpenBao is back; the keys are unchanged, and the reconcile round still recompiles it.
+	w.setDown(w.org, false)
+	if err := w.comp.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := open(t, w.fetch(d), private, sid); err != nil || v != "second-marker-value" || w.version(d) != 2 {
+		t.Fatalf("after the reconnect: %q, %v, seq %d", v, err, w.version(d))
+	}
+}
+
+// TestDeleteDuringPublishSerializes (PDK-1186 review 4): a deletion holding the secret's lock (as
+// ConfigSecrets.Delete does with LockConfigSecretForDelete) makes a compile that publishes the secret wait; once the deletion commits, the compile
+// recompiles the device from a new snapshot, so no published copy names the deleted secret.
+func TestDeleteDuringPublishSerializes(t *testing.T) {
+	ctx := context.Background()
+	w := newSecretsWorld(t)
+	sid := uuid.New()
+	w.store(sid, 1, "marker-value")
+	d, _ := w.keyedDevice(compiler.SecretsAgent)
+	w.use(d, "carry:network:wifi:office", sid)
+
+	tx, err := w.super.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('config_secret:' || CAST($1::uuid AS text), 0))", sid); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- w.compile(statechange.ScopeDevice, d) }()
+	select {
+	case err := <-done:
+		t.Fatalf("the compile did not wait for the deletion: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM config_secret WHERE id = $1", sid); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("the compile after the deletion: %v", err)
+	}
+	if _, _, ok := w.copyOf(d, "carry:network:wifi:office"); ok {
+		t.Fatal("a published copy names the deleted secret")
+	}
+	if b := w.fetch(d); len(b.Secrets) != 0 || !slices.Equal(w.droppedOf(d), []string{"carry:network:wifi:office"}) {
+		t.Fatalf("secrets %+v, dropped %v", b.Secrets, w.droppedOf(d))
 	}
 }
 

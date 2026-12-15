@@ -197,6 +197,11 @@ func (c *ConfigSecrets) Delete(ctx context.Context, id uuid.UUID) error {
 		rec.SetTarget(audit.Target{Type: "config_secret", ID: id.String(), Display: cur.Name})
 		rec.SetParam("name", cur.Name)
 		rec.SetParam("version", cur.Version)
+		// Waits for a compile that is committing a bundle with the secret (LockConfigSecretsForPublish), so the check
+		// below sees that bundle's copies (PDK-1186 review 4).
+		if err := q.LockConfigSecretForDelete(ctx, id); err != nil {
+			return fmt.Errorf("lock config secret: %w", err)
+		}
 		if err := secretPublished(ctx, q, cur.Name, id); err != nil {
 			return err
 		}

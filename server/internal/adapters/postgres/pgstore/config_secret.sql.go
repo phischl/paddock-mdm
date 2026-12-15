@@ -33,8 +33,20 @@ func (q *Queries) CountConfigSecrets(ctx context.Context, arg CountConfigSecrets
 	return count, err
 }
 
+const countConfigSecretsPresent = `-- name: CountConfigSecretsPresent :one
+SELECT count(*) FROM config_secret WHERE id = ANY($1::uuid[])
+`
+
+// How many of the secrets still exist, read after LockConfigSecretsForPublish.
+func (q *Queries) CountConfigSecretsPresent(ctx context.Context, ids []uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countConfigSecretsPresent, ids)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countDevicesPublishingSecret = `-- name: CountDevicesPublishingSecret :one
-SELECT count(DISTINCT device_id) FROM device_published_secret_use WHERE $1::uuid = ANY(secret_ids)
+SELECT count(DISTINCT device_id) FROM device_published_secret_use WHERE secret_ids @> ARRAY[$1::uuid]
 `
 
 // The devices whose published bundle still names the secret (plan M22 decision 89a).
@@ -360,7 +372,7 @@ func (q *Queries) ListDeviceSealedSecrets(ctx context.Context, ids []uuid.UUID) 
 
 const listDevicesPublishingSecret = `-- name: ListDevicesPublishingSecret :many
 SELECT d.id, d.hostname FROM device d
-WHERE EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND $1::uuid = ANY(u.secret_ids))
+WHERE EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND u.secret_ids @> ARRAY[$1::uuid])
 ORDER BY d.hostname, d.id
 LIMIT $2
 `
@@ -395,6 +407,31 @@ func (q *Queries) ListDevicesPublishingSecret(ctx context.Context, arg ListDevic
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockConfigSecretForDelete = `-- name: LockConfigSecretForDelete :exec
+SELECT pg_advisory_xact_lock(hashtextextended('config_secret:' || CAST($1::uuid AS text), 0))
+`
+
+// The exclusive lock conflicts with the shared ones of LockConfigSecretsForPublish, so a deletion and a compile that
+// publishes the secret serialize: the deletion sees the copies the compile committed, or the compile sees the secret
+// gone (PDK-1186 review 4). An advisory lock, because a row lock would need UPDATE on config_secret, which the
+// compiler must not hold.
+func (q *Queries) LockConfigSecretForDelete(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockConfigSecretForDelete, id)
+	return err
+}
+
+const lockConfigSecretsForPublish = `-- name: LockConfigSecretsForPublish :exec
+SELECT count(pg_advisory_xact_lock_shared(hashtextextended('config_secret:' || CAST(i AS text), 0)))
+FROM (SELECT i FROM unnest($1::uuid[]) AS i ORDER BY i) ordered
+`
+
+// Locks the secrets a bundle about to be committed carries against their deletion until the commit (shared, in ID
+// order).
+func (q *Queries) LockConfigSecretsForPublish(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockConfigSecretsForPublish, ids)
+	return err
 }
 
 const replaceConfigSecretValue = `-- name: ReplaceConfigSecretValue :one

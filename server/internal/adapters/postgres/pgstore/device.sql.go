@@ -66,7 +66,7 @@ SELECT count(*) FROM (
          OR (device_status.reboot_pending_since IS NOT NULL) = $11::boolean)
     AND ($12::uuid IS NULL OR EXISTS (
           SELECT 1 FROM device_published_secret_use u
-          WHERE u.device_id = device.id AND $12::uuid = ANY(u.secret_ids)))
+          WHERE u.device_id = device.id AND u.secret_ids @> ARRAY[$12::uuid]))
   LIMIT $13
 ) matching
 `
@@ -733,7 +733,7 @@ WHERE ($1::text IS NULL
   -- config_secret_id (plan M22 decision 89a): the devices whose published bundle still names the secret.
   AND ($12::uuid IS NULL OR EXISTS (
         SELECT 1 FROM device_published_secret_use u
-        WHERE u.device_id = device.id AND $12::uuid = ANY(u.secret_ids)))
+        WHERE u.device_id = device.id AND u.secret_ids @> ARRAY[$12::uuid]))
 ORDER BY
   CASE WHEN $13::text = 'hostname' THEN hostname END ASC,
   CASE WHEN $13::text = '-hostname' THEN hostname END DESC,

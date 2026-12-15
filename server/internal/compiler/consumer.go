@@ -72,8 +72,8 @@ type dirtyOrg struct {
 // consumerState is what one queue's consumer keeps between batches: the dirty organizations, one entry each, whose
 // compile failed (decisions-alpha13 §M24 option d). Their state changes are acknowledged, so a long outage never
 // fills the prefetch window or outlives the broker's consumer timeout, and each dirty organization is recompiled as a
-// whole once its pause ends. A crash loses the set, not the work: the first reconcile round after a start recompiles
-// every organization (Reconcile, keysChanged).
+// whole once its pause ends. A session that ends hands its set to the reconcile loop (handOver), and a crash loses the
+// set, not the work: the first reconcile round after a start recompiles every organization (Reconcile, keysChanged).
 type consumerState struct {
 	now   func() time.Time
 	dirty map[uuid.UUID]*dirtyOrg
@@ -152,6 +152,8 @@ func (c *Compiler) HandlePriority(ctx context.Context, _ *amqp.Channel, deliveri
 
 func (c *Compiler) handle(ctx context.Context, deliveries <-chan amqp.Delivery, debounce time.Duration) error {
 	st := newConsumerState(time.Now)
+	// mq.Consumer.Run starts a new session after every reconnect; the dirty set must outlive this one.
+	defer c.handOver(st)
 	for {
 		if due := st.due(); len(due) > 0 {
 			c.compileDirty(ctx, due, st)
@@ -167,6 +169,30 @@ func (c *Compiler) handle(ctx context.Context, deliveries <-chan amqp.Delivery, 
 			return errors.New("delivery channel closed")
 		}
 	}
+}
+
+// handOver passes the dirty organizations of an ending session to the reconcile loop.
+func (c *Compiler) handOver(st *consumerState) {
+	if len(st.dirty) == 0 {
+		return
+	}
+	c.handedOverMu.Lock()
+	defer c.handedOverMu.Unlock()
+	if c.handedOver == nil {
+		c.handedOver = map[uuid.UUID]bool{}
+	}
+	for org := range st.dirty {
+		c.handedOver[org] = true
+	}
+}
+
+// takeHandedOver returns and clears the organizations ended sessions handed over.
+func (c *Compiler) takeHandedOver() map[uuid.UUID]bool {
+	c.handedOverMu.Lock()
+	defer c.handedOverMu.Unlock()
+	out := c.handedOver
+	c.handedOver = nil
+	return out
 }
 
 // compileDirty recompiles the dirty organizations of due.

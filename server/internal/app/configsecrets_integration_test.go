@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -327,5 +328,48 @@ func TestConfigSecretsDeletePublished(t *testing.T) {
 	}
 	if err := w.s.Delete(foreign, theirs.ID); !errors.Is(err, problem.InUse) {
 		t.Fatalf("the other organization's own delete: %v", err)
+	}
+}
+
+// TestConfigSecretsDeleteWaitsForPublish (PDK-1186 review 4): a compile that is committing a bundle with the secret
+// holds its shared lock (LockConfigSecretsForPublish); the deletion waits for that commit and then refuses with
+// in_use, because it sees the bundle's copy.
+func TestConfigSecretsDeleteWaitsForPublish(t *testing.T) {
+	ctx := context.Background()
+	w := newConfigSecretWorld(t)
+	admin := stepped(w.org, principal.RoleOrgAdmin)
+	s, err := w.s.Create(admin, "office-wifi", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := w.super.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended('config_secret:' || CAST($1::uuid AS text), 0))", s.ID); err != nil {
+		t.Fatal(err)
+	}
+	dev := uuid.Must(uuid.NewV7())
+	if _, err := tx.Exec(ctx, "INSERT INTO device (id, organization_id, hostname, state) VALUES ($1, $2, 'committing', 'active')",
+		dev, w.org); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO device_published_secret_use (organization_id, device_id, resource_id, spec, secret_ids)
+		VALUES ($1, $2, 'network:wifi:office', '{}', $3)`, w.org, dev, []uuid.UUID{s.ID}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- w.s.Delete(admin, s.ID) }()
+	select {
+	case err := <-done:
+		t.Fatalf("the deletion did not wait for the publishing compile: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, problem.InUse) {
+		t.Fatalf("the deletion after the publish: %v", err)
 	}
 }

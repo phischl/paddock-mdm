@@ -51,6 +51,12 @@ const (
 	WarningSecretsCarried = "secrets_carried" //nolint:gosec // a warning code, not a credential
 )
 
+// carriedKeyChanged is the secrets_carried reason when a carried secret was sealed to a key the device has since
+// replaced: the device cannot open the carried value, and the profile needs a successful seal (PDK-1186 security
+// review 2). It is still carried, because the agent keeps a profile's existing files when its value does not open
+// (plan M22 decision 92), while a dropped profile would be removed.
+const carriedKeyChanged = "key_changed"
+
 // secretUse is a rendered resource that names configuration secrets. spec is the resource as rendered, stored as the
 // copy a later compile may carry forward (plan M22 decision 89). drop removes it from the bundle when the device cannot
 // receive its secrets. carry, when set, puts the copy of the device's latest published bundle in its place instead
@@ -270,8 +276,12 @@ func (c *Compiler) sealSecrets(ctx context.Context, org uuid.UUID, t compileTarg
 			out.drop(cu.use, cu.reason)
 			continue
 		}
+		reason := cu.reason
+		if !noKey && slices.ContainsFunc(cu.copied.SecretIds, func(id uuid.UUID) bool { return s.sealed[t.id][id].DeviceKeySha256 != keyHash }) {
+			reason = carriedKeyChanged
+		}
 		out.warnings = append(out.warnings, compileWarning{code: WarningSecretsCarried,
-			params: map[string]any{"resource_id": cu.use.resource, "reason": cu.reason}})
+			params: map[string]any{"resource_id": cu.use.resource, "reason": reason}})
 		out.published = append(out.published, publishedUse{resource: cu.use.resource, spec: cu.copied.Spec, secrets: cu.copied.SecretIds})
 		for _, id := range cu.copied.SecretIds {
 			carriedIDs[id] = true
@@ -399,6 +409,21 @@ func resourceWarning(code, resource string) compileWarning {
 // secret and resource it no longer contains, in the bundle's transaction. The rows of the secrets a carried resource
 // references are kept as they are (plan M22 decision 89, the exception to decision 21).
 func recordSealed(ctx context.Context, q *pgstore.Queries, org uuid.UUID, r rendered) error {
+	// The shared locks serialize with a deletion of one of the secrets (LockConfigSecretForDelete): either the
+	// deletion sees this bundle's copies and refuses, or this write sees the secret gone and the device is compiled
+	// again from a new snapshot, so no copy ever names a deleted secret.
+	if len(r.sealed.keep) > 0 {
+		if err := q.LockConfigSecretsForPublish(ctx, r.sealed.keep); err != nil {
+			return fmt.Errorf("lock secrets: %w", err)
+		}
+		present, err := q.CountConfigSecretsPresent(ctx, r.sealed.keep)
+		if err != nil {
+			return fmt.Errorf("count secrets: %w", err)
+		}
+		if int(present) != len(r.sealed.keep) {
+			return fmt.Errorf("a secret of the bundle was deleted concurrently: %w", errSeqConflict)
+		}
+	}
 	for _, w := range r.sealed.writes {
 		if err := q.UpsertDeviceSealedSecret(ctx, w); err != nil {
 			return fmt.Errorf("store sealed secret: %w", err)

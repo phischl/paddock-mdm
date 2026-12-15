@@ -126,6 +126,11 @@ type Compiler struct {
 	// recompileDue are the organizations whose org-scope recompile for the current keysDigest has not succeeded yet
 	// (owned by RunReconcile).
 	recompileDue map[uuid.UUID]bool
+	// handedOverMu guards handedOver: the dirty organizations of consumer sessions that ended (a reconnect, a broker
+	// restart, a handover to another consumer). Their state changes were acknowledged, so the next reconcile round
+	// recompiles them (decisions-alpha13 §M24, PDK-1186 review 4).
+	handedOverMu sync.Mutex
+	handedOver   map[uuid.UUID]bool
 	// iconsMu guards iconsStored, the object keys of the catalog icons this process knows are in the bucket.
 	iconsMu     sync.Mutex
 	iconsStored map[string]bool

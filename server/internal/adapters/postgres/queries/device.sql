@@ -76,7 +76,7 @@ WHERE (sqlc.narg(q_pattern)::text IS NULL
   -- config_secret_id (plan M22 decision 89a): the devices whose published bundle still names the secret.
   AND (sqlc.narg(config_secret_id)::uuid IS NULL OR EXISTS (
         SELECT 1 FROM device_published_secret_use u
-        WHERE u.device_id = device.id AND sqlc.narg(config_secret_id)::uuid = ANY(u.secret_ids)))
+        WHERE u.device_id = device.id AND u.secret_ids @> ARRAY[sqlc.narg(config_secret_id)::uuid]))
 ORDER BY
   CASE WHEN @sort::text = 'hostname' THEN hostname END ASC,
   CASE WHEN @sort::text = '-hostname' THEN hostname END DESC,
@@ -125,7 +125,7 @@ SELECT count(*) FROM (
          OR (device_status.reboot_pending_since IS NOT NULL) = sqlc.narg(reboot_pending)::boolean)
     AND (sqlc.narg(config_secret_id)::uuid IS NULL OR EXISTS (
           SELECT 1 FROM device_published_secret_use u
-          WHERE u.device_id = device.id AND sqlc.narg(config_secret_id)::uuid = ANY(u.secret_ids)))
+          WHERE u.device_id = device.id AND u.secret_ids @> ARRAY[sqlc.narg(config_secret_id)::uuid]))
   LIMIT @count_limit
 ) matching;
 

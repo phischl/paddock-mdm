@@ -81,6 +81,12 @@ func (c *Compiler) Reconcile(ctx context.Context) error {
 		}
 	}
 	c.keysDigest = digest
+	for org := range c.takeHandedOver() {
+		if c.recompileDue == nil {
+			c.recompileDue = map[uuid.UUID]bool{}
+		}
+		c.recompileDue[org] = true
+	}
 	// One organization's failure (OpenBao refusing to decrypt its secrets, for example) neither holds back the others
 	// nor loses its own recompile: it stays due until it succeeds. The first round after a start recompiles every
 	// organization, which is what makes the consumers' in-process dirty set crash safe (decisions-alpha13 §M24).

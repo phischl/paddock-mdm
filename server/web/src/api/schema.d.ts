@@ -3164,7 +3164,8 @@ export interface paths {
          *     secrets_truncated when the device's resources name more secrets than a bundle carries (params resource_id;
          *     plan M22 decision 23). A resource the device must not lose that way (a network profile) that its published
          *     bundle already contains is carried in that published version instead, with secrets_carried (params
-         *     resource_id and reason: secrets_unsupported for a missing key, secrets_key_invalid or secrets_unavailable),
+         *     resource_id and reason: secrets_unsupported for a missing key, secrets_key_invalid, secrets_unavailable, or
+         *     key_changed when the carried value was sealed to a key the device has since replaced and cannot be opened),
          *     while the rest of the bundle stays current; it is never carried for secrets_truncated or an agent before
          *     0.1.0-alpha.13 (plan M22 decisions 87 and 91). A software warning names the
          *     assignment and catalog entry it concerns.

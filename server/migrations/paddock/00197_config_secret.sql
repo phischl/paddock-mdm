@@ -63,6 +63,9 @@ CREATE TABLE device_published_secret_use (
   FOREIGN KEY (organization_id, device_id) REFERENCES device_org_key (organization_id, id) ON DELETE CASCADE
 );
 CREATE INDEX device_published_secret_use_org_device_idx ON device_published_secret_use (organization_id, device_id);
+-- The api's refusal to delete a secret a published bundle names and the device list filter config_secret_id look the
+-- secret up with secret_ids @> ARRAY[id] (plan M22 decision 89a).
+CREATE INDEX device_published_secret_use_secret_ids_idx ON device_published_secret_use USING gin (secret_ids);
 ALTER TABLE device_published_secret_use ENABLE ROW LEVEL SECURITY;
 ALTER TABLE device_published_secret_use FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant ON device_published_secret_use TO paddock_compiler, paddock_api
