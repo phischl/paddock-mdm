@@ -196,6 +196,7 @@ export const auditCodes = [
   'organization.four_eyes_disabled_by_platform',
   'organization.inactive_denied',
   'organization.mcp_policy_changed',
+  'organization.provisioning_abandoned',
   'organization.recompile_requested',
   'organization.recovery_exported',
   'organization.security_review_required',
