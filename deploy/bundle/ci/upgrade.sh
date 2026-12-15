@@ -207,9 +207,10 @@ seq_high_water_carried() {
   echo "high-water: candidate $c, previous $p"
 }
 
-# ladder_key_generated: ./paddock upgrade created the time-ticket ladder key (ADR 0065) without an operator step: the
-# candidate's file is one 43-character base64url token with mode 644, and the previous release had none. Only the
-# verdict is printed, never the content.
+# ladder_key_generated: after ./paddock upgrade the candidate holds the time-ticket ladder key (ADR 0065) without an
+# operator step: one 43-character base64url token with mode 644. A previous release without the key (alpha.11 and
+# older) gets a new one; a previous release that has it (alpha.12 and later) keeps exactly that key, since a new key
+# would invalidate the time tickets devices already hold. Only the verdict is printed, never the content.
 ladder_key_generated() {
   local f="$W/cand/cp/.secrets/time_ticket_ladder_key"
   [[ -f "$f" && ! -L "$f" ]] || fail "the upgrade did not create .secrets/time_ticket_ladder_key"
@@ -217,8 +218,12 @@ ladder_key_generated() {
   if ! grep -qxE '[A-Za-z0-9_-]{43}' "$f" || (($(wc -l <"$f") > 1)) || [[ "$(tr -d '\n' <"$f" | wc -c)" -ne 43 ]]; then
     fail ".secrets/time_ticket_ladder_key is not a single 43-character base64url token"
   fi
-  [[ ! -e "$W/prev/cp/.secrets/time_ticket_ladder_key" ]] ||
-    fail "the previous release's directory already has .secrets/time_ticket_ladder_key"
+  local prev="$W/prev/cp/.secrets/time_ticket_ladder_key"
+  if [[ -e "$prev" ]]; then
+    cmp -s "$prev" "$f" || fail "the upgrade replaced the previous release's .secrets/time_ticket_ladder_key"
+    echo "time-ticket ladder key kept"
+    return
+  fi
   echo "time-ticket ladder key generated"
 }
 

@@ -102,6 +102,13 @@ func (r *Reports) heartbeat(ctx context.Context, messageID string, body []byte) 
 		slog.WarnContext(ctx, "recording the inventory host report failed; retrying", "device_id", hb.DeviceID, "error", err)
 		return retry
 	}
+	// Before the coalescing too: the agent reports its encryption key only until a check-in with it succeeded.
+	if err := r.reports.RecordSecretsKey(ctx, hb); unavailable(ctx, err) {
+		return ack
+	} else if err != nil {
+		slog.WarnContext(ctx, "recording the device encryption key failed; retrying", "device_id", hb.DeviceID, "error", err)
+		return retry
+	}
 	fresh, err := r.cache.ClaimHeartbeat(ctx, hb.DeviceID)
 	if err != nil {
 		slog.WarnContext(ctx, "heartbeat coalescing failed; retrying", "device_id", hb.DeviceID, "error", err)

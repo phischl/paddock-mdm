@@ -494,7 +494,9 @@
       "maintenance_window_changed": "{actor} set the maintenance window of the device group {name}",
       "maintenance_window_removed": "{actor} removed the maintenance window of the device group {name}",
       "reboot_policy_changed": "{actor} set the restart policy of the device group {name}: {mode, select, off {nothing happens} notify {users are told} other {devices restart after {deadline_days, number} days}}",
-      "reboot_policy_removed": "{actor} removed the restart policy of the device group {name}"
+      "reboot_policy_removed": "{actor} removed the restart policy of the device group {name}",
+      "desktop_policy_changed": "{actor} set the desktop policy of the device group {name}",
+      "desktop_policy_removed": "{actor} removed the desktop policy of the device group {name}"
     },
     "enrollment_token": {
       "created": "{actor} created the enrollment token {name}",
@@ -609,7 +611,8 @@
       "event_seq_reset": "The event numbering of the device {target} was reset: highest number {reported_high} after {previous_high} (counter reset)",
       "clock_drift": "The clock of the device {target} differs from the server's by {offset_s, number} seconds (threshold {threshold_s, number} seconds)",
       "clock_drift_cleared": "The clock of the device {target} is back within {threshold_s, number} seconds of the server's",
-      "os_release_changed": "The operating system of the device {target} changed from {old_id} {old_version_id} to {new_id} {new_version_id}"
+      "os_release_changed": "The operating system of the device {target} changed from {old_id} {old_version_id} to {new_id} {new_version_id}",
+      "secrets_key_changed": "The encryption key of the device {target} changed from {old_fingerprint} to {new_fingerprint}"
     },
     "revocation": {
       "requested": "{actor} requested to {action, select, lock {lock} destroy {destroy} other {revoke}} {hostname}",
@@ -722,6 +725,7 @@
       "login_changed": "{actor} changed the login settings",
       "dms_changed": "{actor} {enabled, select, true {turned on the dead man's switch with a period of {period_days, number} days} other {turned off the dead man's switch}}",
       "reboot_changed": "{actor} changed the restart policy: {mode, select, off {nothing happens} notify {users are told} other {devices restart after {deadline_days, number} days}} when a restart is pending",
+      "desktop_changed": "{actor} changed the desktop policy",
       "updates_changed": "{actor} changed the update settings",
       "managed_files_changed": "{actor} changed the operator roots of the managed files",
       "watched_units_changed": "{actor} changed the watched units of the presence policy",
@@ -834,7 +838,8 @@
       "approved": "{actor} approved the change request of {requested_by} for {operation}",
       "rejected": "{actor} rejected the change request of {requested_by} for {operation}: {decision_reason}",
       "cancelled": "{actor} cancelled the change request for {operation}",
-      "expired": "{interrupted, select, true {The approved change request of {requested_by} for {operation} was interrupted before its change was executed} other {The change request of {requested_by} for {operation} expired without a decision}}"
+      "expired": "{interrupted, select, true {The approved change request of {requested_by} for {operation} was interrupted before its change was executed} other {The change request of {requested_by} for {operation} expired without a decision}}",
+      "outcome_unknown": "The outcome of the change request of {requested_by} for {operation}, approved by {approved_by}, was not recorded; the change may be in effect"
     }
   },
   "organizations": {
@@ -4447,7 +4452,9 @@
     },
     "result": {
       "executed": "The change was carried out.",
-      "failed": "The change was approved but not carried out ({code})."
+      "failed": "The change was approved but not carried out ({code}).",
+      "outcomeUnknownChip": "Outcome unknown",
+      "outcomeUnknown": "The change was approved, but its outcome was not recorded: it may be in effect. Check the target before you request the change again."
     }
   },
   "approvalSettings": {

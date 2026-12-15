@@ -30,6 +30,10 @@ func (l Layout) Trust() string { return l.Join("/etc/paddock/trust.json") }
 // IdentityKey is the device signing key (PKCS#8 PEM, 0600, directory 0700).
 func (l Layout) IdentityKey() string { return l.Join("/var/lib/paddock/identity/sign.key") }
 
+// EncryptionKey is the device encryption key: the raw 32-byte X25519 private key the server seals configuration
+// secrets to (0600, directory 0700; plan M22 decision 16).
+func (l Layout) EncryptionKey() string { return l.Join("/var/lib/paddock/identity/enc.key") }
+
 // State is state.json (enrollment, sequence numbers, applied bundle).
 func (l Layout) State() string { return l.Join("/var/lib/paddock/state/state.json") }
 

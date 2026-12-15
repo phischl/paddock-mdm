@@ -142,7 +142,8 @@ finished` with its `duration`, the `reissue`, the number of `yields` and the `re
 | Error code | Step | Meaning | Operator action |
 | --- | --- | --- | --- |
 | `authentik_unavailable` | `authentik` | Authentik cannot be reached or refused a call | Check `docker compose ps` and the logs of the Authentik server and worker, and the API token of the Paddock integration. Nothing else is needed: the step continues in the next round once Authentik answers. |
-| `fleet_unavailable` | `fleet` | Fleet cannot be reached or refused a call | Check Fleet and its API token (`docs/operations/fleet.md`). The step continues by itself. |
+| `fleet_unavailable` | `fleet` | Fleet cannot be reached, or answers in a way that concerns every host alike (its API token, a proxy in front of it, throttling) | Check Fleet and its API token (`docs/operations/fleet.md`). The step continues by itself. |
+| `fleet_host_refused` | `fleet` | Fleet answered, but refused to delete one host of the organization. The step does not skip the host: its data would stay in Fleet after the deletion. | Find the device, the Fleet host ID and Fleet's message in the worker log, in the organization's line `organization deletion step failed; retried` or `organization deletion step keeps failing; retried at the longest backoff`. Resolve what Fleet reports, or delete that host in Fleet yourself (the host's page, or `DELETE /api/v1/fleet/hosts/<id>`). The step continues at its next attempt, at most 30 minutes later: a host Fleet no longer knows counts as deleted. Do not edit Paddock's database. |
 | `object_store_unavailable` | `objects` | The object store cannot be reached, or the offboarding credentials are missing (the step fails closed) | Check RustFS. If `./paddock ps rustfs` shows it restarting or it is OOM-killed again and again, follow `docs/operations/capacity.md` section "Object store after a large deletion" (RR-147). Run `./paddock check`: it fails when the four `rustfs_*_offboard_*` secret files or the two RustFS users are missing; `./paddock upgrade` (or `up`) generates the files and creates the users, then the step continues. Do not widen the worker's own object-store policies. |
 | `object_retained` | `objects` | An object version is kept by Object Lock retention or a legal hold (neither bucket has Object Lock by default; an operator added it) | Let the retention expire or remove the legal hold. The deletion continues by itself; nothing is counted as deleted meanwhile. |
 | `valkey_unavailable` | `valkey` | Valkey cannot be reached or refused a command | Check Valkey and its ACL file (`deploy/compose/valkey/users.acl.tmpl`: the worker user must be allowed `DEL` on the device and organization keys). The step continues by itself. |
@@ -151,6 +152,12 @@ finished` with its `duration`, the `reissue`, the number of `yields` and the `re
 | `audit_writer_pending` | `audit_final` | **(PDK-1017)** The audit writer did not acknowledge its final verification of the organization within 1 hour | Check the audit writer (its logs, `PaddockAuditWriterNotConsuming`, `PaddockAuditWriterLag`), the audit database and RabbitMQ: the exchange `paddock.offboarding` and the queue `worker.offboarding`. The writer republishes an unconfirmed acknowledgement every 5 minutes and at its start, so restarting the audit writer is safe. The step continues when the acknowledgement arrives. |
 | `database_error` | `database` | A database batch failed | Read the worker log for the SQL error (PostgreSQL down, a migration missing, disk full) and fix its cause. Batches resume where they stopped. A persistent error with a healthy database is a bug: keep the log and report it, do not delete rows by hand. |
 | `finalize_waiting` | `devices` or `tombstone` | The step waited more than 1 hour for transactions of an organization role that were open when it started waiting. Such a transaction can belong to any organization: a long operation running at the same time, such as switching off the dead man's switch for many devices, a large package upload or an access review, delays every deletion that waits behind it, beyond the few minutes a deletion usually takes (RR-145) | Find the transaction in `pg_stat_activity` as the database superuser (organization roles `paddock_api`, `paddock_gateway`, `paddock_worker`, `paddock_compiler`, `paddock_notifier`, `paddock_escrow_reader`, `paddock_revocation`; `state` idle in transaction or a long query). If it is hung, end it with `SELECT pg_terminate_backend(<pid>)`. The step continues within seconds. |
+
+**Inventory references that name no Fleet host.** Paddock stores Fleet's numeric host ID as a device's inventory
+reference. The step `fleet` skips any other reference, because no Fleet host can exist under it, logs `organization
+deletion skips an inventory reference that names no Fleet host` at `Warn` and counts it in `fleet_refs_invalid` of the
+step's `organization.deletion_step_completed`. On a production system the value is 0; if it is higher, report it with
+those log lines.
 
 A row of the organization that appears after the delete loop (a straggler of a transaction that was open at the start)
 is deleted by the next round automatically; the step then returns to `database`.
@@ -262,7 +269,7 @@ statement guards.
 - Deletion evidence: `organization.deletion_requested`, `organization.deletion_uninstalls_issued`,
   `organization.deletion_step_completed` per step,
   `organization.deleted` (slug, `devices_offboarded`, `rows_deleted`, `objects_deleted`, `authentik_objects_deleted`,
-  `fleet_hosts_deleted`) in the platform audit log.
+  `fleet_hosts_deleted`, `fleet_refs_invalid`) in the platform audit log.
 - Kept evidence: the organization's audit log and export (above).
 - Residual stores and their bounds: Valkey keys `nonce:` (10 minutes), `diag:` (24 hours) and `cres:` (30 days) expire by
   themselves; the `enr:` key of a rejected enrollment (no device was created) can remain up to 7 days (the enrollment

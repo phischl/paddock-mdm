@@ -6,6 +6,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -152,6 +153,11 @@ type Agent struct {
 	// fleetTokenSent is fleetd's device token of the last check-in that returned HTTP 200; memory only, so a restarted
 	// agent sends the token once more (ADR 0057, H3).
 	fleetTokenSent string
+	// secretsKeySent is the encryption key (base64) of the last check-in that returned HTTP 200 with it, and
+	// secretsKeyFailed the last failure to load or create the key, logged once per change (plan M22 decision 16). Memory
+	// only: a restarted agent sends the key once more and the server finds it unchanged.
+	secretsKeySent   string
+	secretsKeyFailed string
 	// policySkipped is the last offered version the manual policy declined, so that it is logged once per version.
 	policySkipped string
 	// supervisorSkipped is the last supervisor package version and reason not installed, logged once.
@@ -390,6 +396,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.reportInterruptedInstalls()
 	// Before the first integrity pass, and here and not in New for the same reason (plan M5a amendment 2026-11-17 f).
 	a.d.Applier.ConfirmPrevious()
+	// Before enrollment completes, so the first check-in of a new device already reports the key.
+	a.encryptionKey(ctx)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Registered before wg.Wait, so it runs after the diagnostics worker is joined and nothing sends any more.
@@ -588,6 +596,9 @@ func (a *Agent) Cycle(ctx context.Context) time.Duration {
 	}
 	a.failures = 0
 	a.fleetCheckedIn(req)
+	if req.SecretsPublicKey != "" {
+		a.secretsKeySent = req.SecretsPublicKey
+	}
 	a.softwareDelivered()
 	if err := a.checkedIn(resp); err != nil {
 		slog.ErrorContext(ctx, "storing check-in state failed", "error", err)
@@ -628,7 +639,37 @@ func (a *Agent) checkinRequest(ctx context.Context) protocol.CheckinRequest {
 		AppliedBundleVersion: a.st.AppliedBundleVersion, AgentVersion: buildinfo.Version,
 		SchemaVersions: apply.SchemaVersions, EventSeqHigh: a.st.EventSeq, Arch: runtime.GOARCH, Health: health,
 		OSRelease: a.osRelease(ctx), FleetDeviceToken: a.fleetDeviceToken(), FleetEnrollmentResetAt: a.fleetResetAnnounced(),
+		SecretsPublicKey: a.secretsPublicKey(ctx),
 	}
+}
+
+// encryptionKey loads the device encryption key and creates it when the file is missing (plan M22 decision 16). A
+// failure is logged once per distinct error, never with key material, and the agent goes on without the key (fail
+// safe): the server then delivers no resource that needs a secret.
+func (a *Agent) encryptionKey(ctx context.Context) (identity.EncryptionKey, bool) {
+	k, err := identity.LoadOrCreateEncryptionKey(a.d.Layout.EncryptionKey())
+	if err != nil {
+		if msg := err.Error(); msg != a.secretsKeyFailed {
+			a.secretsKeyFailed = msg
+			slog.ErrorContext(ctx, "device encryption key unavailable", "error", err)
+		}
+		return identity.EncryptionKey{}, false
+	}
+	a.secretsKeyFailed = ""
+	return k, true
+}
+
+// secretsPublicKey returns the encryption key's public half for the check-in while no check-in with it succeeded,
+// else "". The key file is read each time, so a key replaced while the agent runs is reported at the next check-in.
+func (a *Agent) secretsPublicKey(ctx context.Context) string {
+	k, ok := a.encryptionKey(ctx)
+	if !ok {
+		return ""
+	}
+	if pub := base64.StdEncoding.EncodeToString(k.Public); pub != a.secretsKeySent {
+		return pub
+	}
+	return ""
 }
 
 // fleetResetAnnounce bounds how long the agent announces fleetd's enrollment reset (ADR 0057, H14).
