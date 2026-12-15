@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"strings"
 	"testing"
@@ -46,5 +47,27 @@ func TestCheckSignatureKindAcceptsEd25519(t *testing.T) {
 	}
 	if err := checkSignatureKind(minisign.Sign(priv, []byte("x"))); err != nil {
 		t.Errorf("Ed25519 refused: %v", err)
+	}
+}
+
+func TestCheckSignatureKindRefusesRewrittenAlgorithm(t *testing.T) {
+	_, priv, err := minisign.GenerateEdDSAKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitN(string(minisign.Sign(priv, []byte("x"))), "\n", 3)
+	raw, err := base64.StdEncoding.DecodeString(lines[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary.LittleEndian.PutUint16(raw[:2], minisign.SLHDSA)
+	lines[1] = base64.StdEncoding.EncodeToString(raw)
+	sig := []byte(strings.Join(lines, "\n"))
+	if len(sig) > 4<<10 {
+		t.Fatalf("test signature is oversized: %d", len(sig))
+	}
+	err = checkSignatureKind(sig)
+	if err == nil || !strings.Contains(err.Error(), "another algorithm than Ed25519") || !strings.Contains(err.Error(), "minisign -G -E") {
+		t.Errorf("err = %v", err)
 	}
 }

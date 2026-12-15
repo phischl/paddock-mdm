@@ -1,12 +1,15 @@
 package app_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,10 +42,13 @@ func (f *fakeSource) ListReleases(ctx context.Context) ([]githubreleases.Release
 	return f.releases, nil
 }
 
-func (f *fakeSource) Download(_ context.Context, a githubreleases.Asset, _ int64) ([]byte, error) {
+func (f *fakeSource) Download(_ context.Context, a githubreleases.Asset, maxBytes int64) ([]byte, error) {
 	b, ok := f.files[a.URL]
 	if !ok {
 		return nil, errors.New("HTTP 404")
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, fmt.Errorf("githubreleases: %s: %w", a.Name, githubreleases.ErrTooLarge)
 	}
 	return b, nil
 }
@@ -297,6 +303,20 @@ func TestReleaseImportRefusals(t *testing.T) {
 			h.addSigned(src, v, "fleet-osquery_1.49.0_amd64.deb", []byte("fleetd 1.49.0"), releasesig.Comment(v, "amd64"))
 			return v
 		}, problem.InvalidRequest, "failure"},
+		"signature file over 4 KiB": {func() string {
+			v := sourceVersion()
+			h.addRelease(src, v)
+			name := "paddockd_" + v + "_linux_amd64"
+			src.files[name+".minisig"] = bytes.Repeat([]byte("x"), 5<<10)
+			return v
+		}, problem.InvalidRequest, "failure"},
+		"signature of another algorithm": {func() string {
+			v := sourceVersion()
+			h.addRelease(src, v)
+			name := "paddockd_" + v + "_linux_amd64"
+			src.files[name+".minisig"] = otherAlgorithmSignature(h.priv, src.files[name], releasesig.Comment(v, "amd64"))
+			return v
+		}, problem.InvalidRequest, "failure"},
 		"signed for another version": {func() string {
 			v := sourceVersion()
 			h.addRelease(src, v)
@@ -482,4 +502,18 @@ func TestReleaseImportSourceOffOrUnavailable(t *testing.T) {
 		AND outcome = 'failure' AND error_code = 'release_source_unavailable'`, corr); n != 1 {
 		t.Error("the unavailable source is not one failed event")
 	}
+}
+
+// otherAlgorithmSignature is an Ed25519 signature file whose algorithm id is rewritten to SLH-DSA, so it stays under
+// 4 KiB and only the algorithm differs.
+func otherAlgorithmSignature(priv minisign.PrivateKey, body []byte, comment string) []byte {
+	sig := minisign.SignWithComments(priv, body, comment, "")
+	lines := strings.SplitN(string(sig), "\n", 3)
+	raw, err := base64.StdEncoding.DecodeString(lines[1])
+	if err != nil {
+		panic(err)
+	}
+	binary.LittleEndian.PutUint16(raw[:2], minisign.SLHDSA)
+	lines[1] = base64.StdEncoding.EncodeToString(raw)
+	return []byte(strings.Join(lines, "\n"))
 }

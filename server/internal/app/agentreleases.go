@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"aead.dev/minisign"
@@ -376,8 +378,15 @@ func checkSignatureKind(sig []byte) error {
 	if len(sig) > githubreleases.MaxMinisigBytes {
 		return problem.InvalidRequest.WithDetail("the signature file exceeds 4 KiB; " + errOnlyEd25519)
 	}
-	var s minisign.Signature
-	if s.UnmarshalText(sig) == nil && s.Algorithm != minisign.EdDSA && s.Algorithm != minisign.HashEdDSA {
+	lines := strings.SplitN(string(sig), "\n", 3)
+	if len(lines) < 3 {
+		return nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(lines[1])
+	if err != nil || len(raw) < 2 {
+		return nil
+	}
+	if alg := binary.LittleEndian.Uint16(raw[:2]); alg != minisign.EdDSA && alg != minisign.HashEdDSA {
 		return problem.InvalidRequest.WithDetail("the signature uses another algorithm than Ed25519; " + errOnlyEd25519)
 	}
 	return nil
