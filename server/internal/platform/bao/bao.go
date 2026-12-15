@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -457,7 +458,7 @@ func (c *Client) DecryptContext(ctx context.Context, key string, org uuid.UUID, 
 		}
 		s, err = c.api.Logical().WriteWithContext(ctx, "transit/decrypt/"+key, body)
 	}
-	if responseStatus(err) == http.StatusBadRequest {
+	if responseStatus(err) == http.StatusBadRequest && !keyMissing(err) {
 		return nil, fmt.Errorf("bao: decrypt: %w: %w", ErrRefused, err)
 	}
 	if err != nil {
@@ -484,6 +485,16 @@ func responseStatus(err error) int {
 		return resp.StatusCode
 	}
 	return 0
+}
+
+// keyMissing reports whether OpenBao answered that the Transit key itself does not exist. Transit says so with a 400,
+// but the key is created by ./paddock bootstrap openbao, so its absence is an operator's omission that affects every
+// secret, not a refusal of one ciphertext: it stays transient until the key exists.
+func keyMissing(err error) bool {
+	var resp *api.ResponseError
+	return errors.As(err, &resp) && slices.ContainsFunc(resp.Errors, func(e string) bool {
+		return strings.Contains(e, "encryption key not found")
+	})
 }
 
 // relogin discards the current token and logs in with the AppRole, whatever its renewal time says.
