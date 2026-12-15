@@ -3929,7 +3929,9 @@ not changed. No migration, no API contract change (`deletion.last_error_code` is
    operator override exists.
 4. **Audit param `fleet_refs_invalid`** on `organization.deletion_step_completed`, present exactly when `step` is
    `fleet` (0 included): the invalid references skipped over all attempts, each once. It is read from the key
-   `fleet.refs_invalid` of `organization.offboarding_counts`. `organization.deleted` is unchanged. No new audit code;
+   `fleet.refs_invalid` of `organization.offboarding_counts`. `organization.deleted` carries the same total as the
+   param `fleet_refs_invalid`, always present (0 included), appended after `fleet_hosts_deleted` (maintainer decision,
+   main decisions-alpha13 §M14: the final event is complete evidence without a join of the step events). No new audit code;
    one event per completed step as before.
 5. **Exact counts.** The step stores every non-empty page it finished, the last one included, in one statement
    (`SaveOrganizationOffboardingFleetPage`: deleted hosts, invalid references, the cursor = the page's last reference,
@@ -3968,21 +3970,26 @@ is `InvalidState` without `ErrHostRefInvalid`. Domain: the closed set has 11 cod
 (`offboarding_steps_integration_test.go`, fake inventory): skip and count; refusal fails with `fleet_host_refused`,
 one failure event over several attempts, completes after the refusal ends, exact `count`; unavailable stays
 `fleet_unavailable`; exact counts over a failure inside the second page. Acceptance: a gate organization whose device
-carries a reference that is not a number reaches `deleted`, and its `fleet` step event shows `fleet_refs_invalid: 1`.
+carries a reference that is not a number reaches `deleted`, and its `fleet` step event and its `organization.deleted`
+both show `fleet_refs_invalid: 1`; an integration test covers 0 in `organization.deleted`.
 The existing `TestOffboardingFleetStepPages` passes with unchanged assertions.
 
 ### 6. Not changed
 
-The step order, the lifecycle states, the backoff, the alert rule, `organization.deleted`, the OpenAPI contracts, the
+The step order, the lifecycle states, the backoff, the alert rule, the other params of `organization.deleted`, the
+OpenAPI contracts, the
 retention round, `RemoveLeftInventoryHost`, the Authentik adapter, the data model (no migration), `docs/adr/`,
 `docs/architecture.md`, dependencies and images.
 
-### 7. Open points (follow-up tickets; defaults apply until the maintainer decides)
+### 7. Maintainer decisions and follow-up tickets (main decisions-alpha13 §M14, 2026-12-15)
 
-1. Step `authentik`: classify permanent Authentik refusals (decision 7). Default: analysis ticket, not alpha.13-blocking.
-2. The portal shows the generic text `problems.internal` for every step error code, because no `problems.<code>` key
-   exists for the offboarding codes; the code itself is visible in the API, the audit log and the gauge. Default:
-   follow-up ticket for all 11 codes together.
-3. Retention round and `RemoveLeftInventoryHost` with an invalid reference of a retired device: check whether a purge
-   then fails in every round; if so apply decision 2's skip there. Default: analysis ticket.
-4. Whether `organization.deleted` should also carry `fleet_refs_invalid`. Default: no.
+1. `organization.deleted` carries `fleet_refs_invalid`: yes (decision 4).
+2. No operator override for a refused host (decision 3 stands; ADR 0052).
+3. Step `authentik`: which Authentik refusals are permanent (decision 7) is analysed in PDK-1383 (alpha.13, M3); it
+   does not block PDK-1375.
+4. The portal shows the generic text `problems.internal` for every step error code, because no `problems.<code>` key
+   exists for the offboarding codes; the code itself is visible in the API, the audit log and the gauge, and the
+   runbook row of point 4 above is the operator's reference. Texts for all 11 codes: PDK-1382 (alpha.14).
+5. Still open, default applies: retention round and `RemoveLeftInventoryHost` with an invalid reference of a retired
+   device — check whether a purge then fails in every round; if so apply decision 2's skip there (analysis ticket,
+   created by the implementer of PDK-1375).
