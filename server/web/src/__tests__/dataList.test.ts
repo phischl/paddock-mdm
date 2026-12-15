@@ -109,6 +109,33 @@ describe('DataList', () => {
     expect(w.get('[data-testid="list-filter-kind"] input').attributes('role')).toBe('combobox')
   })
 
+  it('narrows the long filter by typing and writes the picked kind to the URL', async () => {
+    const fetch = vi.fn((p: ListParams) => Promise.resolve(pageOf(p, 1)))
+    const { router, w } = await mountList('/list', fetch, undefined, { filters: [attentionFilter] })
+    const input = w.get('[data-testid="list-filter-kind"] input')
+    await input.trigger('focus')
+    await input.setValue('Agent outdated')
+    await vi.waitFor(() => expect(document.querySelector('[role="option"]')).not.toBeNull())
+    const options = [...document.querySelectorAll('[role="option"]')].map((o) => o.textContent?.trim())
+    expect(options).toEqual(['Agent outdated'])
+    ;(document.querySelector('[role="option"]') as HTMLElement).click()
+    await vi.waitFor(() => expect(router.currentRoute.value.query.kind).toEqual(['agent_outdated']))
+  })
+
+  it('searches the long filter in the mobile filter sheet too', async () => {
+    resize(390)
+    const fetch = vi.fn((p: ListParams) => Promise.resolve(pageOf(p, 1)))
+    const { router, w } = await mountList('/list', fetch, undefined, { filters: [attentionFilter] })
+    await w.find('[data-testid="list-filters-open"]').trigger('click')
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="list-filter-sheet"]')).not.toBeNull())
+    const field = document.querySelector('[data-testid="list-filter-sheet"] [data-testid="list-filter-kind"]')!
+    expect(field.querySelector('input')?.getAttribute('role')).toBe('combobox')
+    const auto = w.findAllComponents(VAutocomplete).find((c) => c.attributes('data-testid') === 'list-filter-kind')
+    expect(auto).toBeDefined()
+    auto!.vm.$emit('update:modelValue', ['agent_outdated'])
+    await vi.waitFor(() => expect(router.currentRoute.value.query.kind).toEqual(['agent_outdated']))
+  })
+
   it('keeps a short enum filter a plain select', async () => {
     const fetch = vi.fn((p: ListParams) => Promise.resolve(pageOf(p, 1)))
     const { w } = await mountList('/list', fetch)
