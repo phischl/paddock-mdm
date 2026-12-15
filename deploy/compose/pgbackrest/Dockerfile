@@ -32,9 +32,10 @@ RUN test -n "$PGBACKREST_VERSION" || { echo "build argument PGBACKREST_VERSION i
     && apt-cache policy && apt-cache policy pgbackrest libpq5 postgresql-common \
     && apt-cache policy pgbackrest libpq5 postgresql-common | awk ' \
          /^[^ ].*:$/ { pkg = substr($0, 1, length($0) - 1); next } \
+         /^( \*\*\* |     )[^ ]+ -?[0-9]+$/ { prio = $NF; next } \
          $2 ~ /^https:\/\/apt\.postgresql\.org\// { \
            want = (pkg == "pgbackrest" || pkg == "libpq5") ? 990 : 1; seen[pkg] = 1; \
-           if ($1 != want) { print "apt pin: " pkg " from PGDG has priority " $1 ", want " want > "/dev/stderr"; bad = 1 } } \
+           if (prio != want) { print "apt pin: " pkg " from PGDG has priority " prio ", want " want > "/dev/stderr"; bad = 1 } } \
          END { if (!seen["pgbackrest"] || !seen["libpq5"] || !seen["postgresql-common"]) { \
            print "apt pin: PGDG does not offer pgbackrest, libpq5 and postgresql-common" > "/dev/stderr"; bad = 1 } \
            exit bad }' \
