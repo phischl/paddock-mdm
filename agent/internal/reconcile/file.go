@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/phischl/paddock-mdm/pkg/bundle"
 	"github.com/phischl/paddock-mdm/pkg/policy"
@@ -23,9 +25,10 @@ type File struct {
 // Type implements Reconciler.
 func (f *File) Type() string { return bundle.TypeFile }
 
-// fileSpec is a validated file resource.
+// fileSpec is a validated file resource; data are its bytes (Content or the decoded ContentBase64).
 type fileSpec struct {
 	bundle.FileSpec
+	data     []byte
 	mode     fs.FileMode
 	uid, gid int
 }
@@ -35,17 +38,22 @@ func (f *File) spec(r bundle.Resource) (fileSpec, error) {
 	if err := json.Unmarshal(r.Spec, &s.FileSpec); err != nil {
 		return s, fmt.Errorf("invalid file spec: %w", err)
 	}
-	// Defence in depth: the server enforces the same policy before it signs a bundle.
+	// Defence in depth: the server enforces the same policy before it signs a bundle; the triggers are re-validated
+	// with the same closed list (plan M22 decisions 8 and 71).
 	if err := errors.Join(policy.ValidatePath(s.Path), policy.ValidateMode(s.Mode), policy.ValidateOwner(s.Owner),
-		policy.ValidateOwner(s.Group)); err != nil {
+		policy.ValidateOwner(s.Group), policy.ValidateCAFile(s.Path, s.Mode, s.Owner, s.Group),
+		policy.ValidateTriggers(s.Triggers)); err != nil {
 		return s, err
 	}
-	if sum := sha256.Sum256([]byte(s.Content)); hex.EncodeToString(sum[:]) != s.ContentSHA256 {
+	var err error
+	if s.data, err = s.Bytes(); err != nil {
+		return s, err
+	}
+	if sum := sha256.Sum256(s.data); hex.EncodeToString(sum[:]) != s.ContentSHA256 {
 		return s, errors.New("content does not match content_sha256")
 	}
 	mode, _ := strconv.ParseUint(s.Mode, 8, 32) // validated above
 	s.mode = fs.FileMode(mode)
-	var err error
 	if s.uid, err = f.Sys.LookupUser(s.Owner); err != nil {
 		return s, fmt.Errorf("owner %s: %w", s.Owner, err)
 	}
@@ -53,6 +61,15 @@ func (f *File) spec(r bundle.Resource) (fileSpec, error) {
 		return s, fmt.Errorf("group %s: %w", s.Group, err)
 	}
 	return s, nil
+}
+
+// Triggers returns the triggers of file resource r, nil if its spec is invalid.
+func (f *File) Triggers(r bundle.Resource) []string {
+	var s bundle.FileSpec
+	if json.Unmarshal(r.Spec, &s) != nil || policy.ValidateTriggers(s.Triggers) != nil {
+		return nil
+	}
+	return s.Triggers
 }
 
 // Plan implements Reconciler.
@@ -93,23 +110,46 @@ func (f *File) plan(s fileSpec) ([]string, error) {
 }
 
 // Apply implements Reconciler. The file is always rewritten as a whole, so content, mode and owner change in one
-// atomic rename.
+// atomic rename. Its triggers become pending before the write, so that a crash after the write cannot lose them; a
+// failed write takes back the ones it added (plan M22 decision 10).
 func (f *File) Apply(ctx context.Context, r bundle.Resource) Result {
 	s, err := f.spec(r)
 	if err != nil {
 		return errorResult(r.ID, err)
 	}
-	return apply(ctx, r, func(context.Context, bundle.Resource) ([]string, error) { return f.plan(s) }, func([]string) error {
-		if err := f.Sys.WriteFileAtomic(s.Path, []byte(s.Content), s.mode, s.uid, s.gid); err != nil {
+	res := apply(ctx, r, func(context.Context, bundle.Resource) ([]string, error) { return f.plan(s) }, func([]string) error {
+		added, err := f.Managed.AddPending(s.Triggers)
+		if err != nil {
 			return err
 		}
-		return f.Managed.Record(s.Path, s.ContentSHA256)
+		if err := f.Sys.WriteFileAtomic(s.Path, s.data, s.mode, s.uid, s.gid); err != nil {
+			return errors.Join(err, f.Managed.RemovePending(added...))
+		}
+		return f.Managed.Record(s.Path, s.ContentSHA256, s.Triggers)
 	})
+	// An unchanged file whose trigger list changed: a later removal must run the triggers it names now.
+	if _, managed := f.Managed.Files[s.Path]; res.Status == OK && managed {
+		if err := f.Managed.Record(s.Path, s.ContentSHA256, s.Triggers); err != nil {
+			return errorResult(r.ID, err)
+		}
+	}
+	return res
 }
 
-// Remove deletes a file that left the bundle if Paddock wrote it and nobody changed it since. It returns
-// ErrModified (and keeps the file) if the content differs from what Paddock wrote, and ErrDenied (and keeps the file
-// without reading it) if the policy now denies its path. Either way the file is no longer managed afterwards.
+// RemovalTriggers are the triggers a removal of the managed file at path runs: those it named when Paddock last
+// wrote it, and update_ca_certificates for a file below the CA root (plan M22 decision 14).
+func (f *File) RemovalTriggers(path string) []string {
+	ts := slices.Clone(f.Managed.Triggers[path])
+	if strings.HasPrefix(path, policy.CARoot) && !slices.Contains(ts, policy.TriggerUpdateCACertificates) {
+		ts = append(ts, policy.TriggerUpdateCACertificates)
+	}
+	return ts
+}
+
+// Remove deletes a file that left the bundle if Paddock wrote it and nobody changed it since; its RemovalTriggers
+// become pending before the deletion. It returns ErrModified (and keeps the file) if the content differs from what
+// Paddock wrote, and ErrDenied (and keeps the file without reading it) if the policy now denies its path. Either way
+// the file is no longer managed afterwards.
 func (f *File) Remove(path string) error {
 	sum, ok := f.Managed.Files[path]
 	if !ok {
@@ -124,6 +164,10 @@ func (f *File) Remove(path string) error {
 	data, _, err := f.Sys.ReadFile(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		// Deleted locally: what the triggers react to is gone all the same.
+		if _, err := f.Managed.AddPending(f.RemovalTriggers(path)); err != nil {
+			return err
+		}
 	case err != nil:
 		return err
 	default:
@@ -134,8 +178,12 @@ func (f *File) Remove(path string) error {
 			}
 			return ErrModified
 		}
-		if err := f.Sys.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		added, err := f.Managed.AddPending(f.RemovalTriggers(path))
+		if err != nil {
 			return err
+		}
+		if err := f.Sys.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return errors.Join(err, f.Managed.RemovePending(added...))
 		}
 	}
 	return f.Managed.Forget(path)

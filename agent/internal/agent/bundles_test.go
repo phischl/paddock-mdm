@@ -200,6 +200,42 @@ func TestDriftLoop(t *testing.T) {
 	}
 }
 
+// TestDriftRetriesPendingTriggers: a failed trigger is retried by the next drift pass although no resource drifted,
+// and a pass that only runs triggers reports no drift correction (plan M22 decision 12).
+func TestDriftRetriesPendingTriggers(t *testing.T) {
+	ctx := context.Background()
+	g := testgw.New(t)
+	a := newAgent(t, g)
+	sys := withSystem(t, a)
+	sys.Units["app.service"] = &fakesys.Unit{State: "enabled", Active: true}
+	b := testBundle(t, 1, testgw.DeviceID, "managed\n")
+	fr, err := bundle.FileResource(bundle.FileSpec{Path: "/etc/app.conf", Mode: "0644", Owner: "root", Group: "root", Content: "x",
+		Triggers: []string{"restart_unit:app.service"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Resources = append(b.Resources, fr)
+	sys.FailCmd = "systemctl try-restart app.service"
+	g.OfferBundle(testgw.SignedBundleOffer(t, b))
+	a.Cycle(ctx)
+	if !a.d.Applier.TriggersPending() {
+		t.Fatal("the failed trigger must stay pending")
+	}
+	sys.FailCmd = ""
+	sys.TakeCalls()
+	before, _ := a.d.Spool.Pending()
+	a.drift(ctx)
+	if calls := sys.TakeCalls(); !slices.Equal(calls, []string{"systemctl try-restart app.service"}) {
+		t.Fatalf("drift ran %v", calls)
+	}
+	if a.d.Applier.TriggersPending() {
+		t.Fatal("still pending after success")
+	}
+	if after, _ := a.d.Spool.Pending(); len(after) != len(before) {
+		t.Fatalf("a trigger-only pass spooled %+v", after[len(before):])
+	}
+}
+
 // TestReportOnlyBundle (plan M11 decision 9): a report-only bundle is recorded and cached like an enforced one and
 // reported with mode report_only, but changes nothing, and the drift loop leaves the device alone while it is
 // current; the next enforced bundle applies normally.

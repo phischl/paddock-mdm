@@ -338,6 +338,14 @@ func (o OS) Dconf(ctx context.Context, args ...string) (string, int, error) {
 	return command(ctx, "dconf", args...)
 }
 
+// UpdateCACertificates implements System.
+func (o OS) UpdateCACertificates(ctx context.Context) (string, int, error) {
+	if o.testRoot() {
+		return "", -1, errTestRoot
+	}
+	return command(ctx, "update-ca-certificates")
+}
+
 // Gpasswd implements System.
 func (o OS) Gpasswd(ctx context.Context, args ...string) (string, int, error) {
 	if o.testRoot() {
