@@ -253,9 +253,12 @@ func (r *ReleaseImports) fetch(ctx context.Context, version string) ([]HostArtif
 		if err != nil {
 			return nil, nil, err
 		}
-		sig, err := r.download(ctx, assets[want.Name+".minisig"], githubreleases.MaxMinisigBytes)
+		sig, err := r.source.Download(ctx, assets[want.Name+".minisig"], githubreleases.MaxMinisigBytes)
+		if errors.Is(err, githubreleases.ErrTooLarge) {
+			return nil, nil, problem.InvalidRequest.WithDetail(want.Name + ".minisig exceeds 4 KiB; " + errOnlyEd25519)
+		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, sourceProblem(err)
 		}
 		if want.Package == "" {
 			if _, err := r.verify(r.releases.verify, want, body, sig, version); err != nil {
