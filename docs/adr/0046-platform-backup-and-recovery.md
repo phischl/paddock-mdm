@@ -253,3 +253,22 @@ replaces "removed in alpha.12" of the amendment of 2026-11-14. An entry's `since
 applied migrations newer than the previous entry's version (not the newest), so a point inside a multi-migration
 upgrade reports the newer schema and an older release's restore refuses it; when the version went down, `since` is
 the manifest's `generated_at`. The `schema.exact` refusal applies to every restore, whatever components it restores.
+
+## Amendment 2026-12-15 a — schema history after a rollback; the rollback record stays (PDK-1197, plan M19 amendment 2026-12-15 a)
+
+Status: Proposed (architect, 2026-12-15); the last paragraph replaces a date that main decided and needs main's
+confirmation.
+
+The loss of the schema history after a rollback to a release without it (accepted for 0.1.0-alpha.12) cannot occur
+from 0.1.0-alpha.13 on: a host rolls back only to the release directly before, and every such release writes the
+history and keeps the entries of the abandoned period. The history therefore gets no second place to live.
+`./paddock upgrade-check` fails when the old release predates the history (item `backup schema history`), and the CI
+job `upgrade` proves the round trip upgrade, rollback, upgrade for every pair of releases. A manifest written by one
+release MUST parse and validate with the release before it; the manifest schema stays `paddock.backup-set.v1` and
+changes additively.
+
+The rollback record-and-override of 0.1.0-alpha.10 is **not** removed in 0.1.0-alpha.13; this replaces "removed in
+alpha.13" of the amendment of 2026-12-08. A rollback restores the recorded point with the schema the upgrade recorded
+before its first `up`; the history serves every other restore. Reason: when the writer falls back to the previous
+manifest's `generated_at`, the new entry starts before the rollback point, and a rollback that read the history would
+be refused exactly when it is needed. A later removal needs a new architect decision.
