@@ -434,26 +434,30 @@ func (c *Client) writeCiphertext(ctx context.Context, path string, body map[stri
 	return ct, nil
 }
 
-// ErrRefused marks an error of DecryptContext for which OpenBao answered with a client error (4xx): it refused this
-// ciphertext, context or token, and the same request will fail again. Any other error (unreachable, sealed, 5xx,
-// timeout) may pass on a retry.
+// ErrRefused marks an error of DecryptContext for which OpenBao answered 400: it refused this ciphertext or context,
+// and the same request will fail again. Every other failure may pass on a retry: unreachable, sealed, 5xx, a timeout,
+// 412 and 429, any other 4xx, and a 403 that persists after a fresh login (a token revoked or a policy being
+// rewritten, which a retry or an operator fixes).
 var ErrRefused = errors.New("bao: request refused")
 
 // DecryptContext decrypts a ciphertext of Encrypt or WrappedDataKey ("vault:vN:…") with the derived Transit key under
 // the context of the organization and field; a ciphertext made for another organization or field fails with
-// ErrRefused.
+// ErrRefused. A 403 logs in again (the token may have been revoked before its renewal time) and retries once.
 func (c *Client) DecryptContext(ctx context.Context, key string, org uuid.UUID, field ContextField, ciphertext string) (
 	[]byte, error,
 ) {
 	if err := c.ensureToken(ctx); err != nil {
 		return nil, err
 	}
-	s, err := c.api.Logical().WriteWithContext(ctx, "transit/decrypt/"+key, map[string]any{
-		"ciphertext": ciphertext,
-		"context":    OrganizationContext(org, field),
-	})
-	var resp *api.ResponseError
-	if errors.As(err, &resp) && resp.StatusCode >= 400 && resp.StatusCode < 500 {
+	body := map[string]any{"ciphertext": ciphertext, "context": OrganizationContext(org, field)}
+	s, err := c.api.Logical().WriteWithContext(ctx, "transit/decrypt/"+key, body)
+	if responseStatus(err) == http.StatusForbidden {
+		if err := c.relogin(ctx); err != nil {
+			return nil, fmt.Errorf("bao: decrypt: login again after 403: %w", err)
+		}
+		s, err = c.api.Logical().WriteWithContext(ctx, "transit/decrypt/"+key, body)
+	}
+	if responseStatus(err) == http.StatusBadRequest {
 		return nil, fmt.Errorf("bao: decrypt: %w: %w", ErrRefused, err)
 	}
 	if err != nil {
@@ -471,6 +475,23 @@ func (c *Client) DecryptContext(ctx context.Context, key string, org uuid.UUID, 
 		return nil, fmt.Errorf("bao: plaintext encoding: %w", err)
 	}
 	return out, nil
+}
+
+// responseStatus is the HTTP status of an OpenBao error response, 0 for any other error.
+func responseStatus(err error) int {
+	var resp *api.ResponseError
+	if errors.As(err, &resp) {
+		return resp.StatusCode
+	}
+	return 0
+}
+
+// relogin discards the current token and logs in with the AppRole, whatever its renewal time says.
+func (c *Client) relogin(ctx context.Context) error {
+	c.mu.Lock()
+	c.renewAt, c.expires = time.Time{}, time.Time{}
+	c.mu.Unlock()
+	return c.ensureToken(ctx)
 }
 
 // KV reads the data of a KV v2 secret, e.g. path "secret/data/paddock/session".

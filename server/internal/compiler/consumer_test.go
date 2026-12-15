@@ -19,7 +19,7 @@ func TestCollectDebounces(t *testing.T) {
 		}
 	}()
 	start := time.Now()
-	batch, open := collect(ctx, ch, 100*time.Millisecond, time.Second, 500)
+	batch, open := collect(ctx, ch, 100*time.Millisecond, time.Second, 500, nil)
 	if !open || len(batch) != 3 {
 		t.Fatalf("batch of %d (open %v)", len(batch), open)
 	}
@@ -42,7 +42,7 @@ func TestCollectDebounces(t *testing.T) {
 		}
 	}()
 	start = time.Now()
-	batch, _ = collect(ctx, stream, 100*time.Millisecond, 300*time.Millisecond, 500)
+	batch, _ = collect(ctx, stream, 100*time.Millisecond, 300*time.Millisecond, 500, nil)
 	close(stop)
 	<-stopped
 	if took := time.Since(start); took > 500*time.Millisecond || len(batch) < 5 {
@@ -51,7 +51,7 @@ func TestCollectDebounces(t *testing.T) {
 
 	closed := make(chan amqp.Delivery)
 	close(closed)
-	if _, open := collect(ctx, closed, time.Millisecond, time.Millisecond, 1); open {
+	if _, open := collect(ctx, closed, time.Millisecond, time.Millisecond, 1, nil); open {
 		t.Fatal("closed channel reported open")
 	}
 }

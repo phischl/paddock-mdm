@@ -106,8 +106,28 @@ func (c *Compiler) SetSecretUses(uses func(device uuid.UUID) map[string][]uuid.U
 	}
 }
 
-// Process runs one batch through the consumer's processing with a fresh failure streak.
-func (c *Compiler) Process(ctx context.Context, batch []amqp.Delivery) error {
-	var r retryState
-	return c.process(ctx, batch, &r)
+// ConsumerState is a queue consumer's state between batches, on a clock a test controls.
+type ConsumerState struct{ s *consumerState }
+
+// NewConsumerState creates the state of one queue's consumer with the clock now.
+func NewConsumerState(now func() time.Time) *ConsumerState {
+	return &ConsumerState{s: newConsumerState(now)}
 }
+
+// Process runs one batch through the consumer's processing with the state st.
+func (c *Compiler) Process(ctx context.Context, st *ConsumerState, batch []amqp.Delivery) error {
+	return c.process(ctx, batch, st.s)
+}
+
+// ProcessDue compiles the held state changes whose organization may be attempted again, as the consumer's loop does,
+// and returns how many there were.
+func (c *Compiler) ProcessDue(ctx context.Context, st *ConsumerState) (int, error) {
+	due := st.s.due()
+	if len(due) == 0 {
+		return 0, nil
+	}
+	return len(due), c.compileBatch(ctx, due, st.s)
+}
+
+// Held is the number of state changes the consumer holds.
+func (st *ConsumerState) Held() int { return len(st.s.held) }

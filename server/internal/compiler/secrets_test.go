@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -482,49 +483,80 @@ func (a *ackRecorder) Nack(tag uint64, _ bool, requeue bool) error {
 
 func (a *ackRecorder) Reject(tag uint64, requeue bool) error { return a.Nack(tag, false, requeue) }
 
-// TestFailedOrganizationDoesNotBlockOthers (decisions-alpha13 §M22): in one batch, an organization whose compile fails
-// (OpenBao unreachable for its secrets) is requeued alone; the other organization's devices are published and its
-// state changes acknowledged.
+// TestFailedOrganizationDoesNotBlockOthers (decisions-alpha13 §M22, fix round 3): an organization whose compile fails
+// (OpenBao unreachable for its secrets) is held in backoff by the queue's consumer; across batches the other
+// organization's state changes are compiled and acknowledged at once, the failing organization is not attempted before
+// its pause ends, and after recovery its held state changes are compiled and acknowledged.
 func TestFailedOrganizationDoesNotBlockOthers(t *testing.T) {
+	ctx := context.Background()
 	w := newSecretsWorld(t)
 	sid := uuid.New()
 	w.store(sid, 1, "marker-value")
 	d, _ := w.keyedDevice(compiler.SecretsAgent)
 	w.use(d, "hold:network:wifi:office", sid)
 	other := uuid.Must(uuid.NewV7())
-	otherDev := uuid.Must(uuid.NewV7())
 	w.exec("INSERT INTO organization (id, slug, name, status) VALUES ($1, $2, 'O', 'active')", other, "o"+other.String()[24:])
-	w.exec("INSERT INTO device (id, organization_id, hostname, state) VALUES ($1, $2, 'h', 'active')", otherDev, other)
+	otherDevs := []uuid.UUID{uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())}
+	for _, od := range otherDevs {
+		w.exec("INSERT INTO device (id, organization_id, hostname, state) VALUES ($1, $2, 'h', 'active')", od, other)
+	}
 	w.transit.mu.Lock()
 	w.transit.down[w.org] = true
 	w.transit.mu.Unlock()
 
+	clock := time.Now()
+	st := compiler.NewConsumerState(func() time.Time { return clock })
 	rec := &ackRecorder{acked: map[uint64]bool{}, requeue: map[uint64]bool{}}
-	var batch []amqp.Delivery
-	for i, ev := range []statechange.Event{
-		{OrganizationID: w.org, Scope: statechange.ScopeDevice, ID: d},
-		{OrganizationID: other, Scope: statechange.ScopeDevice, ID: otherDev},
-	} {
+	tag := uint64(0)
+	delivery := func(ev statechange.Event) amqp.Delivery {
 		body, err := json.Marshal(ev)
 		if err != nil {
 			t.Fatal(err)
 		}
-		batch = append(batch, amqp.Delivery{Acknowledger: rec, DeliveryTag: uint64(i + 1), Body: body})
+		tag++
+		return amqp.Delivery{Acknowledger: rec, DeliveryTag: tag, Body: body}
 	}
-	if err := w.comp.Process(context.Background(), batch); err != nil {
+	failing := statechange.Event{OrganizationID: w.org, Scope: statechange.ScopeDevice, ID: d}
+	seqOf := func(dev uuid.UUID) int64 {
+		var seq int64
+		if err := w.super.QueryRow(ctx, "SELECT bundle_seq FROM device WHERE id = $1", dev).Scan(&seq); err != nil {
+			t.Fatal(err)
+		}
+		return seq
+	}
+
+	// Batch 1: the failing organization fails and is held; the other one is published and acknowledged.
+	if err := w.comp.Process(ctx, st, []amqp.Delivery{delivery(failing),
+		delivery(statechange.Event{OrganizationID: other, Scope: statechange.ScopeDevice, ID: otherDevs[0]})}); err != nil {
 		t.Fatal(err)
 	}
-	if !rec.requeue[1] || rec.acked[1] {
-		t.Fatalf("the failing organization's state change: acked %t, requeued %t", rec.acked[1], rec.requeue[1])
+	if rec.acked[1] || rec.requeue[1] || !rec.acked[2] || st.Held() != 1 || seqOf(otherDevs[0]) != 1 {
+		t.Fatalf("batch 1: acked %v, requeued %v, held %d", rec.acked, rec.requeue, st.Held())
 	}
-	if !rec.acked[2] || rec.requeue[2] {
-		t.Fatalf("the other organization's state change: acked %t, requeued %t", rec.acked[2], rec.requeue[2])
+	calls := w.transit.decrypts()
+
+	// Batch 2, inside the pause: the failing organization is not attempted (no decryption), its repeated state change
+	// is acknowledged as a duplicate of the held one, and the other organization's next device is published at once.
+	if err := w.comp.Process(ctx, st, []amqp.Delivery{delivery(failing),
+		delivery(statechange.Event{OrganizationID: other, Scope: statechange.ScopeDevice, ID: otherDevs[1]})}); err != nil {
+		t.Fatal(err)
 	}
-	var seq int64
-	if err := w.super.QueryRow(context.Background(), "SELECT bundle_seq FROM device WHERE id = $1", otherDev).Scan(&seq); err != nil || seq != 1 {
-		t.Fatalf("the other organization's device: seq %d, %v", seq, err)
+	if !rec.acked[3] || !rec.acked[4] || st.Held() != 1 || seqOf(otherDevs[1]) != 1 || w.transit.decrypts() != calls {
+		t.Fatalf("batch 2: acked %v, held %d, decryptions %d -> %d", rec.acked, st.Held(), calls, w.transit.decrypts())
 	}
-	if got := w.version(d); got != 0 {
-		t.Fatalf("the failing organization's device was published: seq %d", got)
+	if n, err := w.comp.ProcessDue(ctx, st); err != nil || n != 0 {
+		t.Fatalf("due inside the pause: %d, %v", n, err)
+	}
+
+	// After the pause, with OpenBao back: the held state change is compiled and acknowledged.
+	w.transit.mu.Lock()
+	w.transit.down[w.org] = false
+	w.transit.mu.Unlock()
+	clock = clock.Add(compiler.RetryPause)
+	if n, err := w.comp.ProcessDue(ctx, st); err != nil || n != 1 {
+		t.Fatalf("due after the pause: %d, %v", n, err)
+	}
+	if !rec.acked[1] || len(rec.requeue) != 0 || st.Held() != 0 || w.version(d) != 1 {
+		t.Fatalf("after recovery: acked %v, requeued %v, held %d, seq %d", rec.acked, rec.requeue, st.Held(), w.version(d))
 	}
 }
