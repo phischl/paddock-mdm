@@ -748,6 +748,11 @@ func (s *System) Dconf(_ context.Context, args ...string) (string, int, error) {
 	if cmd == s.FailCmd {
 		return "error\n", 1, nil
 	}
+	if cmd == "dconf update" {
+		for _, db := range []string{"/etc/dconf/db/local", "/etc/dconf/db/gdm"} {
+			s.Files[db] = &File{Data: []byte("compiled"), Mode: 0o644, ModTime: time.Now()}
+		}
+	}
 	return "", 0, nil
 }
 
