@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -73,13 +74,25 @@ func (c *Compiler) Reconcile(ctx context.Context) error {
 	}
 	digest := sha256.Sum256(raw)
 	keysChanged := digest != c.keysDigest
-	for _, org := range orgs {
-		if err := c.reconcileOrg(systemContext(ctx, org), keysChanged); err != nil {
-			return fmt.Errorf("organization %s: %w", org, err)
+	if keysChanged {
+		c.recompileDue = map[uuid.UUID]bool{}
+		for _, org := range orgs {
+			c.recompileDue[org] = true
 		}
 	}
 	c.keysDigest = digest
-	return nil
+	// One organization's failure (OpenBao refusing to decrypt its secrets, for example) neither holds back the others
+	// nor loses its own recompile: it stays due until it succeeds. The first round after a start recompiles every
+	// organization, which is what makes the consumers' in-process dirty set crash safe (decisions-alpha13 §M24).
+	var errs []error
+	for _, org := range orgs {
+		if err := c.reconcileOrg(systemContext(ctx, org), c.recompileDue[org]); err != nil {
+			errs = append(errs, fmt.Errorf("organization %s: %w", org, err))
+			continue
+		}
+		delete(c.recompileDue, org)
+	}
+	return errors.Join(errs...)
 }
 
 func (c *Compiler) reconcileOrg(ctx context.Context, keysChanged bool) error {

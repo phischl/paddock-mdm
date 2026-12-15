@@ -26,8 +26,8 @@ const (
 	MaxRetryPause = 80 * time.Second
 )
 
-// retryState is the failure streak of one organization on one queue's consumer: the pause before its failed state
-// changes are compiled again doubles from RetryPause up to MaxRetryPause, and a failure is logged as a warning only when
+// retryState is the failure streak of one organization on one queue's consumer: the pause before it is recompiled
+// doubles from RetryPause up to MaxRetryPause, and a failure is logged as a warning only when
 // it starts a streak or its error differs from the previous one, so a long outage leaves a few lines, not one every few
 // seconds.
 type retryState struct {
@@ -62,72 +62,84 @@ type pending struct {
 	ev statechange.Event
 }
 
-// consumerState is what one queue's consumer keeps between batches: the failure streak of each organization in
-// backoff and the state changes it holds unacknowledged until that organization's next attempt. Holding them in the
-// consumer instead of requeueing keeps the queue moving for every other organization; were the consumer to stop, the
-// broker redelivers them.
+// dirtyOrg is an organization whose last compile failed: its failure streak and whether one of the state changes it
+// absorbed was forced, so the recompile forces too (plan M6c decision 19).
+type dirtyOrg struct {
+	retryState
+	force bool
+}
+
+// consumerState is what one queue's consumer keeps between batches: the dirty organizations, one entry each, whose
+// compile failed (decisions-alpha13 §M24 option d). Their state changes are acknowledged, so a long outage never
+// fills the prefetch window or outlives the broker's consumer timeout, and each dirty organization is recompiled as a
+// whole once its pause ends. A crash loses the set, not the work: the first reconcile round after a start recompiles
+// every organization (Reconcile, keysChanged).
 type consumerState struct {
-	now  func() time.Time
-	orgs map[uuid.UUID]*retryState
-	held []pending
+	now   func() time.Time
+	dirty map[uuid.UUID]*dirtyOrg
 }
 
 func newConsumerState(now func() time.Time) *consumerState {
-	return &consumerState{now: now, orgs: map[uuid.UUID]*retryState{}}
+	return &consumerState{now: now, dirty: map[uuid.UUID]*dirtyOrg{}}
 }
 
-// backingOff reports whether org waits for its next attempt.
-func (s *consumerState) backingOff(org uuid.UUID, now time.Time) bool {
-	r := s.orgs[org]
-	return r != nil && now.Before(r.notBefore)
-}
-
-// hold keeps p until its organization's next attempt. A state change equal to one already held is acknowledged at
-// once: the held one recompiles the same scope, so it is not lost, and a long backoff cannot fill the prefetch window
-// with repeats.
-func (s *consumerState) hold(p pending) error {
-	if slices.ContainsFunc(s.held, func(h pending) bool { return h.ev == p.ev }) {
-		return p.d.Ack(false)
-	}
-	s.held = append(s.held, p)
-	return nil
-}
-
-// due takes the held state changes whose organization may be attempted again.
-func (s *consumerState) due() []pending {
+// due returns the org-scope state changes of the dirty organizations whose pause ended.
+func (s *consumerState) due() []statechange.Event {
 	now := s.now()
-	var out []pending
-	s.held = slices.DeleteFunc(s.held, func(p pending) bool {
-		if s.backingOff(p.ev.OrganizationID, now) {
-			return false
+	var out []statechange.Event
+	for org, d := range s.dirty {
+		if !now.Before(d.notBefore) {
+			out = append(out, statechange.Event{OrganizationID: org, Scope: statechange.ScopeOrg, ID: org, Force: d.force})
 		}
-		out = append(out, p)
-		return true
-	})
+	}
+	slices.SortFunc(out, func(a, b statechange.Event) int { return compareIDs(a.OrganizationID, b.OrganizationID) })
 	return out
 }
 
-// wake fires when the earliest held organization may be attempted again; nil without held state changes.
+// wake fires when the earliest dirty organization's pause ends; nil without dirty organizations.
 func (s *consumerState) wake() <-chan time.Time {
 	var next time.Time
-	for _, p := range s.held {
-		r := s.orgs[p.ev.OrganizationID]
-		if r == nil {
-			return time.After(0)
-		}
-		if next.IsZero() || r.notBefore.Before(next) {
-			next = r.notBefore
+	for _, d := range s.dirty {
+		if next.IsZero() || d.notBefore.Before(next) {
+			next = d.notBefore
 		}
 	}
-	if next.IsZero() {
+	if len(s.dirty) == 0 {
 		return nil
 	}
 	return time.After(max(next.Sub(s.now()), 0))
 }
 
-// Handle is the mq.ConsumeFunc of one state partition queue. A state change is acknowledged after its organization's
-// devices are published; one of an organization whose compile failed is held and compiled again after a growing pause,
-// while the other organizations' state changes keep flowing (content-equal devices are skipped on retry).
+// failed marks org dirty after a failed compile of events and logs the failure once per change of state: when the
+// streak starts or its error changes.
+func (s *consumerState) failed(ctx context.Context, org uuid.UUID, events []statechange.Event, err error) {
+	d := s.dirty[org]
+	if d == nil {
+		d = &dirtyOrg{}
+		s.dirty[org] = d
+	}
+	d.force = d.force || slices.ContainsFunc(events, func(ev statechange.Event) bool { return ev.Force })
+	pause, warn := d.retryState.failed(err)
+	d.notBefore = s.now().Add(pause)
+	if warn {
+		slog.WarnContext(ctx, "compile failed; recompiling the organization later", "organization_id", org,
+			"retry_in", pause, "error", err)
+	} else {
+		slog.DebugContext(ctx, "compile failed again", "organization_id", org, "retry_in", pause, "failures", d.failures)
+	}
+}
+
+// succeeded clears org's dirty entry after a compile of the whole organization.
+func (s *consumerState) succeeded(ctx context.Context, org uuid.UUID) {
+	if d := s.dirty[org]; d != nil {
+		slog.InfoContext(ctx, "compile recovered", "organization_id", org, "failed_compiles", d.retryState.succeeded())
+		delete(s.dirty, org)
+	}
+}
+
+// Handle is the mq.ConsumeFunc of one state partition queue. A state change is acknowledged once its organization's
+// compile was attempted. An organization whose compile failed becomes dirty and is recompiled as a whole after a
+// growing pause, while the other organizations' state changes keep flowing (content-equal devices are skipped).
 func (c *Compiler) Handle(ctx context.Context, _ *amqp.Channel, deliveries <-chan amqp.Delivery) error {
 	return c.handle(ctx, deliveries, Debounce)
 }
@@ -142,9 +154,7 @@ func (c *Compiler) handle(ctx context.Context, deliveries <-chan amqp.Delivery, 
 	st := newConsumerState(time.Now)
 	for {
 		if due := st.due(); len(due) > 0 {
-			if err := c.compileBatch(ctx, due, st); err != nil {
-				return err
-			}
+			c.compileDirty(ctx, due, st)
 			continue
 		}
 		batch, open := collect(ctx, deliveries, debounce, MaxWait, Prefetch, st.wake())
@@ -156,6 +166,21 @@ func (c *Compiler) handle(ctx context.Context, deliveries <-chan amqp.Delivery, 
 		if !open || ctx.Err() != nil {
 			return errors.New("delivery channel closed")
 		}
+	}
+}
+
+// compileDirty recompiles the dirty organizations of due.
+func (c *Compiler) compileDirty(ctx context.Context, due []statechange.Event, st *consumerState) {
+	failed := map[uuid.UUID]error{}
+	for _, f := range c.compileEach(ctx, due) {
+		failed[f.org] = f.err
+	}
+	for _, ev := range due {
+		if err, ok := failed[ev.OrganizationID]; ok {
+			st.failed(ctx, ev.OrganizationID, nil, err)
+			continue
+		}
+		st.succeeded(ctx, ev.OrganizationID)
 	}
 }
 
@@ -176,65 +201,33 @@ func (c *Compiler) process(ctx context.Context, batch []amqp.Delivery, st *consu
 	return c.compileBatch(ctx, items, st)
 }
 
-// compileBatch compiles the state changes whose organization is not in backoff and acknowledges those of every
-// organization that compiled; the state changes of an organization in backoff or whose compile failed are held for its
-// next attempt.
+// compileBatch compiles the state changes of the organizations that are not dirty and acknowledges every state change
+// of the batch: one of a dirty organization is covered by its pending recompile, and an organization whose compile
+// fails becomes dirty.
 func (c *Compiler) compileBatch(ctx context.Context, items []pending, st *consumerState) error {
 	now := st.now()
-	var run []pending
+	var events []statechange.Event
+	oldest := now
 	for _, p := range items {
-		if st.backingOff(p.ev.OrganizationID, now) {
-			if err := st.hold(p); err != nil {
-				return err
-			}
+		if d := st.dirty[p.ev.OrganizationID]; d != nil {
+			d.force = d.force || p.ev.Force
 			continue
 		}
-		run = append(run, p)
-	}
-	if len(run) == 0 {
-		return nil
-	}
-	events := make([]statechange.Event, len(run))
-	oldest := now
-	for i, p := range run {
-		events[i] = p.ev
+		events = append(events, p.ev)
 		if !p.d.Timestamp.IsZero() && p.d.Timestamp.Before(oldest) {
 			oldest = p.d.Timestamp
 		}
 	}
-	failed := map[uuid.UUID]error{}
-	for _, f := range c.compileEach(ctx, events) {
-		failed[f.org] = f.err
-	}
-	if len(failed) == 0 {
+	failures := c.compileEach(ctx, events)
+	if len(failures) == 0 && len(events) > 0 {
 		metricLatency.Observe(time.Since(oldest).Seconds())
 	}
-	for org, err := range failed {
-		r := st.orgs[org]
-		if r == nil {
-			r = &retryState{}
-			st.orgs[org] = r
-		}
-		pause, warn := r.failed(err)
-		r.notBefore = now.Add(pause)
-		if warn {
-			slog.WarnContext(ctx, "compile failed; retrying the organization's state changes later", "organization_id", org,
-				"retry_in", pause, "error", err)
-		} else {
-			slog.DebugContext(ctx, "compile failed again", "organization_id", org, "retry_in", pause, "failures", r.failures)
-		}
+	for _, f := range failures {
+		st.failed(ctx, f.org, slices.DeleteFunc(slices.Clone(events), func(ev statechange.Event) bool {
+			return ev.OrganizationID != f.org
+		}), f.err)
 	}
-	for _, p := range run {
-		if _, ok := failed[p.ev.OrganizationID]; ok {
-			if err := st.hold(p); err != nil {
-				return err
-			}
-			continue
-		}
-		if r := st.orgs[p.ev.OrganizationID]; r != nil {
-			slog.InfoContext(ctx, "compile recovered", "organization_id", p.ev.OrganizationID, "failed_compiles", r.succeeded())
-			delete(st.orgs, p.ev.OrganizationID)
-		}
+	for _, p := range items {
 		if err := p.d.Ack(false); err != nil {
 			return err
 		}
@@ -243,8 +236,8 @@ func (c *Compiler) compileBatch(ctx context.Context, items []pending, st *consum
 }
 
 // collect waits for the first delivery, then gathers more until none arrived for quiet, maxWait passed or max
-// deliveries are collected. wake (nil: never) ends the wait for the first delivery with an empty batch, so held state
-// changes are attempted on time.
+// deliveries are collected. wake (nil: never) ends the wait for the first delivery with an empty batch, so dirty
+// organizations are recompiled on time.
 func collect(ctx context.Context, deliveries <-chan amqp.Delivery, quiet, maxWait time.Duration, maxCount int,
 	wake <-chan time.Time,
 ) ([]amqp.Delivery, bool) {

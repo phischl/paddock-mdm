@@ -123,6 +123,9 @@ type Compiler struct {
 	// keysDigest is the digest of the keys object and the revocation section the last complete reconcile saw (owned
 	// by RunReconcile).
 	keysDigest [32]byte
+	// recompileDue are the organizations whose org-scope recompile for the current keysDigest has not succeeded yet
+	// (owned by RunReconcile).
+	recompileDue map[uuid.UUID]bool
 	// iconsMu guards iconsStored, the object keys of the catalog icons this process knows are in the bucket.
 	iconsMu     sync.Mutex
 	iconsStored map[string]bool

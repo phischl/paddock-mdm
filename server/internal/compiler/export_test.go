@@ -119,15 +119,13 @@ func (c *Compiler) Process(ctx context.Context, st *ConsumerState, batch []amqp.
 	return c.process(ctx, batch, st.s)
 }
 
-// ProcessDue compiles the held state changes whose organization may be attempted again, as the consumer's loop does,
-// and returns how many there were.
-func (c *Compiler) ProcessDue(ctx context.Context, st *ConsumerState) (int, error) {
+// ProcessDue recompiles the dirty organizations whose pause ended, as the consumer's loop does, and returns how many
+// there were.
+func (c *Compiler) ProcessDue(ctx context.Context, st *ConsumerState) int {
 	due := st.s.due()
-	if len(due) == 0 {
-		return 0, nil
-	}
-	return len(due), c.compileBatch(ctx, due, st.s)
+	c.compileDirty(ctx, due, st.s)
+	return len(due)
 }
 
-// Held is the number of state changes the consumer holds.
-func (st *ConsumerState) Held() int { return len(st.s.held) }
+// Dirty is the number of dirty organizations the consumer keeps.
+func (st *ConsumerState) Dirty() int { return len(st.s.dirty) }

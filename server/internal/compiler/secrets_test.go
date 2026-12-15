@@ -71,6 +71,12 @@ func newSecretsWorld(t *testing.T) *secretsWorld {
 	tr := &fakeTransit{values: map[string]transitEntry{}, down: map[uuid.UUID]bool{}}
 	w := &secretsWorld{world: newWorldConfig(t, func(c *compiler.Config) { c.Secrets = tr }), transit: tr,
 		uses: map[uuid.UUID]map[string][]uuid.UUID{}, dropped: map[uuid.UUID][]string{}}
+	w.wire()
+	return w
+}
+
+// wire makes the world's compiler name the secrets of w.uses; a restarted compiler needs it again.
+func (w *secretsWorld) wire() {
 	w.comp.SetSecretUses(func(device uuid.UUID) map[string][]uuid.UUID {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -80,7 +86,13 @@ func newSecretsWorld(t *testing.T) *secretsWorld {
 		defer w.mu.Unlock()
 		w.dropped[device] = append(w.dropped[device], resource)
 	})
-	return w
+}
+
+// setDown makes Transit unreachable for org, or reachable again.
+func (w *secretsWorld) setDown(org uuid.UUID, down bool) {
+	w.transit.mu.Lock()
+	defer w.transit.mu.Unlock()
+	w.transit.down[org] = down
 }
 
 // store writes a secret at version with value as Transit ciphertext.
@@ -483,26 +495,21 @@ func (a *ackRecorder) Nack(tag uint64, _ bool, requeue bool) error {
 
 func (a *ackRecorder) Reject(tag uint64, requeue bool) error { return a.Nack(tag, false, requeue) }
 
-// TestFailedOrganizationDoesNotBlockOthers (decisions-alpha13 §M22, fix round 3): an organization whose compile fails
-// (OpenBao unreachable for its secrets) is held in backoff by the queue's consumer; across batches the other
-// organization's state changes are compiled and acknowledged at once, the failing organization is not attempted before
-// its pause ends, and after recovery its held state changes are compiled and acknowledged.
+// TestFailedOrganizationDoesNotBlockOthers (decisions-alpha13 §M24 option d): an organization whose compile fails
+// (OpenBao unreachable for its secrets) becomes dirty in the queue's consumer and its state changes are acknowledged.
+// Across batches the other organization's state changes are compiled and acknowledged at once; the dirty organization
+// is not attempted before its pause ends, is recompiled as a whole when it does, backs off further while it keeps
+// failing and is published once OpenBao is back. Nothing is ever requeued or left unacknowledged.
 func TestFailedOrganizationDoesNotBlockOthers(t *testing.T) {
 	ctx := context.Background()
 	w := newSecretsWorld(t)
 	sid := uuid.New()
 	w.store(sid, 1, "marker-value")
-	d, _ := w.keyedDevice(compiler.SecretsAgent)
-	w.use(d, "hold:network:wifi:office", sid)
-	other := uuid.Must(uuid.NewV7())
-	w.exec("INSERT INTO organization (id, slug, name, status) VALUES ($1, $2, 'O', 'active')", other, "o"+other.String()[24:])
-	otherDevs := []uuid.UUID{uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())}
-	for _, od := range otherDevs {
-		w.exec("INSERT INTO device (id, organization_id, hostname, state) VALUES ($1, $2, 'h', 'active')", od, other)
-	}
-	w.transit.mu.Lock()
-	w.transit.down[w.org] = true
-	w.transit.mu.Unlock()
+	d, private := w.keyedDevice(compiler.SecretsAgent)
+	w.use(d, "network:wifi:office", sid)
+	other := w.otherOrg()
+	otherDevs := []uuid.UUID{w.deviceIn(other), w.deviceIn(other), w.deviceIn(other)}
+	w.setDown(w.org, true)
 
 	clock := time.Now()
 	st := compiler.NewConsumerState(func() time.Time { return clock })
@@ -517,46 +524,163 @@ func TestFailedOrganizationDoesNotBlockOthers(t *testing.T) {
 		return amqp.Delivery{Acknowledger: rec, DeliveryTag: tag, Body: body}
 	}
 	failing := statechange.Event{OrganizationID: w.org, Scope: statechange.ScopeDevice, ID: d}
-	seqOf := func(dev uuid.UUID) int64 {
-		var seq int64
-		if err := w.super.QueryRow(ctx, "SELECT bundle_seq FROM device WHERE id = $1", dev).Scan(&seq); err != nil {
-			t.Fatal(err)
+	otherEvent := func(i int) statechange.Event {
+		return statechange.Event{OrganizationID: other, Scope: statechange.ScopeDevice, ID: otherDevs[i]}
+	}
+	allAcked := func(step string) {
+		t.Helper()
+		for i := uint64(1); i <= tag; i++ {
+			if !rec.acked[i] {
+				t.Fatalf("%s: delivery %d not acknowledged (acked %v)", step, i, rec.acked)
+			}
 		}
-		return seq
+		if len(rec.requeue) != 0 {
+			t.Fatalf("%s: requeued %v", step, rec.requeue)
+		}
 	}
 
-	// Batch 1: the failing organization fails and is held; the other one is published and acknowledged.
-	if err := w.comp.Process(ctx, st, []amqp.Delivery{delivery(failing),
-		delivery(statechange.Event{OrganizationID: other, Scope: statechange.ScopeDevice, ID: otherDevs[0]})}); err != nil {
+	// Batch 1: the failing organization becomes dirty; the other one is published. Both are acknowledged.
+	if err := w.comp.Process(ctx, st, []amqp.Delivery{delivery(failing), delivery(otherEvent(0))}); err != nil {
 		t.Fatal(err)
 	}
-	if rec.acked[1] || rec.requeue[1] || !rec.acked[2] || st.Held() != 1 || seqOf(otherDevs[0]) != 1 {
-		t.Fatalf("batch 1: acked %v, requeued %v, held %d", rec.acked, rec.requeue, st.Held())
+	allAcked("batch 1")
+	if st.Dirty() != 1 || w.version(otherDevs[0]) != 1 || w.version(d) != 0 {
+		t.Fatalf("batch 1: dirty %d, other seq %d, failing seq %d", st.Dirty(), w.version(otherDevs[0]), w.version(d))
 	}
 	calls := w.transit.decrypts()
 
-	// Batch 2, inside the pause: the failing organization is not attempted (no decryption), its repeated state change
-	// is acknowledged as a duplicate of the held one, and the other organization's next device is published at once.
+	// Batch 2, inside the pause: the dirty organization is not attempted (no decryption), its new state changes are
+	// acknowledged into its one entry, and the other organization's next device is published at once.
 	if err := w.comp.Process(ctx, st, []amqp.Delivery{delivery(failing),
-		delivery(statechange.Event{OrganizationID: other, Scope: statechange.ScopeDevice, ID: otherDevs[1]})}); err != nil {
+		delivery(statechange.Event{OrganizationID: w.org, Scope: statechange.ScopeOrg, ID: w.org}), delivery(otherEvent(1))}); err != nil {
 		t.Fatal(err)
 	}
-	if !rec.acked[3] || !rec.acked[4] || st.Held() != 1 || seqOf(otherDevs[1]) != 1 || w.transit.decrypts() != calls {
-		t.Fatalf("batch 2: acked %v, held %d, decryptions %d -> %d", rec.acked, st.Held(), calls, w.transit.decrypts())
+	allAcked("batch 2")
+	if st.Dirty() != 1 || w.version(otherDevs[1]) != 1 || w.transit.decrypts() != calls {
+		t.Fatalf("batch 2: dirty %d, decryptions %d -> %d", st.Dirty(), calls, w.transit.decrypts())
 	}
-	if n, err := w.comp.ProcessDue(ctx, st); err != nil || n != 0 {
-		t.Fatalf("due inside the pause: %d, %v", n, err)
+	if n := w.comp.ProcessDue(ctx, st); n != 0 {
+		t.Fatalf("due inside the pause: %d", n)
 	}
 
-	// After the pause, with OpenBao back: the held state change is compiled and acknowledged.
-	w.transit.mu.Lock()
-	w.transit.down[w.org] = false
-	w.transit.mu.Unlock()
+	// The pause ends with OpenBao still down: the organization is recompiled, fails again and waits twice as long.
 	clock = clock.Add(compiler.RetryPause)
-	if n, err := w.comp.ProcessDue(ctx, st); err != nil || n != 1 {
-		t.Fatalf("due after the pause: %d, %v", n, err)
+	if n := w.comp.ProcessDue(ctx, st); n != 1 || st.Dirty() != 1 || w.transit.decrypts() == calls {
+		t.Fatalf("first retry: due %d, dirty %d", n, st.Dirty())
 	}
-	if !rec.acked[1] || len(rec.requeue) != 0 || st.Held() != 0 || w.version(d) != 1 {
-		t.Fatalf("after recovery: acked %v, requeued %v, held %d, seq %d", rec.acked, rec.requeue, st.Held(), w.version(d))
+	clock = clock.Add(compiler.RetryPause)
+	if n := w.comp.ProcessDue(ctx, st); n != 0 {
+		t.Fatalf("due inside the doubled pause: %d", n)
 	}
+	if err := w.comp.Process(ctx, st, []amqp.Delivery{delivery(otherEvent(2))}); err != nil {
+		t.Fatal(err)
+	}
+	allAcked("batch 3")
+	if w.version(otherDevs[2]) != 1 {
+		t.Fatal("batch 3: the other organization was not published while the dirty one backs off")
+	}
+
+	// OpenBao is back: the next due recompile publishes the dirty organization and clears its entry.
+	w.setDown(w.org, false)
+	clock = clock.Add(compiler.RetryPause)
+	if n := w.comp.ProcessDue(ctx, st); n != 1 || st.Dirty() != 0 || w.version(d) != 1 {
+		t.Fatalf("after recovery: due %d, dirty %d, seq %d", n, st.Dirty(), w.version(d))
+	}
+	if v, err := open(t, w.fetch(d), private, sid); err != nil || v != "marker-value" {
+		t.Fatalf("after recovery: %q, %v", v, err)
+	}
+	allAcked("after recovery")
+}
+
+// TestCrashedDirtyOrganizationRecompiledAtStart (decisions-alpha13 §M24 option d): the dirty set lives only in the
+// consumer, so a crash loses it after its state changes were acknowledged. The first reconcile round of the restarted
+// compiler recompiles every organization; an organization that still fails there neither holds back the others nor
+// loses its recompile, which the next round retries until it succeeds.
+func TestCrashedDirtyOrganizationRecompiledAtStart(t *testing.T) {
+	ctx := context.Background()
+	w := newSecretsWorld(t)
+	sid := uuid.New()
+	w.store(sid, 1, "marker-value")
+	d, private := w.keyedDevice(compiler.SecretsAgent)
+	w.use(d, "network:wifi:office", sid)
+	// The other organization sorts after w.org (both are UUIDv7), so a reconcile that stopped at the first failure would
+	// never reach it.
+	other := w.otherOrg()
+	otherDev := w.deviceIn(other)
+	w.exec("INSERT INTO device_status (device_id, organization_id, schema_versions, agent_version) VALUES ($1, $2, '{1,2}', $3)",
+		otherDev, other, compiler.SecretsAgent)
+	w.rekey(otherDev)
+	w.setDown(w.org, true)
+	w.setDown(other, true)
+
+	rec := &ackRecorder{acked: map[uint64]bool{}, requeue: map[uint64]bool{}}
+	var batch []amqp.Delivery
+	for i, ev := range []statechange.Event{{OrganizationID: w.org, Scope: statechange.ScopeDevice, ID: d},
+		{OrganizationID: other, Scope: statechange.ScopeDevice, ID: otherDev}} {
+		body, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch = append(batch, amqp.Delivery{Acknowledger: rec, DeliveryTag: uint64(i + 1), Body: body})
+	}
+	// The other organization fails too: a device of it that names a secret OpenBao cannot decrypt now.
+	osid := uuid.New()
+	w.storeIn(other, osid, "other-marker-value")
+	w.use(otherDev, "network:wifi:office", osid)
+	st := compiler.NewConsumerState(time.Now)
+	if err := w.comp.Process(ctx, st, batch); err != nil {
+		t.Fatal(err)
+	}
+	if !rec.acked[1] || !rec.acked[2] || st.Dirty() != 2 || w.version(d) != 0 || w.version(otherDev) != 0 {
+		t.Fatalf("before the crash: acked %v, dirty %d", rec.acked, st.Dirty())
+	}
+
+	// The crash: the consumer state is gone, the state changes were acknowledged. The other organization is back
+	// before the restart, w.org only later.
+	w.restart(func(*compiler.Config) {})
+	w.wire()
+	w.setDown(other, false)
+	if err := w.comp.Reconcile(ctx); err == nil {
+		t.Fatal("the first round after the start succeeded although OpenBao is down for w.org")
+	}
+	if w.version(otherDev) != 1 || w.version(d) != 0 {
+		t.Fatalf("first round: other seq %d, failing seq %d", w.version(otherDev), w.version(d))
+	}
+	w.setDown(w.org, false)
+	if err := w.comp.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := open(t, w.fetch(d), private, sid); err != nil || v != "marker-value" || w.version(d) != 1 {
+		t.Fatalf("second round: %q, %v, seq %d", v, err, w.version(d))
+	}
+	if w.version(otherDev) != 1 {
+		t.Fatalf("the recovered organization was republished: seq %d", w.version(otherDev))
+	}
+}
+
+// otherOrg creates a second organization; it sorts after w.org.
+func (w *secretsWorld) otherOrg() uuid.UUID {
+	w.t.Helper()
+	other := uuid.Must(uuid.NewV7())
+	w.exec("INSERT INTO organization (id, slug, name, status) VALUES ($1, $2, 'O', 'active')", other, "o"+other.String()[24:])
+	return other
+}
+
+// deviceIn creates an active device in org.
+func (w *secretsWorld) deviceIn(org uuid.UUID) uuid.UUID {
+	w.t.Helper()
+	d := uuid.Must(uuid.NewV7())
+	w.exec("INSERT INTO device (id, organization_id, hostname, state) VALUES ($1, $2, 'h', 'active')", d, org)
+	return d
+}
+
+// storeIn writes a secret of org at version 1 with value as Transit ciphertext.
+func (w *secretsWorld) storeIn(org, id uuid.UUID, value string) {
+	w.t.Helper()
+	ct := "vault:v1:" + uuid.NewString()
+	w.transit.mu.Lock()
+	w.transit.values[ct] = transitEntry{org: org, field: bao.ConfigSecretField(id), value: value}
+	w.transit.mu.Unlock()
+	w.exec(`INSERT INTO config_secret (id, organization_id, name, version, ciphertext) VALUES ($1, $2, $3, 1, $4)`,
+		id, org, "s-"+id.String()[:8], ct)
 }
