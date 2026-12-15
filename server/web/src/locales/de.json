@@ -483,7 +483,8 @@
       "recovery_exported": "{actor} hat die Wiederherstellungsschlüssel und lokalen Administratorpasswörter von {devices, plural, one {# Gerät} other {# Geräten}} exportiert, verschlüsselt mit {recipient, select, public_key {einem öffentlichen Schlüssel} other {einer Passphrase}}",
       "audit_retirement_requested": "Löschung von {slug}: die abschließende Prüfung des Audit-Protokolls wurde angefordert",
       "inactive_denied": "{actor} wurde abgewiesen: Die Organisation {organization_id} {status, select, deleted {ist gelöscht} other {wird gelöscht}} ({attempted_code})",
-      "four_eyes_disabled_by_platform": "Der Plattformbetreiber hat die Vier-Augen-Freigabe ausgeschaltet: {reason}"
+      "four_eyes_disabled_by_platform": "Der Plattformbetreiber hat die Vier-Augen-Freigabe ausgeschaltet: {reason}",
+      "provisioning_abandoned": "Die Organisation {slug} blieb {age_seconds, number} Sekunden in der Einrichtung und wurde auf „Einrichtung fehlgeschlagen“ gesetzt"
     },
     "device_group": {
       "created": "{actor} hat die Gerätegruppe {name} angelegt",
@@ -835,7 +836,8 @@
       "approved": "{actor} hat den Änderungsantrag von {requested_by} für {operation} freigegeben",
       "rejected": "{actor} hat den Änderungsantrag von {requested_by} für {operation} abgelehnt: {decision_reason}",
       "cancelled": "{actor} hat den Änderungsantrag für {operation} zurückgezogen",
-      "expired": "{interrupted, select, true {Der freigegebene Änderungsantrag von {requested_by} für {operation} wurde unterbrochen, bevor die Änderung ausgeführt war} other {Der Änderungsantrag von {requested_by} für {operation} ist ohne Entscheidung abgelaufen}}"
+      "expired": "{interrupted, select, true {Der freigegebene Änderungsantrag von {requested_by} für {operation} wurde unterbrochen, bevor die Änderung ausgeführt war} other {Der Änderungsantrag von {requested_by} für {operation} ist ohne Entscheidung abgelaufen}}",
+      "outcome_unknown": "Das Ergebnis des Änderungsantrags von {requested_by} für {operation}, freigegeben von {approved_by}, wurde nicht erfasst; die Änderung kann wirksam sein"
     }
   },
   "organizations": {
@@ -4448,7 +4450,9 @@
     },
     "result": {
       "executed": "Die Änderung wurde ausgeführt.",
-      "failed": "Die Änderung wurde freigegeben, aber nicht ausgeführt ({code})."
+      "failed": "Die Änderung wurde freigegeben, aber nicht ausgeführt ({code}).",
+      "outcomeUnknownChip": "Ergebnis unbekannt",
+      "outcomeUnknown": "Die Änderung wurde freigegeben, ihr Ergebnis aber nicht erfasst: Sie kann wirksam sein. Prüfen Sie das Ziel, bevor Sie die Änderung erneut beantragen."
     }
   },
   "approvalSettings": {

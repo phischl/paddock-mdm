@@ -35,6 +35,7 @@ var msgIDAliases = map[Code]string{ //nolint:gosec // audit code aliases, not cr
 	CodeOrganizationDeletionUninstallsIssued:     "organization.deletion_uninstalls",
 	CodeOrganizationFourEyesDisabledByPlatform:   "organization.four_eyes_disabled",
 	CodeDeviceTamperHardwareUUIDShared:           "device.tamper_hw_uuid_shared",
+	CodeOrganizationProvisioningAbandoned:        "organization.provision_abandoned",
 }
 
 // MsgID returns the RFC 5424 MSGID of c: the code itself when it fits MaxMsgIDLen, its alias otherwise.

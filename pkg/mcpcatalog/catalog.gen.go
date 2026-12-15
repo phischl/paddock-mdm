@@ -5,7 +5,7 @@ package mcpcatalog
 import "encoding/json"
 
 // Version identifies this catalog: the SHA-256 of the JSON encoding of the tool table.
-const Version = "215e5b37c344b357e314c69347a2387c5fa2e22064f198ccd5030d8ece618574"
+const Version = "64ad541a3690cd7a10065d5e3caec2a39f30d21b05f33c180c83db220bd3b5df"
 
 var tools = []Tool{
 	{
@@ -113,7 +113,7 @@ var tools = []Tool{
 		Idempotent:  false,
 		AuditCode:   "change_request.approved",
 		Summary:     "",
-		Description: "Roles: org_admin other than the requester (403 self_approval), with a step-up within the last 300 s (403 step_up_required). 409 invalid_state unless the request is open. Approval executes the stored operation at once under the caller's session: the answer is the request with state executed, or failed with result_code stale_request when the target changed since the request, or with the problem code of the operation.\n\nChanges data; needs your MCP write access.",
+		Description: "Roles: org_admin other than the requester (403 self_approval), with a step-up within the last 300 s (403 step_up_required). 409 invalid_state unless the request is open. Approval executes the stored operation at once under the caller's session: the answer is the request with state executed, or failed with result_code stale_request when the target changed since the request, outcome_unknown when the change of an operation with an identity provider step committed but its end could not be recorded (the change may be in effect; recorded as change_request.outcome_unknown), or with the problem code of the operation. A request whose execution was interrupted ends failed an hour after the approval, with interrupted when its change did not commit and with outcome_unknown when it may have.\n\nChanges data; needs your MCP write access.",
 		InputSchema: json.RawMessage("{\"properties\":{\"id\":{\"format\":\"uuid\",\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}"),
 	},
 	{

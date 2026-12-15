@@ -302,6 +302,7 @@ type ChangeRequest struct {
 	DecisionReason  *string
 	ResultCode      *string
 	ExecutedEventID uuid.NullUUID
+	AttemptActionID uuid.NullUUID
 }
 
 type ChangeSet struct {
