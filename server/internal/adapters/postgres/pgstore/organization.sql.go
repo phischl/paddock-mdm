@@ -13,53 +13,29 @@ import (
 )
 
 const abandonOrganizationProvisioning = `-- name: AbandonOrganizationProvisioning :one
-UPDATE organization SET status = 'provisioning_failed', idp_ensured_at = NULL, updated_at = now()
-WHERE id = $1 AND status = 'provisioning' AND updated_at < $2
-RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
+UPDATE organization o SET status = 'provisioning_failed', idp_ensured_at = NULL, updated_at = now()
+FROM organization prev
+WHERE o.id = $1 AND prev.id = o.id AND o.status = 'provisioning'
+  AND o.updated_at < now() - make_interval(secs => $2::float8)
+RETURNING o.id, o.slug, floor(extract(epoch FROM now() - prev.updated_at))::bigint AS age_seconds
 `
 
 type AbandonOrganizationProvisioningParams struct {
-	ID          uuid.UUID
-	StaleBefore time.Time
+	ID           uuid.UUID
+	StaleSeconds float64
 }
 
-func (q *Queries) AbandonOrganizationProvisioning(ctx context.Context, arg AbandonOrganizationProvisioningParams) (Organization, error) {
-	row := q.db.QueryRow(ctx, abandonOrganizationProvisioning, arg.ID, arg.StaleBefore)
-	var i Organization
-	err := row.Scan(
-		&i.ID,
-		&i.Slug,
-		&i.Name,
-		&i.Status,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Domains,
-		&i.DeletionRequestedAt,
-		&i.DeletionRequestedBy,
-		&i.DeletionReason,
-		&i.DeleteAfter,
-		&i.OffboardingStep,
-		&i.OffboardingErrorCode,
-		&i.DeletedAt,
-		&i.IdpEnsuredAt,
-		&i.IdpEnsureRevision,
-		&i.DeletionUninstallsIssued,
-		&i.DeletionUninstallsSkipped,
-		&i.DeletingCommittedAt,
-		&i.OffboardingWaitVxids,
-		&i.OffboardingWaitTakenAt,
-		&i.RecoveryExports,
-		&i.RecoveryExportsSince,
-		&i.OffboardingCounts,
-		&i.AuditRetirementRequestedAt,
-		&i.AuditFinalVerifiedAt,
-		&i.AuditFinalOutcome,
-		&i.OffboardingDbOrder,
-		&i.OffboardingCursor,
-		&i.OffboardingFailuresRecorded,
-		&i.DeletionUninstallsIssuedAt,
-		&i.DeletionIssueCursor,
-	)
+type AbandonOrganizationProvisioningRow struct {
+	ID         uuid.UUID
+	Slug       string
+	AgeSeconds int64
+}
+
+// prev is the row before the update (the caller holds its lock), for the age of the abandoned provisioning.
+func (q *Queries) AbandonOrganizationProvisioning(ctx context.Context, arg AbandonOrganizationProvisioningParams) (AbandonOrganizationProvisioningRow, error) {
+	row := q.db.QueryRow(ctx, abandonOrganizationProvisioning, arg.ID, arg.StaleSeconds)
+	var i AbandonOrganizationProvisioningRow
+	err := row.Scan(&i.ID, &i.Slug, &i.AgeSeconds)
 	return i, err
 }
 
@@ -973,15 +949,17 @@ func (q *Queries) ListOrganizationsClaimingDomains(ctx context.Context, arg List
 
 const listStaleProvisioningOrganizations = `-- name: ListStaleProvisioningOrganizations :many
 SELECT id FROM organization
-WHERE status = 'provisioning' AND updated_at < $1
+WHERE status = 'provisioning' AND updated_at < now() - make_interval(secs => $1::float8)
 ORDER BY updated_at, id
 `
 
 // Abandoned provisioning (PDK-1340): a create whose process stopped between its transactions leaves the organization in
 // status provisioning. The worker's sweep lists those older than its bound and moves each to provisioning_failed under
 // the row lock; the status guard makes a second replica's or a late create's transition win only once.
-func (q *Queries) ListStaleProvisioningOrganizations(ctx context.Context, staleBefore time.Time) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listStaleProvisioningOrganizations, staleBefore)
+// The age is measured with the database's clock, the one that wrote updated_at: a worker host whose clock runs ahead
+// must not abandon a create that is still running.
+func (q *Queries) ListStaleProvisioningOrganizations(ctx context.Context, staleSeconds float64) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listStaleProvisioningOrganizations, staleSeconds)
 	if err != nil {
 		return nil, err
 	}

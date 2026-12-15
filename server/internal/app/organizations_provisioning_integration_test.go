@@ -175,6 +175,9 @@ func TestOrganizationProvisioningAbandoned(t *testing.T) {
 	if !reprovisioned || recreated.ID != org || recreated.Status != organization.StatusActive {
 		t.Fatalf("re-create: reprovisioned %v, id %s (want %s), status %s", reprovisioned, recreated.ID, org, recreated.Status)
 	}
+	// Releasing the stalled create lets its late last transaction overwrite the re-created organization's status: the
+	// residual the ticket accepts for a process frozen longer than StaleProvisioningAfter. It runs only after the
+	// assertions, so the goroutine ends with the test.
 	idp.release <- errors.New("the stalled process never comes back")
 	if err := await(t, created); err == nil {
 		t.Fatal("the stalled create reported success after a failed provisioning")

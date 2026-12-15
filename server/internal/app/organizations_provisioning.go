@@ -33,11 +33,11 @@ var SpecOrganizationProvisioningAbandoned = ActionSpec{Code: audit.CodeOrganizat
 // organization does not stop the others.
 func (o *Organizations) AbandonStaleProvisioning(ctx context.Context) (int, error) {
 	ctx = provisioningSystem(ctx)
-	staleBefore := time.Now().Add(-StaleProvisioningAfter)
+	staleSeconds := StaleProvisioningAfter.Seconds()
 	var stale []uuid.UUID
 	err := o.platform.InPlatform(ctx, func(ctx context.Context, q *pgstore.Queries) error {
 		var err error
-		stale, err = q.ListStaleProvisioningOrganizations(ctx, staleBefore)
+		stale, err = q.ListStaleProvisioningOrganizations(ctx, staleSeconds)
 		return err
 	})
 	if err != nil {
@@ -46,7 +46,7 @@ func (o *Organizations) AbandonStaleProvisioning(ctx context.Context) (int, erro
 	moved := 0
 	var errs []error
 	for _, id := range stale {
-		recorded, err := o.abandonProvisioning(ctx, id, staleBefore)
+		recorded, err := o.abandonProvisioning(ctx, id, staleSeconds)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("abandon the provisioning of organization %s: %w", id, err))
 			continue
@@ -61,7 +61,7 @@ func (o *Organizations) AbandonStaleProvisioning(ctx context.Context) (int, erro
 
 // abandonProvisioning moves one organization under its row lock; an organization that another replica or a late
 // create moved meanwhile, or whose provisioning started again, records nothing.
-func (o *Organizations) abandonProvisioning(ctx context.Context, id uuid.UUID, staleBefore time.Time) (bool, error) {
+func (o *Organizations) abandonProvisioning(ctx context.Context, id uuid.UUID, staleSeconds float64) (bool, error) {
 	return o.runner.RecordOnceInScope(ctx, ScopePlatform, SpecOrganizationProvisioningAbandoned,
 		func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error) {
 			cur, err := q.LockOrganization(ctx, id)
@@ -71,11 +71,11 @@ func (o *Organizations) abandonProvisioning(ctx context.Context, id uuid.UUID, s
 			if err != nil {
 				return false, err
 			}
-			if cur.Status != organization.StatusProvisioning || !cur.UpdatedAt.Before(staleBefore) {
+			if cur.Status != organization.StatusProvisioning {
 				return false, nil
 			}
 			org, err := q.AbandonOrganizationProvisioning(ctx, pgstore.AbandonOrganizationProvisioningParams{
-				ID: id, StaleBefore: staleBefore})
+				ID: id, StaleSeconds: staleSeconds})
 			if db.IsNoRows(err) {
 				return false, nil
 			}
@@ -84,7 +84,7 @@ func (o *Organizations) abandonProvisioning(ctx context.Context, id uuid.UUID, s
 			}
 			rec.SetTarget(audit.Target{Type: "organization", ID: org.ID.String(), Display: org.Slug})
 			rec.SetParam("slug", org.Slug)
-			rec.SetParam("age_seconds", int64(time.Since(cur.UpdatedAt)/time.Second))
+			rec.SetParam("age_seconds", org.AgeSeconds)
 			return true, nil
 		})
 }

@@ -221,8 +221,10 @@ failed); one that failed normally shows `provisioning_failed` and can be created
 
 **From 0.1.0-alpha.13 on, the manual steps below are no longer needed.** The worker checks every 60 s for
 organizations that have been in `provisioning` for more than 5 minutes and moves each to `provisioning_failed`; the
-audit log records one `organization.provisioning_abandoned` (actor: system, platform audit log) per organization, after
-the create's own `organization.created`, which keeps its outcome. Afterwards the organization can be created again with
+audit log records one `organization.provisioning_abandoned` (actor: system, platform audit log) per organization. The
+create's own `organization.created` keeps its outcome; with outcome `unknown` it usually appears only after the
+abandoned event (the sweep acts after 5 to 6 minutes, the `unknown` outcome is recorded after 10), so the order of the
+two events is not fixed. Afterwards the organization can be created again with
 the same slug or deleted, as below. The residual risk at the end of this section applies to the automatic recovery as
 well.
 
