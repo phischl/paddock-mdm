@@ -382,7 +382,7 @@ func checkSignatureKind(sig []byte) error {
 	if len(lines) < 3 {
 		return nil
 	}
-	raw, err := base64.StdEncoding.DecodeString(lines[1])
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimRight(lines[1], "\r"))
 	if err != nil || len(raw) < 2 {
 		return nil
 	}

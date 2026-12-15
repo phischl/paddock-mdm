@@ -71,3 +71,40 @@ func TestCheckSignatureKindRefusesRewrittenAlgorithm(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestCheckSignatureKindMalformedInput(t *testing.T) {
+	_, priv, err := minisign.GenerateEdDSAKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := string(minisign.Sign(priv, []byte("x")))
+	for name, sig := range map[string]string{
+		"empty":         "",
+		"one line":      "untrusted comment: x",
+		"bad base64":    "untrusted comment: x\n!!!not base64!!!\ntrusted comment: y\n",
+		"one byte":      "untrusted comment: x\n" + base64.StdEncoding.EncodeToString([]byte{0x45}) + "\ntrusted comment: y\n",
+		"crlf ed25519":  strings.ReplaceAll(valid, "\n", "\r\n"),
+		"no final line": strings.TrimSuffix(valid, "\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := checkSignatureKind([]byte(sig)); err != nil {
+				t.Errorf("err = %v; malformed input is left to the verification", err)
+			}
+		})
+	}
+}
+
+func TestCheckSignatureKindRefusesRewrittenAlgorithmWithCRLF(t *testing.T) {
+	_, priv, err := minisign.GenerateEdDSAKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitN(string(minisign.Sign(priv, []byte("x"))), "\n", 3)
+	raw, _ := base64.StdEncoding.DecodeString(lines[1])
+	binary.LittleEndian.PutUint16(raw[:2], minisign.SLHDSA)
+	lines[1] = base64.StdEncoding.EncodeToString(raw)
+	sig := strings.ReplaceAll(strings.Join(lines, "\n"), "\n", "\r\n")
+	if err := checkSignatureKind([]byte(sig)); err == nil {
+		t.Error("a CRLF signature of another algorithm passed")
+	}
+}

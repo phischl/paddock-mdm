@@ -247,6 +247,11 @@ func TestReleaseImportRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Refusals whose detail must tell the operator what to do.
+	detailWants := map[string]string{
+		"signature file over 4 KiB":      "only Ed25519 minisign keys are supported",
+		"signature of another algorithm": "only Ed25519 minisign keys are supported",
+	}
 	for name, c := range map[string]struct {
 		setup   func() string
 		want    *problem.Error
@@ -423,6 +428,9 @@ func TestReleaseImportRefusals(t *testing.T) {
 		ctx, _, corr := steppedUpAdmin()
 		before := len(h.store.puts)
 		_, err := imp.Import(ctx, v)
+		if want := detailWants[name]; want != "" && !strings.Contains(problem.From(err).Detail, want) {
+			t.Errorf("%s: detail %q lacks %q", name, problem.From(err).Detail, want)
+		}
 		if problem.From(err).Code != c.want.Code {
 			t.Errorf("%s: %v, want %s", name, err, c.want.Code)
 			continue
