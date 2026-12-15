@@ -496,7 +496,7 @@ func gateS4(t *testing.T, d *Device) {
 		// exactly as the agent would stage a downloaded one, signed with a key the supervisor does not trust.
 		v := version(5, "forged")
 		bin := d.s.BuildAgent(t, v, nil)
-		_, forger, err := minisign.GenerateKey(rand.Reader)
+		_, forger, err := minisign.GenerateEdDSAKey(rand.Reader)
 		if err != nil {
 			t.Fatal(err)
 		}

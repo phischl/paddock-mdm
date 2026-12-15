@@ -534,6 +534,14 @@ components:
             When the agent reset fleetd's enrollment to enroll it under its instance identifier (ADR 0057), sent until a
             check-in with the new device token succeeded, at most 24 hours. Optional; agents before 0.1.0-alpha.11 leave
             it out.
+        secrets_public_key:
+          type: string
+          format: byte
+          description: |
+            Standard base64 of the device's 32-byte X25519 encryption key, to which the server seals configuration
+            secrets (ADR 0063, plan M22 decision 16). Sent until a check-in with it succeeded and again whenever the key
+            changed. A value that is not the base64 of 32 bytes is ignored without failing the check-in. Optional;
+            agents before 0.1.0-alpha.13 leave it out.
     BundleRef:
       type: object
       required: [version, sha256, url]

@@ -163,7 +163,7 @@ step "7 release keys"
 # Throwaway key pairs in place of the installation's offline ones; only the public keys go to the host.
 mkdir -p "$W/keys" "$W/lab/.secrets/release-production"
 for key in minisign revoke-minisign; do
-  (cd "$repo/agent" && GOTOOLCHAIN=auto go run aead.dev/minisign/cmd/minisign -G -W -p "$W/keys/$key.pub" \
+  (cd "$repo/agent" && GOTOOLCHAIN=auto go run aead.dev/minisign/cmd/minisign -G -E -W -p "$W/keys/$key.pub" \
     -s "$W/keys/$key.key" </dev/null >/dev/null)
   cp "$W/keys/$key.pub" "$W/lab/.secrets/release-production/$key.pub"
 done

@@ -252,6 +252,7 @@ const (
 	CodeDeviceClockDrift             Code = "device.clock_drift"
 	CodeDeviceClockDriftCleared      Code = "device.clock_drift_cleared"
 	CodeDeviceOSReleaseChanged       Code = "device.os_release_changed"
+	CodeDeviceSecretsKeyChanged      Code = "device.secrets_key_changed"
 	CodeAuditChainVerified           Code = "audit.chain_verified"
 	CodeAuditChainVerificationFailed Code = "audit.chain_verification_failed"
 	CodeAdminRoleGranted             Code = "admin.role_granted"
@@ -382,6 +383,7 @@ const (
 	CodeChangeRequestRejected                  Code = "change_request.rejected"
 	CodeChangeRequestCancelled                 Code = "change_request.cancelled"
 	CodeChangeRequestExpired                   Code = "change_request.expired"
+	CodeChangeRequestOutcomeUnknown            Code = "change_request.outcome_unknown"
 	// The daily compliance snapshot of an organization, sealed in the audit chain (plan M21 decision 14).
 	CodeComplianceSnapshotRecorded Code = "compliance.snapshot_recorded"
 	CodeComplianceExported         Code = "compliance.exported"
@@ -1775,6 +1777,13 @@ var registry = map[Code]Definition{
 		Outcomes:    []Outcome{OutcomeSuccess},
 		Note:        "The values are the ID and VERSION_ID of os-release; an old value is empty when the device enrolled without one.",
 	},
+	CodeDeviceSecretsKeyChanged: {
+		Code: CodeDeviceSecretsKeyChanged, Emitted: true,
+		Description: "A device reported another encryption key than the one stored for it, for example after its key file was deleted or replaced (actor: system). The new key replaces the stored one and the device is recompiled, so that its configuration secrets are sealed to the new key.",
+		Params:      []string{"old_fingerprint", "new_fingerprint"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "A fingerprint is the first 8 hex characters of the SHA-256 of the 32-byte public key; no other key material is recorded. The first key a device reports is stored without an event; it recompiles the device too.",
+	},
 	CodeAuditChainVerified: {
 		Code: CodeAuditChainVerified, Emitted: true,
 		Description: "The audit writer verified the organization's hash chain for from_day..to_day: every manifest exists, is signed by audit-chain, links to the previous day and lists exactly the indexed objects, and every object's SHA-256 matches (actor: system audit-writer).",
@@ -2300,7 +2309,7 @@ var registry = map[Code]Definition{
 		Description: "A second organization administrator approved a change request with a step-up; the server executes the stored operation at once under the approver's session, and that change records its own event with change_request_id and requested_by.",
 		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by"},
 		Outcomes:    adminOutcomes,
-		Note:        "Denied with self_approval (403) for the requester. Failure with invalid_state (409) unless the request is open. The request ends executed, or failed with stale_request when its target changed since the request or with the problem code of the executed operation.",
+		Note:        "Denied with self_approval (403) for the requester. Failure with invalid_state (409) unless the request is open. The request ends executed, or failed with stale_request when its target changed since the request, with the problem code of the executed operation, or with outcome_unknown when the change of an operation with an identity provider step committed but the end of its execution could not be recorded (then change_request.outcome_unknown is recorded).",
 	},
 	CodeChangeRequestRejected: {
 		Code: CodeChangeRequestRejected, Emitted: true,
@@ -2318,9 +2327,16 @@ var registry = map[Code]Definition{
 	},
 	CodeChangeRequestExpired: {
 		Code: CodeChangeRequestExpired, Emitted: true,
-		Description: "A change request expired 7 days after it was requested without a decision (actor: system; the worker's change request round). An approved request whose execution was interrupted (the server stopped before it finished; its change did not commit) is ended by the first round an hour after its approval as failed with result_code interrupted; interrupted is true then and false for an expiry.",
+		Description: "A change request expired 7 days after it was requested without a decision (actor: system; the worker's change request round). An approved request whose execution was interrupted before its change committed (the server stopped before it finished) is ended by the first round an hour after its approval as failed with result_code interrupted; interrupted is true then and false for an expiry. An interrupted request whose change may have committed records change_request.outcome_unknown instead.",
 		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by", "interrupted"},
 		Outcomes:    []Outcome{OutcomeSuccess},
+	},
+	CodeChangeRequestOutcomeUnknown: {
+		Code: CodeChangeRequestOutcomeUnknown, Emitted: true,
+		Description: "An approved change request ended failed with result_code outcome_unknown (actor: system): the change of an operation with an identity provider step (create a user, add a user group member) committed, but the end of its execution was not recorded, because the server stopped (ended by the first change request round an hour after the approval) or the recording failed. The change may be in effect: check the target before requesting it again. attempt_event_id is the event of the attempted change, which keeps its own outcome.",
+		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by", "approved_by", "attempt_event_id"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Recorded exactly once per request, in the transaction that ends it. approved_by is the approver's name. Target is the change request.",
 	},
 	CodeComplianceSnapshotRecorded: {
 		Code: CodeComplianceSnapshotRecorded, Emitted: true,

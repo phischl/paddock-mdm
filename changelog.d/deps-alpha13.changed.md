@@ -1,0 +1,1 @@
+- Server, agent and portal libraries move to their latest patch and minor releases. Nothing changes for operators; the new versions arrive with the next `./paddock upgrade` and agent update.

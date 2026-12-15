@@ -302,6 +302,7 @@ type ChangeRequest struct {
 	DecisionReason  *string
 	ResultCode      *string
 	ExecutedEventID uuid.NullUUID
+	AttemptActionID uuid.NullUUID
 }
 
 type ChangeSet struct {
@@ -417,6 +418,8 @@ type Device struct {
 	UninstallReason              *string
 	HardwareUuidSharedSince      *time.Time
 	HardwareUuidSharedReportedAt *time.Time
+	SecretsPublicKey             []byte
+	SecretsKeyUpdatedAt          *time.Time
 }
 
 type DeviceAlert struct {
