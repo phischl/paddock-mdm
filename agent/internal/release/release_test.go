@@ -74,8 +74,13 @@ func TestHandAnswered(t *testing.T) {
 	}
 	// Hand is parked in its first Sleep; the first send lets it read the running answer, and the second is only
 	// accepted once Hand is parked in the next Sleep, i.e. after it has read it. No virtual time passes without a send.
-	c.gate <- struct{}{}
-	c.gate <- struct{}{}
+	for range 2 {
+		select {
+		case c.gate <- struct{}{}:
+		case <-time.After(time.Minute):
+			t.Fatal("Hand did not reach its next Sleep")
+		}
+	}
 	if err := release.Answer(l, release.Response{Nonce: req.Nonce, State: release.StateDone, Started: true, CommandID: "c"}); err != nil {
 		t.Fatal(err)
 	}
