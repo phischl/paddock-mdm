@@ -256,8 +256,7 @@ the manifest's `generated_at`. The `schema.exact` refusal applies to every resto
 
 ## Amendment 2026-12-15 a — schema history after a rollback; the rollback record stays (PDK-1197, plan M19 amendment 2026-12-15 a)
 
-Status: Proposed (architect, 2026-12-15); the last paragraph replaces a date that main decided and needs main's
-confirmation.
+Status: Accepted (architect, 2026-12-15; confirmed by main on the same day, decisions-alpha13 §M3).
 
 The loss of the schema history after a rollback to a release without it (accepted for 0.1.0-alpha.12) cannot occur
 from 0.1.0-alpha.13 on: a host rolls back only to the release directly before, and every such release writes the
@@ -267,8 +266,18 @@ job `upgrade` proves the round trip upgrade, rollback, upgrade for every pair of
 release MUST parse and validate with the release before it; the manifest schema stays `paddock.backup-set.v1` and
 changes additively.
 
-The rollback record-and-override of 0.1.0-alpha.10 is **not** removed in 0.1.0-alpha.13; this replaces "removed in
+The rollback record-and-override of 0.1.0-alpha.10 is kept, with no removal date; this replaces "removed in
 alpha.13" of the amendment of 2026-12-08. A rollback restores the recorded point with the schema the upgrade recorded
 before its first `up`; the history serves every other restore. Reason: when the writer falls back to the previous
 manifest's `generated_at`, the new entry starts before the rollback point, and a rollback that read the history would
 be refused exactly when it is needed. A later removal needs a new architect decision.
+
+## Amendment 2026-12-15 b — a manifest without usable history (PDK-1197a, plan M19 amendment 2026-12-15 b)
+
+Status: Proposed (architect, 2026-12-15); binding when main schedules PDK-1197a.
+
+A manifest without `schema_history` has its schema in force from its own `generated_at`, no longer from the oldest
+restorable point of the set; earlier points report `schema.exact=false` and are refused by the restore preflight.
+A previous manifest that does not parse makes the backup role start a new history at the new manifest's
+`generated_at`. Both rules fail closed where the earlier ones could report an older schema for a point at which a
+newer one ran.

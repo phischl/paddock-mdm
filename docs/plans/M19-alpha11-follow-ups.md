@@ -420,11 +420,10 @@ release accordingly.
 
 ## Amendment 2026-12-15 a — schema history after a rollback: the accepted risk ends; the rollback record stays (architect, PDK-1197)
 
-Status: Proposed (architect, 2026-12-15). Points 1–3 are the architect decision that PDK-1197 asked for. Point 4
-replaces the removal date in point 1 of the amendment of 2026-12-08, which main decided, and therefore needs main's
-confirmation. PDK-1197 does not depend on that confirmation: it leaves the record-and-override untouched either way.
-Verified against the code of tag `v0.1.0-alpha.12` and of the integration branch at 324ff4d1 (identical for the
-files named here).
+Status: Accepted (architect, 2026-12-15; confirmed by main on the same day, decisions-alpha13 §M3). Points 1–3 are
+the architect decision that PDK-1197 asked for. Point 4 replaces the removal date in point 1 of the amendment of
+2026-12-08: the rollback record-and-override is kept, with no removal date. Verified against the code of tag
+`v0.1.0-alpha.12` and of the integration branch at 324ff4d1 (identical for the files named here).
 
 1. **The history needs no second place to live.** The loss described in point 1 of the amendment of 2026-12-08 (a
    backup role without D2 rewrites the manifest without `schema_history`) needs a rollback target that predates D2.
@@ -465,7 +464,7 @@ files named here).
    amendment closes; the job fails on it.
    With points 2 and 3 in place the sentence "This is accepted for the alpha" of the amendment of 2026-12-08 point 1
    no longer applies: the accepted risk ends with 0.1.0-alpha.13.
-4. **The rollback record-and-override stays; no removal is scheduled.** Point 1 of the amendment of 2026-12-08 says
+4. **The rollback record-and-override is kept, with no removal date.** Point 1 of the amendment of 2026-12-08 says
    that `rollback.sh` drops the record-and-override in alpha.13, "whose oldest rollback target, alpha.12, reads the
    history". The precondition holds, but removing it would make the emergency path depend on the history where it
    depends on a recorded fact today:
@@ -487,8 +486,31 @@ files named here).
 5. **Left open (follow-up, not PDK-1197).** A previous manifest that exists but does not parse, or parses without
    `schema_history`, still makes the writer start a history whose first entry reaches back to the first migration or
    to the oldest restorable point. No supported path produces such a manifest from 0.1.0-alpha.13 on and point 3
-   detects a release that would; making the writer fail closed there (first entry at `generated_at`) changes D2
-   point 2 and the reader of sets written before 0.1.0-alpha.12 and is a decision of its own (stub PDK-1197a).
+   detects a release that would; making the writer fail closed there changes D2 point 2 and the reader of sets
+   written before 0.1.0-alpha.12 and is a decision of its own: amendment 2026-12-15 b (PDK-1197a).
 6. ADR 0046 gets an amendment with points 1–4 (same commit as this amendment). The operator document
    `docs/operations/upgrade.md` gets the new row of point 2 with PDK-1197; no operator document carries the accepted
    risk, so none loses a sentence.
+
+## Amendment 2026-12-15 b — a manifest without usable history starts its history at its own time (architect, PDK-1197a)
+
+Status: Proposed (architect, 2026-12-15); it becomes binding when main schedules PDK-1197a. It replaces the third
+sentence of D2 point 2 ("A manifest without `schema_history` … is migrated by writing one entry with `since` = the
+oldest restorable point of the set") and closes point 5 of amendment 2026-12-15 a.
+
+1. **A manifest without `schema_history` proves its schema only at its own `generated_at`.** `backupset.HistoryOf`
+   returns for such a manifest the single entry `{since: generated_at, versions: schema_versions}`; the parameter
+   `oldest` is dropped. Reason: dating the schema from the oldest restorable point reports a point inside an
+   abandoned newer-schema period with the older schema (fails open). With the new rule `backup manifest --at <t>`
+   prints `schema.exact=false` for every `t` before that `generated_at`, and the restore preflight refuses it with
+   its existing message. This holds for the writer and for the reader of a set written before 0.1.0-alpha.12: a
+   point-in-time restore of such a set before the manifest's time needs the bundle of the release that wrote it; a
+   restore of its newest point (without `--at`) is unaffected.
+2. **A previous manifest that exists but does not parse starts a new history at the new manifest's
+   `generated_at`,** not at the apply time of the first migration. The backup role logs a warning and replaces the
+   file. A read error other than "does not exist" fails the round's manifest step and leaves the file as it is.
+3. **No previous manifest** (the file does not exist: a new repository): unchanged, the first entry starts as
+   amendment 2026-12-08 point 2 says.
+4. Alternatives rejected: refusing to overwrite an unparsable manifest (the set would stop describing new backups
+   until an operator intervenes); keeping the old rule for the reader only (two rules for one field, and the reader
+   is where the wrong schema is acted upon).
