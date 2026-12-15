@@ -300,6 +300,7 @@ defineExpose({ reload: load })
           />
           <v-autocomplete
             v-else-if="f.kind === 'enum'"
+            clear-on-select
             :model-value="f.single ? (filterValues(f.key)[0] ?? null) : filterValues(f.key)"
             :label="t(f.label)"
             :items="f.options.map((o) => ({ value: o.value, title: optionTitle(o) }))"
@@ -362,6 +363,7 @@ defineExpose({ reload: load })
             />
             <v-autocomplete
               v-else-if="f.kind === 'enum'"
+              clear-on-select
               :model-value="f.single ? (filterValues(f.key)[0] ?? null) : filterValues(f.key)"
               :label="t(f.label)"
               :items="f.options.map((o) => ({ value: o.value, title: optionTitle(o) }))"

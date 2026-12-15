@@ -114,12 +114,15 @@ describe('DataList', () => {
     const { router, w } = await mountList('/list', fetch, undefined, { filters: [attentionFilter] })
     const input = w.get('[data-testid="list-filter-kind"] input')
     await input.trigger('focus')
-    await input.setValue('Agent outdated')
+    await input.setValue('outdated')
     await vi.waitFor(() => expect(document.querySelector('[role="option"]')).not.toBeNull())
     const options = [...document.querySelectorAll('[role="option"]')].map((o) => o.textContent?.trim())
     expect(options).toEqual(['Agent outdated'])
     ;(document.querySelector('[role="option"]') as HTMLElement).click()
     await vi.waitFor(() => expect(router.currentRoute.value.query.kind).toEqual(['agent_outdated']))
+    // The last input of the field holds the typed search; the first one mirrors the selection.
+    const typed = w.findAll('[data-testid="list-filter-kind"] input').at(-1)!.element as HTMLInputElement
+    expect(typed.value).toBe('')
   })
 
   it('searches the long filter in the mobile filter sheet too', async () => {
