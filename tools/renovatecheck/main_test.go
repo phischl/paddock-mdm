@@ -11,7 +11,7 @@ const testConfig = `{
     {
       "customType": "regex",
       "managerFilePatterns": ["/^deploy/compose/versions\\.env$/"],
-      "matchStrings": ["^(?<depName>[A-Z0-9_]+)_IMAGE=(?<packageName>[^:@\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})$"],
+      "matchStrings": ["(?m)^(?<depName>[A-Z0-9_]+)_IMAGE=(?<packageName>[^:@\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})$"],
     },
     {
       "customType": "regex",
@@ -69,7 +69,8 @@ func TestManagerForOtherFileDoesNotCover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok, err := covered(cfg, "other/versions.env", "POSTGRES_IMAGE=postgres:18.6@"+digest)
+	line := "POSTGRES_IMAGE=postgres:18.6@" + digest
+	ok, err := covered(cfg, "other/versions.env", line, 0, len(line))
 	if err != nil || ok {
 		t.Fatalf("ok %v err %v", ok, err)
 	}
@@ -83,7 +84,51 @@ func TestParseRejectsUnquotedKeys(t *testing.T) {
 
 func TestRealRepositoryFilesAreCovered(t *testing.T) {
 	t.Chdir("../..")
-	if err := run("renovate.json5", "deploy/compose/versions.env", "server/cmd/paddock-server/compiler.go"); err != nil {
+	if err := run("renovate.json5", "deploy/compose/versions.env", "server/cmd/paddock-server/compiler.go", ".github/workflows"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The original bug: an anchored pattern without (?m) matches no line of a multi-line file in Renovate.
+func TestAnchoredPatternWithoutMultilineFlagFails(t *testing.T) {
+	cfg, err := parseConfig([]byte(strings.Replace(testConfig, `"(?m)^(?<depName>`, `"^(?<depName>`, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := "# pins\nPOSTGRES_IMAGE=postgres:18.6@" + digest + "\nVALKEY_IMAGE=valkey/valkey:9.0.1@" + digest + "\n"
+	missing, err := uncovered(cfg, "deploy/compose/versions.env", versions, "compiler.go", compilerSrc)
+	if err != nil || len(missing) != 2 {
+		t.Fatalf("missing %v, err %v", missing, err)
+	}
+	idle, err := idleManagers(cfg, map[string]string{"deploy/compose/versions.env": versions, "compiler.go": compilerSrc})
+	if err != nil || len(idle) != 1 {
+		t.Fatalf("idle %v, err %v", idle, err)
+	}
+}
+
+func TestAnchoredPatternWithMultilineFlagPasses(t *testing.T) {
+	cfg, err := parseConfig([]byte(testConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := "# pins\nPOSTGRES_IMAGE=postgres:18.6@" + digest + "\nVALKEY_IMAGE=valkey/valkey:9.0.1@" + digest + "\n"
+	missing, err := uncovered(cfg, "deploy/compose/versions.env", versions, "compiler.go", compilerSrc)
+	if err != nil || len(missing) != 0 {
+		t.Fatalf("missing %v, err %v", missing, err)
+	}
+	idle, err := idleManagers(cfg, map[string]string{"deploy/compose/versions.env": versions, "compiler.go": compilerSrc})
+	if err != nil || len(idle) != 0 {
+		t.Fatalf("idle %v, err %v", idle, err)
+	}
+}
+
+func TestManagerWithoutMatchingFileIsIdle(t *testing.T) {
+	cfg, err := parseConfig([]byte(testConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	idle, err := idleManagers(cfg, map[string]string{"compiler.go": compilerSrc})
+	if err != nil || len(idle) != 1 || !strings.Contains(idle[0], "_IMAGE") {
+		t.Fatalf("idle %v, err %v", idle, err)
 	}
 }
