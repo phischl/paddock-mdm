@@ -211,6 +211,18 @@ SET offboarding_error_code = NULL,
     offboarding_cursor = sqlc.narg(cursor)::text
 WHERE id = @id AND status = 'deleting' AND offboarding_step = @step;
 
+-- One finished page of the step fleet: the hosts it deleted, the references it skipped because they name no Fleet host
+-- and the position after the page, in one statement, so a retried page never counts a host twice (plan M17 amendment
+-- 2026-12-15 ac).
+-- name: SaveOrganizationOffboardingFleetPage :exec
+UPDATE organization
+SET offboarding_error_code = NULL,
+    offboarding_counts = offboarding_counts || jsonb_build_object(
+      'fleet', coalesce((offboarding_counts ->> 'fleet')::bigint, 0) + @hosts::bigint,
+      'fleet.refs_invalid', coalesce((offboarding_counts ->> 'fleet.refs_invalid')::bigint, 0) + @refs_invalid::bigint),
+    offboarding_cursor = @cursor::text
+WHERE id = @id AND status = 'deleting' AND offboarding_step = 'fleet';
+
 -- The error code whose organization.deletion_step_failed the deletion records, at most once per code (main §32,
 -- amendment 2026-11-16 s point 3); 0 rows when it was recorded already.
 -- name: MarkOrganizationOffboardingFailureRecorded :execrows

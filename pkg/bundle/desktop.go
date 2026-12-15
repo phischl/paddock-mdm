@@ -36,3 +36,6 @@ func ValidateDesktop(d Desktop) error {
 	}
 	return nil
 }
+
+// DesktopResource turns the desktop section into the resource the agent plans and applies.
+func DesktopResource(d Desktop) (Resource, error) { return resource(TypeDesktop, TypeDesktop, d) }

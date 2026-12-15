@@ -2,8 +2,13 @@ package ports
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// ErrHostRefInvalid: the reference cannot name a host of the inventory system, so no host exists under it. An error
+// wrapping it also wraps problem.InvalidState.
+var ErrHostRefInvalid = errors.New("inventory: the host reference names no host")
 
 // HostRef identifies a host of the inventory system; it is opaque outside the adapter and stored only as
 // device_inventory_ref.external_id (ADR 0009).
@@ -115,7 +120,7 @@ type InventoryBinder interface {
 type InventoryAdmin interface {
 	// DeleteHost removes a host; a host that no longer exists is not an error. An error wrapping
 	// problem.UpstreamUnavailable means the inventory system failed or could not be reached; problem.InvalidState means
-	// it refused this one host.
+	// it refused this one host or, also wrapping ErrHostRefInvalid, that the reference names no host.
 	DeleteHost(ctx context.Context, ref HostRef) error
 	// HostSeenAt returns when the host last checked in; the zero time for a host that never did or no longer exists.
 	// Its errors are classified like DeleteHost's.

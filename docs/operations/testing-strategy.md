@@ -194,3 +194,10 @@ Refresh it when a shard's gate time drifts more than a few minutes away from the
    `-run` regex of shard i.
 
 The next run on `main` shows whether the shards are even again.
+
+## 4. Test data against a running stack
+
+A test that runs against a running stack (`test/acceptance/`, `test/system/`) and inserts `device_inventory_ref` by SQL
+uses a reference that is not a number (for example `pc-<device id>`). A numeric reference can name a real host of the
+Fleet the stack runs against, and the organization's deletion, the retention round or the removal of a left host would
+delete it. Go tests whose inventory system is a fake are exempt (PDK-1375).

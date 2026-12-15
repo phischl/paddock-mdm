@@ -154,7 +154,7 @@ func TestFileRemoveDeniedPath(t *testing.T) {
 	f.Apply(ctx, fileRes(t, "/etc/myapp/app.conf", "0644", "root", "root", "managed\n"))
 	sum := f.Managed.Files["/etc/myapp/app.conf"]
 	sys.Files["/etc/ld.so.preload"] = &fakesys.File{Data: []byte("managed\n"), Mode: 0o644}
-	if err := f.Managed.Record("/etc/ld.so.preload", sum); err != nil {
+	if err := f.Managed.Record("/etc/ld.so.preload", sum, nil); err != nil {
 		t.Fatal(err)
 	}
 	sys.TakeCalls()
@@ -277,7 +277,7 @@ func TestFileParentNotTrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256([]byte("x\n"))
-	if err := f.Managed.Record("/opt/app/conf/keep", hex.EncodeToString(sum[:])); err != nil {
+	if err := f.Managed.Record("/opt/app/conf/keep", hex.EncodeToString(sum[:]), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Remove("/opt/app/conf/keep"); !errors.Is(err, reconcile.ErrParentNotTrusted) || reconcile.Message(err) != "parent_not_trusted" {

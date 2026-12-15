@@ -51,6 +51,18 @@ env_value() {
   done
 }
 
+# pg_major_of <image reference>: the PostgreSQL major of an official postgres image reference (postgres:18.7@sha256:…
+# prints 18), the directory below /var/lib/postgresql in which that image keeps its cluster (plan M23 decision 2). Any
+# other reference returns 2.
+pg_major_of() {
+  if [[ "${1:-}" =~ ^([^@]*/)?postgres:([0-9]+)\. ]]; then
+    printf '%s\n' "${BASH_REMATCH[2]}"
+    return 0
+  fi
+  echo "pg_major_of: '${1:-}' is no postgres:<major>.<minor> image reference" >&2
+  return 2
+}
+
 # require_development refuses to run the development-only path in production (plan M0 decision 20).
 require_development() {
   local env
@@ -445,6 +457,15 @@ set -a
 # shellcheck disable=SC1091
 . "$COMPOSE_DIR/versions.env"
 set +a
+
+# The majors of the two PostgreSQL pins (plan M23 decision 2), derived from this directory's versions.env and never set
+# by hand: compose.backup.yaml hands them to pgBackRest, which finds each cluster in /var/lib/postgresql/<major>/docker.
+# Derived here, after versions.env, so that a script that sources another release's lib.sh (rollback.sh) gets that
+# release's majors.
+PADDOCK_PG_MAJOR="$(pg_major_of "${POSTGRES_IMAGE:-}")" || { echo "versions.env: POSTGRES_IMAGE has no PostgreSQL major" >&2; exit 2; }
+AUTHENTIK_PG_MAJOR="$(pg_major_of "${AUTHENTIK_POSTGRES_IMAGE:-}")" ||
+  { echo "versions.env: AUTHENTIK_POSTGRES_IMAGE has no PostgreSQL major" >&2; exit 2; }
+export PADDOCK_PG_MAJOR AUTHENTIK_PG_MAJOR
 
 # Compose prefers the process environment over its env files, and the line above has just exported versions.env; so
 # an operator's .env override of the Paddock images (a mirrored registry, plan M7b decision 12) is applied here.

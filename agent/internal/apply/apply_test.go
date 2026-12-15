@@ -754,6 +754,7 @@ func TestReportOnlyCoversEveryReconciler(t *testing.T) {
 	b.Inventory = &bundle.Inventory{FleetURL: "https://fleet.example.org", EnrollSecret: "s", Package: bundle.InventoryPackage{
 		Version: "1.61.0", URLPath: "packages/1.2.0/fleet-osquery_1.61.0_amd64.deb", SHA256: hex.EncodeToString(sum[:])}}
 	b.Software = &bundle.SoftwareSpec{Packages: []bundle.SoftwarePackage{{Package: "nano", Intent: bundle.SoftwareRequired, CatalogEntryID: softwareEntry}}}
+	b.Desktop = &bundle.Desktop{IdleLockSeconds: 600}
 
 	before := snapshot(sys)
 	rep := a.Apply(ctx, b)
@@ -778,7 +779,7 @@ func TestReportOnlyCoversEveryReconciler(t *testing.T) {
 		t.Fatalf("report-only apply emitted %v", *events)
 	}
 	got = outcomes(rep)
-	for _, id := range []string{"hostname", "updates", "software", "login"} {
+	for _, id := range []string{"hostname", "updates", "software", "desktop", "login"} {
 		if got[id].Status != protocol.ResourcePending {
 			t.Errorf("%s: %+v", id, got[id])
 		}
@@ -830,5 +831,49 @@ func TestEnforcedAfterReportOnly(t *testing.T) {
 	}
 	if !slices.Contains(sys.TakeCalls(), "gpasswd -d groot sudo") {
 		t.Fatal("foreign group member kept by the enforced bundle")
+	}
+}
+
+// TestDesktopSection (plan M22 decisions 39 to 41): the desktop section is applied as resource "desktop" after
+// software, corrected as drift, removed once the section is gone and left alone without residue.
+func TestDesktopSection(t *testing.T) {
+	ctx := context.Background()
+	sys, a := fixture(t)
+	sys.Packages["dconf-cli"] = true
+	b := newBundle(t, 1, nil)
+	b.SchemaVersion = bundle.SchemaVersion2
+	b.Updates = &bundle.UpdatesSpec{SecurityDailyAt: "03:00", RegularSchedule: "Sat 04:00", MaxRandomDelayMin: 60}
+	b.Software = &bundle.SoftwareSpec{}
+	b.Desktop = &bundle.Desktop{IdleLockSeconds: 600, DisableTelemetry: true}
+	var ids []string
+	for _, p := range a.Plan(ctx, b) {
+		ids = append(ids, p.ID)
+	}
+	if i := slices.Index(ids, "desktop"); i < 1 || ids[i-1] != "software" {
+		t.Fatalf("plan order %v", ids)
+	}
+	if rep := a.Apply(ctx, b); !slices.Contains(rep.ChangedIDs, "desktop") || sys.Files[reconcile.DesktopLocal] == nil {
+		t.Fatalf("report %+v", rep)
+	}
+	if drifted := apply.Drifted(a.Plan(ctx, b)); slices.Contains(drifted, "desktop") {
+		t.Fatalf("drift after apply %v", drifted)
+	}
+	sys.Files[reconcile.DesktopLocal].Data = []byte("edited\n")
+	if drifted := apply.Drifted(a.Plan(ctx, b)); !slices.Contains(drifted, "desktop") {
+		t.Fatalf("local edit not drift: %v", drifted)
+	}
+	if rep := a.ApplyResources(ctx, b, []string{"desktop"}); !slices.Equal(rep.ChangedIDs, []string{"desktop"}) {
+		t.Fatalf("drift correction %+v", rep)
+	}
+	b.Desktop = nil
+	if drifted := apply.Drifted(a.Plan(ctx, b)); !slices.Contains(drifted, "desktop") {
+		t.Fatalf("withdrawn policy must be removed: %v", drifted)
+	}
+	a.Apply(ctx, b)
+	if sys.Files[reconcile.DesktopLocal] != nil || sys.Files[reconcile.DesktopLocks] != nil || sys.Files[reconcile.DesktopUserProfile] == nil {
+		t.Fatal("removal must delete the databases and keep the profile")
+	}
+	if plan := a.Plan(ctx, b); slices.ContainsFunc(plan, func(p apply.Planned) bool { return p.ID == "desktop" }) {
+		t.Fatalf("plan without section and residue %+v", plan)
 	}
 }

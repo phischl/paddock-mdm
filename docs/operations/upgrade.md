@@ -74,6 +74,7 @@ both roles and follows the control plane's steps.
    | `release notes` | Prints the `Upgrade:` and the `Agents:` line of B. PASS for `automatic`, WARN when the line names steps or is missing. |
    | `env` | FAIL for every key of B's `.env.example` (`.env.lab.example` on a lab) that A's `.env` lacks and the Compose files do not default, with the example's comment; WARN for keys of A's `.env` that B does not know; INFO for keys B's release retired (`RETIRED-SETTINGS` in the bundle), which A keeps for the rollback. |
    | `secrets` | FAIL for secret files that `./paddock secrets` cannot generate and A lacks (`release-production/…`, `approle/…`); INFO for the files it will generate. |
+   | `authentik` | FAIL when B pins Authentik 2026.11 or newer and the effective `AUTHENTIK_WEB__BASE_URL` of the host's Compose files (the last file that defines it wins, an empty value included) is empty: that Authentik does not start without a base URL. Not shown for the audit host or an older Authentik. |
    | `disk` | FAIL when the free space of Docker's data root is below the size of B's new images times two plus 2 GiB; WARN when a size cannot be read (offline). |
    | `images pullable` | `docker manifest inspect` of every image of this host; WARN for those without a manifest (offline, unreachable registry). |
    | `server report` | The server's own report (`paddock-server admin upgrade-check --target-version <B>`) asked through A's stack: `migrations` (the database at or below B's newest migration), `agents` (above), `backups` (an active key; every enabled target with a success of every kind within 26 h, the escrow kind within 3 h), `openbao` (sealed state), `pending` (an open restore plan, a running agent rollout, a halted configuration rollout: WARN) and `sessions`. Printed below the table. With A = 0.1.0-alpha.8, which predates the command, B's image answers against A's database. WARN when A's stack is not running or the report cannot be produced; INFO on the audit host. |
@@ -220,6 +221,19 @@ Never edit the shipped files of a bundle to change behaviour: `./paddock verify`
 
 One subsection per release from 0.1.0-alpha.8 on, newest first. Each states what B changes for A's installation. The
 older notes are in the *Archive*.
+
+### 0.1.0-alpha.13, from 0.1.0-alpha.12
+
+**Authentik 2026.11 and its base URL.** This release runs Authentik 2026.11.0, which refuses to start without a base URL
+(the system setting *Base URL*) and fills that setting for an existing installation only from the environment variable
+`AUTHENTIK_WEB__BASE_URL`. The Compose files of this release set it from the variables the stack already uses for
+Authentik's public URL (`https://auth.<PADDOCK_DOMAIN>`, with `:<PADDOCK_HTTPS_PORT>` on the development stack), so
+nothing is added to your `.env` and no manual step is needed. `./paddock upgrade-check` has the item `authentik`, which
+fails if the Compose files of the bundle would leave the variable empty.
+
+To verify after the step `up`, open **System > Settings** in Authentik's admin interface: *Base URL* shows
+`https://auth.<PADDOCK_DOMAIN>`. A rollback to 0.1.0-alpha.12 returns to Authentik 2026.8, which does not need the
+setting and keeps it.
 
 ### 0.1.0-alpha.12, from 0.1.0-alpha.11
 

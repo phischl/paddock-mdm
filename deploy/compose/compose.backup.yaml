@@ -16,8 +16,9 @@
 # the pgbackrest service pushes to the repository within seconds. The path contains "pgbackrest", which pgBackRest's
 # own check requires of archive_command.
 #
-# The data volumes follow the PostgreSQL 18 image layout (plan M6d decision 4): each is mounted at /var/lib/postgresql
-# and the cluster lives in /var/lib/postgresql/18/docker, the path run.sh gives pgBackRest.
+# The data volumes follow the layout of the PostgreSQL image since 18 (plan M6d decision 4): each is mounted at
+# /var/lib/postgresql and the cluster lives in /var/lib/postgresql/<major>/docker, the path run.sh gives pgBackRest,
+# with the major of the cluster's pin (PADDOCK_PG_MAJOR, AUTHENTIK_PG_MAJOR; plan M23 decision 3).
 
 # YAML anchors do not cross files: the same log rotation as x-paddock-logging of compose.yaml (plan M10 decision 40).
 x-paddock-logging: &paddock-logging
@@ -73,6 +74,10 @@ services:
     network_mode: none
     environment: &pgbackrest-env
       PADDOCK_BACKUP_STANZA: paddock
+      # Derived from versions.env by lib.sh for ./paddock and by the Makefile, never set by hand (plan M23 decision 2);
+      # run.sh fails when the one of its stanza is empty.
+      PADDOCK_PG_MAJOR: ${PADDOCK_PG_MAJOR:-}
+      AUTHENTIK_PG_MAJOR: ${AUTHENTIK_PG_MAJOR:-}
     volumes:
       - postgres-data:/var/lib/postgresql
       - postgres-socket:/var/run/postgresql

@@ -35,6 +35,10 @@ The key must be an Ed25519 key: the agent accepts signature files of at most 4 K
 minisign command from version 0.4.0 creates post-quantum SLH-DSA keys by default, whose signatures are about 8 KB,
 so the command above passes `-E`. The reference (C) minisign creates Ed25519 keys and needs no `-E`.
 
+Troubleshooting: an import or upload refused with "only Ed25519 minisign keys are supported" means the `.minisig` is
+larger than 4 KiB or was made with an SLH-DSA key. Create a new Ed25519 key (`minisign -G -E`), sign again and replace
+the key in the release workflow.
+
 Then give the key to the release workflow (once, and again after a rotation):
 
 1. Create the GitHub environment `release` (*Settings → Environments*): deployment branches and tags *Selected* with
