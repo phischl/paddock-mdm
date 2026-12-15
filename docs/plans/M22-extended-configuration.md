@@ -1046,9 +1046,9 @@ A typical organization is below 0.3 MiB of payload.
 Trigger: main §M21/§M22. A device whose network profile secret (Wi-Fi or WireGuard) cannot be sealed keeps its current
 bundle under the `hold` policy of PDK-1186 (compile warning `secrets_held` with the resource and a reason code, no
 publish, no retry loop; PDK-1187 addendum). The maintainer requires an attention entry for such devices. Decisions
-continue after Amendment 2026-12-15 b (decisions 73–78); this amendment adds 79–81 and changes no earlier text.
+continue after Amendment 2026-12-15 b (decisions 73–83 and 42a); this amendment adds 84–86 and changes no earlier text.
 
-79. **Where (ticket PDK-1184c).** The attention entry is a second new branch in PDK-1184c's migration, next to
+84. **Where (ticket PDK-1184c).** The attention entry is a second new branch in PDK-1184c's migration, next to
     `trigger_failed`. Options weighed:
     (a) extend PDK-1183b (#873), as a generalized kind `bundle_held` or a second branch: rejected; #873 is approved
     with its OpenAPI kind, locales, tests and `EXPLAIN` evidence, and a rename or a branch would reopen its review
@@ -1060,7 +1060,7 @@ continue after Amendment 2026-12-15 b (decisions 73–78); this amendment adds 7
     (c) a separate ticket: rejected; a fourth replacement of the function and a fourth `EXPLAIN` round in the same
     release.
     PDK-1184c MUST ship in 0.1.0-alpha.13 (PDK-1187's addendum allows the entry to come with PDK-1184c).
-80. **Kind and branch.** A separate kind `secrets_held`, not a generalization of `bundle_too_large`: the remedy
+85. **Kind and branch.** A separate kind `secrets_held`, not a generalization of `bundle_too_large`: the remedy
     differs (a device key or OpenBao problem, not content size), so the portal text and the finding differ. The
     device is listed once, however many resources are held:
     `SELECT 'secrets_held', d.id, d.hostname, h.since, h.held::text, 'secrets_held:' || d.id::text
@@ -1074,7 +1074,7 @@ continue after Amendment 2026-12-15 b (decisions 73–78); this amendment adds 7
     carries `EXPLAIN (ANALYZE)` in the three statistics states for the function with both new branches. OpenAPI
     `AttentionKind` += `secrets_held` (`since`: "when the configuration of the device was first held because a
     secret could not be sealed for it"), locale keys en/de, severity `warn`, action "Open device".
-81. **How `secrets_held` is stored (ticket that records it: PDK-1187, with PDK-1186's hold policy).** A held render is a
+86. **How `secrets_held` is stored (ticket that records it: PDK-1187, with PDK-1186's hold policy).** A held render is a
     "device keeps its current bundle" outcome like decision 67: the compiler MUST NOT replace the rows of the
     current bundle, and writes only the `secrets_held` rows of that render, one per held resource with params
     `{"resource": <resource id>, "reason": <reason code>}`. For each it updates `params` of the existing row with the
