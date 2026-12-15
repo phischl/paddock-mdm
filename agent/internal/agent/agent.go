@@ -158,6 +158,8 @@ type Agent struct {
 	// only: a restarted agent sends the key once more and the server finds it unchanged.
 	secretsKeySent   string
 	secretsKeyFailed string
+	// keyFileReported holds, per key file path, the finding already reported, so one finding is sent once.
+	keyFileReported map[string]string
 	// policySkipped is the last offered version the manual policy declined, so that it is logged once per version.
 	policySkipped string
 	// supervisorSkipped is the last supervisor package version and reason not installed, logged once.
@@ -643,6 +645,10 @@ func (a *Agent) checkinRequest(ctx context.Context) protocol.CheckinRequest {
 // failure is logged once per distinct error, never with key material, and the agent goes on without the key (fail
 // safe): the server then delivers no resource that needs a secret.
 func (a *Agent) encryptionKey(ctx context.Context) (identity.EncryptionKey, bool) {
+	a.guardKeyFile(ctx, a.d.Layout.IdentityKey(), false)
+	if !a.guardKeyFile(ctx, a.d.Layout.EncryptionKey(), true) {
+		return identity.EncryptionKey{}, false
+	}
 	k, err := identity.LoadOrCreateEncryptionKey(a.d.Layout.EncryptionKey())
 	if err != nil {
 		if msg := err.Error(); msg != a.secretsKeyFailed {
@@ -653,6 +659,30 @@ func (a *Agent) encryptionKey(ctx context.Context) (identity.EncryptionKey, bool
 	}
 	a.secretsKeyFailed = ""
 	return k, true
+}
+
+// guardKeyFile reports a key file that is not a regular file of the agent's user with mode 0600 as a tamper finding,
+// once per distinct finding, and returns false when the file is refused and must not be used. A refused encryption key
+// degrades like a missing one (no secrets are delivered) but is never replaced, so the evidence stays. sign.key is
+// repaired and reported but never refused (refuse false): without it the device could neither authenticate nor
+// report the finding, so refusing would take the device off the server (design contract 8).
+func (a *Agent) guardKeyFile(ctx context.Context, path string, refuseUnsafe bool) bool {
+	c := identity.CheckKeyFile(path)
+	if c.Finding == "" {
+		delete(a.keyFileReported, path)
+		return true
+	}
+	if a.keyFileReported[path] != c.Finding {
+		if a.keyFileReported == nil {
+			a.keyFileReported = map[string]string{}
+		}
+		a.keyFileReported[path] = c.Finding
+		slog.WarnContext(ctx, "key file is not a regular file of the agent's user with mode 0600",
+			"file", path, "finding", c.Finding, "repaired", c.Repaired, "refused", c.Refuse && refuseUnsafe, "repair_error", c.RepairErr)
+		a.event(protocol.EventTamperProtectedFileChanged, protocol.TamperProtectedFileChanged{
+			File: path, Reason: protocol.TamperReasonKeyFileInsecure})
+	}
+	return !c.Refuse || !refuseUnsafe
 }
 
 // secretsPublicKey returns the encryption key's public half for the check-in while no check-in with it succeeded,

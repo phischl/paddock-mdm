@@ -729,6 +729,10 @@ const (
 	// TamperReasonUpdateResultUnstaged: an update result named no release the agent staged; the baseline of the agent
 	// slots was kept, and File is the update result (plan M5a R16).
 	TamperReasonUpdateResultUnstaged = "update_result_unstaged"
+	// TamperReasonKeyFileInsecure: a private key file of the device (sign.key, enc.key) was not a regular file of the
+	// agent's user with mode 0600; File is the key file. The agent repaired a loose mode and refuses to use a key file
+	// that is a symlink or belongs to another user.
+	TamperReasonKeyFileInsecure = "key_file_insecure"
 )
 
 // Outcomes of login.nss_shield.
