@@ -5,7 +5,8 @@ repository, signed, version 2.59.2 or later, updated through the normal dependen
 left open are fixed in the amendment of 2026-12-10 below, which is binding where it differs from the text above it.
 Implemented in 0.1.0-alpha.13, plan `docs/plans/M23-postgresql-19-upgrade.md`. The maintainer confirmed the new image
 `paddock-pg-upgrade` (option B1) on 2026-12-10, decisions-alpha13 §2: it is covered by the scope decision, derived from
-official images and pinned by digest in `versions.env`. Nothing is open in this ADR)
+official images and pinned by digest in `versions.env`. Nothing is open in this ADR. Who confirmed the image is
+corrected in the amendment of 2026-12-15 a)
 
 ## Context
 
@@ -165,3 +166,13 @@ Source: the probe report of PDK-1130 (2026-12-08) and the maintainer's decision 
    by the maintainer on 2026-12-10 (decisions-alpha13 §2): the image `paddock-pg-upgrade`, built from the already
    pinned official image and its own package source.
 9. **ADR 0047** gets the amendment that decision 3 announced, dated 2026-12-10.
+
+## Amendment 2026-12-15 a — who confirmed the image `paddock-pg-upgrade`
+
+Wording only; no decision changes. The status line and point 8 of the amendment of 2026-12-10 say that the
+maintainer confirmed the new image `paddock-pg-upgrade` (option B1). The record (decisions-alpha13 §2, question 1)
+says: the orchestrator confirmed it on 2026-12-10, as covered by the maintainer's scope decision of the same day to
+upgrade to PostgreSQL 19 in 0.1.0-alpha.13 (decisions-alpha13 §1), with the conditions that the image is derived from
+official images and pinned by digest in `versions.env`. The maintainer's own decision in this ADR is the pgBackRest
+source (the PGDG apt repository, signed, version 2.59.2 or later, updated through the normal dependency process).
+The image stays approved as a dependency.
