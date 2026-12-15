@@ -120,7 +120,9 @@ type System struct {
 	FailWrite string
 	// FailWriteErr replaces the errno of the FailWrite failure (default EROFS).
 	FailWriteErr syscall.Errno
-	failWrites   int
+	// FailRemove is a path whose Remove fails with EBUSY.
+	FailRemove string
+	failWrites int
 }
 
 // OutputReply is a scripted Output answer: Data with Exit (non-zero: a *reconcile.ExitError), or Err.
@@ -222,6 +224,9 @@ func (s *System) Remove(path string) error {
 	defer s.mu.Unlock()
 	if _, ok := s.Files[path]; !ok {
 		return fs.ErrNotExist
+	}
+	if path == s.FailRemove {
+		return &fs.PathError{Op: "remove", Path: path, Err: syscall.EBUSY}
 	}
 	s.Calls = append(s.Calls, "remove "+path)
 	delete(s.Files, path)

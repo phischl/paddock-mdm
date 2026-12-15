@@ -101,3 +101,16 @@ func RunTrigger(ctx context.Context, sys System, t string) error {
 	}
 	return nil
 }
+
+// UnitAbsent reports whether systemd answers LoadState=not-found for unit (plan M22 decision 82), with the query of
+// the watch section under TriggerTimeout. A failed query or an incomplete answer is an error; every other state is
+// false.
+func UnitAbsent(ctx context.Context, sys System, unit string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, TriggerTimeout)
+	defer cancel()
+	state, err := watchState(ctx, sys, unit)
+	if err != nil {
+		return false, err
+	}
+	return state == WatchMissing, nil
+}

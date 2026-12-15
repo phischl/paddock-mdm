@@ -147,7 +147,7 @@ func (f *File) RemovalTriggers(path string) []string {
 }
 
 // Remove deletes a file that left the bundle if Paddock wrote it and nobody changed it since; its RemovalTriggers
-// become pending before the deletion. It returns ErrModified (and keeps the file) if the content differs from what
+// become pending and its removal record (plan M22 decision 74) is written before the deletion. It returns ErrModified (and keeps the file) if the content differs from what
 // Paddock wrote, and ErrDenied (and keeps the file without reading it) if the policy now denies its path. Either way
 // the file is no longer managed afterwards.
 func (f *File) Remove(path string) error {
@@ -165,7 +165,7 @@ func (f *File) Remove(path string) error {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		// Deleted locally: what the triggers react to is gone all the same.
-		if _, err := f.Managed.AddPending(f.RemovalTriggers(path)); err != nil {
+		if _, err := f.Managed.AddRemoval(path, f.RemovalTriggers(path)); err != nil {
 			return err
 		}
 	case err != nil:
@@ -178,12 +178,14 @@ func (f *File) Remove(path string) error {
 			}
 			return ErrModified
 		}
-		added, err := f.Managed.AddPending(f.RemovalTriggers(path))
+		triggers := f.RemovalTriggers(path)
+		prev := f.Managed.removalState(path, triggers)
+		added, err := f.Managed.AddRemoval(path, triggers)
 		if err != nil {
 			return err
 		}
 		if err := f.Sys.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return errors.Join(err, f.Managed.RemovePending(added...))
+			return errors.Join(err, f.Managed.undoRemoval(path, prev, added))
 		}
 	}
 	return f.Managed.Forget(path)

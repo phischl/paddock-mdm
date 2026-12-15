@@ -12,10 +12,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
-	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
 	"github.com/phischl/paddock-mdm/pkg/bundle"
@@ -76,6 +75,7 @@ type Applier struct {
 	inventory *reconcile.Inventory
 	watch     *reconcile.Watch
 	hostname  reconcile.HostnameState
+	now       func() time.Time
 }
 
 // WithInventory adds the reconciler of the bundle's inventory section; without it the section is ignored.
@@ -135,6 +135,7 @@ func New(sys reconcile.System, managed *reconcile.Managed, events *reconcile.Eve
 	file := &reconcile.File{Sys: sys, Managed: managed}
 	login := &reconcile.Login{Sys: sys, Events: events}
 	return &Applier{
+		now:      time.Now,
 		sys:      sys,
 		file:     file,
 		login:    login,
@@ -333,14 +334,11 @@ func cutChanges(changes []string) []string {
 	return out
 }
 
-// ApplyResources applies only the resources with the given IDs (drift correction) and runs the pending triggers.
+// ApplyResources applies only the resources with the given IDs (drift correction) and runs the pending triggers that
+// are due.
 func (a *Applier) ApplyResources(ctx context.Context, b *bundle.Bundle, ids []string) Report {
 	return a.apply(ctx, b, func(r bundle.Resource) bool { return slices.Contains(ids, r.ID) }, false)
 }
-
-// TriggersPending reports triggers that have not exited 0 yet; the drift pass retries them even when nothing drifted
-// (plan M22 decision 12).
-func (a *Applier) TriggersPending() bool { return len(a.file.Managed.PendingTriggers) > 0 }
 
 // newReport is the empty report of b.
 func newReport(b *bundle.Bundle) Report {
@@ -359,17 +357,17 @@ func (a *Applier) apply(ctx context.Context, b *bundle.Bundle, keep func(bundle.
 		// leave the device unchanged (CLAUDE.md agent contract 8).
 		return rep
 	}
+	before := a.snapshot()
 	filesDone := false
 	afterFiles := func() {
 		if filesDone {
 			return
 		}
 		filesDone = true
-		var removed map[string][]string
 		if removeStale {
-			removed = a.removeStale(b, &rep)
+			a.removeStale(b, &rep)
 		}
-		a.runTriggers(ctx, b, &rep, removed)
+		a.runTriggers(ctx, b, &rep, before, removeStale)
 	}
 	for _, res := range a.sorted(b, keep) {
 		if !slices.Contains(order[:slices.Index(order, bundle.TypeFile)+1], res.Type) {
@@ -422,86 +420,19 @@ func hasLogin(b *bundle.Bundle) bool {
 }
 
 // removeStale deletes files Paddock wrote that left the bundle, unless they were changed locally (plan M2b
-// decision 10). A removed unit resource leaves the unit as it is. It returns the removed files with the triggers
-// their removal made pending.
-func (a *Applier) removeStale(b *bundle.Bundle, rep *Report) map[string][]string {
-	removed := map[string][]string{}
+// decision 10). A removed unit resource leaves the unit as it is. The removal triggers of a removed file are
+// recorded by reconcile.File.Remove (plan M22 decision 74).
+func (a *Applier) removeStale(b *bundle.Bundle, rep *Report) {
 	for _, path := range a.stale(b) {
 		id := "file:" + path
-		triggers := a.file.RemovalTriggers(path)
 		if err := a.file.Remove(path); err != nil { // reconcile.ErrModified: left in place and reported
 			rep.fail(id, reconcile.Message(err))
 			continue
 		}
-		removed[path] = triggers
 		rep.Changed++
 		rep.ChangedIDs = append(rep.ChangedIDs, id)
 		rep.Resources = append(rep.Resources, protocol.BundleAppliedResource{ID: id, Status: protocol.ResourceApplied})
 	}
-	return removed
-}
-
-// runTriggers runs the pending triggers once each in the order of plan M22 decision 10 and removes each from pending
-// when it exits 0. A failed trigger stays pending (plan M22 decision 12); every file resource of b that names it, and
-// every file this pass removed whose removal made it pending, reports failed with "trigger_failed: <trigger>".
-func (a *Applier) runTriggers(ctx context.Context, b *bundle.Bundle, rep *Report, removed map[string][]string) {
-	managed := a.file.Managed
-	if len(managed.PendingTriggers) == 0 {
-		return
-	}
-	steps := reconcile.OrderTriggers(managed.PendingTriggers)
-	var valid []string
-	for _, st := range steps {
-		valid = append(valid, st.Covers...)
-	}
-	// Only a tampered managed.json holds a trigger the policy refuses; it is dropped, never run.
-	if err := managed.RemovePending(slices.DeleteFunc(slices.Clone(managed.PendingTriggers), func(t string) bool { return slices.Contains(valid, t) })...); err != nil {
-		slog.ErrorContext(ctx, "dropping refused triggers failed", "error", err)
-	}
-	var files []bundle.Resource
-	for _, r := range b.Resources {
-		if r.Type == bundle.TypeFile {
-			files = append(files, r)
-		}
-	}
-	for _, st := range steps {
-		err := reconcile.RunTrigger(ctx, a.sys, st.Trigger)
-		if err == nil {
-			if err := managed.RemovePending(st.Covers...); err != nil {
-				slog.ErrorContext(ctx, "recording a finished trigger failed", "trigger", st.Trigger, "error", err)
-			}
-			continue
-		}
-		slog.WarnContext(ctx, "trigger failed; retrying at the next drift pass", "trigger", st.Trigger, "error", err)
-		for _, t := range st.Covers {
-			msg := "trigger_failed: " + t
-			for _, r := range files {
-				if slices.Contains(a.file.Triggers(r), t) {
-					rep.failTrigger(r.ID, msg)
-				}
-			}
-			for _, path := range slices.Sorted(maps.Keys(removed)) {
-				if slices.Contains(removed[path], t) {
-					rep.failTrigger("file:"+path, msg)
-				}
-			}
-		}
-	}
-}
-
-// failTrigger reports resource id failed with message unless it failed already: its applied outcome turns into a
-// failure, and a resource without an outcome in this pass gets one.
-func (r *Report) failTrigger(id, message string) {
-	i := slices.IndexFunc(r.Resources, func(o protocol.BundleAppliedResource) bool { return o.ID == id })
-	if i < 0 {
-		r.fail(id, message)
-		return
-	}
-	if r.Resources[i].Status == protocol.ResourceFailed {
-		return
-	}
-	r.Resources[i] = protocol.BundleAppliedResource{ID: id, Status: protocol.ResourceFailed, Message: message}
-	r.Errors = append(r.Errors, ResourceError{ID: id, Message: message})
 }
 
 // stale returns the files Paddock wrote that are no longer part of b, sorted.

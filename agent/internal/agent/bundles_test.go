@@ -37,7 +37,7 @@ func withSystem(t *testing.T, a *Agent) *fakesys.System {
 		t.Fatal(err)
 	}
 	a.d.Events = &reconcile.Events{Emit: a.event}
-	a.d.Applier = apply.New(sys, m, a.d.Events)
+	a.d.Applier = apply.New(sys, m, a.d.Events).WithClock(func() time.Time { return a.d.Now() })
 	a.d.Sys = sys
 	return sys
 }
@@ -200,13 +200,15 @@ func TestDriftLoop(t *testing.T) {
 	}
 }
 
-// TestDriftRetriesPendingTriggers: a failed trigger is retried by the next drift pass although no resource drifted,
-// and a pass that only runs triggers reports no drift correction (plan M22 decision 12).
+// TestDriftRetriesPendingTriggers: a failed trigger backs off, is retried by a drift pass after its backoff although
+// no resource drifted, and its success is sent as a drift correction of the file (plan M22 decisions 12, 75 and 77).
 func TestDriftRetriesPendingTriggers(t *testing.T) {
 	ctx := context.Background()
 	g := testgw.New(t)
 	a := newAgent(t, g)
 	sys := withSystem(t, a)
+	now := time.Now()
+	a.d.Now = func() time.Time { return now }
 	sys.Units["app.service"] = &fakesys.Unit{State: "enabled", Active: true}
 	b := testBundle(t, 1, testgw.DeviceID, "managed\n")
 	fr, err := bundle.FileResource(bundle.FileSpec{Path: "/etc/app.conf", Mode: "0644", Owner: "root", Group: "root", Content: "x",
@@ -218,21 +220,28 @@ func TestDriftRetriesPendingTriggers(t *testing.T) {
 	sys.FailCmd = "systemctl try-restart app.service"
 	g.OfferBundle(testgw.SignedBundleOffer(t, b))
 	a.Cycle(ctx)
-	if !a.d.Applier.TriggersPending() {
-		t.Fatal("the failed trigger must stay pending")
-	}
 	sys.FailCmd = ""
 	sys.TakeCalls()
 	before, _ := a.d.Spool.Pending()
 	a.drift(ctx)
+	if calls := sys.TakeCalls(); len(calls) != 0 || a.d.Applier.TriggersDue() {
+		t.Fatalf("a drift pass within the backoff ran %v", calls)
+	}
+	now = now.Add(5 * time.Minute)
+	a.drift(ctx)
 	if calls := sys.TakeCalls(); !slices.Equal(calls, []string{"systemctl try-restart app.service"}) {
 		t.Fatalf("drift ran %v", calls)
 	}
-	if a.d.Applier.TriggersPending() {
-		t.Fatal("still pending after success")
+	after, _ := a.d.Spool.Pending()
+	if len(after) != len(before)+1 || after[len(after)-1].Type != protocol.EventConfigDriftCorrected {
+		t.Fatalf("spool %+v", after[len(before):])
 	}
-	if after, _ := a.d.Spool.Pending(); len(after) != len(before) {
-		t.Fatalf("a trigger-only pass spooled %+v", after[len(before):])
+	var data struct {
+		ResourceIDs []string `json:"resource_ids"`
+	}
+	_ = json.Unmarshal(after[len(after)-1].Data, &data)
+	if !slices.Equal(data.ResourceIDs, []string{"file:/etc/app.conf"}) {
+		t.Fatalf("resource_ids %v", data.ResourceIDs)
 	}
 }
 

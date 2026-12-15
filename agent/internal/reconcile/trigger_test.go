@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -211,6 +213,158 @@ func TestFileRemoveMakesTriggersPending(t *testing.T) {
 	}
 	if len(f.Managed.Triggers) != 0 {
 		t.Fatalf("forgotten files keep no triggers: %v", f.Managed.Triggers)
+	}
+	want := map[string][]string{ca: {"update_ca_certificates"}, "/etc/app.conf": {"reload_unit:app.service"}}
+	if !reflect.DeepEqual(f.Managed.Removed, want) {
+		t.Fatalf("removal records %v, want %v (none for the modified file)", f.Managed.Removed, want)
+	}
+}
+
+// TestFileRemoveFailureRestoresRecord: a failed deletion takes back the pending triggers it added and restores the
+// previous record and backoff of the path, in managed.json too (plan M22 interfaces).
+func TestFileRemoveFailureRestoresRecord(t *testing.T) {
+	ctx := context.Background()
+	sys := fakesys.New()
+	path := filepath.Join(t.TempDir(), "managed.json")
+	m, err := reconcile.LoadManaged(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &reconcile.File{Sys: sys, Managed: m}
+	f.Apply(ctx, triggerFile(t, bundle.FileSpec{Path: "/etc/app.conf", Content: "a", Triggers: []string{"dconf_update", "reload_unit:app.service"}}))
+	if err := m.RemovePending(slices.Clone(m.PendingTriggers)...); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AddRemoval("/etc/app.conf", []string{"dconf_update"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	if err := m.Failed("dconf_update", now, time.Minute, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	sys.FailRemove = "/etc/app.conf"
+	if err := f.Remove("/etc/app.conf"); err == nil {
+		t.Fatal("the deletion must fail")
+	}
+	again, err := reconcile.LoadManaged(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(again.PendingTriggers, []string{"dconf_update"}) || !reflect.DeepEqual(again.Removed, map[string][]string{"/etc/app.conf": {"dconf_update"}}) ||
+		again.Retry["dconf_update"].Failures != 1 {
+		t.Fatalf("not restored: pending %v, removed %v, retry %v", again.PendingTriggers, again.Removed, again.Retry)
+	}
+}
+
+// TestManagedRemovalRecordsAndBackoff: AddRemoval merges records and resets the failures of what it adds; Failed
+// doubles from base to max; Due honours the backoff and a clock that went back; PruneTriggers ends records of
+// shipped paths and named triggers, replaces a reload by a named restart and drops orphans (plan M22 decisions
+// 73–76, 83).
+func TestManagedRemovalRecordsAndBackoff(t *testing.T) {
+	m := managed(t)
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	if _, err := m.AddPending([]string{"restart_unit:x.service"}); err != nil {
+		t.Fatal(err)
+	}
+	var delays []time.Duration
+	for range 11 {
+		if err := m.Failed("restart_unit:x.service", now, 5*time.Minute, 24*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		delays = append(delays, m.Retry["restart_unit:x.service"].NextAttempt.Sub(now))
+	}
+	want := []time.Duration{5, 10, 20, 40, 80, 160, 320, 640, 1280, 1440, 1440}
+	for i := range want {
+		if delays[i] != want[i]*time.Minute {
+			t.Fatalf("delays %v", delays)
+		}
+	}
+	if m.Due("restart_unit:x.service", now, 24*time.Hour) || !m.Due("restart_unit:x.service", now.Add(24*time.Hour), 24*time.Hour) ||
+		!m.Due("restart_unit:x.service", now.Add(-time.Hour), 24*time.Hour) || !m.Due("dconf_update", now, 24*time.Hour) {
+		t.Fatal("due")
+	}
+	added, err := m.AddRemoval("/etc/a", []string{"restart_unit:x.service", "dconf_update"})
+	if err != nil || !slices.Equal(added, []string{"dconf_update"}) {
+		t.Fatalf("added %v, %v", added, err)
+	}
+	if _, ok := m.Retry["restart_unit:x.service"]; ok {
+		t.Fatal("AddRemoval resets the failures of a trigger it records")
+	}
+	if _, err := m.AddRemoval("/etc/a", []string{"update_ca_certificates"}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(m.Removed["/etc/a"], []string{"dconf_update", "restart_unit:x.service", "update_ca_certificates"}) {
+		t.Fatalf("merged record %v", m.Removed["/etc/a"])
+	}
+	if _, err := m.AddRemoval("/etc/b", []string{"systemd_daemon_reload"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AddPending([]string{"reload_unit:y.service", "reload_unit:z.service"}); err != nil {
+		t.Fatal(err)
+	}
+	dropped, err := m.PruneTriggers([]string{"dconf_update", "restart_unit:y.service"}, []string{"/etc/b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(dropped, []string{"reload_unit:z.service", "systemd_daemon_reload"}) {
+		t.Fatalf("dropped %v", dropped)
+	}
+	if !reflect.DeepEqual(m.Removed, map[string][]string{"/etc/a": {"restart_unit:x.service", "update_ca_certificates"}}) {
+		t.Fatalf("records %v", m.Removed)
+	}
+	if want := []string{"dconf_update", "restart_unit:x.service", "restart_unit:y.service", "update_ca_certificates"}; !slices.Equal(m.PendingTriggers, want) {
+		t.Fatalf("pending %v", m.PendingTriggers)
+	}
+	if err := m.RemovePending("update_ca_certificates", "restart_unit:x.service"); err != nil || len(m.Removed) != 0 {
+		t.Fatalf("records after success %v, %v", m.Removed, err)
+	}
+}
+
+// TestManagedJSONCompatibility: removed_triggers and trigger_retry round-trip; a managed.json without them loads.
+func TestManagedJSONCompatibility(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "managed.json")
+	if err := os.WriteFile(path, []byte(`{"files":{"/etc/a":"00"},"pending_triggers":["dconf_update"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := reconcile.LoadManaged(path)
+	if err != nil || m.Removed != nil || m.Retry != nil || !slices.Equal(m.PendingTriggers, []string{"dconf_update"}) {
+		t.Fatalf("old file: %+v, %v", m, err)
+	}
+	if _, err := m.AddRemoval("/etc/a", []string{"dconf_update"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	if err := m.Failed("dconf_update", now, time.Minute, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	again, err := reconcile.LoadManaged(path)
+	if err != nil || !reflect.DeepEqual(again.Removed, m.Removed) || !again.Retry["dconf_update"].NextAttempt.Equal(now.Add(time.Minute)) {
+		t.Fatalf("round trip %+v, %v", again, err)
+	}
+	data, _ := os.ReadFile(path)
+	if !strings.Contains(string(data), `"removed_triggers"`) || !strings.Contains(string(data), `"trigger_retry"`) {
+		t.Fatalf("json %s", data)
+	}
+}
+
+// TestUnitAbsent: only systemd's own not-found makes a unit absent (plan M22 decision 82).
+func TestUnitAbsent(t *testing.T) {
+	ctx := context.Background()
+	sys := fakesys.New()
+	sys.Units["app.service"] = &fakesys.Unit{State: "enabled", Active: true}
+	if absent, err := reconcile.UnitAbsent(ctx, sys, "gone.service"); err != nil || !absent {
+		t.Fatalf("missing unit: %v, %v", absent, err)
+	}
+	if absent, err := reconcile.UnitAbsent(ctx, sys, "app.service"); err != nil || absent {
+		t.Fatalf("loaded unit: %v, %v", absent, err)
+	}
+	sys.Shows["masked.service"] = "LoadState=masked\nActiveState=inactive\n"
+	if absent, _ := reconcile.UnitAbsent(ctx, sys, "masked.service"); absent {
+		t.Fatal("masked is not absent")
+	}
+	sys.FailCmd = "systemctl show -p LoadState -p ActiveState -p SubState -- gone.service"
+	if absent, err := reconcile.UnitAbsent(ctx, sys, "gone.service"); err == nil || absent {
+		t.Fatalf("failed query: %v, %v", absent, err)
 	}
 }
 

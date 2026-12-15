@@ -288,6 +288,10 @@ func New(d Deps) (*Agent, error) {
 	a := &Agent{d: d, st: st, installJobs: make(chan installJob, installQueue), installDone: make(chan installDone, installQueue),
 		conversionJobs: make(chan struct{}, 1), conversionCalls: make(chan func()),
 		diagnosticsJobs: make(chan diagnosticsJob, diagnosticsQueue), diagnosticsDone: make(chan diagnosticsDone, diagnosticsQueue)}
+	if d.Applier != nil {
+		// Through a.d: tests replace the clock after New.
+		d.Applier.WithClock(func() time.Time { return a.d.Now() })
+	}
 	if d.Inventory != nil {
 		d.Inventory.UpdatesAllowed = a.updatesAllowed
 		d.Inventory.AnnounceReset = a.announceFleetReset
