@@ -50,6 +50,43 @@ support PostgreSQL 19 (ADR 0064, amendment 2026-12-10 point 1).
   taken and compared the same way.
 - **SBOM, scan, signing:** unchanged; the image's SBOM lists the PGDG packages with their versions.
 
+## Embedded repository keys
+
+| File | What it is | Where it comes from |
+| ---- | ---------- | ------------------- |
+| `agent/internal/reconcile/himmelblau.gpg` | Himmelblau apt repository signing key "Himmelblau Build (2025)", fingerprint `E87F D8D4 63A5 E481 4B9C DBA9 0CC0 D400 2C42 5E03`, expires 2027-10-22 | `https://packages.himmelblau-idm.org/himmelblau.asc`, dearmored; embedded in the agent, which writes it to `/etc/apt/keyrings/himmelblau.gpg` |
+| `deploy/compose/pgbackrest/pgdg.asc` | PostgreSQL apt repository (PGDG) signing key "PostgreSQL Debian Repository", fingerprint `B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8`; no expiry | the pinned official `postgres` image, compared with postgresql.org (see "Package sources of the images") |
+
+After the expiry apt refuses the repository on every device, so identity package installs and updates fail fleet-wide
+until a device runs an agent with a new keyring.
+
+### Expiry check
+
+`TestEmbeddedKeysNotNearExpiry` (`agent/internal/reconcile/keyring_expiry_test.go`, part of `make test`) reads every key
+file in its table `embeddedKeyFiles` and fails when the primary key expires in fewer than 270 days: two release cycles
+plus the time devices need to pick up an agent release through staged rollout. A key without an expiry passes. The test
+logs the number of checked files and each key's ID and expiry date; a run that checked no file fails. Only the primary
+key's expiry is read (the OpenPGP reader of `pkg/openpgpkey` does not expose subkey expiry); `himmelblau.gpg` has no
+subkey. `TestEmbeddedKeyExpiryBound` runs the same check with a fixed clock and proves that 269 days before the expiry
+it is red.
+
+`TestEveryKeyFileIsChecked` fails for every `*.gpg` or `*.asc` file in `git ls-files` that is neither in
+`embeddedKeyFiles` nor in `exemptKeyFiles` (with a reason). A new key file is added to the table in one line.
+
+The upstream-watch list (ADR 0054) compares pinned versions with upstream releases and cannot express a key expiry;
+the check above is the only guard.
+
+### When the check fails
+
+1. Fetch the published key and compare: `gpg --show-keys himmelblau.asc`. Same fingerprint and expiry means upstream has
+   not extended it yet.
+2. Upstream publishes a new or extended key: check the fingerprint against a second source (release notes, the
+   maintainers), replace the file (`gpg --dearmor`), update the fingerprint in `login.go` and
+   `TestHimmelblauKeyFingerprint`, and ship an agent release with a `changelog.d` fragment. Devices get the keyring with
+   the agent update through the staged rollout; the agent writes it on the next reconcile.
+3. Upstream has not published one: ask upstream, following the maintainer's rules for upstream contributions (read
+   their contribution rules first; the maintainer approves the text). Do not fetch keys at run time on devices.
+
 ## OpenSSF Scorecard
 
 The workflow `.github/workflows/scorecard.yml` runs the OpenSSF Scorecard on every push to `main`, weekly (Monday
