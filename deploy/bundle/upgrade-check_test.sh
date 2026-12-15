@@ -238,6 +238,7 @@ has "authentik FAIL names the setting" '^FAIL +authentik +Authentik 2026\.11\.0 
 printf 'services:\n  authentik-server:\n    environment:\n      AUTHENTIK_WEB__BASE_URL: ""\n' >>"$work/new/compose.prod.yaml"
 run 1 "Authentik 2026.11 with an empty base URL" "$work/old2"
 has "an empty value is a FAIL too" '^FAIL +authentik '
+# shellcheck disable=SC2016 # the Compose interpolation is written literally
 printf 'services:\n  authentik-server:\n    environment:\n      AUTHENTIK_WEB__BASE_URL: https://auth.${PADDOCK_DOMAIN}\n' >>"$work/new/compose.prod.yaml"
 run 0 "Authentik 2026.11 with a base URL" "$work/old2"
 has "authentik PASS" '^PASS +authentik +AUTHENTIK_WEB__BASE_URL is set'

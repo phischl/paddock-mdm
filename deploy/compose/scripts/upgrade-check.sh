@@ -189,13 +189,14 @@ uc_item_env() {
 # the upgrade only from AUTHENTIK_WEB__BASE_URL), so a Compose file set that leaves it empty would crash-loop an existing
 # installation. The audit host runs no Authentik; a bundle that pins an older Authentik needs no item.
 uc_item_authentik() {
-  local new="$1" files="$2" ref ver major minor f value effective=""
+  local new="$1" files="$2" ref ver major minor f effective="" paths=()
   ref="$(uc_versions_ref "$new" AUTHENTIK_IMAGE)"
   ver="${ref#*:}"
   [[ -n "$files" && "$ref" == *:* && "$ver" =~ ^([0-9]+)\.([0-9]+)\. ]] || return 0
   major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}"
   ((major > 2026 || (major == 2026 && minor >= 11))) || return 0
-  grep -qE '^ *authentik-server:' $(for f in $files; do printf '%s ' "$new/$f"; done) 2>/dev/null || return 0
+  for f in $files; do paths+=("$new/$f"); done
+  grep -qE '^ *authentik-server:' "${paths[@]}" 2>/dev/null || return 0
   for f in $files; do
     # Compose merges the files in order and a later definition wins, an empty one included.
     grep -qE '^ *AUTHENTIK_WEB__BASE_URL:' "$new/$f" || continue
