@@ -445,17 +445,40 @@ func TestBackupRotation(t *testing.T) {
 
 	// A fresh full in the old path right before the switch: a switch that waited for the schedule would then come a
 	// whole full interval (20 min) after it, far outside the bound below, whatever the stack's age (PDK-885 review 1).
+	// A requested full forces the checkpoint (run.sh passes --start-fast for requests, decisions-alpha13 M25), so the
+	// window is one backup-role round (15 s) and one pgbackrest loop pause (10 s) until the request is taken, the full
+	// with its verify of the development databases (90 s, as the bound below) and 1 minute of margin for host load.
+	// A request is answered only by a full that starts after it (decisions-alpha9 item 89), so a scheduled full running
+	// at the request would add its own time: no scheduled full may fall due inside the window.
+	const (
+		preSwitchWindow = 15*time.Second + 10*time.Second + 90*time.Second + time.Minute
+		fullInterval    = 20 * time.Minute // PADDOCK_BACKUP_FULL_INTERVAL_S of compose.backup.dev.yaml
+	)
+	// A service whose newest full is older than fullInterval - preSwitchWindow gets its scheduled full inside the window:
+	// wait for it first. It starts at most preSwitchWindow after now (or is overdue already), and it takes a full with
+	// its verify (90 s) plus a pgbackrest loop pause (10 s) and, if the wait for the checkpoint applies (the
+	// scheduled full is not fast), checkpoint_timeout (5 min); the minute is margin.
+	for _, service := range []string{"pgbackrest", "pgbackrest-authentik"} {
+		newest, _, _ := newestFull(t, service)
+		if time.Since(newest) <= fullInterval-preSwitchWindow {
+			continue
+		}
+		waitEnd := time.Now().Add(preSwitchWindow + 5*time.Minute + 90*time.Second + 10*time.Second + time.Minute)
+		for {
+			if at, _, ok := newestFull(t, service); ok && at.After(newest) {
+				break
+			}
+			if time.Now().After(waitEnd) {
+				t.Fatalf("%s: no scheduled full after %s (newest was due to run within the window)", service, newest)
+			}
+			time.Sleep(time.Second)
+		}
+	}
 	fresh, _ := requestBackupRuns(t, a, []string{"postgres", "authentik"}, "b4 before the switch")
 	var freshIDs []string
 	for _, r := range fresh {
 		freshIDs = append(freshIDs, r.ID)
 	}
-	// A requested full forces the checkpoint (run.sh passes --start-fast for requests, decisions-alpha13 M25), so the
-	// window is one backup-role round (15 s) and one pgbackrest loop pause (10 s) until the request is taken, the full
-	// with its verify of the development databases (90 s, as the bound below), one more full when a scheduled full was
-	// running at the request (a request is answered only by a full that starts after it, decisions-alpha9 item 89),
-	// and 1 minute of margin for host load.
-	const preSwitchWindow = 15*time.Second + 10*time.Second + 2*90*time.Second + time.Minute
 	for id, r := range waitBackupRuns(t, a.Portal, freshIDs, preSwitchWindow) {
 		if r.Outcome == nil || *r.Outcome != "succeeded" {
 			t.Fatalf("full before the switch %s: outcome %v, error %v", id, r.Outcome, r.ErrorClass)
@@ -512,11 +535,11 @@ func TestBackupRotation(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 	}
-	// The manifest names the new path once a mirror lane that started after both fulls ended: a lane still copying the
-	// b4 set (the same two fulls' size) must end first, then a round (15 s) starts the next lane, which copies the new
-	// path. Each lane took up to 3m24s under load 10-28 (PDK-1380, occurrence 3), so two of them bound the wait; it stays
-	// below the mirror budget of 10 minutes a lane may hold.
-	const mirrorWait = 2 * (3*time.Minute + 24*time.Second)
+	// The manifest names the new path once the mirror lane that copies it ended. The one measurement is end to end,
+	// from the fulls' end to the manifest, under load 10-28: 3m24s (PDK-1380, occurrence 3), including any lane still
+	// copying the b4 set. The wait is that plus a minute of margin; the 3x stack run measures it again. It stays below the
+	// mirror budget of 10 minutes a lane may hold.
+	const mirrorWait = 3*time.Minute + 24*time.Second + time.Minute
 	waitTargetManifest(t, client, mirrorWait, "the new key's path with a full of both stanzas", func(m backupManifest) bool {
 		return m.KeyID == g.KeyID && m.Contents.PgBackRest.Path == newPath && m.lastFull("paddock").After(after) &&
 			m.lastFull("authentik").After(after)
