@@ -99,6 +99,10 @@ type CheckinRequest struct {
 	// sent until a check-in with the new device token succeeded, at most 24 hours (ADR 0057). Agents before
 	// 0.1.0-alpha.11 leave it out.
 	FleetEnrollmentResetAt *time.Time `json:"fleet_enrollment_reset_at,omitempty"`
+	// SecretsPublicKey is the standard base64 of the device's 32-byte X25519 encryption key (pkg/secretbox), sent
+	// until a check-in with it succeeded and again whenever the key changed (plan M22 decision 16). Agents before
+	// 0.1.0-alpha.13 leave it out.
+	SecretsPublicKey string `json:"secrets_public_key,omitempty"`
 }
 
 // ValidFleetDeviceToken reports whether s has the format of fleetd's device token, a lower-case UUID (ADR 0057).

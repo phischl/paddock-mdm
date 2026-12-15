@@ -493,6 +493,23 @@ func (r *ActionRunner) RecordOnce(ctx context.Context, spec ActionSpec,
 // changes), such as a system transition that must be recorded at most once.
 func (r *ActionRunner) RecordOnceWith(ctx context.Context, spec ActionSpec,
 	claim func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error), after ...AfterFunc) (bool, error) {
+	return r.recordOnce(ctx, spec, claim, false, after...)
+}
+
+// RecordOnceOrChange is RecordOnceWith for a system change that is audited only in some cases: when claim returns
+// false nothing is recorded, but the state changes it queued are still written in the same transaction. A device's
+// first encryption key is such a change: it alters what the device's compile contains without being an event of its
+// own (plan M22 decision 17, PDK-1185 fix round 1). Only state changes may go out unrecorded: a claim that returns
+// false after queuing a command or a revocation approval fails with errUnrecordedDispatch and the transaction rolls
+// back, so nothing is dispatched to a device without its audit record.
+func (r *ActionRunner) RecordOnceOrChange(ctx context.Context, spec ActionSpec,
+	claim func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error)) (bool, error) {
+	return r.recordOnce(ctx, spec, claim, true)
+}
+
+func (r *ActionRunner) recordOnce(ctx context.Context, spec ActionSpec,
+	claim func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error), changesUnrecorded bool,
+	after ...AfterFunc) (bool, error) {
 	ctx = op.With(ctx, string(spec.Code))
 	p, ok := principal.From(ctx)
 	if !ok || p.Kind != principal.KindSystem {
@@ -502,8 +519,17 @@ func (r *ActionRunner) RecordOnceWith(ctx context.Context, spec ActionSpec,
 	recorded := false
 	err := r.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
 		fresh, err := claim(ctx, q, rec)
-		if err != nil || !fresh {
+		if err != nil {
 			return err
+		}
+		if !fresh {
+			if changesUnrecorded {
+				if len(rec.commands) > 0 || len(rec.approved) > 0 {
+					return errUnrecordedDispatch
+				}
+				return insertChangeEvents(ctx, q, rec.changes)
+			}
+			return nil
 		}
 		recorded = true
 		if err := r.insertFinished(ctx, q, rec, nil); err != nil {
@@ -1071,10 +1097,13 @@ func (r *ActionRunner) insertFinished(ctx context.Context, q *pgstore.Queries, r
 	return insertOutbox(ctx, q, rec, outcome, code, finished)
 }
 
-// insertStateChanges writes the queued state changes, command.issued and revocation.approved messages of a
-// successful action to the outbox.
-func insertStateChanges(ctx context.Context, q *pgstore.Queries, rec *recorder) error {
-	for _, ev := range rec.changes {
+// errUnrecordedDispatch refuses a RecordOnceOrChange claim that queued a command or a revocation approval without
+// recording an action: only state changes may leave unrecorded.
+var errUnrecordedDispatch = errors.New("app: a command or revocation approval queued without an audit record")
+
+// insertChangeEvents writes state changes to the outbox.
+func insertChangeEvents(ctx context.Context, q *pgstore.Queries, changes []statechange.Event) error {
+	for _, ev := range changes {
 		payload, err := json.Marshal(ev)
 		if err != nil {
 			return err
@@ -1085,6 +1114,15 @@ func insertStateChanges(ctx context.Context, q *pgstore.Queries, rec *recorder) 
 		}); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// insertStateChanges writes the queued state changes, command.issued and revocation.approved messages of a
+// successful action to the outbox.
+func insertStateChanges(ctx context.Context, q *pgstore.Queries, rec *recorder) error {
+	if err := insertChangeEvents(ctx, q, rec.changes); err != nil {
+		return err
 	}
 	for _, id := range rec.commands {
 		payload, err := json.Marshal(devicecommand.Issued{OrganizationID: rec.org, CommandID: id})
