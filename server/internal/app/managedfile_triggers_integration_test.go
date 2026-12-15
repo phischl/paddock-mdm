@@ -19,11 +19,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/phischl/paddock-mdm/server/internal/app"
 	"github.com/phischl/paddock-mdm/server/internal/domain/declarative"
 	"github.com/phischl/paddock-mdm/server/internal/domain/managedconfig"
+	"github.com/phischl/paddock-mdm/server/internal/platform/db"
 	"github.com/phischl/paddock-mdm/server/internal/principal"
 	"github.com/phischl/paddock-mdm/server/internal/problem"
+	"github.com/phischl/paddock-mdm/server/internal/testsupport/pgtest"
 )
 
 // selfSignedPEM returns a PEM CERTIFICATE block of a fresh self-signed CA.
@@ -229,5 +233,53 @@ func TestManagedFileRevertTriggers(t *testing.T) {
 	read()
 	if encoding != "base64" || !slices.Equal(stored, triggers) {
 		t.Fatalf("after revert %s %v", encoding, stored)
+	}
+}
+
+// TestEffectiveConfigGatesTriggerFiles (PDK-1183 review 1): the effective configuration of a device leaves out the
+// files its agent before 0.1.0-alpha.13 does not get (managedconfig.GateFiles), as the compiler does; a current
+// agent, a development build and a device that never checked in see every file.
+func TestEffectiveConfigGatesTriggerFiles(t *testing.T) {
+	h := newPrivilegesHarness(t)
+	pool, err := db.NewOrgPool(context.Background(), pgtest.SharedPaddock(t).API, db.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	devices := app.NewDevices(h.runner, pool, nil)
+	ctx := principal.With(context.Background(), h.account(t, principal.RoleOrgAuditor, false))
+	if _, err := h.super.Exec(context.Background(), `INSERT INTO managed_file (id, organization_id, path, mode, content, triggers) VALUES
+		(gen_random_uuid(), $1, '/etc/acme/plain.conf', '0644', 'x', '{}'),
+		(gen_random_uuid(), $1, '/etc/acme/hook.conf', '0644', 'y', '{systemd_daemon_reload}')`, h.org); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		version string // "" = no check-in yet
+		want    int
+	}{{"0.1.0-alpha.12", 1}, {"0.1.0-alpha.13", 2}, {"0.0.0-dev", 2}, {"", 2}} {
+		device := uuid.Must(uuid.NewV7())
+		if _, err := h.super.Exec(context.Background(), "INSERT INTO device (id, organization_id, hostname, state) VALUES ($1, $2, 'h', 'active')",
+			device, h.org); err != nil {
+			t.Fatal(err)
+		}
+		if tc.version != "" {
+			if _, err := h.super.Exec(context.Background(), "INSERT INTO device_status (device_id, organization_id, agent_version) VALUES ($1, $2, $3)",
+				device, h.org, tc.version); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg, err := devices.EffectiveConfig(ctx, device)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := 0
+		for _, r := range cfg.Resources {
+			if strings.HasPrefix(r.ID, "file:") {
+				files++
+			}
+		}
+		if len(cfg.Files) != tc.want || files != tc.want {
+			t.Errorf("agent %q: files %d, resources %d, want %d", tc.version, len(cfg.Files), files, tc.want)
+		}
 	}
 }

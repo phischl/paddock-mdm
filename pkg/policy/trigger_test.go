@@ -23,6 +23,16 @@ func TestValidateTrigger(t *testing.T) {
 		"restart_unit:my unit.service", "restart_unit:nginx", "reload_unit:gdm.service", "restart_unit:fleet.service",
 		"Systemd_daemon_reload", "update_ca_certificates ", "restart_unit:nginx.service --now", "stop_unit:nginx.service",
 		"restart_unit:nginx.service;reboot",
+		// PDK-1183 review 1 M3: aliases of refused units, the message bus, session- and system-critical units, and
+		// every unit type but .service.
+		"restart_unit:dbus-org.freedesktop.login1.service", "reload_unit:dbus-org.freedesktop.resolve1.service",
+		"restart_unit:dbus-org.freedesktop.timesync1.service", "restart_unit:dbus-org.freedesktop.hostname1.service",
+		"restart_unit:display-manager.service", "restart_unit:Display-Manager.service", "restart_unit:dbus.service",
+		"reload_unit:dbus-broker.service", "restart_unit:user@1000.service", "restart_unit:user-runtime-dir@1000.service",
+		"restart_unit:getty@tty1.service", "restart_unit:autovt@tty2.service", "restart_unit:serial-getty@ttyS0.service",
+		"restart_unit:container-getty@1.service", "restart_unit:console-getty.service", "restart_unit:emergency.service",
+		"restart_unit:rescue.service", "restart_unit:dbus.socket", "restart_unit:cups.socket", "restart_unit:backup.timer",
+		"reload_unit:backup.path", "restart_unit:multi-user.target", "restart_unit:user.slice", "restart_unit:emergency.target",
 	}
 	for _, tr := range refused {
 		if err := ValidateTrigger(tr); !errors.Is(err, ErrInvalidTrigger) {

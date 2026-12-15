@@ -2436,7 +2436,8 @@ export interface paths {
          *     approval: operation is the operation ID of the admin API, path_params its path parameters, body its request
          *     body, decoded strictly with the operation's own request type. 409 invalid_state while four-eyes is off; 422
          *     invalid_request for an operation that cannot be requested, a body the operation refuses, a reason outside 2 to
-         *     500 or a change_ref above 200 characters. The request expires after 7 days.
+         *     500 or a change_ref above 200 characters. The request expires after 7 days. The request body may be up to
+         *     1 MiB, so a managed file with base64 content of up to 512 KiB decoded fits.
          */
         post: operations["createChangeRequest"];
         delete?: never;
@@ -10600,8 +10601,10 @@ export interface components {
             /**
              * @description Reactions the agent runs once after the file was created, changed or removed, each at most once per file:
              *     systemd_daemon_reload, update_ca_certificates, dconf_update, reload_unit:<unit>, restart_unit:<unit>. The
-             *     unit must be a .service, .timer, .socket or .path unit Paddock may control; reload_unit:ssh.service,
-             *     restart_unit:systemd-resolved.service and restart_unit:systemd-timesyncd.service are allowed as well. A
+             *     unit must be a .service unit Paddock may control and not session- or system-critical (not dbus*, including
+             *     the dbus-org.* aliases, display-manager, user@*, user-runtime-dir@*, the getty units, emergency or rescue);
+             *     reload_unit:ssh.service, restart_unit:systemd-resolved.service and
+             *     restart_unit:systemd-timesyncd.service are allowed as well. A
              *     file with triggers is sensitive. Devices with an agent before 0.1.0-alpha.13 do not get a file with
              *     triggers, base64 content or below the CA root (compile warning agent_too_old). Default none.
              */

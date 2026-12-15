@@ -17,6 +17,7 @@ import (
 
 	"github.com/phischl/paddock-mdm/pkg/bundle"
 	"github.com/phischl/paddock-mdm/pkg/policy"
+	"github.com/phischl/paddock-mdm/server/internal/buildinfo"
 )
 
 // MaxContentBytes bounds the content of a managed file.
@@ -133,6 +134,31 @@ type Unit struct {
 // decision 6, plan M22 decision 7): triggers, base64 content or a path below the CA root.
 func NeedsTriggerAgent(f File) bool {
 	return len(f.Triggers) > 0 || f.ContentEncoding == EncodingBase64 || strings.HasPrefix(f.Path, policy.CARoot)
+}
+
+// TriggerAgent is the first agent release that applies file triggers, base64 content and files below the CA root
+// (ADR 0062 decision 6, plan M22 decision 7). An older agent would refuse such a file or write it without its
+// reaction, so it does not get it. A development build counts as current (buildinfo.OlderRelease), so development
+// stacks and the device simulator get the files.
+const TriggerAgent = "0.1.0-alpha.13"
+
+// GateFiles leaves out of e the files that an agent of version agentVersion cannot apply (NeedsTriggerAgent) and
+// returns them. The compiler and the effective configuration of a device share it, so both show what the agent gets.
+func GateFiles(e Effective, agentVersion string) (Effective, []File) {
+	if !buildinfo.OlderRelease(agentVersion, TriggerAgent) {
+		return e, nil
+	}
+	var omitted []File
+	kept := make([]File, 0, len(e.Files))
+	for _, f := range e.Files {
+		if NeedsTriggerAgent(f) {
+			omitted = append(omitted, f)
+		} else {
+			kept = append(kept, f)
+		}
+	}
+	e.Files = kept
+	return e, omitted
 }
 
 // Conflict reports definitions of several device groups for the same resource; Winner applies.

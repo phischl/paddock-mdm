@@ -33,6 +33,20 @@ func (q *Queries) ClearClockDrift(ctx context.Context, arg ClearClockDriftParams
 	return result.RowsAffected(), nil
 }
 
+const getDeviceAgentVersion = `-- name: GetDeviceAgentVersion :one
+SELECT coalesce((SELECT agent_version FROM device_status WHERE device_id = $1), '')::text AS agent_version
+`
+
+// The clock state of a device (plan M8b decision 14): the offset of its newest materialized check-in and since when
+// its clock drifts.
+// The agent version the device reported last; ” before its first check-in.
+func (q *Queries) GetDeviceAgentVersion(ctx context.Context, deviceID uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getDeviceAgentVersion, deviceID)
+	var agent_version string
+	err := row.Scan(&agent_version)
+	return agent_version, err
+}
+
 const getDeviceClockState = `-- name: GetDeviceClockState :one
 SELECT clock_offset_s, clock_drift_since, last_contact_at FROM device_status WHERE device_id = $1
 `
@@ -43,8 +57,6 @@ type GetDeviceClockStateRow struct {
 	LastContactAt   *time.Time
 }
 
-// The clock state of a device (plan M8b decision 14): the offset of its newest materialized check-in and since when
-// its clock drifts.
 func (q *Queries) GetDeviceClockState(ctx context.Context, deviceID uuid.UUID) (GetDeviceClockStateRow, error) {
 	row := q.db.QueryRow(ctx, getDeviceClockState, deviceID)
 	var i GetDeviceClockStateRow

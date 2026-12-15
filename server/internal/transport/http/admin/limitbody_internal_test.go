@@ -30,6 +30,10 @@ func TestLimitBodyManagedFiles(t *testing.T) {
 		{http.MethodPost, "/api/v1/managed-files/0193f1b2-0000-7000-8000-000000000001/confirm-sensitive", maxBodyBytes + 2, false},
 		{http.MethodPost, "/api/v1/managed-units", maxBodyBytes + 2, false},
 		{http.MethodPost, "/api/v1/managed-units", maxBodyBytes, true},
+		// A sensitive base64 file held back by four-eyes approval is resubmitted as a change request (review 1 M1).
+		{http.MethodPost, "/api/v1/change-requests", managedFileBodyBytes, true},
+		{http.MethodPost, "/api/v1/change-requests", managedFileBodyBytes + 2, false},
+		{http.MethodPost, "/api/v1/change-requests/0193f1b2-0000-7000-8000-000000000001/approve", maxBodyBytes + 2, false},
 	} {
 		if err := read(tc.method, tc.path, tc.size); (err == nil) != tc.ok {
 			t.Errorf("%s %s with %d bytes: %v", tc.method, tc.path, tc.size, err)

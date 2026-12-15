@@ -106,3 +106,21 @@ func TestResourcesBase64AndTriggers(t *testing.T) {
 		t.Errorf("spec %+v", s)
 	}
 }
+
+func TestGateFiles(t *testing.T) {
+	e := Effective{Files: []File{
+		{Path: "/etc/a.conf"},
+		{Path: "/etc/b.conf", Triggers: []string{"dconf_update"}},
+		{Path: "/opt/c.bin", ContentEncoding: EncodingBase64},
+		{Path: "/usr/local/share/ca-certificates/paddock/corp.crt"},
+	}}
+	for version, want := range map[string]int{"0.1.0-alpha.12": 1, "0.1.0-alpha.11": 1, TriggerAgent: 4, "0.1.0-alpha.14": 4, "0.0.0-dev": 4, "": 4} {
+		got, omitted := GateFiles(e, version)
+		if len(got.Files) != want || len(omitted) != 4-want {
+			t.Errorf("%q: kept %d, omitted %d, want %d kept", version, len(got.Files), len(omitted), want)
+		}
+	}
+	if len(e.Files) != 4 {
+		t.Error("GateFiles changed its argument")
+	}
+}

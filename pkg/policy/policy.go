@@ -17,7 +17,7 @@ import (
 var (
 	ErrPathNotAllowed = errors.New("path must be an absolute, normalized path below /etc/, /usr/local/etc/, /opt/ or " + CARoot + " and outside the denied paths")
 	ErrCAFile         = errors.New("a file below " + CARoot + " must be named <name>.crt (lower-case letters, digits and hyphens), have mode 0644 and belong to root:root")
-	ErrInvalidTrigger = errors.New("a trigger must be systemd_daemon_reload, update_ca_certificates, dconf_update, reload_unit:<unit> or restart_unit:<unit> with a unit Paddock may control")
+	ErrInvalidTrigger = errors.New("a trigger must be systemd_daemon_reload, update_ca_certificates, dconf_update, reload_unit:<unit> or restart_unit:<unit> with a .service unit Paddock may control that is not session- or system-critical")
 	ErrTriggerList    = errors.New("a file names at most 4 triggers, each once")
 	ErrUnitNotAllowed = errors.New("unit must be a .service, .timer, .socket or .path unit not managed by Paddock, Himmelblau, Fleet (fleet*, orbit*), SSH, GDM or systemd")
 	ErrInvalidMode    = errors.New("mode must be four octal digits without setuid, setgid or sticky bit, e.g. 0644")
@@ -255,8 +255,18 @@ var unitTriggerExceptions = []string{
 	TriggerRestartUnit + "systemd-timesyncd.service",
 }
 
+// triggerRefusedUnits are the unit name prefixes, compared lower-case, that a trigger never reloads or restarts
+// although ValidateUnit accepts them (PDK-1183 review 1 M3): the D-Bus aliases of reserved units
+// (dbus-org.freedesktop.*), the message bus itself, the display manager alias, the per-user and per-login units and
+// the emergency and rescue targets' services. Restarting one ends every session of the device or leaves it unusable.
+var triggerRefusedUnits = []string{
+	"dbus", "display-manager", "user@", "user-runtime-dir@", "getty@", "autovt@", "serial-getty@", "container-getty@",
+	"console-getty", "emergency", "rescue",
+}
+
 // ValidateTrigger checks one trigger of a managed file: one of the three fixed names, or reload_unit:<unit> or
-// restart_unit:<unit> with a unit that passes ValidateUnit or is one of the three exceptions. Server and agent share it.
+// restart_unit:<unit> with a .service unit that passes ValidateUnit and is not in triggerRefusedUnits, or one of the
+// three exceptions. Server and agent share it.
 func ValidateTrigger(t string) error {
 	switch t {
 	case TriggerSystemdDaemonReload, TriggerUpdateCACertificates, TriggerDconfUpdate:
@@ -269,7 +279,11 @@ func ValidateTrigger(t string) error {
 	if !ok {
 		unit, ok = strings.CutPrefix(t, TriggerRestartUnit)
 	}
-	if !ok || ValidateUnit(unit) != nil {
+	if !ok || !strings.HasSuffix(unit, ".service") || ValidateUnit(unit) != nil {
+		return ErrInvalidTrigger
+	}
+	lower := strings.ToLower(unit)
+	if slices.ContainsFunc(triggerRefusedUnits, func(prefix string) bool { return strings.HasPrefix(lower, prefix) }) {
 		return ErrInvalidTrigger
 	}
 	return nil

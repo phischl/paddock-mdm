@@ -17,7 +17,8 @@ const bundleNote = "Redacted rendering of the applied bundle.dsse: every field t
 // for every key of a map and "resources.spec:<type>" for the spec of a resource of that type. The server is ahead of
 // the agent during every staged rollout, so a field this agent does not know — a new secret among them — must fail
 // closed. inventory.enroll_secret, software.repository.password, resources.spec:file.content and
-// resources.spec:file.content_base64 (the same content in binary form, ADR 0062) are deliberately absent, and so is software.packages.denied.reason: an administrator's free text about a person (M13c decision 9).
+// resources.spec:file.content_base64 (the same content in binary form, ADR 0062) are deliberately absent, and so is
+// software.packages.denied.reason: an administrator's free text about a person (M13c decision 9).
 func publicBundleFields() map[string]bool {
 	fields := []string{
 		"schema_version", "bundle_version", "device_id", "organization_id", "issued_at", "mode",

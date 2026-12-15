@@ -3,33 +3,17 @@ package compiler
 import (
 	"unicode/utf8"
 
-	"github.com/phischl/paddock-mdm/server/internal/buildinfo"
 	"github.com/phischl/paddock-mdm/server/internal/domain/managedconfig"
 )
 
-// triggerAgent is the first agent release that applies file triggers, base64 content and files below the CA root
-// (ADR 0062 decision 6, plan M22 decision 7). An older agent would refuse such a file or write it without its
-// reaction, so it does not get it. A development build counts as current, as for approvalAgent, so development
-// stacks and the device simulator get the files.
-const triggerAgent = "0.1.0-alpha.13"
-
-// gateFiles leaves out of e the files that an agent of version agent cannot apply (managedconfig.NeedsTriggerAgent)
-// and returns one agent_too_old warning for each.
+// gateFiles is managedconfig.GateFiles with one agent_too_old warning for each file it leaves out.
 func gateFiles(e managedconfig.Effective, agent string) (managedconfig.Effective, []compileWarning) {
-	if !buildinfo.OlderRelease(agent, triggerAgent) {
-		return e, nil
-	}
-	var warnings []compileWarning
-	kept := make([]managedconfig.File, 0, len(e.Files))
-	for _, f := range e.Files {
-		if !managedconfig.NeedsTriggerAgent(f) {
-			kept = append(kept, f)
-			continue
-		}
+	e, omitted := managedconfig.GateFiles(e, agent)
+	warnings := make([]compileWarning, 0, len(omitted))
+	for _, f := range omitted {
 		warnings = append(warnings, compileWarning{code: WarningAgentTooOld,
-			params: map[string]any{"resource": warningResource("file:" + f.Path), "required_version": triggerAgent}})
+			params: map[string]any{"resource": warningResource("file:" + f.Path), "required_version": managedconfig.TriggerAgent}})
 	}
-	e.Files = kept
 	return e, warnings
 }
 

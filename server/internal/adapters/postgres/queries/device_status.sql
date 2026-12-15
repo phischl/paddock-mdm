@@ -31,6 +31,10 @@ WHERE device_status.last_contact_at IS NULL OR device_status.last_contact_at <= 
 
 -- The clock state of a device (plan M8b decision 14): the offset of its newest materialized check-in and since when
 -- its clock drifts.
+-- name: GetDeviceAgentVersion :one
+-- The agent version the device reported last; '' before its first check-in.
+SELECT coalesce((SELECT agent_version FROM device_status WHERE device_id = @device_id), '')::text AS agent_version;
+
 -- name: GetDeviceClockState :one
 SELECT clock_offset_s, clock_drift_since, last_contact_at FROM device_status WHERE device_id = @device_id;
 
