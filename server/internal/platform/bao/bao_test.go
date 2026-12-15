@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -337,8 +338,18 @@ func TestConfigSecretsKey(t *testing.T) {
 	if _, err := compiler.Encrypt(ctx, key, org, bao.ConfigSecretField(id), value); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("the compiler encrypted: %v", err)
 	}
-	if _, err := compiler.DecryptContext(ctx, key, org, bao.ConfigSecretField(uuid.New()), ct); err == nil {
-		t.Fatal("the ciphertext opened under another secret's ID")
+	if _, err := compiler.DecryptContext(ctx, key, org, bao.ConfigSecretField(uuid.New()), ct); !errors.Is(err, bao.ErrRefused) {
+		t.Fatalf("the ciphertext under another secret's ID: %v, want ErrRefused", err)
+	}
+	if _, err := api.DecryptContext(ctx, key, org, bao.ConfigSecretField(id), ct); !errors.Is(err, bao.ErrRefused) {
+		t.Fatalf("the api's decrypt: %v, want ErrRefused", err)
+	}
+	unreachable, err := bao.NewWithToken("http://127.0.0.1:1", "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unreachable.DecryptContext(ctx, key, org, bao.ConfigSecretField(id), ct); err == nil || errors.Is(err, bao.ErrRefused) {
+		t.Fatalf("an unreachable OpenBao: %v, want a transient error", err)
 	}
 	if _, err := compiler.DecryptContext(ctx, key, other, bao.ConfigSecretField(id), ct); err == nil {
 		t.Fatal("the ciphertext opened for another organization")

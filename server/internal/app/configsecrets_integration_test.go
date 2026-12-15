@@ -41,6 +41,17 @@ func (w configSecretWorld) column(t *testing.T, id uuid.UUID) (string, int64) {
 	return ct, version
 }
 
+// stateChanges counts the organization's queued recompiles of the whole organization.
+func (w configSecretWorld) stateChanges(t *testing.T) int {
+	t.Helper()
+	var n int
+	if err := w.super.QueryRow(context.Background(),
+		"SELECT count(*) FROM outbox WHERE subject = $1 AND payload->>'scope' = 'org'", "state."+w.org.String()).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 // leaks fails when the marker appears in any action, outbox or change-set row of the organization.
 func (w configSecretWorld) leaks(t *testing.T) {
 	t.Helper()
@@ -100,14 +111,28 @@ func TestConfigSecretsWriteOnly(t *testing.T) {
 			t.Fatalf("%s events %+v", code, evs)
 		}
 	}
-	var changes int
-	if err := w.super.QueryRow(context.Background(),
-		"SELECT count(*) FROM outbox WHERE organization_id = $1 AND payload->>'code' = $2", w.org, string(audit.CodeConfigSecretRotated)).Scan(&changes); err != nil || changes != 1 {
-		t.Fatalf("rotation events %d, %v", changes, err)
+	// Create queues no recompile (nothing names a new secret); a replacement recompiles the organization, so a device
+	// that holds its bundle for the secret is compiled again (decisions-alpha13 §M22).
+	if n := w.stateChanges(t); n != 1 {
+		t.Fatalf("state changes after create and rotate: %d, want 1", n)
 	}
 
+	// The api role has no grant on device_sealed_secret; the foreign key's cascade still removes the sealed values.
+	dev := w.device(t, w.org, "sealed-host")
+	if _, err := w.super.Exec(context.Background(), `INSERT INTO device_sealed_secret (device_id, secret_id, organization_id,
+		secret_version, device_key_sha256, enc, ciphertext) VALUES ($1, $2, $3, 2, repeat('a', 64), '\x01', '\x02')`,
+		dev, s.ID, w.org); err != nil {
+		t.Fatal(err)
+	}
 	if err := w.s.Delete(admin, s.ID); err != nil {
 		t.Fatal(err)
+	}
+	if n := w.stateChanges(t); n != 2 {
+		t.Fatalf("state changes after the delete: %d, want 2", n)
+	}
+	var sealed int
+	if err := w.super.QueryRow(context.Background(), "SELECT count(*) FROM device_sealed_secret WHERE secret_id = $1", s.ID).Scan(&sealed); err != nil || sealed != 0 {
+		t.Fatalf("sealed rows after the delete: %d, %v", sealed, err)
 	}
 	if _, err := w.s.Get(admin, s.ID); !errors.Is(err, problem.NotFound) {
 		t.Fatalf("get after delete: %v", err)
@@ -167,6 +192,16 @@ func TestConfigSecretsRules(t *testing.T) {
 		var p *problem.Error
 		if !errors.As(err, &p) || p.Code != problem.InvalidRequest.Code || strings.Contains(p.Detail, string(tc.value)) && len(tc.value) > 1 {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// A value pasted into the name field: refused, and neither the name nor the target display records it.
+	pasted := "Pasted-" + configMarker + strings.Repeat("-x", 40)
+	if _, err := w.s.Create(admin, pasted, []byte("x")); !errors.Is(err, problem.InvalidRequest) {
+		t.Errorf("pasted name: %v", err)
+	}
+	for _, ev := range w.events(t, w.org, audit.CodeConfigSecretCreated) {
+		if ev.Outcome == audit.OutcomeFailure && (ev.Params["name"] != nil || ev.Target != nil && ev.Target.Display != "") {
+			t.Errorf("a refused name was recorded: params %v, target %+v", ev.Params, ev.Target)
 		}
 	}
 	if _, err := w.s.Create(admin, "max", bytes.Repeat([]byte{'a'}, app.MaxConfigSecretValue)); err != nil {

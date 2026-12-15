@@ -45,7 +45,7 @@ import (
 
 var (
 	metricBundles = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "paddock_compiler_bundles_total", Help: "Compiled devices by result (new, unchanged, forced, failed, conflict).",
+		Name: "paddock_compiler_bundles_total", Help: "Compiled devices by result (new, unchanged, forced, failed, conflict, held).",
 	}, []string{"result"})
 	metricLatency = promauto.NewHistogram(prometheus.HistogramOpts{
 		Name: "paddock_compiler_latency_seconds", Help: "Time from the oldest state change of a batch to its published bundles.",
@@ -182,8 +182,25 @@ func IconObjectKey(org uuid.UUID, sha256 string) string {
 	return fmt.Sprintf("org/%s/icons/%s.png", org, sha256)
 }
 
-// Compile recompiles the active devices in the scopes of events, organization by organization.
+// Compile recompiles the active devices in the scopes of events, organization by organization. A failing
+// organization does not stop the others; the error joins every organization's failure.
 func (c *Compiler) Compile(ctx context.Context, events []statechange.Event) error {
+	var errs []error
+	for _, f := range c.compileEach(ctx, events) {
+		errs = append(errs, f.err)
+	}
+	return errors.Join(errs...)
+}
+
+// orgFailure is the failed compile of one organization.
+type orgFailure struct {
+	org uuid.UUID
+	err error
+}
+
+// compileEach compiles the organizations of events in the order they first appear and returns the failed ones, so a
+// failure of one organization (OpenBao refusing to decrypt for it, for example) never holds back the others.
+func (c *Compiler) compileEach(ctx context.Context, events []statechange.Event) []orgFailure {
 	byOrg := map[uuid.UUID][]statechange.Event{}
 	var orgs []uuid.UUID
 	for _, ev := range events {
@@ -192,12 +209,13 @@ func (c *Compiler) Compile(ctx context.Context, events []statechange.Event) erro
 		}
 		byOrg[ev.OrganizationID] = append(byOrg[ev.OrganizationID], ev)
 	}
+	var failed []orgFailure
 	for _, org := range orgs {
 		if err := c.compileOrg(systemContext(ctx, org), org, byOrg[org]); err != nil {
-			return fmt.Errorf("organization %s: %w", org, err)
+			failed = append(failed, orgFailure{org: org, err: fmt.Errorf("organization %s: %w", org, err)})
 		}
 	}
-	return nil
+	return failed
 }
 
 func systemContext(ctx context.Context, org uuid.UUID) context.Context {
@@ -737,11 +755,13 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 	if err != nil {
 		return rendered{}, false, nil, err
 	}
-	b.Secrets = sealed.list
-	if emptyNetwork(b.Network) {
-		b.Network = nil
-	}
 	warnings = append(warnings, sealed.warnings...)
+	if len(sealed.held) > 0 {
+		// The device keeps its current bundle: publishing would remove a resource it must not lose (secretUse.hold).
+		metricBundles.WithLabelValues("held").Inc()
+		return rendered{device: t.id, warnings: append(warnings, sealed.held...)}, false, nil, nil
+	}
+	b.Secrets = sealed.list
 	content, err := bundle.ContentSHA256(b)
 	if err != nil {
 		return rendered{}, false, nil, err

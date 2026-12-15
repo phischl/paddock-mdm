@@ -2034,7 +2034,7 @@ var registry = map[Code]Definition{
 		Description: "An administrator stored a new configuration secret (a Wi-Fi passphrase or a VPN preshared key) after a step-up. The value is kept only as Transit ciphertext of config-secrets and never shown again.",
 		Params:      []string{"name", "version"},
 		Outcomes:    adminOutcomes,
-		Note:        "The value is never recorded. Denied with step_up_required without a fresh step-up (API tokens never have one); failure with invalid_request for a name or value out of bounds, name_taken for a name the organization uses.",
+		Note:        "The value is never recorded, and neither is a name that fails validation (it could be a value pasted into the wrong field). Denied with step_up_required without a fresh step-up (API tokens never have one); failure with invalid_request for a name or value out of bounds, name_taken for a name the organization uses.",
 	},
 	CodeConfigSecretRotated: {
 		Code: CodeConfigSecretRotated, Emitted: true,
