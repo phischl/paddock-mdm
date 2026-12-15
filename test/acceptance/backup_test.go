@@ -450,7 +450,18 @@ func TestBackupRotation(t *testing.T) {
 	for _, r := range fresh {
 		freshIDs = append(freshIDs, r.ID)
 	}
-	for id, r := range waitBackupRuns(t, a.Portal, freshIDs, 5*time.Minute) {
+	// A requested full is not a fast backup (run.sh passes --start-fast only for the first full of a new path, decisions-alpha9
+	// item 87), so it waits for the next regular checkpoint: checkpoint_timeout is PostgreSQL's default 5 minutes
+	// (nothing in the stack overrides it; PDK-1380 measured 270 s). The window is that wait, one backup-role round (15 s)
+	// and one pgbackrest loop pause (10 s) until the request is taken, and the full with its verify (90 s, the bound
+	// below), plus one more full's time when a scheduled full was running at the request (the request is answered only
+	// by a full that starts after it, item 89), plus a minute of margin for host load.
+	const (
+		checkpointTimeout = 5 * time.Minute
+		requestedFull     = 15*time.Second + 10*time.Second + checkpointTimeout + 90*time.Second
+		preSwitchWindow   = requestedFull + 90*time.Second + time.Minute
+	)
+	for id, r := range waitBackupRuns(t, a.Portal, freshIDs, preSwitchWindow) {
 		if r.Outcome == nil || *r.Outcome != "succeeded" {
 			t.Fatalf("full before the switch %s: outcome %v, error %v", id, r.Outcome, r.ErrorClass)
 		}
@@ -506,7 +517,12 @@ func TestBackupRotation(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 	}
-	waitTargetManifest(t, client, 3*time.Minute, "the new key's path with a full of both stanzas", func(m backupManifest) bool {
+	// The manifest names the new path once a mirror lane that started after both fulls ended: a lane still copying the
+	// b4 set (the same two fulls' size) must end first, then a round (15 s) starts the next lane, which copies the new
+	// path. Each lane took up to 3m24s under load 10-28 (PDK-1380, occurrence 3), so two of them bound the wait; it stays
+	// below the mirror budget of 10 minutes a lane may hold.
+	const mirrorWait = 2 * (3*time.Minute + 24*time.Second)
+	waitTargetManifest(t, client, mirrorWait, "the new key's path with a full of both stanzas", func(m backupManifest) bool {
 		return m.KeyID == g.KeyID && m.Contents.PgBackRest.Path == newPath && m.lastFull("paddock").After(after) &&
 			m.lastFull("authentik").After(after)
 	})
