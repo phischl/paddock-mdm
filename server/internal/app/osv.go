@@ -20,6 +20,11 @@ const OSVStaleAfter = 72 * time.Hour
 // osvBatch is the number of rows per insert statement of an import.
 const osvBatch = 5000
 
+// enrichBatch is the number of devices whose findings one enrichment transaction updates: an organization with many
+// findings must not hold one transaction for minutes, which keeps vacuum back and stalls an organization deletion
+// waiting in paddock_offboard_quiesce (PDK-1392).
+const enrichBatch = 50
+
 // maxOSVError bounds the error text kept in the sync state.
 const maxOSVError = 500
 
@@ -31,11 +36,13 @@ type OSV struct {
 	runner   *ActionRunner
 	org      *db.OrgPool
 	platform *db.PlatformPool
+	// batch is the devices of one enrichment transaction (enrichBatch).
+	batch int32
 }
 
 // NewOSV creates the use cases; org may be nil where only the import of a file runs (paddock-server osv import).
 func NewOSV(runner *ActionRunner, org *db.OrgPool, platform *db.PlatformPool) *OSV {
-	return &OSV{runner: runner, org: org, platform: platform}
+	return &OSV{runner: runner, org: org, platform: platform, batch: enrichBatch}
 }
 
 // OSVState is the state of the download.
@@ -203,13 +210,30 @@ func (o *OSV) AlertIfStale(ctx context.Context, now time.Time) (bool, error) {
 }
 
 // Enrich gives the findings of the organization in ctx Ubuntu's severity, fixed version and CVSS vector for the
-// release of their device (plan M5c decision 2) and returns the number of changed findings.
+// release of their device (plan M5c decision 2) and returns the number of changed findings. Every batch of devices
+// commits on its own; after a failure the batches before it stay enriched.
 func (o *OSV) Enrich(ctx context.Context) (int64, error) {
-	var n int64
-	err := o.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
-		var err error
-		n, err = q.EnrichFindings(ctx, uuid.NullUUID{})
-		return err
-	})
-	return n, err
+	var total int64
+	after := uuid.Nil
+	for {
+		var devices []uuid.UUID
+		var n int64
+		err := o.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+			var err error
+			devices, err = q.ListEnrichmentDevices(ctx, pgstore.ListEnrichmentDevicesParams{After: after, MaxRows: o.batch})
+			if err != nil || len(devices) == 0 {
+				return err
+			}
+			n, err = q.EnrichFindings(ctx, devices)
+			return err
+		})
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if len(devices) < int(o.batch) {
+			return total, nil
+		}
+		after = devices[len(devices)-1]
+	}
 }
