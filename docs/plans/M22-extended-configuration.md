@@ -1040,3 +1040,48 @@ A typical organization is below 0.3 MiB of payload.
 - §12: a bundle refused by the guard leaves the device on its previous configuration until an administrator
   reduces it; the attention list and its finding are the signal. Repeated renders of a refused device cost one
   encode per compile; acceptable because decision 65 makes the state rare.
+
+## Amendment 2026-12-15 c (attention entry for bundles held for secrets)
+
+Trigger: main §M21/§M22. A device whose network profile secret (Wi-Fi or WireGuard) cannot be sealed keeps its current
+bundle under the `hold` policy of PDK-1186 (compile warning `secrets_held` with the resource and a reason code, no
+publish, no retry loop; PDK-1187 addendum). The maintainer requires an attention entry for such devices. Decisions
+continue after Amendment 2026-12-15 b (decisions 73–78); this amendment adds 79–81 and changes no earlier text.
+
+79. **Where (ticket PDK-1184c).** The attention entry is a second new branch in PDK-1184c's migration, next to
+    `trigger_failed`. Options weighed:
+    (a) extend PDK-1183b (#873), as a generalized kind `bundle_held` or a second branch: rejected; #873 is approved
+    with its OpenAPI kind, locales, tests and `EXPLAIN` evidence, and a rename or a branch would reopen its review
+    for a code that PDK-1186/PDK-1187 define, coupling a merged-next PR to two unmerged ones;
+    (b) PDK-1184c: chosen; it is not started, it replaces the attention function anyway and is next in the fixed
+    merge order PDK-1183b → PDK-1184c → PDK-1346 (decision 78), so one more branch costs no extra function
+    replacement and no extra `EXPLAIN` round, and the grants it needs on `compile_warning` already come with
+    PDK-1183b's migration;
+    (c) a separate ticket: rejected; a fourth replacement of the function and a fourth `EXPLAIN` round in the same
+    release.
+    PDK-1184c MUST ship in 0.1.0-alpha.13 (PDK-1187's addendum allows the entry to come with PDK-1184c).
+80. **Kind and branch.** A separate kind `secrets_held`, not a generalization of `bundle_too_large`: the remedy
+    differs (a device key or OpenBao problem, not content size), so the portal text and the finding differ. The
+    device is listed once, however many resources are held:
+    `SELECT 'secrets_held', d.id, d.hostname, h.since, h.held::text, 'secrets_held:' || d.id::text
+    FROM (SELECT device_id, min(created_at) AS since, count(*) AS held FROM compile_warning
+          WHERE code = 'secrets_held' GROUP BY device_id) h
+    JOIN d ON d.id = h.device_id WHERE d.state = 'active'`;
+    detail = number of held resources, `since` = the first hold of the current series. The migration adds the
+    partial index `compile_warning_secrets_held ON compile_warning (organization_id, device_id) WHERE code =
+    'secrets_held'` and no grant. The §12 rule applies unchanged: `planning_test.go` seeds `planMarkedDevices`
+    rows of this code in the large organization, the plan-boundedness tests stay green, and the result document
+    carries `EXPLAIN (ANALYZE)` in the three statistics states for the function with both new branches. OpenAPI
+    `AttentionKind` += `secrets_held` (`since`: "when the configuration of the device was first held because a
+    secret could not be sealed for it"), locale keys en/de, severity `warn`, action "Open device".
+81. **How `secrets_held` is stored (ticket that records it: PDK-1187, with PDK-1186's hold policy).** A held render is a
+    "device keeps its current bundle" outcome like decision 67: the compiler MUST NOT replace the rows of the
+    current bundle, and writes only the `secrets_held` rows of that render, one per held resource with params
+    `{"resource": <resource id>, "reason": <reason code>}`. For each it updates `params` of the existing row with the
+    same device, code and `params ->> 'resource'` (keeping `created_at`), else inserts it; `secrets_held` rows of
+    resources this render no longer holds are deleted in the same write. These rows are outside the
+    `maxDeviceWarnings` cap, like `bundle_too_large`. The generalization of PDK-1183b's `recordTooLarge` to a held
+    path for both codes is the expected implementation. The hold is decided before the size guard of decision 66:
+    a held render is not encoded and never records `bundle_too_large`. The first publish after the cause is fixed
+    replaces every row of the device and ends the attention entry. The same-seq race of PDK-923 applies to these
+    rows as to `bundle_too_large`; its fix MUST cover both codes.
