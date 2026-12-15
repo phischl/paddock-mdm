@@ -140,7 +140,8 @@ ensure_stanza() {
     if [[ "$repo_major" =~ ^[0-9]+$ ]] && ((repo_major + 1 == PG_MAJOR)); then
       echo "pgbackrest: the repository holds stanza $STANZA for PostgreSQL $repo_major, the major before this" \
         "cluster's $PG_MAJOR; no backups until stanza-upgrade runs, which the major upgrade does after the cluster's" \
-        "pg_upgrade (docs/operations/upgrade.md)" >&2
+        "pg_upgrade (docs/operations/upgrade.md). Restoring a rebuilt host? Restore first" \
+        "(docs/operations/restore.md), never run stanza-upgrade" >&2
     else
       echo "pgbackrest: the repository holds stanza $STANZA for another cluster; no backups. Restoring this host?" \
         "Restore first (docs/operations/restore.md), never run stanza-upgrade. Only a fresh installation into a" \

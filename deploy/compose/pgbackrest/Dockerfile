@@ -41,6 +41,19 @@ RUN test -n "$PGBACKREST_VERSION" || { echo "build argument PGBACKREST_VERSION i
            exit bad }' \
     && apt-get install -y --no-install-recommends "pgbackrest=$PGBACKREST_VERSION" \
     && pgbackrest version | grep -qx "pgBackRest ${PGBACKREST_VERSION%%-*}" \
+    # Priority 1 still lets apt take a package that only PGDG has as a dependency: the installed version of every package
+    # but pgbackrest and libpq5 must come from Debian.
+    && apt-cache policy $(dpkg-query -W -f '${Package} ') | awk ' \
+         function done() { \
+           if (inst && pgdg && !deb) { \
+             if (pkg == "pgbackrest") ok = 1; \
+             else if (pkg != "libpq5") { print "apt pin: " pkg " was installed from PGDG" > "/dev/stderr"; bad = 1 } } \
+           inst = pgdg = deb = 0 } \
+         /^[^ ].*:$/ { done(); pkg = substr($0, 1, length($0) - 1); next } \
+         /^( \*\*\* |     )[^ ]+ -?[0-9]+$/ { done(); inst = ($1 == "***"); next } \
+         inst && $2 ~ /^https:\/\/apt\.postgresql\.org\// { pgdg = 1 } \
+         inst && $2 ~ /^https?:\/\/deb\.debian\.org\// { deb = 1 } \
+         END { done(); if (!ok) { print "apt pin: pgbackrest was not installed from PGDG" > "/dev/stderr"; bad = 1 } exit bad }' \
     && rm -rf /var/lib/apt/lists/* \
     && if id postgres >/dev/null 2>&1; then groupmod --gid 999 postgres && usermod --uid 999 --gid 999 postgres; \
        else groupadd --system --gid 999 postgres \

@@ -93,6 +93,15 @@ rc=0
 out="$(build_ctx "")" || rc=$?
 check "the build fails when the pin lets PGDG supply other packages (exit $rc)" \
   "$([[ $rc != 0 ]] && grep -q 'apt pin: postgresql-common from PGDG has priority 990, want 1' <<<"$out" && echo 0 || echo 1)"
+# A package that only PGDG has (postgresql-client-18) gets past priority 1 when apt wants it; the origin check after the
+# install refuses it.
+cp "$here/pgdg.pref" "$ctx/deploy/compose/pgbackrest/pgdg.pref"
+# shellcheck disable=SC2016 # the Dockerfile's own variable, matched literally
+sed -i 's/"pgbackrest=$PGBACKREST_VERSION" \\$/"pgbackrest=$PGBACKREST_VERSION" postgresql-client-18 \\/' "$ctx/deploy/compose/pgbackrest/Dockerfile"
+rc=0
+out="$(build_ctx "")" || rc=$?
+check "the build fails when a package other than pgbackrest and libpq5 comes from PGDG (exit $rc)" \
+  "$([[ $rc != 0 ]] && grep -q 'apt pin: postgresql-client-18 was installed from PGDG' <<<"$out" && echo 0 || echo 1)"
 
 for v in data sock repo state; do docker volume create "$id-$v" >/dev/null; done
 docker run --rm -u 0 --entrypoint sh -v "$id-repo:/repo" -v "$id-state:/state" -v "$id-sock:/sock" "$image" \
@@ -362,6 +371,7 @@ rc=0
 out="$(mismatch "$((major - 1))")" || rc=$?
 check "a stanza of the previous major $((major - 1)) asks for stanza-upgrade, no refusal (exit $rc)" \
   "$([[ $rc != 0 ]] && grep -q "for PostgreSQL $((major - 1)), the major before this cluster's $major; no backups until stanza-upgrade runs" <<<"$out" &&
+    grep -q 'Restoring a rebuilt host? Restore first (docs/operations/restore.md), never run stanza-upgrade' <<<"$out" &&
     ! grep -q 'for another cluster' <<<"$out" && echo 0 || echo 1)"
 rc=0
 out="$(mismatch "$major")" || rc=$?
