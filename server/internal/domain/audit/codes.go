@@ -281,6 +281,11 @@ const (
 	CodeConfigSecretRotated Code = "config_secret.rotated" //nolint:gosec // an audit code, not a credential
 	CodeConfigSecretDeleted Code = "config_secret.deleted" //nolint:gosec // an audit code, not a credential
 
+	// Network profiles (plan M22 decision 26, ADR 0063 decision 5).
+	CodeNetworkProfileCreated Code = "network_profile.created"
+	CodeNetworkProfileUpdated Code = "network_profile.updated"
+	CodeNetworkProfileDeleted Code = "network_profile.deleted"
+
 	// Privacy settings per organization (ADR 0032 §2, plan M10 §6.4).
 	CodeSettingsPrivacyChanged Code = "settings.privacy_changed"
 
@@ -2044,6 +2049,27 @@ var registry = map[Code]Definition{
 		Params:      []string{"name", "version"},
 		Outcomes:    adminOutcomes,
 		Note:        "Failure with in_use while a configuration references the secret, not_found for an unknown secret; denied with step_up_required without a fresh step-up.",
+	},
+	CodeNetworkProfileCreated: {
+		Code: CodeNetworkProfileCreated, Emitted: true,
+		Description: "An administrator defined a network profile after a step-up: a CA certificate, a Wi-Fi or a WireGuard profile (kind) for the organization or a device group. Its devices receive it with their next bundle.",
+		Params:      []string{"kind", "name"},
+		Outcomes:    adminOutcomes,
+		Note:        "A profile names a configuration secret by ID; no secret value is ever recorded. Denied with step_up_required without a fresh step-up (API tokens never have one); failure with invalid_request for a profile that breaks the validation rules, name_taken for a name in use.",
+	},
+	CodeNetworkProfileUpdated: {
+		Code: CodeNetworkProfileUpdated, Emitted: true,
+		Description: "An administrator changed a network profile after a step-up (kind, name). The device group and the address pool of a WireGuard profile never change.",
+		Params:      []string{"kind", "name"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_request for a change that breaks the validation rules or changes the device group or address pool of a WireGuard profile, not_found for an unknown profile; denied with step_up_required without a fresh step-up.",
+	},
+	CodeNetworkProfileDeleted: {
+		Code: CodeNetworkProfileDeleted, Emitted: true,
+		Description: "An administrator deleted a network profile after a step-up (kind, name); its devices remove it with their next bundle. Deleting a WireGuard profile ends its peers; peers is their number.",
+		Params:      []string{"kind", "name", "peers"},
+		Outcomes:    adminOutcomes,
+		Note:        "peers only for a WireGuard profile. Failure with in_use for a CA certificate a Wi-Fi profile names, not_found for an unknown profile; denied with step_up_required without a fresh step-up.",
 	},
 	CodeNotificationReplayed: {
 		Code: CodeNotificationReplayed, Emitted: true,

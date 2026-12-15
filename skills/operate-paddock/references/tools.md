@@ -150,8 +150,14 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `deleteManagedUnit` | write | yes | DELETE /api/v1/managed-units/{id} |
 | `getManagedFile` | read | no | GET /api/v1/managed-files/{id} |
 | `getManagedUnit` | read | no | GET /api/v1/managed-units/{id} |
+| `getNetworkCACertificate` | read | no | GET /api/v1/network/ca-certificates/{id} |
+| `getNetworkWiFiProfile` | read | no | GET /api/v1/network/wifi-profiles/{id} |
+| `getNetworkWireGuardProfile` | read | no | GET /api/v1/network/wireguard-profiles/{id} |
 | `listManagedFiles` | read | no | GET /api/v1/managed-files |
 | `listManagedUnits` | read | no | GET /api/v1/managed-units |
+| `listNetworkCACertificates` | read | no | CA certificates the devices of the organization or of a device group trust and EAP profiles name (plan M22 decisions 25 and 26). |
+| `listNetworkWiFiProfiles` | read | no | Wi-Fi profiles of the organization or of a device group; a passphrase is a configuration secret named by ID (plan M22 decisions 25 and 26). |
+| `listNetworkWireGuardProfiles` | read | no | WireGuard profiles; the name is unique in the organization and a device gets every profile whose audience contains it (plan M22 decisions 25 and 26). |
 | `updateManagedFile` | write | no | The scope (device_group_id) cannot be changed. |
 | `updateManagedUnit` | write | no | The scope (device_group_id) cannot be changed. |
 
@@ -350,6 +356,9 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `createConfigSecret` | settings | Stores a configuration secret at version 1. |
 | `createDeletedOrganizationAuditExport` | platform | Requests the signed evidence package of a deleted organization for its auditors, with the body, checks and answers of POST /api/v1/audit/exports; the package verifies offline with paddockctl audit verify-export. |
 | `createIpAllowlistEntry` | platform | Adds a range. |
+| `createNetworkCACertificate` | managed-config | Defines the profile; its devices receive it with their next bundle. |
+| `createNetworkWiFiProfile` | managed-config | Defines the profile; its devices receive it with their next bundle. |
+| `createNetworkWireGuardProfile` | managed-config | Defines the profile; its devices receive it with their next bundle. |
 | `createNotificationDestination` | notifications | Creates a destination. |
 | `createPlatformNotificationDestination` | platform | Creates a destination. |
 | `createSoftwareSource` | software | Adds a package source with its signing key: an APT repository (kind apt, the default) or a Flatpak remote (kind flatpak: exactly one URI, the remote's URL, and no suites, components or architectures, else 400 invalid_request; the signing key is the remote's GPG key). |
@@ -357,6 +366,9 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `deleteBackupTarget` | platform | Deletes the target; the backup sets already on it stay. |
 | `deleteConfigSecret` | settings | Deletes a configuration secret and the values sealed from it. |
 | `deleteIpAllowlistEntry` | platform | Removes the entry. |
+| `deleteNetworkCACertificate` | managed-config | Deletes the profile; its devices remove it with their next bundle. |
+| `deleteNetworkWiFiProfile` | managed-config | Deletes the profile; its devices remove it with their next bundle. |
+| `deleteNetworkWireGuardProfile` | managed-config | Deletes the profile; its devices remove it with their next bundle. |
 | `deleteNotificationDestination` | notifications | Deletes the destination with its delivery state and history. |
 | `deleteOrganization` | platform | Starts the deletion of the organization (ADR 0052): it stays active and usable until deletion.delete_after, then the worker deletes its data and leaves a tombstone in status deleted. |
 | `deletePlatformNotificationDestination` | platform | Deletes the destination with its delivery state and history. |
@@ -401,6 +413,9 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `updateIpAllowlistEntry` | platform | Changes the range and/or the label (at least one). |
 | `updateManagedFileSettings` | settings | Replaces the operator roots: directories of the form /etc/<name>/, /usr/local/etc/<name>/ or /opt/<name>/ (trailing slash), outside the denied and sensitive paths and the never-operator directories (422 path_not_allowed naming the root), at most 50. |
 | `updateMcpSettings` | mcp | Replaces the MCP policy of the organization. |
+| `updateNetworkCACertificate` | managed-config | Replaces every field of the profile with the rules of the create. |
+| `updateNetworkWiFiProfile` | managed-config | Replaces every field of the profile with the rules of the create. |
+| `updateNetworkWireGuardProfile` | managed-config | Replaces every field of the profile with the rules of the create. |
 | `updateNotificationDestination` | notifications | Replaces every setting except the type (400 invalid_request when it differs) and the signing secret. |
 | `updatePlatformMcpSettings` | mcp | Replaces the MCP policy of the platform (platform administrators' MCP sessions). |
 | `updatePlatformNotificationDestination` | platform | Replaces every setting except the type (400 invalid_request when it differs) and the signing secret. |

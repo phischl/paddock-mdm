@@ -100,6 +100,9 @@ type Bundle struct {
 	// (plan M22 decision 22). Agents that do not know the field ignore it; the compiler renders no resource that names
 	// a secret for them (decision 23).
 	Secrets []Secret `json:"secrets,omitempty"`
+	// Network are the device's CA certificates, Wi-Fi and WireGuard profiles (plan M22 decision 29). Agents that do
+	// not know the section ignore it; the compiler renders it only for agents that read Secrets.
+	Network *Network `json:"network,omitempty"`
 }
 
 // WatchSpec is the watch section: the systemd services of third-party agents (an EDR or SIEM agent) the device only

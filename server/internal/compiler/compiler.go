@@ -27,6 +27,7 @@ import (
 	"github.com/phischl/paddock-mdm/pkg/escrow"
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
 	"github.com/phischl/paddock-mdm/server/internal/app"
+	"github.com/phischl/paddock-mdm/server/internal/buildinfo"
 	"github.com/phischl/paddock-mdm/server/internal/bundlesign"
 	"github.com/phischl/paddock-mdm/server/internal/commandsign"
 	"github.com/phischl/paddock-mdm/server/internal/devicecache"
@@ -314,6 +315,9 @@ func (c *Compiler) readInputs(ctx context.Context, org uuid.UUID, events []state
 			return err
 		}
 		in.keys.Software.approvalGate = c.approvalAgent
+		if in.keys.Network, err = loadNetwork(ctx, q, ids); err != nil {
+			return err
+		}
 		rows, err := q.ListCompileTargets(ctx, ids)
 		if err != nil {
 			return err
@@ -658,6 +662,7 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 	var diskSection *bundle.DiskSpec
 	var rebootSection *bundle.Reboot
 	var softwareSection *bundle.SoftwareSpec
+	var networkSection *bundle.Network
 	var warnings []compileWarning
 	agent := bundle.AgentCfg{CheckinIntervalS: CheckinIntervalS}
 	if t.v2 {
@@ -700,6 +705,16 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 			windows = keys.Software.deviceWindows(ctx, t.id, groups)
 		}
 		rebootSection = keys.Reboot.section(groups, t.agent, windows)
+		// The section names configuration secrets, so only an agent that reads them gets it (plan M22 decision 29).
+		if !buildinfo.OlderRelease(t.agent, secretsAgent) {
+			var networkWarnings []compileWarning
+			networkSection, networkWarnings, err = keys.Network.section(t.id, groups)
+			warnings = append(warnings, networkWarnings...)
+			if err != nil {
+				return rendered{}, false, &renderFailure{device: t.id, reason: err.Error() +
+					"; the device keeps its previous bundle until the network profiles are fixed"}, nil
+			}
+		}
 		bundle.SortResources(resources)
 	}
 	b := bundle.Bundle{
@@ -716,12 +731,16 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		b.Watch = v2.Watch
 		b.Software = softwareSection
 		b.Reboot = rebootSection
+		b.Network = networkSection
 	}
 	sealed, err := c.sealSecrets(ctx, org, t, c.secretUses(t.id, &b), secrets)
 	if err != nil {
 		return rendered{}, false, nil, err
 	}
 	b.Secrets = sealed.list
+	if emptyNetwork(b.Network) {
+		b.Network = nil
+	}
 	warnings = append(warnings, sealed.warnings...)
 	content, err := bundle.ContentSHA256(b)
 	if err != nil {
@@ -763,6 +782,9 @@ type v2Trust struct {
 	Watch *bundle.WatchSpec `json:"-"`
 	// Software is the organization's software catalog and assignments (plan M13a decision 14), not part of the digest.
 	Software *orgSoftware `json:"-"`
+	// Network are the organization's network profiles and the WireGuard entries of the compiled devices (plan M22
+	// decision 29), not part of the digest.
+	Network *orgNetwork `json:"-"`
 }
 
 // keys returns the keys object of v2 bundles — every version of command-signing and the latest of escrow-wrap

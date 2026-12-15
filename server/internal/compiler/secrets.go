@@ -43,9 +43,9 @@ type secretUse struct {
 	drop     func()
 }
 
-// bundleSecretUses returns the resources of b that name a configuration secret. No section names one yet; the network
-// section adds its profiles here (plan M22 decision 22).
-func bundleSecretUses(uuid.UUID, *bundle.Bundle) []secretUse { return nil }
+// bundleSecretUses returns the resources of b that name a configuration secret: the Wi-Fi and WireGuard profiles of
+// the network section (plan M22 decision 22).
+func bundleSecretUses(_ uuid.UUID, b *bundle.Bundle) []secretUse { return networkSecretUses(b) }
 
 // orgSecrets are an organization's configuration secrets and the sealed values of the compiled devices, from the
 // compile's snapshot, plus the values decrypted during the compile round; wipe clears those after the round.
