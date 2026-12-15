@@ -14,6 +14,13 @@ SET os_release = (CASE WHEN jsonb_typeof(os_release) = 'object' THEN os_release 
                  || jsonb_build_object('id', @os_id::text, 'version_id', @version_id::text)
 WHERE id = @device_id;
 
+-- The encryption key a check-in reported (plan M22 decision 17); a heartbeat received before the stored key's never
+-- replaces it.
+-- name: StoreDeviceSecretsKey :execrows
+UPDATE device SET secrets_public_key = @secrets_public_key::bytea, secrets_key_updated_at = @received_at::timestamptz
+WHERE id = @device_id
+  AND (secrets_key_updated_at IS NULL OR secrets_key_updated_at < @received_at::timestamptz);
+
 -- name: GetDevice :one
 SELECT * FROM device WHERE id = @id;
 
