@@ -728,7 +728,9 @@ disable-user-list=true
 | 12 | PDK-1192 | §3.10 gates and documents | all | high |
 
 Chains: {1183 → 1184}, {1185 → 1186 → 1187 → (1345 ‖ 1188 → 1346)}, {1189 → 1190} are independent until 1188 and
-1191. Critical path: 1185 → 1186 → 1187 → 1188 → 1346 → 1192. PDK-1188 and PDK-1346 MUST reach a release together:
+1191. PDK-1183b, PDK-1184c and PDK-1346 each replace the attention function `paddock_attention_conditions()`: they
+MUST merge one at a time, each rebased on the previous one's migration, and the last to land takes the next free
+migration number (decision 78, Amendment 2026-12-15 b). Critical path: 1185 → 1186 → 1187 → 1188 → 1346 → 1192. PDK-1188 and PDK-1346 MUST reach a release together:
 a WireGuard reconciler without the guard MUST NOT ship (PDK-1192's gate `TestNetworkGates` proves the guard).
 Independent review: every ticket with risk high gets the external review; PDK-1185, PDK-1186, PDK-1345 and
 PDK-1346 additionally a security review against the threat model of ADR 0066 and ADR 0063. No ticket touches the
@@ -1051,7 +1053,7 @@ after the review of this amendment (#868) and the maintainer's three conditions 
 failing removal trigger is retried and not dropped by an unrelated change (condition accepted: retried until it
 exits 0 or its path or trigger is named again), retries back off, a failing trigger is listed on the attention page,
 and a later bundle that ships the file again ends the retry cleanly. This amendment replaces the text of decision
-14, changes the "once" of decision 12 for removed files, adds to decision 42 and adds decisions 73–81; it changes no
+14, changes the "once" of decision 12 for removed files, adds to decision 42 and adds decisions 73–83; it changes no
 other earlier decision. Agent work: PDK-1184 (fix round 1; stub PDK-1184a is folded into it). Server and portal work
 for the attention kind: new ticket PDK-1184c. Form work: PDK-1191. ADR 0062 decision 4 ("pending triggers are …
 retried at the next drift pass; a failed trigger fails the files that named it") stays true and is not amended:
@@ -1087,9 +1089,12 @@ this amendment bounds the frequency of the retry and ends it only for triggers n
     start of the trigger pass, the record of path P is deleted when the bundle of the pass has the resource
     `file:P`, and a trigger t is removed from every record when a bundle file names t (from then on the named rule of
     decision 73 keeps or drops it); (iii) a trigger the policy refuses (tampered `managed.json`) is removed from
-    pending and from every record. A record without triggers is deleted. There is no expiry by time, by attempt
-    count or by bundle version: a removal trigger is never dropped before it exited 0 or was named again, so a
-    withdrawn certificate is never left trusted by an unrelated change of the bundle (decision 14).
+    pending and from every record; (iv) **unit absent** — a `reload_unit` or `restart_unit` trigger whose unit no
+    longer exists counts as done (decision 82); (v) **retries exhausted** — a removal-record trigger outside the
+    security set of decision 83 is dropped after its `TriggerRemovalMaxFailures`-th consecutive failure (decision
+    83). A record without triggers is deleted. There is no expiry by time or by bundle version, and a trigger of the
+    security set is never dropped by (iv) or (v): it ends only by (i)–(iii), so a withdrawn certificate is never left
+    trusted by an unrelated change of the bundle or by a number of failures (decision 14).
 75. **Backoff (persisted).** `reconcile.Managed` gains `Retry map[string]TriggerRetry` (`trigger_retry`, omitempty),
     keyed by pending trigger. After a failed run of a trigger: `Failures++`, `NextAttempt = now +
     min(apply.TriggerRetryBase × 2^(Failures−1), apply.TriggerRetryMax)` with `TriggerRetryBase = 5 * time.Minute`
@@ -1100,7 +1105,9 @@ this amendment bounds the frequency of the retry and ends it only for triggers n
     `Applier.TriggersPending()` is replaced by `Applier.TriggersDue() bool` (some pending trigger is due), which the
     drift loop (`agent/internal/agent/bundles.go::drift`) uses instead. The clock is injected with
     `Applier.WithClock(now func() time.Time) *Applier` (default `time.Now`; the agent passes `a.d.Now`). The entry
-    survives an agent restart, so a restart does not reset the backoff.
+    survives an agent restart, so a restart does not reset the backoff. **Clock jumps:** `NextAttempt` is wall-clock
+    time; a step also counts as due when `NextAttempt > now + TriggerRetryMax` (the clock went back), so no retry
+    waits longer than 24 h because of a clock change. The backoff covers named triggers as well as removal records.
 76. **When the drop happens.** At the start of `apply.Applier.runTriggers`, before the refused-trigger check and
     before `OrderTriggers`, in one save (`Managed.PruneTriggers`): first records end by rule (ii) of decision 74,
     then reloads are replaced (decision 73), then every orphaned pending trigger is removed from `PendingTriggers`
@@ -1140,7 +1147,9 @@ this amendment bounds the frequency of the retry and ends it only for triggers n
     `SELECT 'trigger_failed', d.id, d.hostname, min(r.occurred_at), count(*)::text, 'trigger_failed:' || d.id::text
     FROM device_resource_status r JOIN d ON d.id = r.device_id WHERE d.state = 'active' AND r.status = 'failed' AND
     r.message LIKE 'trigger_failed:%' GROUP BY d.id, d.hostname` (detail: the number of the device's resources
-    failing with a trigger; since: the oldest report among them). The migration MUST add the partial index
+    failing with a trigger; since: the oldest `occurred_at` among them, which every apply report upserts — so it is
+    the **last reported** time, not the first failure; the OpenAPI `since` text for this kind MUST say "when the
+    device last reported the failing trigger", and the portal shows it under that meaning). The migration MUST add the partial index
     `device_resource_status_trigger_failed ON device_resource_status (organization_id, device_id) WHERE status =
     'failed' AND message LIKE 'trigger_failed:%'` and MUST replace the function with its newest body plus this
     branch and no other change; `paddock_api` and `paddock_worker` already read `device_resource_status` under
@@ -1151,12 +1160,15 @@ this amendment bounds the frequency of the retry and ends it only for triggers n
     decisions 30–34). Performance rule as decision 68: `planning_test.go` seeds failed `trigger_failed` rows in the
     large organization, the plan-boundedness tests stay green, the result document contains `EXPLAIN (ANALYZE)` of
     the function in the three statistics states; if the branch changes the measured plans, §11 applies (stop).
-    Order: decision 69 extends to PDK-1184c — whichever of PDK-1183b, PDK-1346 and PDK-1184c merges later rebases
-    its function body on the others' migrations and keeps every branch. The row leaves the attention page when the
+    Order: decision 69 extends to PDK-1184c — PDK-1183b, PDK-1346 and PDK-1184c each replace the attention
+    function, so they MUST merge one at a time; each rebases its function body on the migrations already merged,
+    keeps every branch, and takes the next free migration number at that moment (the last to land renumbers its
+    migration if needed). Unit-absent and retries-exhausted drops (decisions 82, 83) never leave a `failed` row,
+    so they never produce an attention row. The row leaves the attention page when the
     trigger succeeds (decision 77, drift-corrected or the next apply report) or is dropped (next apply report).
 79. **Delivery semantics: at least once.** A trigger runs at least once after each change that made it pending,
     unless decision 76 drops it before it ran because no file names it any more; a removal trigger is never dropped
-    that way. It MAY run more than once: a stop of the agent after the command exited 0 and before `RemovePending`
+    that way. Decisions 82 and 83 end a trigger only after it ran (and failed) at least once. It MAY run more than once: a stop of the agent after the command exited 0 and before `RemovePending`
     saved runs it again at the next pass; a stop after the trigger was made pending and before the file write runs
     it although the file did not change. Every trigger kind is idempotent (daemon-reload, rebuild of the CA store,
     dconf compile, reload, try-restart); a repeat costs at most one more reload or restart of the named service. The
@@ -1173,6 +1185,36 @@ this amendment bounds the frequency of the retry and ends it only for triggers n
     the record of the path is deleted in the first pass of that bundle; if the file names the trigger, the trigger
     stays pending, runs in that apply pass and, on exit 0, leaves `PendingTriggers` and `Retry`; if it does not name
     it, it is dropped with the note of decision 77. No `file:P` failure remains in the report.
+82. **Unit absent counts as done (maintainer §M18).** When a step `reload_unit:X` or `restart_unit:X` fails, the
+    applier asks systemd once whether the unit exists: `reconcile.UnitAbsent(ctx, sys, unit) (bool, error)`,
+    implemented with the existing `watchState` query (`systemctl show -p LoadState -p ActiveState -p SubState --
+    <unit>`, fixed argv through `System.Systemctl`, under a context with `TriggerTimeout`; `systemctl` forks no
+    long-running children, so the plain `command` path is acceptable). It returns true only when the answer is
+    systemd's own `LoadState=not-found` (`WatchMissing`); a failed query, a non-zero exit, an incomplete answer or any
+    other state (`loaded`, `masked`, `bad-setting`, `error`) returns false or an error and the step takes the normal
+    failure path (decision 12, backoff of decision 75). When true, every trigger the step covers counts as done:
+    it leaves `PendingTriggers`, `Retry` and every record in one save (`RemovePending`), no failure is attributed,
+    no `Failed` is recorded, and in a drift pass the IDs that reported `trigger_failed` for it go into `ChangedIDs`
+    as on success (decision 77). The report is the note path of decision 77 with the text `trigger_dropped:
+    unit_absent: <t1>, <t2>`: on each file resource of the bundle that names a covered trigger and whose outcome is
+    `applied`, and on `file:P` of each record that held it (an outcome `file:P` with status `applied` is added when
+    the report has none). Applies to named triggers as well: a file whose unit is not installed is written, and the
+    unit reads it when it appears. Logged as `slog.InfoContext(ctx, "unit trigger dropped; the unit does not exist",
+    "trigger", t)`.
+83. **Security set and retry cap (maintainer §M18).** Retries without a limit (backoff up to 24 h) apply to a
+    removal record only for the closed set {`systemd_daemon_reload`, `update_ca_certificates`, `dconf_update`}
+    (`apply.IsSecurityTrigger`); an addition needs an architect decision. Reasons: `update_ca_certificates` rebuilds the trust
+    store (a withdrawn CA must not stay trusted); `dconf_update` compiles the database that enforces the desktop
+    policy, including its lock files, so a removed or replaced setting or lock that is not compiled leaves the
+    device out of its configured policy; `systemd_daemon_reload` loads unit files and drop-ins that carry `User=`,
+    capabilities and sandboxing, so a removed drop-in that stays loaded keeps its permissions in force. The
+    remaining kinds (`reload_unit`, `restart_unit`) act on one service: in a removal record they are dropped after
+    `apply.TriggerRemovalMaxFailures = 10` consecutive failures (about 42 h of backed-off attempts), in the pass of
+    the 10th failure, with the note `trigger_dropped: retries_exhausted: <t>` on `file:P` (outcome `applied`, added
+    when absent) in an apply pass; in a drift pass the drop is logged and `file:P` goes into `ChangedIDs`, so the
+    server row leaves `failed`. A **named** trigger (a bundle file names it) is not capped, whatever its kind: the
+    failure stays on the file and on the attention page, and the administrator ends it by changing the file or its
+    triggers; the backoff of decision 75 bounds the cost.
 
 ### Addition to decision 42 (PDK-1191)
 
@@ -1211,9 +1253,19 @@ func (m *Managed) Failed(t string, now time.Time, base, max time.Duration) error
 
 // agent/internal/apply/trigger.go
 const (
-	TriggerRetryBase = 5 * time.Minute
-	TriggerRetryMax  = 24 * time.Hour
+	TriggerRetryBase           = 5 * time.Minute
+	TriggerRetryMax            = 24 * time.Hour
+	TriggerRemovalMaxFailures  = 10
 )
+
+// IsSecurityTrigger reports whether t is in the closed set of decision 83 (policy.TriggerSystemdDaemonReload,
+// policy.TriggerUpdateCACertificates, policy.TriggerDconfUpdate): unlimited retries in a removal record.
+// A function with a switch, not a package variable (no global variables).
+func IsSecurityTrigger(t string) bool
+
+// agent/internal/reconcile/trigger.go
+// UnitAbsent reports whether systemd answers LoadState=not-found for unit (decision 82), via watchState.
+func UnitAbsent(ctx context.Context, sys System, unit string) (bool, error)
 
 // agent/internal/apply/apply.go
 func (a *Applier) WithClock(now func() time.Time) *Applier
@@ -1244,7 +1296,7 @@ into), in the same save.
      fails: `file:<path>` reports `failed` with `trigger_failed: update_ca_certificates`; a drift pass before
      `NextAttempt` runs nothing; a drift pass after it runs it (fake clock); an apply pass of an **unrelated** bundle
      v3 (no file at that path) runs it again and reports `file:<path>` `failed` again; the record survives all of
-     it; after 9 failures `NextAttempt − now` is 24 h and stays 24 h.
+     it; from the 10th failure on `NextAttempt − now` is 24 h.
   5. Same start as 4, then a drift pass in which it exits 0: `managed.json` holds no pending trigger, record or retry
      entry, and the drift report's `ChangedIDs` contains `file:<path>`.
   6. **Condition 3:** same start as 4, then bundle v4 ships the CA file at the same path naming
@@ -1259,21 +1311,40 @@ into), in the same save.
   9. A pending trigger without any source: dropped, not run, logged, no report outcome. Report-only pass with
      orphans and records: `managed.json` byte-identical afterwards.
   10. `Managed` round trip of `removed_triggers` and `trigger_retry`; a `managed.json` without them loads.
+  11. **Unit removed with its file:** a unit file naming `restart_unit:foo.service` leaves the bundle together with
+      the unit; `systemctl try-restart foo.service` exits 5 and `systemctl show` answers `LoadState=not-found`:
+      nothing is retried (no pending trigger, no record, no retry entry in `managed.json`), the report holds
+      `file:<path>` `applied` with `trigger_dropped: unit_absent: restart_unit:foo.service` and no `trigger_failed`
+      outcome (so no attention row). Variants: `show` answers `LoadState=loaded` or fails → normal failure path,
+      trigger stays pending with a retry entry. A named `restart_unit:bar.service` whose unit does not exist →
+      file outcome `applied` with the unit_absent note.
+  12. Retry cap: a removal-record `restart_unit` of an existing unit failing 10 times is dropped with
+      `retries_exhausted`; a removal-record `update_ca_certificates` failing 12 times stays pending with
+      `NextAttempt − now` = 24 h; a named `restart_unit` failing 12 times stays pending.
+  13. Clock jump: a retry entry with `NextAttempt` = now + 30 days makes the step due in a drift pass.
 - §8 (PDK-1184c): the attention branch lists a device with a `failed` `trigger_failed: …` row and not one with a
   `failed` row of another message or an `applied` row; the row leaves the list after a `drift_corrected` upsert and
   after a report without it; planning tests and `EXPLAIN` as decision 78.
 - §9: **F-11-3** Given a change trigger that keeps failing on a device, then an operator sees the device on the
-  attention page and the failing file in its apply status until the trigger succeeds or is taken out of the
-  configuration; the device keeps working, and at most the named service is reloaded or restarted again at each
-  retry, no more often than the backoff allows. Given a trigger or its file is taken out of the configuration, then
-  the device stops running it when the next configuration arrives; an operator usually sees `trigger_dropped` in the
-  device's apply status (a drop without a source is only in the device log). Given a removed CA file, then the
-  device keeps retrying the trust store rebuild until it succeeds or the file is shipped again.
-- §11: stop when a removal trigger could be dropped other than by decision 74 (i)–(iii); when the drop report would
+  attention page and the failing file in its apply status until the trigger succeeds, is taken out of the
+  configuration, its unit no longer exists, or (for a removed file's service trigger) ten attempts failed; the device
+  keeps working, and at most the named service is reloaded or restarted again at each retry, no more often than the
+  backoff allows. Given a trigger or its file is taken out of the configuration, or its unit was removed, then the
+  device stops running it; an operator usually sees `trigger_dropped` in the device's apply status (a drop without a
+  source or in a drift pass is only in the device log). Given a removed CA file, dconf file or unit drop-in, then the
+  device keeps retrying the trust store rebuild, dconf compile or daemon-reload until it succeeds or the file is
+  shipped again.
+- §11: stop when a removal trigger could be dropped other than by decision 74 (i)–(v), or a trigger of the security
+  set by (iv) or (v); when unit absence would need another query than `watchState`; when the drop report would
   need a new audit code, event type or server change outside PDK-1184c; when `managed.json` would need a field
   beyond `removed_triggers` and `trigger_retry`; when the attention branch changes the measured plans.
-- §12: a removal trigger that can never succeed (for example `restart_unit` of a unit whose file was removed with
-  it) is retried every 24 h for as long as nobody names it or its path again, and the device stays on the attention
-  page. Accepted: cheap, visible, and the administrator ends it by shipping the path again or by fixing the device;
-  the alternative — dropping it — could leave a withdrawn certificate trusted. A trigger whose first failure happens
+- §12: residual of the retry rules (maintainer §M18, no general cap): a service trigger of a removed file ends when
+  its unit is gone (decision 82) or after 10 failures (decision 83); a trigger of the security set of a removed file
+  that can never succeed is retried every 24 h for as long as nobody names it or its path again, and the device stays
+  on the attention page — accepted, because dropping it could leave a withdrawn certificate trusted, an old dconf
+  lock state or a loaded drop-in in force; the administrator ends it by fixing the device or shipping the path
+  again. A named trigger that keeps failing is retried every 24 h at most and stays on the attention page until the
+  administrator changes the file. **Backoff delay after a fix:** the backoff covers named triggers too and survives
+  an agent restart, so after a device is fixed locally a failing trigger may wait up to 24 h for its next drift-pass
+  attempt; the next bundle (any apply pass) runs it at once. Accepted: the failure stays visible meanwhile. A trigger whose first failure happens
   in a drift pass (agent restart between removal and trigger pass) is visible only after the next apply report.
