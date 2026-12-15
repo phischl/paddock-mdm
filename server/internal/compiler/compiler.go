@@ -44,7 +44,7 @@ import (
 
 var (
 	metricBundles = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "paddock_compiler_bundles_total", Help: "Compiled devices by result (new, unchanged, forced, failed, conflict, held).",
+		Name: "paddock_compiler_bundles_total", Help: "Compiled devices by result (new, unchanged, forced, failed, conflict).",
 	}, []string{"result"})
 	metricLatency = promauto.NewHistogram(prometheus.HistogramOpts{
 		Name: "paddock_compiler_latency_seconds", Help: "Time from the oldest state change of a batch to its published bundles.",
@@ -743,11 +743,6 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		return rendered{}, false, nil, err
 	}
 	warnings = append(warnings, sealed.warnings...)
-	if len(sealed.held) > 0 {
-		// The device keeps its current bundle: publishing would remove a resource it must not lose (secretUse.hold).
-		metricBundles.WithLabelValues("held").Inc()
-		return rendered{device: t.id, warnings: append(warnings, sealed.held...)}, false, nil, nil
-	}
 	b.Secrets = sealed.list
 	content, err := bundle.ContentSHA256(b)
 	if err != nil {
@@ -941,7 +936,7 @@ func (c *Compiler) commit(ctx context.Context, org uuid.UUID, r rendered, envelo
 		}); err != nil {
 			return err
 		}
-		if err := recordSealed(ctx, q, r); err != nil {
+		if err := recordSealed(ctx, q, org, r); err != nil {
 			return err
 		}
 		// The upload stays inside the transaction: the row lock on bundle_seq is what keeps a concurrent compile from

@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -93,14 +94,27 @@ func (c *Compiler) SetLadderRecheck(fn func(ctx context.Context, org uuid.UUID) 
 const SecretsAgent = secretsAgent
 
 // SetSecretUses makes every rendered bundle name the secrets uses returns for its device, as resource IDs with the
-// secret IDs each names, so a test exercises sealing before a section references a secret; a resource ID starting
-// with "hold:" holds. dropped receives the resource IDs the compiler left out.
-func (c *Compiler) SetSecretUses(uses func(device uuid.UUID) map[string][]uuid.UUID, dropped func(device uuid.UUID, resource string)) {
+// secret IDs each names, so a test exercises sealing before a section references a secret. The spec of each use is
+// {"resource": <ID>, "secrets": [<IDs>]}. A resource ID starting with "carry:" carries: carried receives the stored copy
+// it is carried with. dropped receives the resource IDs the compiler left out.
+func (c *Compiler) SetSecretUses(uses func(device uuid.UUID) map[string][]uuid.UUID, dropped func(device uuid.UUID, resource string),
+	carried func(device uuid.UUID, resource string, prev json.RawMessage),
+) {
 	c.secretUses = func(device uuid.UUID, _ *bundle.Bundle) []secretUse {
 		var out []secretUse
 		for resource, ids := range uses(device) {
-			out = append(out, secretUse{resource: resource, secrets: ids, drop: func() { dropped(device, resource) },
-				hold: strings.HasPrefix(resource, "hold:")})
+			spec, err := json.Marshal(map[string]any{"resource": resource, "secrets": ids})
+			if err != nil {
+				panic(err)
+			}
+			u := secretUse{resource: resource, secrets: ids, spec: spec, drop: func() { dropped(device, resource) }}
+			if strings.HasPrefix(resource, "carry:") {
+				u.carry = func(prev json.RawMessage) error {
+					carried(device, resource, prev)
+					return nil
+				}
+			}
+			out = append(out, u)
 		}
 		return out
 	}

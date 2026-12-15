@@ -2240,7 +2240,9 @@ export interface paths {
         post?: never;
         /**
          * @description Roles: org_admin. Deletes a configuration secret and the values sealed from it. 409 in_use while a
-         *     configuration references it. Needs a step-up within the last 5 minutes (403 step_up_required). 404 not_found
+         *     configuration references it, and while a device's published configuration still names it (plan M22
+         *     decision 89a): the detail then gives the number of those devices, the first of them, the device list filter
+         *     config_secret_id that lists them all and the way out. Replacing the value stays possible. Needs a step-up within the last 5 minutes (403 step_up_required). 404 not_found
          *     when the secret is unknown or another organization's.
          */
         delete: operations["deleteConfigSecret"];
@@ -3160,9 +3162,11 @@ export interface paths {
          *     key or runs an agent before 0.1.0-alpha.13, with secrets_key_invalid when the secret cannot be sealed to the
          *     key the device reported, with secrets_unavailable when the secret could not be read for sealing, and with
          *     secrets_truncated when the device's resources name more secrets than a bundle carries (params resource_id;
-         *     plan M22 decision 23). A resource the device must not lose that way (a network profile) is not left out:
-         *     the device keeps its current bundle with secrets_held (params resource_id and reason, one of the four codes)
-         *     until the cause is fixed. A software warning names the
+         *     plan M22 decision 23). A resource the device must not lose that way (a network profile) that its published
+         *     bundle already contains is carried in that published version instead, with secrets_carried (params
+         *     resource_id and reason: secrets_unsupported for a missing key, secrets_key_invalid or secrets_unavailable),
+         *     while the rest of the bundle stays current; it is never carried for secrets_truncated or an agent before
+         *     0.1.0-alpha.13 (plan M22 decisions 87 and 91). A software warning names the
          *     assignment and catalog entry it concerns.
          *     The search matches the hostname and the code. A device, assignment or entry of another organization matches
          *     nothing.
@@ -8834,9 +8838,9 @@ export interface components {
              * @description The catalog entry of that assignment.
              */
             catalog_entry_id: string | null;
-            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated or secrets_held; the list of codes may grow. */
+            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated or secrets_carried; the list of codes may grow. */
             code: string;
-            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, the secrets_ codes resource_id, secrets_held also reason); never user names or secret values. */
+            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, the secrets_ codes resource_id, secrets_carried also reason); never user names or secret values. */
             params: {
                 [key: string]: unknown;
             };
@@ -13133,6 +13137,8 @@ export interface operations {
                 config_mode?: components["schemas"]["ConfigMode"][];
                 /** @description true lists the devices that wait for a restart (since when they wait is reboot_pending_since), false the others (plan M20 decision 19). */
                 reboot_pending?: boolean;
+                /** @description Only devices whose published configuration still names this configuration secret, freshly or in a network profile carried in its earlier version (plan M22 decision 89a). These are the devices that keep the secret from being deleted. A secret of another organization matches nothing. */
+                config_secret_id?: string;
             };
             header?: never;
             path?: never;

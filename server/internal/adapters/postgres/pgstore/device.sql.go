@@ -64,7 +64,10 @@ SELECT count(*) FROM (
     AND ($10::text[] IS NULL OR config_mode = ANY($10::text[]))
     AND ($11::boolean IS NULL
          OR (device_status.reboot_pending_since IS NOT NULL) = $11::boolean)
-  LIMIT $12
+    AND ($12::uuid IS NULL OR EXISTS (
+          SELECT 1 FROM device_published_secret_use u
+          WHERE u.device_id = device.id AND $12::uuid = ANY(u.secret_ids)))
+  LIMIT $13
 ) matching
 `
 
@@ -80,6 +83,7 @@ type CountDevicesParams struct {
 	EnrollmentMethods     []string
 	ConfigModes           []string
 	RebootPending         *bool
+	ConfigSecretID        uuid.NullUUID
 	CountLimit            int32
 }
 
@@ -96,6 +100,7 @@ func (q *Queries) CountDevices(ctx context.Context, arg CountDevicesParams) (int
 		arg.EnrollmentMethods,
 		arg.ConfigModes,
 		arg.RebootPending,
+		arg.ConfigSecretID,
 		arg.CountLimit,
 	)
 	var count int64
@@ -725,20 +730,24 @@ WHERE ($1::text IS NULL
   AND ($10::text[] IS NULL OR config_mode = ANY($10::text[]))
   AND ($11::boolean IS NULL
        OR (device_status.reboot_pending_since IS NOT NULL) = $11::boolean)
+  -- config_secret_id (plan M22 decision 89a): the devices whose published bundle still names the secret.
+  AND ($12::uuid IS NULL OR EXISTS (
+        SELECT 1 FROM device_published_secret_use u
+        WHERE u.device_id = device.id AND $12::uuid = ANY(u.secret_ids)))
 ORDER BY
-  CASE WHEN $12::text = 'hostname' THEN hostname END ASC,
-  CASE WHEN $12::text = '-hostname' THEN hostname END DESC,
-  CASE WHEN $12::text = 'last_contact_at' THEN last_contact_at END ASC,
-  CASE WHEN $12::text = '-last_contact_at' THEN last_contact_at END DESC,
-  CASE WHEN $12::text = 'enrolled_at' THEN enrolled_at END ASC,
-  CASE WHEN $12::text = '-enrolled_at' THEN enrolled_at END DESC,
-  CASE WHEN $12::text = 'state' THEN state END ASC,
-  CASE WHEN $12::text = '-state' THEN state END DESC,
+  CASE WHEN $13::text = 'hostname' THEN hostname END ASC,
+  CASE WHEN $13::text = '-hostname' THEN hostname END DESC,
+  CASE WHEN $13::text = 'last_contact_at' THEN last_contact_at END ASC,
+  CASE WHEN $13::text = '-last_contact_at' THEN last_contact_at END DESC,
+  CASE WHEN $13::text = 'enrolled_at' THEN enrolled_at END ASC,
+  CASE WHEN $13::text = '-enrolled_at' THEN enrolled_at END DESC,
+  CASE WHEN $13::text = 'state' THEN state END ASC,
+  CASE WHEN $13::text = '-state' THEN state END DESC,
   -- Devices without a pending restart sort last in both directions.
-  CASE WHEN $12::text = 'reboot_pending_since' THEN reboot_pending_since END ASC NULLS LAST,
-  CASE WHEN $12::text = '-reboot_pending_since' THEN reboot_pending_since END DESC NULLS LAST,
+  CASE WHEN $13::text = 'reboot_pending_since' THEN reboot_pending_since END ASC NULLS LAST,
+  CASE WHEN $13::text = '-reboot_pending_since' THEN reboot_pending_since END DESC NULLS LAST,
   device.id
-LIMIT $14 OFFSET $13
+LIMIT $15 OFFSET $14
 `
 
 type ListDevicesParams struct {
@@ -753,6 +762,7 @@ type ListDevicesParams struct {
 	EnrollmentMethods     []string
 	ConfigModes           []string
 	RebootPending         *bool
+	ConfigSecretID        uuid.NullUUID
 	Sort                  string
 	SkipRows              int32
 	MaxRows               int32
@@ -793,6 +803,7 @@ func (q *Queries) ListDevices(ctx context.Context, arg ListDevicesParams) ([]Lis
 		arg.EnrollmentMethods,
 		arg.ConfigModes,
 		arg.RebootPending,
+		arg.ConfigSecretID,
 		arg.Sort,
 		arg.SkipRows,
 		arg.MaxRows,

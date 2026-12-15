@@ -62,3 +62,31 @@ ON CONFLICT (device_id, secret_id) DO UPDATE SET secret_version = excluded.secre
 -- name: DeleteDeviceSealedSecretsExcept :exec
 -- Removes the sealed values of the secrets a device's new bundle no longer carries.
 DELETE FROM device_sealed_secret WHERE device_id = @device_id AND NOT (secret_id = ANY(@keep::uuid[]));
+
+-- The copies of the published resources that name a secret (plan M22 decision 89).
+
+-- name: ListDevicePublishedSecretUses :many
+-- The copies of the devices a compile renders, read in its one snapshot.
+SELECT device_id, resource_id, spec, secret_ids FROM device_published_secret_use
+WHERE device_id = ANY(@ids::uuid[]) ORDER BY device_id, resource_id;
+
+-- name: UpsertDevicePublishedSecretUse :exec
+INSERT INTO device_published_secret_use (organization_id, device_id, resource_id, spec, secret_ids)
+VALUES (@organization_id, @device_id, @resource_id, @spec, @secret_ids::uuid[])
+ON CONFLICT (device_id, resource_id) DO UPDATE SET spec = excluded.spec, secret_ids = excluded.secret_ids;
+
+-- name: DeleteDevicePublishedSecretUsesExcept :exec
+-- Removes the copies of the resources a device's new bundle no longer contains.
+DELETE FROM device_published_secret_use WHERE device_id = @device_id AND NOT (resource_id = ANY(@keep::text[]));
+
+-- name: CountDevicesPublishingSecret :one
+-- The devices whose published bundle still names the secret (plan M22 decision 89a).
+SELECT count(DISTINCT device_id) FROM device_published_secret_use WHERE @secret_id::uuid = ANY(secret_ids);
+
+-- name: ListDevicesPublishingSecret :many
+-- The first devices by hostname whose published bundle still names the secret, for the problem detail of a refused
+-- deletion.
+SELECT d.id, d.hostname FROM device d
+WHERE EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND @secret_id::uuid = ANY(u.secret_ids))
+ORDER BY d.hostname, d.id
+LIMIT @max_rows;

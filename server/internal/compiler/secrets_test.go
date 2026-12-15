@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	amqp "github.com/rabbitmq/amqp091-go"
 
 	"github.com/phischl/paddock-mdm/pkg/bundle"
@@ -64,13 +66,15 @@ type secretsWorld struct {
 	mu      sync.Mutex
 	uses    map[uuid.UUID]map[string][]uuid.UUID
 	dropped map[uuid.UUID][]string
+	carried map[uuid.UUID]map[string]json.RawMessage
 }
 
 func newSecretsWorld(t *testing.T) *secretsWorld {
 	t.Helper()
 	tr := &fakeTransit{values: map[string]transitEntry{}, down: map[uuid.UUID]bool{}}
 	w := &secretsWorld{world: newWorldConfig(t, func(c *compiler.Config) { c.Secrets = tr }), transit: tr,
-		uses: map[uuid.UUID]map[string][]uuid.UUID{}, dropped: map[uuid.UUID][]string{}}
+		uses: map[uuid.UUID]map[string][]uuid.UUID{}, dropped: map[uuid.UUID][]string{},
+		carried: map[uuid.UUID]map[string]json.RawMessage{}}
 	w.wire()
 	return w
 }
@@ -85,7 +89,43 @@ func (w *secretsWorld) wire() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.dropped[device] = append(w.dropped[device], resource)
+	}, func(device uuid.UUID, resource string, prev json.RawMessage) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.carried[device] == nil {
+			w.carried[device] = map[string]json.RawMessage{}
+		}
+		w.carried[device][resource] = prev
 	})
+}
+
+// reset forgets what the previous compiles dropped and carried.
+func (w *secretsWorld) reset() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.dropped = map[uuid.UUID][]string{}
+	w.carried = map[uuid.UUID]map[string]json.RawMessage{}
+}
+
+// carriedOf is what the compiles since the last reset carried for device: resource ID to the stored copy.
+func (w *secretsWorld) carriedOf(device uuid.UUID) map[string]json.RawMessage {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return maps.Clone(w.carried[device])
+}
+
+// copyOf is the stored copy of a device's published resource (spec and secret IDs), or ok false without one.
+func (w *secretsWorld) copyOf(device uuid.UUID, resource string) (spec string, ids []uuid.UUID, ok bool) {
+	w.t.Helper()
+	err := w.super.QueryRow(context.Background(), `SELECT spec::text, secret_ids FROM device_published_secret_use
+		WHERE device_id = $1 AND resource_id = $2`, device, resource).Scan(&spec, &ids)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, false
+	}
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return spec, ids, true
 }
 
 // setDown makes Transit unreachable for org, or reachable again.
@@ -371,7 +411,7 @@ func TestSecretsTransientFailure(t *testing.T) {
 	sid := uuid.New()
 	w.store(sid, 1, "first-marker-value")
 	d, private := w.keyedDevice(compiler.SecretsAgent)
-	w.use(d, "hold:network:wifi:office", sid)
+	w.use(d, "carry:network:wifi:office", sid)
 	w.mustCompile(statechange.ScopeDevice, d)
 	seq := w.version(d)
 	before := w.fetch(d).Secrets
@@ -403,72 +443,282 @@ func TestSecretsTransientFailure(t *testing.T) {
 	}
 }
 
-// TestSecretsHold (decisions-alpha13 §M22): a resource whose reference holds and cannot get its secret, for a permanent
-// reason, keeps the device on its current bundle with secrets_held naming the resource and the reason, while a dropping
-// reference is left out as before. The fix recompiles the device: an agent upgrade through the reconcile loop, a
-// replaced secret through the organization's state change.
-func TestSecretsHold(t *testing.T) {
+// refusedSecret stores a secret whose ciphertext Transit refuses to decrypt (secrets_unavailable).
+func (w *secretsWorld) refusedSecret() uuid.UUID {
+	w.t.Helper()
+	id := uuid.New()
+	w.exec(`INSERT INTO config_secret (id, organization_id, name, ciphertext) VALUES ($1, $2, $3, 'vault:v1:refused')`,
+		id, w.org, "r-"+id.String()[:8])
+	return id
+}
+
+// carriedSince is the created_at of the device's secrets_carried warning for resource.
+func (w *secretsWorld) carriedSince(device uuid.UUID, resource string) time.Time {
+	w.t.Helper()
+	var at time.Time
+	if err := w.super.QueryRow(context.Background(), `SELECT created_at FROM compile_warning
+		WHERE device_id = $1 AND code = 'secrets_carried' AND params ->> 'resource_id' = $2`, device, resource).Scan(&at); err != nil {
+		w.t.Fatal(err)
+	}
+	return at
+}
+
+// TestSecretsCarry is plan M22 decisions 87 to 89 and 91, with a test-only carrying use. Case (b): a resource the
+// device's published bundle contains, whose secret can no longer be sealed, is carried as last published with its
+// sealed secret and secrets_carried, while the rest of the bundle (here the managed host name) is published. Case (a):
+// the same failure on a device that never had the resource drops it with the reason. A still-failing seal with
+// otherwise unchanged inputs republishes nothing and keeps the warning's created_at; the fix publishes the current
+// version and ends the carry.
+func TestSecretsCarry(t *testing.T) {
 	w := newSecretsWorld(t)
-	sid, refused := uuid.New(), uuid.New()
-	w.store(sid, 1, "marker-value")
-	w.exec(`INSERT INTO config_secret (id, organization_id, name, ciphertext) VALUES ($1, $2, 'refused', 'vault:v1:refused')`,
-		refused, w.org)
-	old, private := w.keyedDevice("0.1.0-alpha.12")
-	held, heldKey := w.keyedDevice(compiler.SecretsAgent)
-	dropping, _ := w.keyedDevice(compiler.SecretsAgent)
+	sid := uuid.New()
+	w.store(sid, 1, "first-marker-value")
+	refused := w.refusedSecret()
+	const res = "carry:network:wifi:office"
+	d, private := w.keyedDevice(compiler.SecretsAgent)
+	never, _ := w.keyedDevice(compiler.SecretsAgent)
+	w.use(d, res, sid)
 	w.mustCompile(statechange.ScopeOrg, w.org)
-	seqOld, seqHeld := w.version(old), w.version(held)
-
-	w.use(old, "hold:network:wifi:office", sid)
-	w.use(held, "hold:network:wifi:guest", refused)
-	w.use(dropping, "network:wifi:guest", refused)
-	w.mustCompile(statechange.ScopeOrg, w.org)
-	for name, c := range map[string]struct {
-		dev    uuid.UUID
-		seq    int64
-		res    string
-		reason string
-	}{
-		"old agent":          {old, seqOld, "hold:network:wifi:office", compiler.WarningSecretsUnsupported},
-		"refused by Transit": {held, seqHeld, "hold:network:wifi:guest", compiler.WarningSecretsUnavailable},
-	} {
-		if got := w.version(c.dev); got != c.seq {
-			t.Errorf("%s: a held device was published: seq %d -> %d", name, c.seq, got)
-		}
-		if got := w.droppedOf(c.dev); len(got) != 0 {
-			t.Errorf("%s: a holding resource was dropped: %v", name, got)
-		}
-		ws := w.warnings(c.dev)
-		if len(ws) != 1 || ws[0].code != compiler.WarningSecretsHeld || ws[0].params["resource_id"] != c.res || ws[0].params["reason"] != c.reason {
-			t.Errorf("%s: warnings %+v", name, ws)
-		}
-		if n := w.sealedRows(c.dev); n != 0 {
-			t.Errorf("%s: %d cache rows", name, n)
-		}
+	published := w.fetch(d).Secrets
+	firstSpec, ids, ok := w.copyOf(d, res)
+	if !ok || !slices.Equal(ids, []uuid.UUID{sid}) || len(published) != 1 {
+		t.Fatalf("copy after the first publish: %v %v %q, secrets %+v", ok, ids, firstSpec, published)
 	}
-	if got := w.droppedOf(dropping); !slices.Equal(got, []string{"network:wifi:guest"}) {
-		t.Fatalf("the dropping resource: %v", got)
-	}
-	if ws := w.warnings(dropping); len(ws) != 1 || ws[0].code != compiler.WarningSecretsUnavailable {
-		t.Fatalf("the dropping device: %+v", ws)
+	if _, _, ok := w.copyOf(never, res); ok {
+		t.Fatal("a device without the resource has a copy")
 	}
 
-	// The agent upgrade: the reconcile loop selects the device by its agent version and publishes the secret.
-	w.exec("UPDATE device_status SET agent_version = $2 WHERE device_id = $1", old, compiler.SecretsAgent)
-	if err := w.comp.Reconcile(context.Background()); err != nil {
-		t.Fatal(err)
+	// The profile now names a secret Transit refuses; the device's managed name changes in the same compile.
+	w.use(d, res, refused)
+	w.use(never, res, refused)
+	w.exec("UPDATE device SET name = 'carried-host' WHERE id = $1", d)
+	w.reset()
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	b := w.fetch(d)
+	if w.version(d) != 2 || b.Hostname == nil || b.Hostname.Name != "carried-host" {
+		t.Fatalf("case (b): the rest of the bundle was not published: seq %d, hostname %+v", w.version(d), b.Hostname)
 	}
-	if v, err := open(t, w.fetch(old), private, sid); err != nil || v != "marker-value" || w.version(old) != seqOld+1 {
-		t.Fatalf("after the agent upgrade: %q, %v, seq %d", v, err, w.version(old))
+	if !slices.Equal(b.Secrets, published) {
+		t.Fatalf("case (b): secrets %+v, want the published %+v", b.Secrets, published)
 	}
-	// The replaced secret: app.ConfigSecrets.Rotate queues the organization's state change (TestConfigSecretsWriteOnly).
+	if v, err := open(t, b, private, sid); err != nil || v != "first-marker-value" {
+		t.Fatalf("case (b): the carried secret: %q, %v", v, err)
+	}
+	if got := w.carriedOf(d); len(got) != 1 || string(got[res]) != firstSpec || len(w.droppedOf(d)) != 0 {
+		t.Fatalf("case (b): carried %v, dropped %v", got, w.droppedOf(d))
+	}
+	ws := w.warnings(d)
+	if len(ws) != 1 || ws[0].code != compiler.WarningSecretsCarried || ws[0].params["resource_id"] != res ||
+		ws[0].params["reason"] != compiler.WarningSecretsUnavailable {
+		t.Fatalf("case (b): warnings %+v", ws)
+	}
+	if spec, ids, _ := w.copyOf(d, res); spec != firstSpec || !slices.Equal(ids, []uuid.UUID{sid}) || w.sealedRows(d) != 1 {
+		t.Fatalf("case (b): copy %q %v, %d sealed rows", spec, ids, w.sealedRows(d))
+	}
+	if got := w.droppedOf(never); !slices.Equal(got, []string{res}) || len(w.carriedOf(never)) != 0 {
+		t.Fatalf("case (a): dropped %v, carried %v", got, w.carriedOf(never))
+	}
+	if ws := w.warnings(never); len(ws) != 1 || ws[0].code != compiler.WarningSecretsUnavailable {
+		t.Fatalf("case (a): warnings %+v", ws)
+	}
+	since := w.carriedSince(d, res)
+
+	// Still failing, nothing else changed: the content is unchanged, nothing is published, the carry keeps its start.
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	if w.version(d) != 2 {
+		t.Fatalf("a still-failing seal republished: seq %d", w.version(d))
+	}
+	if got := w.carriedSince(d, res); !got.Equal(since) {
+		t.Fatalf("the carry's created_at moved: %v -> %v", since, got)
+	}
+
+	// The fix: the secret can be sealed, the current version is published and the carry ends.
 	w.store(refused, 2, "fixed-marker-value")
 	w.mustCompile(statechange.ScopeOrg, w.org)
-	if v, err := open(t, w.fetch(held), heldKey, refused); err != nil || v != "fixed-marker-value" || w.version(held) != seqHeld+1 {
-		t.Fatalf("after the replacement: %q, %v, seq %d", v, err, w.version(held))
+	b = w.fetch(d)
+	if v, err := open(t, b, private, refused); err != nil || v != "fixed-marker-value" || len(b.Secrets) != 1 {
+		t.Fatalf("after the fix: %q, %v, secrets %+v", v, err, b.Secrets)
 	}
-	if ws := w.warnings(held); len(ws) != 0 {
-		t.Fatalf("warnings after the fix: %+v", ws)
+	if ws := w.warnings(d); len(ws) != 0 {
+		t.Fatalf("after the fix: warnings %+v", ws)
+	}
+	if _, ids, _ := w.copyOf(d, res); !slices.Equal(ids, []uuid.UUID{refused}) || w.sealedRows(d) != 1 {
+		t.Fatalf("after the fix: copy %v, %d sealed rows", ids, w.sealedRows(d))
+	}
+}
+
+// TestSecretsCarryRules is plan M22 decision 87 and 89: what carries and what never does.
+func TestSecretsCarryRules(t *testing.T) {
+	const res = "carry:network:wifi:office"
+	// published sets up a device that published res naming a fresh secret, and returns the device and the secret.
+	published := func(w *secretsWorld) (uuid.UUID, uuid.UUID) {
+		sid := uuid.New()
+		w.store(sid, 1, "marker-value")
+		d, _ := w.keyedDevice(compiler.SecretsAgent)
+		w.use(d, res, sid)
+		w.mustCompile(statechange.ScopeDevice, d)
+		if len(w.fetch(d).Secrets) != 1 {
+			t.Fatal("setup: the secret was not published")
+		}
+		w.reset()
+		return d, sid
+	}
+
+	t.Run("old agent after an A/B rollback is never carried", func(t *testing.T) {
+		w := newSecretsWorld(t)
+		d, _ := published(w)
+		w.exec("UPDATE device_status SET agent_version = '0.1.0-alpha.12' WHERE device_id = $1", d)
+		w.mustCompile(statechange.ScopeDevice, d)
+		if len(w.fetch(d).Secrets) != 0 || len(w.carriedOf(d)) != 0 || !slices.Equal(w.droppedOf(d), []string{res}) {
+			t.Fatalf("secrets %+v, carried %v, dropped %v", w.fetch(d).Secrets, w.carriedOf(d), w.droppedOf(d))
+		}
+		if ws := w.warnings(d); len(ws) != 1 || ws[0].code != compiler.WarningSecretsUnsupported {
+			t.Fatalf("warnings %+v", ws)
+		}
+		if _, _, ok := w.copyOf(d, res); ok || w.sealedRows(d) != 0 {
+			t.Fatalf("copy %v, %d sealed rows after the drop", ok, w.sealedRows(d))
+		}
+	})
+
+	t.Run("a missing key with a current agent carries", func(t *testing.T) {
+		w := newSecretsWorld(t)
+		d, _ := published(w)
+		before := w.fetch(d).Secrets
+		w.exec("UPDATE device SET secrets_public_key = NULL, name = 'keyless' WHERE id = $1", d)
+		w.mustCompile(statechange.ScopeDevice, d)
+		if b := w.fetch(d); !slices.Equal(b.Secrets, before) || len(w.carriedOf(d)) != 1 || b.Hostname == nil {
+			t.Fatalf("secrets %+v, carried %v", b.Secrets, w.carriedOf(d))
+		}
+		if ws := w.warnings(d); len(ws) != 1 || ws[0].code != compiler.WarningSecretsCarried ||
+			ws[0].params["reason"] != compiler.WarningSecretsUnsupported {
+			t.Fatalf("warnings %+v", ws)
+		}
+	})
+
+	t.Run("a missing sealed row drops", func(t *testing.T) {
+		w := newSecretsWorld(t)
+		d, _ := published(w)
+		w.use(d, res, w.refusedSecret())
+		w.exec("DELETE FROM device_sealed_secret WHERE device_id = $1", d)
+		w.mustCompile(statechange.ScopeDevice, d)
+		if len(w.fetch(d).Secrets) != 0 || len(w.carriedOf(d)) != 0 || !slices.Equal(w.droppedOf(d), []string{res}) {
+			t.Fatalf("secrets %+v, carried %v, dropped %v", w.fetch(d).Secrets, w.carriedOf(d), w.droppedOf(d))
+		}
+		if ws := w.warnings(d); len(ws) != 1 || ws[0].code != compiler.WarningSecretsUnavailable {
+			t.Fatalf("warnings %+v", ws)
+		}
+	})
+
+	t.Run("a missing copy drops", func(t *testing.T) {
+		w := newSecretsWorld(t)
+		d, _ := published(w)
+		w.use(d, res, w.refusedSecret())
+		w.exec("DELETE FROM device_published_secret_use WHERE device_id = $1", d)
+		w.mustCompile(statechange.ScopeDevice, d)
+		if len(w.carriedOf(d)) != 0 || !slices.Equal(w.droppedOf(d), []string{res}) {
+			t.Fatalf("carried %v, dropped %v", w.carriedOf(d), w.droppedOf(d))
+		}
+	})
+
+	t.Run("a dropping use with a copy is not carried", func(t *testing.T) {
+		w := newSecretsWorld(t)
+		sid := uuid.New()
+		w.store(sid, 1, "marker-value")
+		d, _ := w.keyedDevice(compiler.SecretsAgent)
+		w.use(d, "network:wifi:plain", sid)
+		w.mustCompile(statechange.ScopeDevice, d)
+		w.use(d, "network:wifi:plain", w.refusedSecret())
+		w.mustCompile(statechange.ScopeDevice, d)
+		if len(w.fetch(d).Secrets) != 0 || !slices.Equal(w.droppedOf(d), []string{"network:wifi:plain"}) {
+			t.Fatalf("secrets %+v, dropped %v", w.fetch(d).Secrets, w.droppedOf(d))
+		}
+	})
+
+	// The decision 21 exception: a carried resource keeps the published sealed row of its secret; a fresh resource that
+	// names the same secret in the same compile seals it anew, which replaces the row and the bundle's one entry.
+	t.Run("a fresh seal of a carried secret replaces it for both", func(t *testing.T) {
+		w := newSecretsWorld(t)
+		sid := uuid.New()
+		w.store(sid, 1, "first-marker-value")
+		d, private := w.keyedDevice(compiler.SecretsAgent)
+		w.use(d, "carry:a", sid)
+		w.mustCompile(statechange.ScopeDevice, d)
+		w.reset()
+		w.store(sid, 2, "second-marker-value")
+		w.mu.Lock()
+		w.uses[d] = map[string][]uuid.UUID{"carry:a": {sid, w.refusedSecret()}, "carry:b": {sid}}
+		w.mu.Unlock()
+		w.mustCompile(statechange.ScopeDevice, d)
+		b := w.fetch(d)
+		if len(b.Secrets) != 1 || b.Secrets[0].Version != 2 || len(w.carriedOf(d)) != 1 || w.carriedOf(d)["carry:a"] == nil {
+			t.Fatalf("secrets %+v, carried %v", b.Secrets, w.carriedOf(d))
+		}
+		if v, err := open(t, b, private, sid); err != nil || v != "second-marker-value" {
+			t.Fatalf("the shared secret: %q, %v", v, err)
+		}
+		var version int64
+		if err := w.super.QueryRow(context.Background(), "SELECT secret_version FROM device_sealed_secret WHERE device_id = $1", d).Scan(&version); err != nil || version != 2 {
+			t.Fatalf("sealed row version %d, %v", version, err)
+		}
+		for _, r := range []string{"carry:a", "carry:b"} {
+			if _, ids, ok := w.copyOf(d, r); !ok || !slices.Contains(ids, sid) {
+				t.Fatalf("copy of %s: %v %v", r, ok, ids)
+			}
+		}
+	})
+}
+
+// TestSecretsCarryBudget is plan M22 decision 87: carried uses take the secret budget first, so 256 carried
+// resources and one new one publish a bundle of 256 secrets with the new one dropped as secrets_truncated, which is
+// never carried. secrets_carried rows are outside maxDeviceWarnings.
+func TestSecretsCarryBudget(t *testing.T) {
+	w := newSecretsWorld(t)
+	d, _ := w.keyedDevice(compiler.SecretsAgent)
+	uses := map[string][]uuid.UUID{}
+	for i := range bundle.MaxSecrets {
+		id := uuid.New()
+		w.store(id, 1, fmt.Sprintf("value-%d", i))
+		uses[fmt.Sprintf("carry:r-%03d", i)] = []uuid.UUID{id}
+	}
+	w.mu.Lock()
+	w.uses[d] = uses
+	w.mu.Unlock()
+	w.mustCompile(statechange.ScopeDevice, d)
+	before := w.fetch(d).Secrets
+	if len(before) != bundle.MaxSecrets {
+		t.Fatalf("setup: %d secrets", len(before))
+	}
+
+	// The key is gone (carried with secrets_unsupported); a new resource with a new secret and many dropping resources
+	// join, and the managed name changes so the bundle is published.
+	w.reset()
+	newID := uuid.New()
+	w.store(newID, 1, "new-value")
+	w.mu.Lock()
+	w.uses[d]["carry:a-new"] = []uuid.UUID{newID}
+	for i := range 110 {
+		w.uses[d][fmt.Sprintf("network:drop-%03d", i)] = []uuid.UUID{uuid.New()}
+	}
+	w.mu.Unlock()
+	w.exec("UPDATE device SET secrets_public_key = NULL, name = 'budget' WHERE id = $1", d)
+	w.mustCompile(statechange.ScopeDevice, d)
+	b := w.fetch(d)
+	if b.Hostname == nil || !slices.Equal(b.Secrets, before) || len(w.carriedOf(d)) != bundle.MaxSecrets {
+		t.Fatalf("%d secrets, %d carried, hostname %+v", len(b.Secrets), len(w.carriedOf(d)), b.Hostname)
+	}
+	var truncated, carried, other int
+	for _, ws := range w.warnings(d) {
+		switch {
+		case ws.code == compiler.WarningSecretsTruncated && ws.params["resource_id"] == "carry:a-new":
+			truncated++
+		case ws.code == compiler.WarningSecretsCarried:
+			carried++
+		default:
+			other++
+		}
+	}
+	if truncated != 1 || carried != bundle.MaxSecrets || other != 99 {
+		t.Fatalf("stored warnings: truncated %d, carried %d, other %d", truncated, carried, other)
 	}
 }
 

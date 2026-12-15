@@ -92,9 +92,10 @@ func TestOrganizationForeignKeysReferenceKeyTables(t *testing.T) {
 		AND conrelid::regclass::text || '_org_key' <> confrelid::regclass::text`).Scan(&toKeyTables); err != nil {
 		t.Fatal(err)
 	}
-	if toKeyTables != 61 {
+	if toKeyTables != 62 {
 		t.Errorf("%d child foreign keys reference a key table, want the 58 of ADR 0055 decision 18, "+
-			"device_group_reboot_policy (PDK-1165), device_handover (PDK-1171) and device_sealed_secret (PDK-1186)", toKeyTables)
+			"device_group_reboot_policy (PDK-1165), device_handover (PDK-1171), device_sealed_secret and "+
+			"device_published_secret_use (PDK-1186)", toKeyTables)
 	}
 
 	for _, mutation := range []struct {

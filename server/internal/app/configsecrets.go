@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -182,7 +183,9 @@ func (c *ConfigSecrets) Rotate(ctx context.Context, id uuid.UUID, value []byte) 
 
 // Delete removes a secret and the values sealed from it (audited: config_secret.deleted with name and version) and
 // recompiles the organization's devices, so a device that holds its bundle for the secret is compiled again. A secret
-// a configuration still references (a network profile, PDK-1187) is in_use: their foreign keys refuse the deletion.
+// a configuration still references (a network profile, PDK-1187) is in_use: their foreign keys refuse the deletion. So
+// is one a device's published bundle still names (plan M22 decision 89a): deleting it would drop a network profile the
+// device carries forward and could cut it off; the problem detail counts the devices and says how to find and free them.
 func (c *ConfigSecrets) Delete(ctx context.Context, id uuid.UUID) error {
 	spec := SpecConfigSecretDelete
 	spec.Target = &audit.Target{Type: "config_secret", ID: id.String()}
@@ -194,6 +197,9 @@ func (c *ConfigSecrets) Delete(ctx context.Context, id uuid.UUID) error {
 		rec.SetTarget(audit.Target{Type: "config_secret", ID: id.String(), Display: cur.Name})
 		rec.SetParam("name", cur.Name)
 		rec.SetParam("version", cur.Version)
+		if err := secretPublished(ctx, q, cur.Name, id); err != nil {
+			return err
+		}
 		_, err = q.DeleteConfigSecret(ctx, id)
 		if db.IsForeignKeyViolation(err) {
 			return problem.InUse.WithDetail("a configuration references the secret; remove the reference first")
@@ -208,6 +214,38 @@ func (c *ConfigSecrets) Delete(ctx context.Context, id uuid.UUID) error {
 		rec.StateChanged(statechange.ScopeOrg, org)
 		return nil
 	})
+}
+
+// maxNamedPublishers bounds the devices a refused deletion names in its problem detail.
+const maxNamedPublishers = 5
+
+// secretPublished returns the 409 in_use of deleting a secret that published bundles still name, nil when none does.
+func secretPublished(ctx context.Context, q *pgstore.Queries, name string, id uuid.UUID) error {
+	count, err := q.CountDevicesPublishingSecret(ctx, id)
+	if err != nil {
+		return fmt.Errorf("count devices publishing secret %s: %w", id, err)
+	}
+	if count == 0 {
+		return nil
+	}
+	rows, err := q.ListDevicesPublishingSecret(ctx, pgstore.ListDevicesPublishingSecretParams{SecretID: id, MaxRows: maxNamedPublishers})
+	if err != nil {
+		return fmt.Errorf("list devices publishing secret %s: %w", id, err)
+	}
+	named := make([]string, 0, len(rows))
+	for _, r := range rows {
+		named = append(named, r.Hostname)
+	}
+	list := strings.Join(named, ", ")
+	if more := int(count) - len(named); more > 0 {
+		list += fmt.Sprintf(" and %d more", more)
+	}
+	return problem.InUse.WithDetail(fmt.Sprintf("configuration secret %q is still in the published configuration of %d "+
+		"devices (%s); list them with GET /api/v1/devices?config_secret_id=%s. A device keeps a network profile in its "+
+		"earlier version while the current one cannot be sealed for it (compile warning secrets_carried): fix those "+
+		"devices (their encryption key or agent), or remove the profile or take the devices out of its audience. Once "+
+		"they were compiled without the secret it can be deleted; replacing its value stays possible meanwhile",
+		name, count, list, id))
 }
 
 // validateConfigSecret never names the value in its detail.

@@ -690,6 +690,14 @@ type DeviceOwner struct {
 	AssignedBy     uuid.NullUUID
 }
 
+type DevicePublishedSecretUse struct {
+	OrganizationID uuid.UUID
+	DeviceID       uuid.UUID
+	ResourceID     string
+	Spec           json.RawMessage
+	SecretIds      []uuid.UUID
+}
+
 type DeviceReleaseFile struct {
 	CommandID        uuid.UUID
 	OrganizationID   uuid.UUID

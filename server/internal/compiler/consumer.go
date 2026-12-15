@@ -119,7 +119,7 @@ func (s *consumerState) failed(ctx context.Context, org uuid.UUID, events []stat
 		s.dirty[org] = d
 	}
 	d.force = d.force || slices.ContainsFunc(events, func(ev statechange.Event) bool { return ev.Force })
-	pause, warn := d.retryState.failed(err)
+	pause, warn := d.failed(err)
 	d.notBefore = s.now().Add(pause)
 	if warn {
 		slog.WarnContext(ctx, "compile failed; recompiling the organization later", "organization_id", org,
@@ -132,7 +132,7 @@ func (s *consumerState) failed(ctx context.Context, org uuid.UUID, events []stat
 // succeeded clears org's dirty entry after a compile of the whole organization.
 func (s *consumerState) succeeded(ctx context.Context, org uuid.UUID) {
 	if d := s.dirty[org]; d != nil {
-		slog.InfoContext(ctx, "compile recovered", "organization_id", org, "failed_compiles", d.retryState.succeeded())
+		slog.InfoContext(ctx, "compile recovered", "organization_id", org, "failed_compiles", d.succeeded())
 		delete(s.dirty, org)
 	}
 }
