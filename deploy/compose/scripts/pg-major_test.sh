@@ -34,13 +34,13 @@ done
 mkdir -p "$work/c/scripts"
 cp "$here/lib.sh" "$work/c/scripts/lib.sh"
 printf 'POSTGRES_IMAGE=postgres:19.1@sha256:aa\nAUTHENTIK_POSTGRES_IMAGE=postgres:18.7@sha256:bb\n' >"$work/c/versions.env"
-got="$(env -u PADDOCK_INSTANCE PADDOCK_PG_MAJOR=17 bash -c '. "$1/scripts/lib.sh" && echo "$PADDOCK_PG_MAJOR $AUTHENTIK_PG_MAJOR" &&
+got="$(env -u PADDOCK_INSTANCE -u POSTGRES_IMAGE -u AUTHENTIK_POSTGRES_IMAGE PADDOCK_PG_MAJOR=17 bash -c '. "$1/scripts/lib.sh" && echo "$PADDOCK_PG_MAJOR $AUTHENTIK_PG_MAJOR" &&
   bash -c "echo \$PADDOCK_PG_MAJOR \$AUTHENTIK_PG_MAJOR"' _ "$work/c")"
 got="${got//$'\n'/ }"
 check "lib.sh exports each cluster's major from its own pin (got '$got')" "$([[ $got == "19 18 19 18" ]] && echo 0 || echo 1)"
 printf 'POSTGRES_IMAGE=postgres:19.1@sha256:aa\n' >"$work/c/versions.env"
 rc=0
-out="$(env -u PADDOCK_INSTANCE bash -c '. "$1/scripts/lib.sh"' _ "$work/c" 2>&1)" || rc=$?
+out="$(env -u PADDOCK_INSTANCE -u POSTGRES_IMAGE -u AUTHENTIK_POSTGRES_IMAGE bash -c '. "$1/scripts/lib.sh"' _ "$work/c" 2>&1)" || rc=$?
 check "lib.sh stops when a pin has no major (exit $rc)" \
   "$([[ $rc == 2 ]] && grep -q 'AUTHENTIK_POSTGRES_IMAGE has no PostgreSQL major' <<<"$out" && echo 0 || echo 1)"
 
