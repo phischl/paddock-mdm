@@ -438,6 +438,9 @@ const (
 	CodeUserOffboardingStarted   Code = "user.offboarding_started"
 	CodeUserOffboardingCompleted Code = "user.offboarding_completed"
 	CodeUserOffboardingRetried   Code = "user.offboarding_retried"
+
+	// An organization whose create stopped between its transactions, moved on by the worker (PDK-1340).
+	CodeOrganizationProvisioningAbandoned Code = "organization.provisioning_abandoned"
 )
 
 // Definition documents one code (rendered into docs/compliance/audit-codes.md by `make gen`).
@@ -2578,6 +2581,13 @@ var registry = map[Code]Definition{
 		Params:      []string{"offboarding_id", "username", "steps"},
 		Outcomes:    adminOutcomes,
 		Note:        "steps lists the failed steps that run again. Failure with invalid_state (the offboarding is running or has no failed step) or not_found; denied with forbidden for another role.",
+	},
+	CodeOrganizationProvisioningAbandoned: {
+		Code: CodeOrganizationProvisioningAbandoned, Emitted: true,
+		Description: "The worker moved an organization that stayed in status provisioning for more than 5 minutes to provisioning_failed (actor: system): its create stopped between its transactions, for example on an API restart. The organization can now be created again with the same slug or deleted.",
+		Params:      []string{"slug", "age_seconds"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Platform pseudo-organization; recorded once per abandoned provisioning. age_seconds is the time since the provisioning started. The create's own organization.created event keeps its outcome (usually unknown with error_code reaped) and is not rewritten.",
 	},
 	CodeActionFinalizedUnknown: {
 		Code: CodeActionFinalizedUnknown, Emitted: false,
