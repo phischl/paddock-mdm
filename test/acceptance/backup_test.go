@@ -563,7 +563,8 @@ func TestBackupRotation(t *testing.T) {
 	}
 	// The manifest names the new path once the first mirror round that copies it ended; nothing exposes a round's start
 	// or end, so the wait follows the copy itself: it fails when the bytes of the new path on the target stop growing
-	// for mirrorStall (2 minutes, the role's own bound for a stalled mirror, backuprole.mirrorStall), or when the copy
+	// for mirrorStall (2 minutes, the role's own bound for a stalled mirror, backuprole.mirrorStall; the role counts bytes
+	// read, this check counts the bytes of the files already finished on S3), or when the copy
 	// outlasts the role's per-round budget (mirrorBudget, 10 minutes: the round stops there and the next one, about
 	// 40 s later, continues) plus that round and a minute of margin. The first round after a switch copies the whole new
 	// path (373 s on the devstack, window 4, PDK-1380), so a fixed number would be one run's measurement.
