@@ -379,6 +379,9 @@ its devices from one form.
     notices" help text; the device-group form gains the override. Device apply status shows `network` and
     `desktop` like every resource.
 
+(Decision 42 is extended by decision 42a in "Amendment 2026-12-15 b": the form pre-selects `update_ca_certificates`
+for files below the CA root and warns when it is unselected.)
+
 ### 3.10 Gates and documents (PDK-1192)
 
 45. Gates of §8; runbooks `docs/operations/managed-files.md` (triggers, binary files), `network-profiles.md`
@@ -1043,11 +1046,16 @@ A typical organization is below 0.3 MiB of payload.
 
 ## Amendment 2026-12-15 b (PDK-1184 review)
 
-Trigger: external review 1 of PDK-1184, stated deviations (c) and (d) and minor finding 2. This amendment replaces
-the text of decision 14, adds an exit condition to decision 12 and adds decisions 73–78; it changes no other earlier
-decision. The work is part of PDK-1184 (fix round 1); stub PDK-1184a is folded into it and needs no own branch.
-ADR 0062 decision 4 ("pending triggers are … retried at the next drift pass") stays true and is not amended: the
-exit condition below bounds the retry, it does not remove it.
+Trigger: external review 1 of PDK-1184, stated deviations (c) and (d) and minor finding 2. Revised the same day
+after the review of this amendment (#868) and the maintainer's three conditions relayed by the orchestrator: a
+failing removal trigger is retried and not dropped by an unrelated change (condition accepted: retried until it
+exits 0 or its path or trigger is named again), retries back off, a failing trigger is listed on the attention page,
+and a later bundle that ships the file again ends the retry cleanly. This amendment replaces the text of decision
+14, changes the "once" of decision 12 for removed files, adds to decision 42 and adds decisions 73–81; it changes no
+other earlier decision. Agent work: PDK-1184 (fix round 1; stub PDK-1184a is folded into it). Server and portal work
+for the attention kind: new ticket PDK-1184c. Form work: PDK-1191. ADR 0062 decision 4 ("pending triggers are …
+retried at the next drift pass; a failed trigger fails the files that named it") stays true and is not amended:
+this amendment bounds the frequency of the retry and ends it only for triggers nobody names any more.
 
 ### Decision 14, replaced
 
@@ -1055,135 +1063,217 @@ exit condition below bounds the retry, it does not remove it.
     change, whether or not the file named it (`reconcile.File.RemovalTriggers`, as implemented in PDK-1184). Reason:
     a withdrawn certificate MUST NOT stay trusted because the removed file did not name the trigger or because
     another CA file is still managed; an extra run of `update-ca-certificates` has no side effect. Creating or
-    changing a CA file runs `update_ca_certificates` only when the file names it (F-11-1); see §12 of this amendment.
+    changing a CA file runs `update_ca_certificates` only when the file names it (F-11-1); the portal pre-selects it
+    (decision 42 addition below).
 
-### Exit condition for pending triggers (amends decision 12; PDK-1184)
+### Exit condition, backoff and visibility of pending triggers (amends decision 12; PDK-1184)
 
 73. **Named set.** In every pass that runs triggers (apply and drift, enforce mode), the *named set* is the union of
     (a) the triggers of every `file` resource of the bundle of this pass, read with `reconcile.File.Triggers(r)`
-    (all file resources of the bundle, also those filtered out by the pass or failed in it), and (b) the triggers
-    of every *live removal record* (decision 74). A pending trigger that is not in the named set is *orphaned*.
-    Consequences, binding: a trigger named by two files stays pending while at least one of them is in the bundle
-    and names it; a file that stays in the bundle but no longer names a trigger stops keeping it; a stale file that
-    Paddock forgets without removing it (`left_modified_file`, denied path) keeps nothing; a pending
-    `reload_unit:X` is orphaned when only `restart_unit:X` is named (the restart covers it).
-74. **Removal records.** `reconcile.Managed` gains `Removed map[string]RemovedFile` (`removed_triggers` in
-    `managed.json`, omitempty), keyed by the removed file's path. `reconcile.File.Remove` MUST write the record and
-    make its triggers pending in **one** save of `managed.json` (`Managed.AddRemoval`), in both branches that make
-    removal triggers pending today (file deleted by Paddock; file already deleted locally). A second removal of the
-    same path merges: triggers = union of the old record's and the new ones, `Version` = new, `Tried` = false.
-    A record is *live* while `Tried == false` or `Version == bundle.BundleVersion` of the pass; a record that is
-    `Tried` and belongs to another bundle version is *expired*. Removing a trigger from `PendingTriggers` (exit 0,
-    refused, orphaned) removes it from every record in the same save; a record without triggers is deleted. After
-    the trigger pass ran (all steps attempted, also when some failed), every record is set `Tried = true` in one
-    save. Effect: a removal trigger runs at least once, also when the agent stops between the removal and the
-    trigger pass, and is retried at every drift pass of the same bundle; it is dropped at the first pass of the next
-    bundle version — the moment the server deletes the `file:<path>` status row of the removal (rows missing from a
-    newer report are deleted), so it is retried exactly as long as its failure is visible.
-75. **When the drop happens.** At the start of `apply.Applier.runTriggers`, before the refused-trigger check and
-    before `OrderTriggers`, in one save (`Managed.PruneTriggers`): expired records are deleted, then every orphaned
-    pending trigger is removed from `PendingTriggers`. A dropped trigger is not run in this pass or any later pass.
-    Report-only passes return before this point (decision 13) and drop nothing. Failure attribution of decision 12
-    for removed files changes source: `file:<path>` reports `trigger_failed: <trigger>` for every record with
-    `Tried == false` at the start of the pass that names the failed trigger (this pass's removals and removals the
-    agent did not get to run before a restart); a record with `Tried == true` reports nothing (once). The
-    in-memory `removed` map of `removeStale` is no longer used for attribution.
-76. **Report of a drop (once).** No new audit code, no new event, no server or portal change. The agent reports a
-    dropped trigger through the existing per-resource outcome of `bundle.applied`
-    (`protocol.BundleAppliedResource.Message`, shown in the device's apply status):
-    - For an expired record of path P whose triggers include dropped triggers: an outcome `file:P` with status
-      `applied` and message `trigger_dropped: <t1>, <t2>` (dropped triggers of that record, sorted, joined by
-      `", "`). If the report already holds an outcome for `file:P` (path back in the bundle), the note is added to
-      it only when its status is `applied` (note rule below); a `failed` outcome is left unchanged.
-    - For every other dropped trigger: a note on the outcome of each `file:P` whose trigger list in `managed.json`
-      **at the start of the pass** (snapshot taken in `Applier.apply` before the first resource) named it and whose
-      outcome in this report is `applied`.
-    - Note rule: an empty message becomes `trigger_dropped: …`; a non-empty message gets `"; trigger_dropped: …"`
-      appended. A note never changes the status, `Report.Errors` or `Report.Changed`.
-    - Every dropped trigger is logged once per pass with `slog.WarnContext(ctx, "pending trigger dropped; no managed
-      file names it", "trigger", t)`. A trigger without a source (tampered or hand-edited `managed.json`) is only
-      logged. In a drift pass the outcome is logged, not sent, like every drift outcome today; a drop in a drift
-      pass happens only for such a trigger without a source or after an agent restart, because the named set
-      changes only with a new bundle.
-77. **Delivery semantics: at least once.** A trigger runs at least once after each change that made it pending,
-    unless decision 73 drops it before it ran because no file names it any more. It MAY run more than once: a stop
-    of the agent after the command exited 0 and before `RemovePending` saved runs it again at the next pass; a stop
-    after the trigger was made pending and before the file write runs it although the file did not change. Every
-    trigger kind is idempotent (daemon-reload, rebuild of the CA store, dconf compile, reload, try-restart); a repeat
-    costs at most one more reload or restart. The changelog fragment MUST say "an agent restart does not lose it; a
-    trigger interrupted by a restart runs again", never "neither loses nor repeats it".
-78. **Compatibility.** `removed_triggers` is additive in `managed.json`: an older agent after a rollback ignores and
-    drops it on its next save (its pending triggers then follow the old rule of decision 12); a newer agent reading
-    a file without it gets a nil map. No migration, no bundle or API change.
+    (all file resources of the bundle, also those filtered out by the pass or failed in it), and (b) the triggers of
+    every *removal record* (decision 74). A pending trigger outside the named set is *orphaned*. Binding
+    consequences: a trigger named by two files stays pending while at least one of them is in the bundle and names
+    it; a file that stays in the bundle but no longer names a trigger stops keeping it; a stale file that Paddock
+    forgets without removing it (`left_modified_file`, denied path) keeps nothing. **Reload replaced by restart:** an
+    orphaned `reload_unit:X` for which the named set holds `restart_unit:X` is not dropped but replaced in
+    `PendingTriggers` by `restart_unit:X` (the owed reload is delivered by the restart, which decision 10 already
+    prefers over a reload of the same unit).
+74. **Removal records.** `reconcile.Managed` gains `Removed map[string][]string` (`removed_triggers` in
+    `managed.json`, omitempty): removed file path → its removal triggers that have not exited 0 (sorted, no
+    duplicates). `reconcile.File.Remove` MUST write the record and make the triggers pending in **one** save
+    (`Managed.AddRemoval`), in both branches that make removal triggers pending today (file deleted by Paddock; file
+    already deleted locally); a second removal of the same path merges the trigger lists. A record ends only so:
+    (i) a trigger that exits 0 is removed from `PendingTriggers` and from every record; (ii) **named again** — at the
+    start of the trigger pass, the record of path P is deleted when the bundle of the pass has the resource
+    `file:P`, and a trigger t is removed from every record when a bundle file names t (from then on the named rule of
+    decision 73 keeps or drops it); (iii) a trigger the policy refuses (tampered `managed.json`) is removed from
+    pending and from every record. A record without triggers is deleted. There is no expiry by time, by attempt
+    count or by bundle version: a removal trigger is never dropped before it exited 0 or was named again, so a
+    withdrawn certificate is never left trusted by an unrelated change of the bundle (decision 14).
+75. **Backoff (persisted).** `reconcile.Managed` gains `Retry map[string]TriggerRetry` (`trigger_retry`, omitempty),
+    keyed by pending trigger. After a failed run of a trigger: `Failures++`, `NextAttempt = now +
+    min(apply.TriggerRetryBase × 2^(Failures−1), apply.TriggerRetryMax)` with `TriggerRetryBase = 5 * time.Minute`
+    and `TriggerRetryMax = 24 * time.Hour` (constants in `agent/internal/apply/trigger.go`), i.e. 5, 10, 20, 40,
+    80, 160, 320, 640, 1280 minutes, then every 24 h. Exit 0, drop or refusal deletes the entry. Which steps run: in
+    an **apply pass** (`Applier.Apply`, a bundle arrived) every pending step runs regardless of `NextAttempt`; in a
+    **drift pass** a step runs only when every trigger it covers has no entry or `NextAttempt <= now`.
+    `Applier.TriggersPending()` is replaced by `Applier.TriggersDue() bool` (some pending trigger is due), which the
+    drift loop (`agent/internal/agent/bundles.go::drift`) uses instead. The clock is injected with
+    `Applier.WithClock(now func() time.Time) *Applier` (default `time.Now`; the agent passes `a.d.Now`). The entry
+    survives an agent restart, so a restart does not reset the backoff.
+76. **When the drop happens.** At the start of `apply.Applier.runTriggers`, before the refused-trigger check and
+    before `OrderTriggers`, in one save (`Managed.PruneTriggers`): first records end by rule (ii) of decision 74,
+    then reloads are replaced (decision 73), then every orphaned pending trigger is removed from `PendingTriggers`
+    and `Retry`. A dropped trigger is not run in this pass or any later pass. Report-only passes return before this
+    point (decision 13) and change nothing in `managed.json`. Because the named set changes only with a new bundle,
+    a drop happens in an apply pass, except for a pending trigger without any source (tampered or hand-edited
+    `managed.json`), which a drift pass also drops.
+77. **Reporting (replaces the "once" of decision 12 for removed files).** All through the existing per-resource
+    outcomes of `bundle.applied` and `config.drift_corrected`; no new audit code, no new event type.
+    - **Failure of a removal trigger:** in every pass, `file:P` reports `failed` with `trigger_failed: <trigger>` for
+      every record of P that names a trigger that failed in this pass. Since an apply pass runs every pending step
+      (decision 75), every apply report carries the failure while it persists, and the server keeps the row
+      `failed` (it deletes only rows missing from a newer report). Failures of named triggers are reported as
+      decision 12 says (every file resource of the bundle naming it).
+    - **Success in a drift pass:** when a trigger exits 0 in a drift pass, every resource ID that reports
+      `trigger_failed` for it (the file resources of the bundle naming it and `file:P` of every record that named it
+      before rule (i) removed it) is added to `Report.ChangedIDs`, so the agent sends `config.drift_corrected` and the
+      server sets those rows to `drift_corrected`. Without this a fixed trigger would stay `failed` on the server
+      until the next bundle.
+    - **Failure in a drift pass:** logged as today (`bundles.go::drift`), not sent; the row of the last apply pass
+      stays `failed`, so the failure stays visible.
+    - **Drop (orphaned trigger, decision 76):** an administrator caused it by taking the trigger or its file out of
+      the configuration, so it is reported as information, not as a failure: a note `trigger_dropped: <t1>, <t2>`
+      (sorted, joined by `", "`) on the outcome `file:P` of each file P whose trigger list in `managed.json` **at the
+      start of the pass** (snapshot taken in `Applier.apply` before the first resource) named the dropped trigger,
+      or whose removal record at the start of the pass held it (a path shipped again, decision 81), when that
+      outcome is `applied`; an empty message becomes the note, a non-empty one gets `"; "` and the note
+      appended; a note never changes the status, `Report.Errors` or `Report.Changed`. Every drop is also logged:
+      `slog.WarnContext(ctx, "pending trigger dropped; no managed file names it", "trigger", t)`. The note is best
+      effort: a drop without a source or in a drift pass is only logged, and the server keeps only the first 1024 bytes of a
+      message (`configstatus_ingest.go::boundText`), so the message's beginning (`trigger_failed: …` or the
+      resource's own message) always survives and a long note can lose its tail. A drop never removes a removal
+      trigger (decision 74), so no withdrawn certificate is dropped silently.
+78. **Attention (ticket PDK-1184c, server and portal; new kind, unavoidable).** No existing attention kind lists
+    failed resources (`login_apply_failed` and `sudo_apply_failed` read `device_status.login_state`, not
+    `device_resource_status`). One new branch of `paddock_attention_conditions()`:
+    `SELECT 'trigger_failed', d.id, d.hostname, min(r.occurred_at), count(*)::text, 'trigger_failed:' || d.id::text
+    FROM device_resource_status r JOIN d ON d.id = r.device_id WHERE d.state = 'active' AND r.status = 'failed' AND
+    r.message LIKE 'trigger_failed:%' GROUP BY d.id, d.hostname` (detail: the number of the device's resources
+    failing with a trigger; since: the oldest report among them). The migration MUST add the partial index
+    `device_resource_status_trigger_failed ON device_resource_status (organization_id, device_id) WHERE status =
+    'failed' AND message LIKE 'trigger_failed:%'` and MUST replace the function with its newest body plus this
+    branch and no other change; `paddock_api` and `paddock_worker` already read `device_resource_status` under
+    the policy `tenant` (migration 00090), so no grant changes. OpenAPI `AttentionKind` gains `trigger_failed`
+    (additive) with the detail and since texts above; the portal gains `trigger_failed` in both locales (label
+    "Change trigger failed" / "Änderungsauslöser fehlgeschlagen", action "Open device" like `config_behind`) with
+    severity `warn`; the findings worker turns the kind into an attention finding like every kind (plan M9
+    decisions 30–34). Performance rule as decision 68: `planning_test.go` seeds failed `trigger_failed` rows in the
+    large organization, the plan-boundedness tests stay green, the result document contains `EXPLAIN (ANALYZE)` of
+    the function in the three statistics states; if the branch changes the measured plans, §11 applies (stop).
+    Order: decision 69 extends to PDK-1184c — whichever of PDK-1183b, PDK-1346 and PDK-1184c merges later rebases
+    its function body on the others' migrations and keeps every branch. The row leaves the attention page when the
+    trigger succeeds (decision 77, drift-corrected or the next apply report) or is dropped (next apply report).
+79. **Delivery semantics: at least once.** A trigger runs at least once after each change that made it pending,
+    unless decision 76 drops it before it ran because no file names it any more; a removal trigger is never dropped
+    that way. It MAY run more than once: a stop of the agent after the command exited 0 and before `RemovePending`
+    saved runs it again at the next pass; a stop after the trigger was made pending and before the file write runs
+    it although the file did not change. Every trigger kind is idempotent (daemon-reload, rebuild of the CA store,
+    dconf compile, reload, try-restart); a repeat costs at most one more reload or restart of the named service. The
+    changelog fragment MUST say "an agent restart does not lose it; a trigger interrupted by a restart runs again",
+    never "neither loses nor repeats it".
+80. **Compatibility and A/B rollback.** `removed_triggers` and `trigger_retry` are additive in `managed.json`. After
+    an A/B rollback the older agent ignores both and drops them at its next save; its pending triggers then follow
+    the old rule of decision 12 (retried at every drift pass, no backoff, no exit condition) until the newer agent
+    returns; that agent starts without records or backoff for the triggers still pending, so those are kept only
+    while a bundle file names them. Accepted for alpha (agents roll back rarely, the CA rule of decision 14 does not
+    depend on the record). A newer agent reading a file without the fields gets nil maps. No migration of
+    `managed.json`, no bundle change.
+81. **A later bundle that ships the file again** ends a failing removal trigger cleanly (rule (ii) of decision 74):
+    the record of the path is deleted in the first pass of that bundle; if the file names the trigger, the trigger
+    stays pending, runs in that apply pass and, on exit 0, leaves `PendingTriggers` and `Retry`; if it does not name
+    it, it is dropped with the note of decision 77. No `file:P` failure remains in the report.
+
+### Addition to decision 42 (PDK-1191)
+
+42a. The managed-file form pre-selects `update_ca_certificates` in the trigger picker when the path lies below
+     `/usr/local/share/ca-certificates/paddock/` (on create, and on edit when the path is changed into the CA root),
+     and shows an inline warning alert while a file below the CA root has the trigger unselected: the certificate
+     is written but not trusted until the trust store is rebuilt. The warning does not block saving.
 
 ### Interfaces (binding)
 
 ```go
-// agent/internal/reconcile/managed.go
-// RemovedFile is a removed managed file whose removal triggers have not all exited 0 (plan M22 decision 74).
-type RemovedFile struct {
-	Triggers []string `json:"triggers"` // sorted, no duplicates
-	Version  int64    `json:"version"`  // bundle.BundleVersion of the pass that removed the file
-	Tried    bool     `json:"tried"`    // set after the first trigger pass that ran them
+// agent/internal/reconcile/managed.go — Managed gains:
+//   Removed map[string][]string     `json:"removed_triggers,omitempty"` // path → removal triggers not yet exited 0
+//   Retry   map[string]TriggerRetry `json:"trigger_retry,omitempty"`    // pending trigger → backoff
+
+// TriggerRetry is the backoff of a pending trigger that failed (plan M22 decision 75).
+type TriggerRetry struct {
+	Failures    int       `json:"failures"`
+	NextAttempt time.Time `json:"next_attempt"`
 }
 
-// Managed gains:
-//   Removed map[string]RemovedFile `json:"removed_triggers,omitempty"`
+// AddRemoval makes triggers pending and records them for path, merged with an existing record, in one save; it
+// returns the triggers that were not pending before (for the rollback of a failed deletion).
+func (m *Managed) AddRemoval(path string, triggers []string) ([]string, error)
 
-// AddRemoval makes triggers pending and records path as removed under version, in one save; it returns the
-// triggers that were not pending before (for the rollback of a failed deletion).
-func (m *Managed) AddRemoval(path string, triggers []string, version int64) ([]string, error)
+// PruneTriggers applies decision 76 in one save: it ends the records of the paths in bundlePaths and removes from
+// every record the triggers in named, replaces orphaned reloads whose unit has a named restart, and removes every
+// remaining orphan from PendingTriggers and Retry. It returns the dropped triggers, sorted.
+func (m *Managed) PruneTriggers(named []string, bundlePaths []string) (dropped []string, err error)
 
-// PruneTriggers deletes the expired records (Tried and Version != version), then removes from PendingTriggers every
-// trigger that is neither in named nor in a live record, in one save. It returns the dropped triggers (sorted) and
-// the expired records by path.
-func (m *Managed) PruneTriggers(named []string, version int64) (dropped []string, expired map[string]RemovedFile, err error)
+// Failed records a failed run of t at now with the backoff of decision 75 and saves.
+func (m *Managed) Failed(t string, now time.Time, base, max time.Duration) error
 
-// MarkRemovalsTried sets Tried on every record and saves once (no save when nothing changed).
-func (m *Managed) MarkRemovalsTried() error
+// RemovePending (existing) additionally removes the triggers from every record and from Retry, deleting empty
+// records, in the same save.
 
-// RemovePending (existing) additionally removes the triggers from every record and deletes empty records.
-
-// agent/internal/reconcile/file.go
-func (f *File) Remove(path string, version int64) error // was Remove(path string); version = b.BundleVersion
+// agent/internal/apply/trigger.go
+const (
+	TriggerRetryBase = 5 * time.Minute
+	TriggerRetryMax  = 24 * time.Hour
+)
 
 // agent/internal/apply/apply.go
-func (a *Applier) runTriggers(ctx context.Context, b *bundle.Bundle, rep *Report, before map[string][]string)
-// before = maps.Clone of Managed.Triggers taken in Applier.apply before the first resource of the pass.
+func (a *Applier) WithClock(now func() time.Time) *Applier
+func (a *Applier) TriggersDue() bool // replaces TriggersPending
+func (a *Applier) runTriggers(ctx context.Context, b *bundle.Bundle, rep *Report, before triggerSnapshot, applyPass bool)
+
+// triggerSnapshot (unexported) holds Files map[string][]string (Managed.Triggers) and Removed map[string][]string.
+// before = maps.Clone of Managed.Triggers and of Managed.Removed, taken in Applier.apply before the first resource;
+// applyPass = the removeStale argument of Applier.apply.
 ```
 
-A failed deletion in `File.Remove` MUST roll back with `RemovePending(added...)` as today and MUST also delete the
-record it created (or restore the previous record when it merged), in one save.
+`File.Remove(path string) error` keeps its signature. A failed deletion in `File.Remove` MUST roll back with
+`RemovePending(added...)` as today and MUST restore the previous record of the path (none, or the one it merged
+into), in the same save.
 
 ### Additions to §8, §9, §11 and §12
 
-- §8 (PDK-1184, `fakesys`, `agent/internal/apply/trigger_test.go` and `reconcile/trigger_test.go`):
-  1. A file stays in the bundle and its list changes from `[restart_unit:a.service]` to `[]` while `restart_unit:a.service`
-     is pending (failed before): nothing runs, `managed.json` no longer holds it, the file's outcome is `applied`
-     with message `trigger_dropped: restart_unit:a.service`.
-  2. Two files name `dconf_update`; one leaves the bundle and the trigger fails: it stays pending and runs again at
-     the next drift pass; the remaining file reports `trigger_failed: dconf_update`.
-  3. A unit file naming `restart_unit:foo.service` is removed together with its unit and the trigger fails: `file:<path>`
-     reports `trigger_failed` in that pass; the drift passes of the same bundle retry it without a report; the first
-     pass of the next bundle version runs nothing for it, `managed.json` holds neither the trigger nor the record,
-     and the report holds `file:<path>` `applied` with `trigger_dropped: restart_unit:foo.service`.
-  4. Stop between removal and trigger pass (simulated: `managed.json` with a record `Tried=false` and the pending
-     trigger, loaded by a new applier) and the next pass has a **new** bundle version: the trigger runs once and,
-     on failure, `file:<path>` reports `trigger_failed`.
-  5. Removing a CA-root file that does not name `update_ca_certificates` runs `update-ca-certificates` (decision 14).
-  6. A pending trigger without any source in `managed.json`: dropped, not run, logged, no report outcome.
-  7. Report-only pass with orphaned pending triggers and expired records: `managed.json` unchanged.
-  8. `Managed` round trip: `removed_triggers` survives save/load; a `managed.json` without it loads.
-- §9: **F-11-3** Given a managed file whose trigger can no longer succeed because its file or its trigger was taken
-  out of the configuration, then the device stops running it at the latest when the next configuration arrives, an
-  operator sees the trigger once as `trigger_dropped` in the device's apply status, and a user of the device notices
-  nothing.
-- §11: stop when a removal trigger could be dropped before it ran once; when the drop report would need a new audit
-  code, event type, server or portal change; when `managed.json` would need a field beyond `removed_triggers`.
-- §12: a failing removal trigger is retried at every drift pass until the next bundle version; on a device whose
-  configuration does not change for a long time this is a failing command per drift pass, visible as
-  `trigger_failed` on `file:<path>` the whole time (accepted: bounded by the administrator's next change, cheap,
-  and the alternative is a trigger that is never retried after one transient failure). Open point for PDK-1191 and
-  PDK-1192, not decided here: a new or changed CA file that does not name `update_ca_certificates` is written but
-  not trusted until something rebuilds the store; default: unchanged agent behaviour, the portal form of PDK-1191
-  pre-selects the trigger for files below the CA root.
+- §8 (PDK-1184, `fakesys`, `agent/internal/apply/trigger_test.go`, `reconcile/trigger_test.go`,
+  `agent/bundles_test.go`):
+  1. A file stays in the bundle and its list changes from `[restart_unit:a.service]` to `[]` while
+     `restart_unit:a.service` is pending: nothing runs, `managed.json` holds neither the trigger nor a retry entry,
+     the file's outcome is `applied` with message `trigger_dropped: restart_unit:a.service`.
+  2. Two files name `dconf_update`; one leaves the bundle and the trigger fails: it stays pending, the remaining
+     file reports `trigger_failed: dconf_update`.
+  3. A pending `reload_unit:a.service` whose file now names `restart_unit:a.service` only: `systemctl try-restart
+     a.service` runs, no reload, nothing reported as dropped.
+  4. A CA file that does not name `update_ca_certificates` is removed (bundle v2) and `update-ca-certificates`
+     fails: `file:<path>` reports `failed` with `trigger_failed: update_ca_certificates`; a drift pass before
+     `NextAttempt` runs nothing; a drift pass after it runs it (fake clock); an apply pass of an **unrelated** bundle
+     v3 (no file at that path) runs it again and reports `file:<path>` `failed` again; the record survives all of
+     it; after 9 failures `NextAttempt − now` is 24 h and stays 24 h.
+  5. Same start as 4, then a drift pass in which it exits 0: `managed.json` holds no pending trigger, record or retry
+     entry, and the drift report's `ChangedIDs` contains `file:<path>`.
+  6. **Condition 3:** same start as 4, then bundle v4 ships the CA file at the same path naming
+     `update_ca_certificates` and the command succeeds: it runs exactly once in that apply pass, the report holds
+     exactly one outcome `file:<path>` with status `applied` and an empty message, `managed.json` holds no pending
+     trigger, record or retry entry. Variant: v4 ships the file without the trigger → nothing runs, the outcome is
+     `applied` with `trigger_dropped: update_ca_certificates`, `managed.json` clean.
+  7. Stop between removal and trigger pass (simulated: `managed.json` with record and pending trigger, loaded by a new
+     applier): the next pass runs the trigger, also when it is a drift pass.
+  8. Backoff survives a restart: a `trigger_retry` entry with `NextAttempt` in the future, loaded by a new applier,
+     makes a drift pass run nothing and `TriggersDue()` false.
+  9. A pending trigger without any source: dropped, not run, logged, no report outcome. Report-only pass with
+     orphans and records: `managed.json` byte-identical afterwards.
+  10. `Managed` round trip of `removed_triggers` and `trigger_retry`; a `managed.json` without them loads.
+- §8 (PDK-1184c): the attention branch lists a device with a `failed` `trigger_failed: …` row and not one with a
+  `failed` row of another message or an `applied` row; the row leaves the list after a `drift_corrected` upsert and
+  after a report without it; planning tests and `EXPLAIN` as decision 78.
+- §9: **F-11-3** Given a change trigger that keeps failing on a device, then an operator sees the device on the
+  attention page and the failing file in its apply status until the trigger succeeds or is taken out of the
+  configuration; the device keeps working, and at most the named service is reloaded or restarted again at each
+  retry, no more often than the backoff allows. Given a trigger or its file is taken out of the configuration, then
+  the device stops running it when the next configuration arrives; an operator usually sees `trigger_dropped` in the
+  device's apply status (a drop without a source is only in the device log). Given a removed CA file, then the
+  device keeps retrying the trust store rebuild until it succeeds or the file is shipped again.
+- §11: stop when a removal trigger could be dropped other than by decision 74 (i)–(iii); when the drop report would
+  need a new audit code, event type or server change outside PDK-1184c; when `managed.json` would need a field
+  beyond `removed_triggers` and `trigger_retry`; when the attention branch changes the measured plans.
+- §12: a removal trigger that can never succeed (for example `restart_unit` of a unit whose file was removed with
+  it) is retried every 24 h for as long as nobody names it or its path again, and the device stays on the attention
+  page. Accepted: cheap, visible, and the administrator ends it by shipping the path again or by fixing the device;
+  the alternative — dropping it — could leave a withdrawn certificate trusted. A trigger whose first failure happens
+  in a drift pass (agent restart between removal and trigger pass) is visible only after the next apply report.
