@@ -561,11 +561,13 @@ func TestBackupRotation(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 	}
-	// The manifest names the new path once the mirror lane that copies it ended. The one measurement is end to end,
-	// from the fulls' end to the manifest, under load 10-28: 3m24s (PDK-1380, occurrence 3), including any lane still
-	// copying the b4 set. The wait is that plus a minute of margin; the 3x stack run measures it again. It stays below the
-	// mirror budget of 10 minutes a lane may hold.
-	const mirrorWait = 3*time.Minute + 24*time.Second + time.Minute
+	// The manifest names the new path once the mirror round that copies it ended. That first round after the switch
+	// copies the whole new repository path: 373 s as a round, 384-386 s from the fulls' end to the manifest (window 4,
+	// PDK-1380; the pre-switch runs took 449-464 s), against about 40 s for a normal round. A round already running at
+	// the fulls' end does not carry them, so one normal round may come first: 386 s + 40 s + 1 minute of margin. It
+	// stays below the mirror budget of 10 minutes a lane may hold; the earlier 3m24s (window 2, under load 10-28) was
+	// from a stack whose first round was shorter.
+	const mirrorWait = 386*time.Second + 40*time.Second + time.Minute
 	waitTargetManifest(t, client, mirrorWait, "the new key's path with a full of both stanzas", func(m backupManifest) bool {
 		return m.KeyID == g.KeyID && m.Contents.PgBackRest.Path == newPath && m.lastFull("paddock").After(after) &&
 			m.lastFull("authentik").After(after)
