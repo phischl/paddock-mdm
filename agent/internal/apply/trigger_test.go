@@ -421,8 +421,8 @@ func TestBackoffSurvivesRestart(t *testing.T) {
 	tr.clean(t)
 }
 
-// TestTriggerWithoutSourceDropped (§8 item 9): a pending trigger nobody names is dropped and never run; a
-// report-only pass leaves managed.json byte-identical.
+// TestTriggerWithoutSourceDropped (§8 item 9): an apply pass drops a pending trigger nobody names and never runs it
+// (a drift pass does not prune, see TestDriftDoesNotPrune); a report-only pass leaves managed.json byte-identical.
 func TestTriggerWithoutSourceDropped(t *testing.T) {
 	ctx := context.Background()
 	tr := newTrig(t)
@@ -446,7 +446,7 @@ func TestTriggerWithoutSourceDropped(t *testing.T) {
 	}
 
 	tr.sys.FailCmd = "systemctl daemon-reload"
-	rep := tr.drift(ctx, triggerBundle(t, 1, "", nil))
+	rep := tr.a.Apply(ctx, triggerBundle(t, 1, "", nil))
 	if calls := tr.sys.TakeCalls(); !slices.Equal(calls, []string{"systemctl daemon-reload"}) {
 		t.Fatalf("only the removal trigger runs: %v", calls)
 	}
@@ -612,4 +612,100 @@ func TestIsSecurityTrigger(t *testing.T) {
 			t.Errorf("%s", tc.t)
 		}
 	}
+}
+
+// TestDriftDoesNotPrune (review 2, main §M20): a bundle wrote a file whose trigger became pending, the agent stopped
+// before the trigger pass and restarted on its older cached bundle, which does not name the trigger. A drift pass on
+// that bundle (server unreachable) must not drop it; when the newer bundle arrives and the file already matches, the
+// trigger has run exactly once.
+func TestDriftDoesNotPrune(t *testing.T) {
+	ctx := context.Background()
+	tr := newTrig(t)
+	v1 := triggerBundle(t, 1, "", map[string][]string{"/etc/a.conf": nil})
+	tr.a.Apply(ctx, v1)
+	v2 := triggerBundle(t, 2, "-v2", map[string][]string{"/etc/a.conf": {"dconf_update"}})
+	// The write of v2's file, then a stop before its trigger pass: the file reconciler alone.
+	f := &reconcile.File{Sys: tr.sys, Managed: tr.managed(t)}
+	if res := f.Apply(ctx, v2.Resources[0]); res.Status != reconcile.Changed {
+		t.Fatalf("v2 write %+v", res)
+	}
+	tr.sys.TakeCalls()
+	tr.restart(t)
+	tr.drift(ctx, v1)
+	if m := tr.managed(t); len(m.PendingTriggers) != 0 {
+		t.Fatalf("pending after the drift pass %v", m.PendingTriggers)
+	}
+	tr.a.Apply(ctx, v2)
+	if calls := tr.sys.TakeCalls(); !slices.Equal(calls, []string{"dconf update"}) {
+		t.Fatalf("calls over drift pass and v2: %v", calls)
+	}
+	tr.clean(t)
+}
+
+// TestStopDuringTriggerPass (review 2): a trigger cut off by the agent's stop is no failure: no backoff, no count
+// toward the cap, no report; it stays pending.
+func TestStopDuringTriggerPass(t *testing.T) {
+	tr := newTrig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	tr.sys.FailCmd = "systemctl try-restart a.service"
+	b := triggerBundle(t, 1, "", map[string][]string{"/etc/a.conf": {"restart_unit:a.service"}})
+	cancel()
+	rep := tr.a.Apply(ctx, b)
+	if r, _ := outcome(rep, "file:/etc/a.conf"); r.Status != protocol.ResourceApplied || r.Message != "" {
+		t.Fatalf("outcome %+v", r)
+	}
+	if m := tr.managed(t); !slices.Equal(m.PendingTriggers, []string{"restart_unit:a.service"}) || len(m.Retry) != 0 {
+		t.Fatalf("pending %v, retry %v", m.PendingTriggers, m.Retry)
+	}
+}
+
+// TestSecurityRemovalTriggersNeverCapped (review 2, decision 83): removal-record dconf_update and
+// systemd_daemon_reload failing 12 times stay pending with a 24 h backoff.
+func TestSecurityRemovalTriggersNeverCapped(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ trigger, cmd string }{
+		{"dconf_update", "dconf update"}, {"systemd_daemon_reload", "systemctl daemon-reload"},
+	} {
+		tr := newTrig(t)
+		tr.a.Apply(ctx, triggerBundle(t, 1, "", map[string][]string{"/etc/a.conf": {tc.trigger}}))
+		tr.sys.FailCmd = tc.cmd
+		other := triggerBundle(t, 2, "", map[string][]string{"/etc/x.conf": nil})
+		var rep apply.Report
+		for range 12 {
+			rep = tr.a.Apply(ctx, other)
+		}
+		m := tr.managed(t)
+		if r := m.Retry[tc.trigger]; r.Failures != 12 || r.NextAttempt.Sub(tr.now) != 24*time.Hour ||
+			!slices.Equal(m.PendingTriggers, []string{tc.trigger}) || !slices.Equal(m.Removed["/etc/a.conf"], []string{tc.trigger}) {
+			t.Fatalf("%s: retry %+v, pending %v, removed %v", tc.trigger, r, m.PendingTriggers, m.Removed)
+		}
+		if r, _ := outcome(rep, "file:/etc/a.conf"); r.Status != protocol.ResourceFailed || r.Message != "trigger_failed: "+tc.trigger {
+			t.Fatalf("%s: %+v", tc.trigger, r)
+		}
+	}
+}
+
+// TestRetriesExhaustedInDriftPass (review 2, decision 83): the 10th failure in a drift pass drops the removal trigger
+// and reports file:P as drift corrected, so the server row leaves failed.
+func TestRetriesExhaustedInDriftPass(t *testing.T) {
+	ctx := context.Background()
+	tr := newTrig(t)
+	tr.a.Apply(ctx, triggerBundle(t, 1, "", map[string][]string{"/etc/a.conf": {"restart_unit:a.service"}}))
+	tr.sys.FailCmd = "systemctl try-restart a.service"
+	empty := triggerBundle(t, 2, "", nil)
+	tr.a.Apply(ctx, empty)
+	for i := 2; i <= 10; i++ {
+		tr.now = tr.managed(t).Retry["restart_unit:a.service"].NextAttempt
+		rep := tr.drift(ctx, empty)
+		if i < 10 {
+			if len(rep.ChangedIDs) != 0 || tr.managed(t).Retry["restart_unit:a.service"].Failures != i {
+				t.Fatalf("failure %d: %+v", i, rep)
+			}
+			continue
+		}
+		if !slices.Equal(rep.ChangedIDs, []string{"file:/etc/a.conf"}) {
+			t.Fatalf("10th failure: %+v", rep)
+		}
+	}
+	tr.clean(t)
 }

@@ -63,11 +63,12 @@ func (a *Applier) snapshot() triggerSnapshot {
 	return triggerSnapshot{Files: clone(a.file.Managed.Triggers), Removed: clone(a.file.Managed.Removed)}
 }
 
-// runTriggers is the trigger pass of plan M22 decisions 10–12 and 73–83. It drops the pending triggers no file and no
-// removal record names any more, then runs every pending trigger once in the order of decision 10 — in a drift pass
-// only those whose backoff ended. A trigger that exits 0, or whose unit no longer exists, leaves pending; a failed
-// one backs off and fails every file resource of b that names it and every removal record that holds it, unless it
-// is a removal trigger outside the security set that reached TriggerRemovalMaxFailures, which is dropped.
+// runTriggers is the trigger pass of plan M22 decisions 10–12 and 73–83. In an apply pass it drops the pending
+// triggers no file and no removal record names any more; it then runs every pending trigger once in the order of
+// decision 10 — in a drift pass only those whose backoff ended. A trigger that exits 0, or whose unit no longer
+// exists, leaves pending; a failed one backs off and fails every file resource of b that names it and every removal
+// record that holds it, unless it is a removal trigger outside the security set that reached
+// TriggerRemovalMaxFailures, which is dropped. A run cut off by the agent's stop ends the pass and changes nothing.
 func (a *Applier) runTriggers(ctx context.Context, b *bundle.Bundle, rep *Report, before triggerSnapshot, applyPass bool) {
 	m := a.file.Managed
 	if len(m.PendingTriggers) == 0 {
@@ -87,14 +88,16 @@ func (a *Applier) runTriggers(ctx context.Context, b *bundle.Bundle, rep *Report
 			paths = append(paths, s.Path)
 		}
 	}
-	dropped, err := m.PruneTriggers(named, paths)
-	if err != nil {
-		slog.ErrorContext(ctx, "recording dropped triggers failed", "error", err)
-	}
-	for _, t := range dropped {
-		slog.WarnContext(ctx, "pending trigger dropped; no managed file names it", "trigger", t)
-	}
+	// Only a pass with a bundle that arrived prunes: a drift pass may run on an older cached bundle than the one whose
+	// write made a trigger pending (a stop before the trigger pass), and must not drop what that newer bundle named.
 	if applyPass {
+		dropped, err := m.PruneTriggers(named, paths)
+		if err != nil {
+			slog.ErrorContext(ctx, "recording dropped triggers failed", "error", err)
+		}
+		for _, t := range dropped {
+			slog.WarnContext(ctx, "pending trigger dropped; no managed file names it", "trigger", t)
+		}
 		noteDropped(rep, dropped, before)
 	}
 	steps := reconcile.OrderTriggers(m.PendingTriggers)
@@ -139,6 +142,10 @@ func (a *Applier) runTriggers(ctx context.Context, b *bundle.Bundle, rep *Report
 			continue
 		}
 		runErr := reconcile.RunTrigger(ctx, a.sys, st.Trigger)
+		if runErr != nil && ctx.Err() != nil {
+			// The agent is stopping: no failure, backoff or cap count; the trigger stays pending for the next start.
+			return
+		}
 		if runErr == nil {
 			ids := reporters(st.Covers)
 			if err := m.RemovePending(st.Covers...); err != nil {
