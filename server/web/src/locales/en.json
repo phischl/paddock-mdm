@@ -998,6 +998,7 @@
       "imported": "Agent {version} is published. Start its rollout from the release page.",
       "openRelease": "Open agent {version}",
       "problems": {
+        "invalid_request": "The release was refused. If the cause is a signature file, note that only Ed25519 minisign keys are supported and signature files are at most 4 KiB: create a key with `minisign -G -E` (Go tool v0.4+) or the reference minisign `-G`, and sign the release again.",
         "upstream_unavailable": "The artifact store did not answer. Nothing was rolled out; try the import again."
       }
     }
