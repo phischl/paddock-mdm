@@ -52,6 +52,8 @@ const (
 	TypeWatch = "watch"
 	// TypeSoftware is the type and ID of the resource the agent makes of the software section (ADR 0042 decision 2).
 	TypeSoftware = "software"
+	// TypeDesktop is the type and ID of the resource the agent makes of the desktop section (ADR 0062).
+	TypeDesktop = "desktop"
 )
 
 // Bundle is the desired state of one device.
