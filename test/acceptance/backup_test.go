@@ -427,6 +427,22 @@ func newestFull(t *testing.T, service string) (time.Time, string, bool) {
 	return newest, strings.TrimSpace(path), !newest.IsZero()
 }
 
+// lastFullEnd returns the end of the newest full backup of service, from the state file run.sh decides the next
+// scheduled full by; ok is false while the file is missing or unreadable.
+func lastFullEnd(t *testing.T, service string) (time.Time, bool) {
+	t.Helper()
+	ctx := testContext(t, time.Minute)
+	out, err := stack.ComposeBackup(ctx, nil, "exec", "-T", service, "cat", "/var/lib/pgbackrest/last-full")
+	if err != nil {
+		return time.Time{}, false
+	}
+	sec, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil || sec <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(sec, 0), true
+}
+
 // TestBackupRotation is gate B4: a second confirmed key retires the first, pgBackRest takes a full backup in the new
 // key's repository path at once (a new path makes a full due, whatever the schedule's interval), and the old path
 // stays.
@@ -454,24 +470,34 @@ func TestBackupRotation(t *testing.T) {
 		preSwitchWindow = 15*time.Second + 10*time.Second + 90*time.Second + time.Minute
 		fullInterval    = 20 * time.Minute // PADDOCK_BACKUP_FULL_INTERVAL_S of compose.backup.dev.yaml
 	)
-	// A service whose newest full is older than fullInterval - preSwitchWindow gets its scheduled full inside the window:
-	// wait for it first. It starts at most preSwitchWindow after now (or is overdue already), and it takes a full with
-	// its verify (90 s) plus a pgbackrest loop pause (10 s) and, if the wait for the checkpoint applies (the
-	// scheduled full is not fast), checkpoint_timeout (5 min); the minute is margin.
-	for _, service := range []string{"pgbackrest", "pgbackrest-authentik"} {
-		newest, _, _ := newestFull(t, service)
-		if time.Since(newest) <= fullInterval-preSwitchWindow {
-			continue
-		}
-		waitEnd := time.Now().Add(preSwitchWindow + 5*time.Minute + 90*time.Second + 10*time.Second + time.Minute)
-		for {
-			if at, _, ok := newestFull(t, service); ok && at.After(newest) {
-				break
+	// run.sh decides that a scheduled full is due from last-full, the END of the newest full (full_due), not from the
+	// label's start: a service whose last-full is older than fullInterval - preSwitchWindow gets its scheduled full
+	// inside the window, so the test waits for it first. Such a full is overdue or starts within preSwitchWindow, and takes
+	// a pgbackrest loop pause (10 s), the checkpoint wait it does not skip (checkpoint_timeout 5 min) and a full with its
+	// verify (90 s); the minute is margin. A wait of one service can age the other, so the pass repeats until one whole
+	// pass waited for nothing: then every last-full is at most fullInterval - preSwitchWindow old and stays below
+	// fullInterval for the window after it. The pre-wait as a whole is bounded by two such waits per service.
+	const scheduledFull = preSwitchWindow + 10*time.Second + 5*time.Minute + 90*time.Second + time.Minute
+	services := []string{"pgbackrest", "pgbackrest-authentik"}
+	preWaitEnd := time.Now().Add(time.Duration(2*len(services)) * scheduledFull)
+	for waited := true; waited; {
+		waited = false
+		for _, service := range services {
+			last, ok := lastFullEnd(t, service)
+			if ok && time.Since(last) <= fullInterval-preSwitchWindow {
+				continue
 			}
-			if time.Now().After(waitEnd) {
-				t.Fatalf("%s: no scheduled full after %s (newest was due to run within the window)", service, newest)
+			waited = true
+			for {
+				if now, ok := lastFullEnd(t, service); ok && now.After(last) {
+					break
+				}
+				if time.Now().After(preWaitEnd) {
+					t.Fatalf("%s: no scheduled full finished before the b4 request within the pre-wait (last-full %s, interval %s)",
+						service, last, fullInterval)
+				}
+				time.Sleep(time.Second)
 			}
-			time.Sleep(time.Second)
 		}
 	}
 	fresh, _ := requestBackupRuns(t, a, []string{"postgres", "authentik"}, "b4 before the switch")
