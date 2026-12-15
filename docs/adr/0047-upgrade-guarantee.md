@@ -84,3 +84,16 @@ exist. ADR 0022 lists "upgrade smoke from the previous release" as a follow-up.
 - − alpha.9 inherits the guarantee from alpha.8: its maintenance bundle is bound by decision 2.
 - Follow-ups: ADR 0013 amendment (window per release until 0.1.0); plan M15 provides `./paddock backup now` and
   `./paddock restore`; when 0.1.0 is cut, decision 2's agent window reverts to ADR 0013's minor-version rule.
+
+## Amendment 2026-12-10 — rollback after a PostgreSQL major upgrade (ADR 0064)
+
+Decision 3 says that a rollback after a schema change restores the labelled pre-upgrade pgBackRest set with release
+N's own `restore.sh`. For an upgrade that moves a PostgreSQL cluster to the next major, ADR 0064 decision 3 holds
+instead: `./paddock rollback` starts release N on the old cluster, which `pg_upgrade` in copy mode left untouched in
+`/var/lib/postgresql/<old major>/docker` and which holds the state at the moment the upgrade stopped the stack. No
+restore runs for that cluster. Before release N's backup role starts, the new release's pgBackRest runs
+`stanza-upgrade` for the old cluster. What was written on the new major is lost, as with every rollback after a
+schema change. Clusters that did not change their major in that upgrade (Authentik's, while it stays on 18) follow
+decision 3 unchanged. The rollback window stays one release: the old cluster's directory is removed by the upgrade to
+the release after next (ADR 0064 decision 6). Decision 5's CI job proves this path for the release that moves the
+major (upgrade, probe, rollback, probe, upgrade again, restore drill on the new major).
