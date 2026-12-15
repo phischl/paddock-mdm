@@ -13226,7 +13226,7 @@ components:
       description: The gateway of a WireGuard profile.
       required: [public_key, endpoint, allowed_ips]
       properties:
-        public_key: { type: string, description: The gateway's public key, standard base64 of 32 bytes. }
+        public_key: { type: string, description: "The gateway's public key, standard base64 of 32 bytes." }
         endpoint: { type: string, description: "host:port of the gateway." }
         allowed_ips:
           type: array

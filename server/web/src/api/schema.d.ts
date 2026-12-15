@@ -9126,7 +9126,7 @@ export interface components {
         };
         /** @description The gateway of a WireGuard profile. */
         NetworkWireGuardPeer: {
-            /** @description The gateway's public key */
+            /** @description The gateway's public key, standard base64 of 32 bytes. */
             public_key: string;
             /** @description host:port of the gateway. */
             endpoint: string;
