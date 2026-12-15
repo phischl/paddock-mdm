@@ -5,7 +5,7 @@ the server side only; no scheduled rotation; no notification for a gateway that 
 only through the managed tunnel is not supported, documented and shown when a profile is created). It replaces the
 WireGuard parts of ADR 0063 (option D2 as far as WireGuard goes, option E2, decision 5's table
 `network_wireguard_peer`, decision 6). Implemented in 0.1.0-alpha.13, plan
-`docs/plans/M22-extended-configuration.md`.
+`docs/plans/M22-extended-configuration.md`. Who gave which answer is corrected in the amendment of 2026-12-15 a.
 
 ## Context
 
@@ -209,3 +209,33 @@ Follow-ups: plan M22 (tickets PDK-1187, PDK-1188, PDK-1345, PDK-1346, PDK-1191, 
    the time of the last fetch. A notification kind is a follow-up ticket.
 4. **Supported topology (decision 11).** A Paddock server reachable only through the managed tunnel is not
    supported. The runbook says so and the portal says so in the form that creates a WireGuard profile.
+
+## Amendment 2026-12-15 a — who answered which question; the immediate rotation of plan M22
+
+Wording and one missing reference; no decision changes.
+
+1. **Attribution of the answers.** The status line and the section "Maintainer answers" present all four answers as
+   the maintainer's. The record (decisions-alpha13 §2) says:
+   - answer 1 (a Lock or Destroy ends the device's VPN peer; record question 2), answer 2 (no scheduled rotation;
+     question 3) and answer 4 (a server reachable only through the managed tunnel is not supported; question 5) are
+     the maintainer's;
+   - answer 3 (no notification for a gateway that does not fetch in 0.1.0-alpha.13; the profile page shows it; a
+     follow-up ticket; question 4) was decided by the orchestrator within the maintainer's scope decision for
+     0.1.0-alpha.13, not by the maintainer;
+   - in answer 1 the restriction "on the server side only" (the read-time rule of decision 12; nothing changes in
+     `agent/internal/revoke` and `agent/cmd/paddock-revoke`) is the orchestrator's condition on the maintainer's
+     answer, and the rule of decision 12 was accepted by the orchestrator as the architect designed it
+     (decisions-alpha13 §3).
+   Question 1 of that record (the image `paddock-pg-upgrade`) belongs to ADR 0064 and is corrected there.
+2. **Rotation on request (decision 7).** Decision 7 describes the hygiene rotation, which keeps the old key in the
+   export until the device reported the new one. Plan `docs/plans/M22-extended-configuration.md` decision 54 gives
+   the per-peer action a second form: `POST …/peers/{device_id}/rotate-key` takes the body field `immediate`
+   (boolean, default false). With `immediate: true` the stored key is retired and cleared at once: the old key
+   leaves the export immediately and the device gets its tunnel back only with a new key. It is the administrator's
+   way to drop a key that is in doubt without revoking the peer. The audit event
+   `network_profile.key_rotation_requested` carries `immediate`. `POST /wireguard-profiles/{id}/rotate-keys` has no
+   such field: a profile-wide rotation is always the hygiene form. The three cases of decision 7 reach the same
+   effect in two ways: plan M22 decision 55 applies the immediate form to every peer row of the device that is not
+   revoked, after a resolved quarantine and after a hand-over, there only when `rotate_vpn_keys` is true (the
+   default); a reinstatement does not use `immediate`, the reinstate action of decision 54 itself retires and clears
+   the stored key and raises the epoch.

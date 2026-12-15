@@ -483,7 +483,8 @@
       "recovery_exported": "{actor} exported the recovery keys and local administrator passwords of {devices, plural, one {# device} other {# devices}}, encrypted to a {recipient, select, public_key {public key} other {passphrase}}",
       "audit_retirement_requested": "Deletion of {slug}: the final verification of the audit log was requested",
       "inactive_denied": "{actor} was refused: organization {organization_id} is {status, select, deleted {deleted} other {being deleted}} ({attempted_code})",
-      "four_eyes_disabled_by_platform": "The platform operator switched four-eyes approval off: {reason}"
+      "four_eyes_disabled_by_platform": "The platform operator switched four-eyes approval off: {reason}",
+      "provisioning_abandoned": "The organization {slug} stayed in provisioning for {age_seconds, number} seconds and was set to provisioning failed"
     },
     "device_group": {
       "created": "{actor} created the device group {name}",
