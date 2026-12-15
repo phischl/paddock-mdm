@@ -56,7 +56,7 @@ func (l *Login) renderNotice(text string) map[string][]byte {
 	if l.Sys.PackageInstalled("gdm3") {
 		want[NoticeGDM] = []byte(managedHeader + "[org/gnome/login-screen]\nbanner-message-enable=true\nbanner-message-text=" +
 			gvariantString(text) + "\n")
-		want[GDMProfile] = l.gdmProfile()
+		want[GDMProfile] = gdmProfile(l.Sys)
 	}
 	// agetty expands backslash sequences in issue files.
 	want[NoticeIssue] = []byte(strings.ReplaceAll(text, `\`, `\\`) + "\n\n")
@@ -75,34 +75,63 @@ func gvariantString(s string) string {
 
 // gdmProfile returns the greeter profile with gdmSystemDB: the existing one, else the distribution's, else a user
 // database only.
-func (l *Login) gdmProfile() []byte {
-	data, _, err := l.Sys.ReadFile(GDMProfile)
+func gdmProfile(sys System) []byte {
+	data, _, err := sys.ReadFile(GDMProfile)
 	if err != nil || data == nil {
-		data, _, err = l.Sys.ReadFile(gdmProfileDefault)
+		data, _, err = sys.ReadFile(gdmProfileDefault)
 	}
 	if err != nil || data == nil {
 		data = []byte("user-db:user\n")
 	}
-	return withSystemDB(data)
+	return withSystemDB(data, gdmSystemDB)
 }
 
-// withSystemDB returns profile unchanged if it has gdmSystemDB, otherwise with the line added after the user database
-// (the first database is the writable one) or, without one, first.
-func withSystemDB(profile []byte) []byte {
+// gdmProfileStrict is gdmProfile, but a profile that exists and cannot be read is an error: the caller would
+// otherwise overwrite it and drop its lines.
+func gdmProfileStrict(sys System) ([]byte, error) {
+	for _, path := range []string{GDMProfile, gdmProfileDefault} {
+		data, found, err := readProfile(sys, path)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			return withSystemDB(data, gdmSystemDB), nil
+		}
+	}
+	return withSystemDB([]byte("user-db:user\n"), gdmSystemDB), nil
+}
+
+// readProfile reads a dconf profile; found is false only when the file does not exist.
+func readProfile(sys System, path string) (data []byte, found bool, err error) {
+	data, _, err = sys.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, fmt.Errorf("read %s: %w", path, err)
+	case data == nil:
+		return nil, false, fmt.Errorf("read %s: not a regular file", path)
+	}
+	return data, true, nil
+}
+
+// withSystemDB returns profile unchanged if it has the line db, otherwise with it added after the user database
+// (the first database is the writable one; after the last such line) or, without one, first.
+func withSystemDB(profile []byte, db string) []byte {
 	lines := strings.SplitAfter(string(profile), "\n")
 	at := 0
 	for i, line := range lines {
-		if strings.TrimSpace(line) == gdmSystemDB {
+		if strings.TrimSpace(line) == db {
 			return profile
 		}
-		if at == 0 && strings.HasPrefix(line, "user-db:") {
+		if strings.HasPrefix(line, "user-db:") {
 			at = i + 1
 		}
 	}
 	if at > 0 && !strings.HasSuffix(lines[at-1], "\n") {
 		lines[at-1] += "\n"
 	}
-	return []byte(strings.Join(slices.Insert(lines, at, gdmSystemDB+"\n"), ""))
+	return []byte(strings.Join(slices.Insert(lines, at, db+"\n"), ""))
 }
 
 // noticeChanges lists the notice files that differ from want. The greeter profile is only checked while the GDM
