@@ -30,6 +30,17 @@ const (
 	MaxBase64Files = 32
 )
 
+// MaxBase64BytesPerOrg bounds the decoded bytes of all managed files with base64 content of one organization (plan
+// M22 decision 65): with the double base64 of payload and envelope (16/9) it keeps base64 content at about 7.1 MiB of
+// the agent's 16 MiB bundle limit.
+const MaxBase64BytesPerOrg = 4 << 20
+
+// Base64DecodedSize is the decoded size of strict padded standard base64, the same formula as the SQL of
+// Base64ManagedFileUsage.
+func Base64DecodedSize(content string) int64 {
+	return int64(len(content)/4*3 - (len(content) - len(strings.TrimRight(content, "="))))
+}
+
 // Content encodings of a managed file (managed_file.content_encoding): text is the file itself, base64 the standard
 // base64 of its bytes.
 const (

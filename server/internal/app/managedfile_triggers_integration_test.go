@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/phischl/paddock-mdm/server/internal/app"
+	"github.com/phischl/paddock-mdm/server/internal/domain/changerequest"
 	"github.com/phischl/paddock-mdm/server/internal/domain/declarative"
 	"github.com/phischl/paddock-mdm/server/internal/domain/managedconfig"
 	"github.com/phischl/paddock-mdm/server/internal/platform/db"
@@ -281,5 +282,161 @@ func TestEffectiveConfigGatesTriggerFiles(t *testing.T) {
 		if len(cfg.Files) != tc.want || files != tc.want {
 			t.Errorf("agent %q: files %d, resources %d, want %d", tc.version, len(cfg.Files), files, tc.want)
 		}
+	}
+}
+
+// capDetail is the detail of plan M22 decision 65.
+const capDetail = "the managed files with base64 content of an organization decode to at most 4 MiB in total"
+
+// base64Of returns the standard base64 of n bytes.
+func base64Of(n int) *string {
+	s := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x5a}, n))
+	return &s
+}
+
+// isCapRefusal reports a 409 limit_reached with the detail of decision 65, also behind a document path prefix.
+func isCapRefusal(err error) bool {
+	return errors.Is(err, problem.LimitReached) && strings.HasSuffix(problem.From(err).Detail, capDetail)
+}
+
+// TestManagedFileBase64OrgCap (PDK-1183, plan M22 decision 65): an organization's base64 files decode to at most
+// 4 MiB in total. Exactly 4 MiB is accepted, one byte more is 409 limit_reached on create, on an update that grows a
+// file or turns text into base64, on a declarative apply and on the revert of a change set that restores a file.
+func TestManagedFileBase64OrgCap(t *testing.T) {
+	h := newWriteHarness(t)
+	admin := h.account(t, principal.RoleOrgAdmin, true)
+	ctx := principal.With(context.Background(), admin)
+	b64 := managedconfig.EncodingBase64
+	create := func(path string, size int) (app.FileInput, error) {
+		in := app.FileInput{Path: strPtr(path), Content: base64Of(size), ContentEncoding: &b64}
+		_, err := h.files.CreateFile(ctx, in)
+		return in, err
+	}
+	for i := range managedconfig.MaxBase64BytesPerOrg / managedconfig.MaxBase64Bytes {
+		if _, err := create(fmt.Sprintf("/opt/myapp/cap-%d.bin", i), managedconfig.MaxBase64Bytes); err != nil {
+			t.Fatalf("file %d up to exactly 4 MiB = %v", i, err)
+		}
+	}
+	got := h.during(t, func() {
+		if _, err := create("/opt/myapp/over.bin", 1); !isCapRefusal(err) {
+			t.Errorf("one byte above 4 MiB = %v", err)
+		}
+	})
+	if !slices.Equal(got, []string{"managed_file.created:failure:limit_reached"}) {
+		t.Fatalf("actions %v", got)
+	}
+
+	// Shrink one file by a byte; then a one-byte file reaches exactly 4 MiB again.
+	var last uuid.UUID
+	if err := h.super.QueryRow(context.Background(), "SELECT id FROM managed_file WHERE organization_id = $1 AND path = '/opt/myapp/cap-7.bin'", h.org).Scan(&last); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.files.UpdateFile(ctx, last, app.FileInput{Content: base64Of(managedconfig.MaxBase64Bytes - 1)}); err != nil {
+		t.Fatalf("shrink = %v", err)
+	}
+	if _, err := create("/opt/myapp/one.bin", 1); err != nil {
+		t.Fatalf("one byte up to exactly 4 MiB = %v", err)
+	}
+	var one uuid.UUID
+	if err := h.super.QueryRow(context.Background(), "SELECT id FROM managed_file WHERE organization_id = $1 AND path = '/opt/myapp/one.bin'", h.org).Scan(&one); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.files.UpdateFile(ctx, one, app.FileInput{Content: base64Of(2)}); !isCapRefusal(err) {
+		t.Errorf("growth above 4 MiB = %v", err)
+	}
+	text, err := h.files.CreateFile(ctx, app.FileInput{Path: strPtr("/opt/myapp/text.conf"), Content: strPtr("x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.files.UpdateFile(ctx, text.ID, app.FileInput{Content: base64Of(1), ContentEncoding: &b64}); !isCapRefusal(err) {
+		t.Errorf("text to base64 above 4 MiB = %v", err)
+	}
+
+	// A declarative document is bounded at 1 MiB and must carry every managed file, so it cannot reach the cap; the
+	// apply's call of the same check is covered by TestManagedFileBase64LimitDeclarative.
+
+	// Delete the one-byte file, fill its place, then revert the deletion: the restored file would exceed the cap.
+	if err := h.files.DeleteFile(ctx, one); err != nil {
+		t.Fatal(err)
+	}
+	deletion := h.lastChangeSet(t).id
+	if _, err := create("/opt/myapp/again.bin", 1); err != nil {
+		t.Fatalf("refill = %v", err)
+	}
+	// The dry run executes the inverse plan in a rolled-back transaction, so it already meets the cap.
+	if _, err := revertPlan(ctx, h, deletion); !isCapRefusal(err) {
+		t.Errorf("revert above 4 MiB = %v", err)
+	}
+	if n := h.count(t, `SELECT coalesce(sum(octet_length(content) / 4 * 3 - (octet_length(content) - octet_length(rtrim(content, '=')))), 0)
+		FROM managed_file WHERE organization_id = $1 AND content_encoding = 'base64'`, h.org); n != managedconfig.MaxBase64BytesPerOrg {
+		t.Fatalf("stored base64 bytes %d, want exactly 4 MiB", n)
+	}
+}
+
+// fileCreateOperation is the registry entry createManagedFile of the admin API, rebuilt on the use case.
+type fileCreateOperation struct {
+	files *app.ManagedConfig
+	in    app.FileInput
+}
+
+func (fileCreateOperation) Fingerprint(context.Context) (string, error) { return "", nil }
+
+func (o fileCreateOperation) Execute(ctx context.Context) error {
+	_, err := o.files.CreateFile(ctx, o.in)
+	return err
+}
+
+// TestManagedFileBase64CapChangeRequest (PDK-1183, plan M22 decision 65): a change request that creates a base64 file
+// is checked against the 4 MiB organization total when it is executed: approved at the cap, it fails with
+// limit_reached and stores nothing.
+func TestManagedFileBase64CapChangeRequest(t *testing.T) {
+	w := newFourEyesWorld(t)
+	b64 := managedconfig.EncodingBase64
+	for i := range managedconfig.MaxBase64BytesPerOrg / managedconfig.MaxBase64Bytes {
+		if _, err := w.files.CreateFile(w.ctx(w.alice), app.FileInput{Path: strPtr(fmt.Sprintf("/opt/myapp/cr-%d.bin", i)),
+			Content: base64Of(managedconfig.MaxBase64Bytes), ContentEncoding: &b64}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.setFourEyes(t, true)
+	in := app.FileInput{Path: strPtr("/opt/myapp/cr-over.bin"), Content: base64Of(1), ContentEncoding: &b64}
+	resolve := func(string, map[string]string, json.RawMessage) (app.ChangeOperation, error) {
+		return fileCreateOperation{files: w.files, in: in}, nil
+	}
+	r, err := w.requests.Create(w.ctx(w.alice), app.ChangeRequestInput{Operation: "createManagedFile",
+		Body: json.RawMessage(`{"path":"/opt/myapp/cr-over.bin","content":"Wg==","content_encoding":"base64"}`), Reason: "binary blob"}, resolve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := w.requests.Approve(w.ctx(w.bob), r.ID, resolve)
+	if err != nil {
+		t.Fatalf("approve = %v", err)
+	}
+	if out.State != changerequest.StateFailed || out.ResultCode == nil || *out.ResultCode != "limit_reached" {
+		t.Fatalf("request state %s, result %v, want failed with limit_reached", out.State, out.ResultCode)
+	}
+	if n := w.count(t, "SELECT count(*) FROM managed_file WHERE organization_id = $1 AND path = '/opt/myapp/cr-over.bin'", w.org); n != 0 {
+		t.Fatalf("file stored after the refused execution: %d", n)
+	}
+}
+
+// TestManagedFileBase64LimitDeclarative (PDK-1183, plan M22 decisions 5 and 65): a declarative apply runs the base64
+// limits of the per-resource use cases (requireBase64Slot); a document is bounded at 1 MiB, so it meets the count
+// limit, not the 4 MiB total.
+func TestManagedFileBase64LimitDeclarative(t *testing.T) {
+	h := newWriteHarness(t)
+	admin := h.account(t, principal.RoleOrgAdmin, true)
+	ctx := principal.With(context.Background(), admin)
+	doc := h.export(t, admin)
+	for i := range managedconfig.MaxBase64Files + 1 {
+		*doc.ManagedFiles = append(*doc.ManagedFiles, declarative.ManagedFile{Path: fmt.Sprintf("/opt/myapp/doc-%02d.bin", i),
+			Mode: "0644", Owner: "root", Group: "root", Content: *base64Of(1), ContentEncoding: managedconfig.EncodingBase64})
+	}
+	_, _, err := h.config.Apply(ctx, raw(t, doc), "")
+	if !errors.Is(err, problem.LimitReached) || !strings.HasPrefix(problem.From(err).Detail, "/managed_files/") {
+		t.Fatalf("declarative apply of a 33rd base64 file = %v", err)
+	}
+	if n := h.count(t, "SELECT count(*) FROM managed_file WHERE organization_id = $1 AND content_encoding = 'base64'", h.org); n != 0 {
+		t.Fatalf("%d base64 files stored by the refused apply", n)
 	}
 }

@@ -253,8 +253,10 @@ func ManagedFileTier(f pgstore.ManagedFile, roots []string) policy.Tier {
 	return tier
 }
 
-// requireBase64Slot refuses a definition with base64 content when the organization has MaxBase64Files others already
-// (problem.LimitReached); id is the definition an update changes, uuid.Nil on create.
+// requireBase64Slot refuses a definition with base64 content when the organization has MaxBase64Files others already,
+// or when the decoded bytes of the others plus this one exceed MaxBase64BytesPerOrg (problem.LimitReached, plan M22
+// decisions 5 and 65); id is the definition an update changes, uuid.Nil on create. Every write path that stores base64
+// content calls it: create, update, declarative apply and change-set revert, and a change request through them.
 func requireBase64Slot(ctx context.Context, q *pgstore.Queries, id uuid.UUID, f pgstore.ManagedFile) error {
 	if f.ContentEncoding != managedconfig.EncodingBase64 {
 		return nil
@@ -262,12 +264,15 @@ func requireBase64Slot(ctx context.Context, q *pgstore.Queries, id uuid.UUID, f 
 	if err := q.LockBase64ManagedFiles(ctx); err != nil {
 		return fmt.Errorf("lock base64 managed files: %w", err)
 	}
-	n, err := q.CountBase64ManagedFiles(ctx, id)
+	usage, err := q.Base64ManagedFileUsage(ctx, id)
 	if err != nil {
 		return fmt.Errorf("count base64 managed files: %w", err)
 	}
-	if n >= managedconfig.MaxBase64Files {
+	if usage.Files >= managedconfig.MaxBase64Files {
 		return problem.LimitReached.WithDetail(fmt.Sprintf("an organization has at most %d managed files with base64 content", managedconfig.MaxBase64Files))
+	}
+	if usage.Bytes+managedconfig.Base64DecodedSize(f.Content) > managedconfig.MaxBase64BytesPerOrg {
+		return problem.LimitReached.WithDetail("the managed files with base64 content of an organization decode to at most 4 MiB in total")
 	}
 	return nil
 }

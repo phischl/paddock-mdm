@@ -11,6 +11,8 @@ func TestValidateTrigger(t *testing.T) {
 		"restart_unit:cups.service",
 		// The three exceptions of plan M22 decision 2.
 		"reload_unit:ssh.service", "restart_unit:systemd-resolved.service", "restart_unit:systemd-timesyncd.service",
+		// Plan M22 decision 71: deliberately allowed.
+		"restart_unit:NetworkManager.service", "reload_unit:polkit.service",
 	}
 	for _, tr := range accepted {
 		if err := ValidateTrigger(tr); err != nil {
@@ -33,6 +35,8 @@ func TestValidateTrigger(t *testing.T) {
 		"restart_unit:container-getty@1.service", "restart_unit:console-getty.service", "restart_unit:emergency.service",
 		"restart_unit:rescue.service", "restart_unit:dbus.socket", "restart_unit:cups.socket", "restart_unit:backup.timer",
 		"reload_unit:backup.path", "restart_unit:multi-user.target", "restart_unit:user.slice", "restart_unit:emergency.target",
+		// Plan M22 decision 71: every display manager.
+		"restart_unit:lightdm.service", "reload_unit:sddm.service", "restart_unit:LightDM.service", "restart_unit:foo.socket",
 	}
 	for _, tr := range refused {
 		if err := ValidateTrigger(tr); !errors.Is(err, ErrInvalidTrigger) {
@@ -82,6 +86,15 @@ func TestCARoot(t *testing.T) {
 		{"/etc/NetworkManager/system-connections/paddock-office.nmconnection", "0600", TierDenied},
 		{"/etc/NetworkManager/system-connections/office.nmconnection", "0600", TierSensitive},
 		{"/etc/dconf/db/local.d/10-site", "0644", TierSensitive},
+		// Plan M22 decision 71: unit files and drop-ins of the units no trigger may touch.
+		{"/etc/systemd/system/display-manager.service", "0644", TierDenied},
+		{"/etc/systemd/system/dbus-org.freedesktop.login1.service", "0644", TierDenied},
+		{"/etc/systemd/system/user@.service.d/override.conf", "0644", TierDenied},
+		{"/etc/systemd/system/getty@tty1.service.d/x.conf", "0644", TierDenied},
+		{"/etc/systemd/system/lightdm.service", "0644", TierDenied},
+		{"/etc/systemd/system/sddm.service.d/x.conf", "0644", TierDenied},
+		{"/etc/systemd/system/emergency.service", "0644", TierDenied},
+		{"/etc/systemd/system/NetworkManager.service.d/x.conf", "0644", TierSensitive},
 	} {
 		got, err := Classify(tc.path, tc.mode, []string{"/etc/dconf/", "/etc/myapp/"})
 		if err != nil || got != tc.want {
@@ -109,5 +122,19 @@ func TestCARoot(t *testing.T) {
 	}
 	if err := ValidateCAFile("/etc/app.conf", "0600", "app", "app"); err != nil {
 		t.Errorf("file outside the CA root refused: %v", err)
+	}
+}
+
+// TestRefusedUnitPathsFollowTheList: every entry of triggerRefusedUnits denies its unit file below
+// /etc/systemd/system/, so trigger list and path catalog cannot drift (plan M22 decision 71).
+func TestRefusedUnitPathsFollowTheList(t *testing.T) {
+	for _, u := range triggerRefusedUnits {
+		p := "/etc/systemd/system/" + u + "x.service"
+		if err := ValidatePath(p); !errors.Is(err, ErrPathNotAllowed) {
+			t.Errorf("%s accepted", p)
+		}
+		if err := ValidateTrigger(TriggerRestartUnit + u + "x.service"); !errors.Is(err, ErrInvalidTrigger) {
+			t.Errorf("trigger for %s accepted", u)
+		}
 	}
 }

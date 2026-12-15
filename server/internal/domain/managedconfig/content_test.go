@@ -124,3 +124,11 @@ func TestGateFiles(t *testing.T) {
 		t.Error("GateFiles changed its argument")
 	}
 }
+
+func TestBase64DecodedSize(t *testing.T) {
+	for n := range 10 {
+		if got := Base64DecodedSize(base64.StdEncoding.EncodeToString(make([]byte, n))); got != int64(n) {
+			t.Errorf("%d bytes: %d", n, got)
+		}
+	}
+}

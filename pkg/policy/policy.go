@@ -72,13 +72,13 @@ var (
 		// Type-wide drop-ins apply to every unit of their type, Paddock's own included (plan M8s decision 7h-bis).
 		"/etc/systemd/system/service.d/", "/etc/systemd/system/socket.d/", "/etc/systemd/system/timer.d/", "/etc/systemd/system/path.d/", "/etc/systemd/system/mount.d/", "/etc/systemd/system/automount.d/", "/etc/systemd/system/swap.d/", "/etc/systemd/system/target.d/", "/etc/systemd/system/slice.d/", "/etc/systemd/system/scope.d/",
 	}
-	deniedPrefixes = []string{
+	deniedPrefixes = append([]string{
 		"/etc/systemd/system/paddock", "/etc/systemd/system/orbit", "/etc/systemd/system/himmelblau",
 		"/etc/systemd/system/fleet", "/etc/systemd/system/ssh", "/etc/systemd/system/gdm",
 		"/etc/systemd/system/systemd-", "/etc/systemd/system/sudo",
 		// Connections and CA certificates of the network profiles (plan M22 decision 3).
 		"/etc/NetworkManager/system-connections/paddock-", CARoot + "net-",
-	}
+	}, triggerRefusedUnitPaths()...)
 	sensitiveFiles = []string{"/etc/crontab", "/etc/bash.bashrc", "/etc/logrotate.conf"}
 	sensitiveDirs  = []string{
 		"/etc/cron.d/", "/etc/cron.hourly/", "/etc/cron.daily/", "/etc/cron.weekly/", "/etc/cron.monthly/",
@@ -255,13 +255,24 @@ var unitTriggerExceptions = []string{
 	TriggerRestartUnit + "systemd-timesyncd.service",
 }
 
-// triggerRefusedUnits are the unit name prefixes, compared lower-case, that a trigger never reloads or restarts
-// although ValidateUnit accepts them (PDK-1183 review 1 M3): the D-Bus aliases of reserved units
-// (dbus-org.freedesktop.*), the message bus itself, the display manager alias, the per-user and per-login units and
-// the emergency and rescue targets' services. Restarting one ends every session of the device or leaves it unusable.
+// triggerRefusedUnits is the closed list of unit name prefixes, compared lower-case, that a trigger never reloads or
+// restarts (plan M22 decision 71): the message bus and every D-Bus alias of a reserved unit (dbus-org.freedesktop.*),
+// the display managers, the per-user and per-login units and the emergency and rescue services. Restarting one ends
+// every session of the device or leaves it unusable. An addition needs an architect decision. NetworkManager and
+// polkit are deliberately absent: restarting them ends no session.
 var triggerRefusedUnits = []string{
-	"dbus", "display-manager", "user@", "user-runtime-dir@", "getty@", "autovt@", "serial-getty@", "container-getty@",
-	"console-getty", "emergency", "rescue",
+	"dbus", "display-manager", "gdm", "lightdm", "sddm", "user@", "user-runtime-dir@", "getty@", "autovt@",
+	"serial-getty@", "container-getty@", "console-getty", "emergency", "rescue",
+}
+
+// triggerRefusedUnitPaths are the unit file and drop-in paths below /etc/systemd/system/ of triggerRefusedUnits,
+// denied for managed files so a file cannot replace or extend such a unit either (plan M22 decision 71).
+func triggerRefusedUnitPaths() []string {
+	out := make([]string, 0, len(triggerRefusedUnits))
+	for _, u := range triggerRefusedUnits {
+		out = append(out, "/etc/systemd/system/"+u)
+	}
+	return out
 }
 
 // ValidateTrigger checks one trigger of a managed file: one of the three fixed names, or reload_unit:<unit> or

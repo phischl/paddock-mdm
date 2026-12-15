@@ -1644,8 +1644,9 @@ export interface paths {
          * @description Roles: org_admin, org_operator. A file on a sensitive path, with triggers or with base64 content needs org_admin
          *     (403 forbidden) and a step-up (403 step_up_required); a denied path is 422 path_not_allowed (see
          *     ManagedFileCreate.path); invalid base64 content, triggers or CA certificates are 422 invalid_request; a 33rd
-         *     file with base64 content in the organization is 409 limit_reached. The request body may be up to 1 MiB
-         *     (base64 content decodes to at most 512 KiB).
+         *     file with base64 content in the organization, or one that brings the organization's base64 files above 4 MiB
+         *     decoded in total, is 409 limit_reached. The request body may be up to 1 MiB (base64 content decodes to at
+         *     most 512 KiB).
          */
         post: operations["createManagedFile"];
         delete?: never;
@@ -10554,7 +10555,10 @@ export interface components {
             mode: string;
             owner: string;
             group: string;
-            /** @description The file itself (content_encoding text) or the standard base64 of its bytes (base64). */
+            /**
+             * @description The file itself (content_encoding text) or the standard base64 of its bytes (base64): at most 512 KiB
+             *     decoded per file, 32 base64 files and 4 MiB decoded in total per organization.
+             */
             content: string;
             content_encoding: components["schemas"]["ManagedFileContentEncoding"];
             /** @description The reactions the agent runs when the file changes (see ManagedFileCreate.triggers). */
@@ -10602,11 +10606,11 @@ export interface components {
              * @description Reactions the agent runs once after the file was created, changed or removed, each at most once per file:
              *     systemd_daemon_reload, update_ca_certificates, dconf_update, reload_unit:<unit>, restart_unit:<unit>. The
              *     unit must be a .service unit Paddock may control and not session- or system-critical (not dbus*, including
-             *     the dbus-org.* aliases, display-manager, user@*, user-runtime-dir@*, the getty units, emergency or rescue);
-             *     reload_unit:ssh.service, restart_unit:systemd-resolved.service and
-             *     restart_unit:systemd-timesyncd.service are allowed as well. A
-             *     file with triggers is sensitive. Devices with an agent before 0.1.0-alpha.13 do not get a file with
-             *     triggers, base64 content or below the CA root (compile warning agent_too_old). Default none.
+             *     the dbus-org.* aliases, display-manager, gdm, lightdm, sddm, user@*, user-runtime-dir@*, the getty units,
+             *     emergency or rescue); reload_unit:ssh.service, restart_unit:systemd-resolved.service and
+             *     restart_unit:systemd-timesyncd.service are allowed as well. A file with triggers is sensitive. Devices
+             *     with an agent before 0.1.0-alpha.13 do not get a file with triggers, base64 content or below the CA root
+             *     (compile warning agent_too_old). Default none.
              */
             triggers?: string[];
         };
@@ -10621,7 +10625,9 @@ export interface components {
             triggers?: string[];
         };
         /**
-         * @description How content holds the file (plan M22 decision 5); base64 content is sensitive, at most 32 such files per organization.
+         * @description How content holds the file (plan M22 decisions 5 and 65). base64 content is sensitive: at most 512 KiB decoded
+         *     per file, at most 32 such files per organization, and at most 4 MiB decoded in total per organization (409
+         *     limit_reached otherwise).
          * @default text
          * @enum {string}
          */

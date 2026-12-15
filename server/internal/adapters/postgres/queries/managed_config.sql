@@ -45,10 +45,12 @@ RETURNING *;
 -- writes cannot both take the last of the MaxBase64Files slots. Released at the end of the transaction.
 SELECT pg_advisory_xact_lock(hashtextextended('managed_file_base64:' || current_setting('paddock.org_id'), 0));
 
--- name: CountBase64ManagedFiles :one
--- The organization's managed files with base64 content, but the one with id (the file an update changes), for the
--- limit of plan M22 decision 5.
-SELECT count(*) FROM managed_file WHERE content_encoding = 'base64' AND id <> @id;
+-- name: Base64ManagedFileUsage :one
+-- The number and the decoded bytes of the organization's managed files with base64 content, but the one with id (the
+-- file an update changes), for the limits of plan M22 decisions 5 and 65. The content is strict padded base64.
+SELECT count(*)::bigint AS files,
+  coalesce(sum(octet_length(content) / 4 * 3 - (octet_length(content) - octet_length(rtrim(content, '=')))), 0)::bigint AS bytes
+FROM managed_file WHERE content_encoding = 'base64' AND id <> @id;
 
 -- name: ConfirmManagedFileSensitive :one
 UPDATE managed_file SET sensitive_confirmed_at = now(), sensitive_confirmed_by = sqlc.narg(confirmed_by)

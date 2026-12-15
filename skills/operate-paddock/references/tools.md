@@ -144,7 +144,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 
 | Tool | Class | Destructive | Summary |
 | --- | --- | --- | --- |
-| `createManagedFile` | write | no | A file on a sensitive path, with triggers or with base64 content needs org_admin (403 forbidden) and a step-up (403 step_up_required); a denied path is 422 path_not_allowed (see ManagedFileCreate.path); invalid base64 content, triggers or CA certificates are 422 invalid_request; a 33rd file with base64 content in the organization is 409 limit_reached. |
+| `createManagedFile` | write | no | A file on a sensitive path, with triggers or with base64 content needs org_admin (403 forbidden) and a step-up (403 step_up_required); a denied path is 422 path_not_allowed (see ManagedFileCreate.path); invalid base64 content, triggers or CA certificates are 422 invalid_request; a 33rd file with base64 content in the organization, or one that brings the organization's base64 files above 4 MiB decoded in total, is 409 limit_reached. |
 | `createManagedUnit` | write | no | POST /api/v1/managed-units |
 | `deleteManagedFile` | write | yes | DELETE /api/v1/managed-files/{id} |
 | `deleteManagedUnit` | write | yes | DELETE /api/v1/managed-units/{id} |

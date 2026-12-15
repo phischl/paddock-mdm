@@ -12,6 +12,26 @@ import (
 	"github.com/google/uuid"
 )
 
+const base64ManagedFileUsage = `-- name: Base64ManagedFileUsage :one
+SELECT count(*)::bigint AS files,
+  coalesce(sum(octet_length(content) / 4 * 3 - (octet_length(content) - octet_length(rtrim(content, '=')))), 0)::bigint AS bytes
+FROM managed_file WHERE content_encoding = 'base64' AND id <> $1
+`
+
+type Base64ManagedFileUsageRow struct {
+	Files int64
+	Bytes int64
+}
+
+// The number and the decoded bytes of the organization's managed files with base64 content, but the one with id (the
+// file an update changes), for the limits of plan M22 decisions 5 and 65. The content is strict padded base64.
+func (q *Queries) Base64ManagedFileUsage(ctx context.Context, id uuid.UUID) (Base64ManagedFileUsageRow, error) {
+	row := q.db.QueryRow(ctx, base64ManagedFileUsage, id)
+	var i Base64ManagedFileUsageRow
+	err := row.Scan(&i.Files, &i.Bytes)
+	return i, err
+}
+
 const confirmManagedFileSensitive = `-- name: ConfirmManagedFileSensitive :one
 UPDATE managed_file SET sensitive_confirmed_at = now(), sensitive_confirmed_by = $1
 WHERE id = $2
@@ -43,19 +63,6 @@ func (q *Queries) ConfirmManagedFileSensitive(ctx context.Context, arg ConfirmMa
 		&i.Triggers,
 	)
 	return i, err
-}
-
-const countBase64ManagedFiles = `-- name: CountBase64ManagedFiles :one
-SELECT count(*) FROM managed_file WHERE content_encoding = 'base64' AND id <> $1
-`
-
-// The organization's managed files with base64 content, but the one with id (the file an update changes), for the
-// limit of plan M22 decision 5.
-func (q *Queries) CountBase64ManagedFiles(ctx context.Context, id uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countBase64ManagedFiles, id)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
 }
 
 const countManagedFiles = `-- name: CountManagedFiles :one
