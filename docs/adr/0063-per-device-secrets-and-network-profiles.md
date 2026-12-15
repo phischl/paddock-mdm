@@ -1,7 +1,10 @@
 # 0063 — Per-device secret encryption in bundles and network profiles
-Status: Proposed (architect, 2026-12-08; plan `docs/plans/M22-extended-configuration.md`, scheduled for
-0.1.0-alpha.13; decision 3 changes what the compiler role may do in OpenBao and **needs the maintainer's approval**;
-that approval and whether WireGuard belongs in the first cut are decided in the 0.1.0-alpha.13 planning)
+Status: Accepted (proposed by the architect on 2026-12-08; accepted by the maintainer on 2026-12-10: decision 3 is
+approved — an own OpenBao Transit key for configuration secrets, decrypt for the compiler role only, values never in
+clear in the database, delivered encrypted per device — and WireGuard is part of the first cut. Implemented in
+0.1.0-alpha.13, plan `docs/plans/M22-extended-configuration.md`. The WireGuard parts of this ADR — option D2 as far
+as WireGuard goes, option E2, the peer table of decision 5 and decision 6 — are replaced by ADR 0066, see the
+amendment of 2026-12-10 below)
 
 ## Context
 
@@ -90,3 +93,23 @@ Facts that bound the design (checked 2026-12-08, `main` at `3466f843`):
   the VirtualBox VMs; the gate checks the profile NetworkManager loads, a lab test covers the radio.
 Follow-ups: plan M22 tickets PDK-1185 to PDK-1188, PDK-1191, PDK-1192; `privacy.md` (WireGuard public key and tunnel
 address per device); RR-22 follow-up; no new Go module, npm package or container image.
+
+## Amendment 2026-12-10 — maintainer decisions; WireGuard moves to ADR 0066
+
+1. **Decision 3 is approved** (maintainer, 2026-12-10, decisions-alpha13 §1). Binding as written, with the wording
+   the maintainer confirmed: the Transit key `config-secrets` is a key of its own; the api role may only encrypt; the
+   compiler role may only decrypt, and no other role may; a secret value is never stored or logged in clear; a device
+   receives it sealed to its own key. The "approval needed" remarks in the status line, option B2 and the
+   consequences are settled by this.
+2. **WireGuard is in the first cut** (maintainer, 2026-12-10). Its key management needed a design of its own: ADR
+   0066 (device key pairs, key epoch, peer list for the gateway, rotation, revocation, audit codes, threat model,
+   fail-safe guard). Where this ADR and ADR 0066 differ, ADR 0066 holds. In detail:
+   - Option E2 and decision 6 (switch a profile off until its content changes) are replaced by ADR 0066 decision 9
+     (take the tunnel down, hold with a growing delay, try again). The rule that the server refuses a default-route
+     profile with autoconnect stays.
+   - `network_wireguard_peer` of decision 5 gets the shape of ADR 0066 decision 3; the export of the M22 draft becomes
+     the pull contract of ADR 0066 decision 4.
+   - Everything else in decision 5 (CA certificates, Wi-Fi, the reconciler's owned paths, "never touches a connection
+     it did not write") stands.
+3. **Still open in this ADR: nothing.** Decisions 1, 2, 4, 5 (without WireGuard) and 7 were never contested. ADR
+   0066 was accepted on the same day with the maintainer's answers to its four questions.

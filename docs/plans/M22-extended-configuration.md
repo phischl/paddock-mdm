@@ -1,26 +1,33 @@
 # Implementierungsplan: M22 — Extended configuration: change triggers and richer files, per-device secrets, network profiles, GNOME desktop policy
 
-Status: Ready for implementation, **scheduled for 0.1.0-alpha.13** (maintainer, 2026-12-08; see §12) · 2026-12-08 ·
-Author: architect · Revised 2026-12-08 after the design review: decisions 24, 33, 46–48, §8 (tickets affected:
-PDK-1186, PDK-1187, PDK-1188 and every ticket for decisions 46–48).
-Basis: ADR 0062 (change triggers, binary files, desktop policy; **Accepted** 2026-12-08) and ADR 0063 (per-device secrets and
-network profiles; **Proposed**; its decision 3 gives the compiler role a decrypt capability in OpenBao and **needs
-the maintainer's approval before PDK-1186 starts**); ADR 0005 and ADR 0013 (bundle format, additive changes);
-ADR 0006 (key management with OpenBao); ADR 0011 (configuration source of truth); ADR 0018 (lists and dialogs);
-ADR 0033 (change sets); ADR 0034 (path tiers, step-up); ADR 0047 (upgrade guarantee); ADR 0052
-(`offboarding_table`).
+Status: Ready for implementation in **0.1.0-alpha.13** · 2026-12-08, revised 2026-12-10 · Author: architect.
+Revision 2026-12-10 (maintainer decisions of that day, decisions-alpha13 §1): ADR 0063 decision 3 is approved;
+WireGuard is in the first cut and has its own key-management design (ADR 0066). Changed by this revision: decisions
+25–29, 31–33, 35, 43, 45, the new sections §3.5a (decisions 49–58) and §3.6a (decisions 59–64), §5, §6.1, §6.3,
+§6.4, §7, §8, §9, §11, §12. New tickets: PDK-1345, PDK-1346. Earlier revision 2026-12-08 (design review):
+decisions 24, 33, 46–48, §8.
+Basis: ADR 0062 (change triggers, binary files, desktop policy; **Accepted**), ADR 0063 (per-device secrets and
+network profiles; **Accepted** 2026-12-10) and ADR 0066 (WireGuard key management; **Accepted** 2026-12-10 with the
+maintainer's answers, decisions-alpha13 §2: Lock and Destroy end a VPN peer — decisions 49, 52, 54, 58; the
+topology note in the portal — decision 43); ADR 0005 and ADR 0013 (bundle format, additive changes); ADR 0006 (key management with OpenBao); ADR 0011
+(configuration source of truth); ADR 0018 (lists and dialogs); ADR 0033 (change sets); ADR 0034 (path tiers,
+step-up); ADR 0047 (upgrade guarantee); ADR 0052 (`offboarding_table`); ADR 0059 (device hand-over).
 
 Binding language: **MUST** / **MUST NOT** / **SHOULD** / **MAY**.
 
-This plan is written against `main` at `3466f843` (release 0.1.0-alpha.11). §11 names what to do when the code
-differs. Tickets: PDK-1183 to PDK-1192 (§7). Roadmap items: F-11, F-12, F-13. The agent release that ships this plan
-is called `<M22 release>` below; the constants take the version of the release the tickets land in.
+This plan was written against `main` at `3466f843` (release 0.1.0-alpha.11) and re-checked on 2026-12-10 against
+the integration branch at `ea05d055` (the apply order, `health.Report`, the hand-over use case, the uninstall helper
+and the device states named below are as found there). §11 names what to do when the code differs. Tickets:
+PDK-1183 to PDK-1192, PDK-1345, PDK-1346 (§7). Roadmap items: F-11, F-12, F-13. The version constants are
+`0.1.0-alpha.13`. Migration numbers are assigned at merge time (decisions-alpha12 §23); `<next>` in §5 stands for
+that number and is the only placeholder of this plan.
 
 ## 1. Goal
 
 After M22 a managed file can run one of five named reactions when it changes and can carry binary content; an
 organization distributes its CA certificates, Wi-Fi profiles and WireGuard VPN profiles, with passphrases that only
-the target device can read; and it sets screen lock, removable-media and privacy settings of the GNOME desktop for
+the target device can read and VPN keys that never leave the device; its VPN gateway fetches the list of devices
+that may connect, and a device that is retired, handed over or revoked drops out of that list; and it sets screen lock, removable-media and privacy settings of the GNOME desktop for
 its devices from one form.
 
 ## 2. Context (verified in the code on 2026-12-08)
@@ -77,7 +84,7 @@ its devices from one form.
 6. API (`ManagedFile`, create and update), the declarative schema `server/internal/domain/declarative/paddock.v1.json`
    and the change-set before-states gain `content_encoding` and `triggers` (additive; absent = `text`, `[]`).
 7. The compiler renders `content_base64`, `triggers` and CA-root files only for agents at or above
-   `triggerAgent = "<M22 release>"`. For an older agent a file that needs any of the three is omitted and a compile
+   `triggerAgent = "0.1.0-alpha.13"`. For an older agent a file that needs any of the three is omitted and a compile
    warning `agent_too_old` (resource ID, required version) is recorded.
 
 ### 3.2 Triggers in the agent (PDK-1184)
@@ -129,7 +136,7 @@ its devices from one form.
     device no longer references are deleted in the same compile.
 22. `bundle.Bundle` gains `Secrets []Secret` (`secrets`, omitempty; sorted by ID). A bundle whose resources
     reference a secret that is missing from `secrets` fails `bundle.Verify` on the agent with `ErrSchema`.
-23. A device without a stored key, or with an agent below `secretsAgent = "<M22 release>"`, gets no resource that
+23. A device without a stored key, or with an agent below `secretsAgent = "0.1.0-alpha.13"`, gets no resource that
     references a secret and a compile warning `secrets_unsupported` (resource ID).
 24. Plaintext secrets MUST NOT appear in logs, audit params, change sets, compile warnings, problem details or
     `change_request.body` (plan M21): API bodies carry a secret's ID, never its value, except the two write
@@ -139,9 +146,15 @@ its devices from one form.
 ### 3.5 Network profiles on the server (PDK-1187)
 
 25. Tables `network_ca_certificate`, `network_wifi_profile`, `network_wireguard_profile`,
-    `network_wireguard_peer` (§6.3); each profile table has `device_group_id` (NULL = every device), resolved like
-    managed files (`managedconfig.Resolve` semantics: group over organization, smallest ID wins among groups, the
-    others are a compile warning).
+    `network_wireguard_peer` (§6.3). CA certificates and Wi-Fi profiles have `device_group_id` (NULL = every
+    device) and are resolved like managed files (`managedconfig.Resolve` semantics: group over organization,
+    smallest ID wins among groups, the others are a compile warning). WireGuard profiles are **not** resolved: the
+    name is unique in the organization, and a device gets every WireGuard profile whose audience contains it (the
+    profile's `device_group_id` is NULL, or the device is a member of that group). `device_group_id` and
+    `address_pool` of a WireGuard profile MUST NOT change after creation (`PUT` with a different value → 422
+    `invalid_request`). In all three profile tables `(organization_id, device_group_id)` references `device_group`
+    with `ON DELETE RESTRICT`: deleting a device group that a network profile names returns 409 `in_use` (a profile
+    MUST NOT silently become organization-wide or disappear with its group).
 26. CRUD under `/api/v1/network/ca-certificates`, `/network/wifi-profiles`, `/network/wireguard-profiles` (list
     contract on each collection; read: every organization role; write: `org_admin` with step-up), audit
     `network_profile.created`, `.updated`, `.deleted` with `kind` and `name`. Every write queues `StateChanged`.
@@ -150,17 +163,118 @@ its devices from one form.
     `eap.domain_suffix_match`; no stored identity or password); WireGuard: `address_pool` an IPv4 CIDR between /16
     and /28, `peer.public_key` 32 bytes base64, `peer.endpoint` host:port, `peer.allowed_ips` 1–32 CIDRs,
     `autoconnect` MUST be false when `allowed_ips` contains `0.0.0.0/0` or `::/0` (422 `invalid_request`).
-28. WireGuard peers: when the worker stores a device's reported public key for a profile
-    (`health.network.wireguard[]`), it allocates the lowest free host address of `address_pool` in
-    `network_wireguard_peer` (unique per profile); a full pool is a compile warning `address_pool_exhausted` and the
-    device gets no profile. `GET /api/v1/network/wireguard-profiles/{id}/peers` (list contract) returns hostname,
-    public key and address; `GET …/peers/export` returns them as `[Peer]` blocks (`text/plain`, audit
-    `network_profile.peers_exported`).
-29. The compiler renders the section `network` (§6.1) for agents at or above `secretsAgent`; a WireGuard profile is
-    rendered for a device only once its peer row exists; until then the section carries the profile with
-    `address: ""` so the agent generates and reports the key.
+28. WireGuard peers, their keys and the list for the gateway: §3.5a (ticket PDK-1345). PDK-1187 creates the table
+    `network_wireguard_peer` in its final shape (§6.3) and the read side the compiler needs; it writes no peer row.
+29. The compiler renders the section `network` (§6.1) for agents at or above `secretsAgent`. For every WireGuard
+    profile whose audience contains the device, whose peer row, when one exists, has `admin_revoked_at IS NULL`, and
+    for which the device is not blocked by a Lock or Destroy (decision 58), it renders one entry: `key_epoch` = the row's `key_epoch`, or 1 when there is no row; `address` = the row's
+    address with the pool's prefix length when the row has a public key, else `""`. A device with a revoked peer row,
+    and a blocked device, get no entry for that profile. When there is no row and the pool has no free address (decision 50), the entry
+    is still rendered with `address: ""` and the compile warning `address_pool_exhausted` (profile ID) is recorded.
 30. Network profiles and the desktop policy are **not** part of the declarative document and **not** rollout-able
     sections in M22; their writes record no change set.
+
+### 3.5a WireGuard peers on the server: keys, list for the gateway, rotation, revocation (PDK-1345; ADR 0066)
+
+49. **Effective peer.** One sqlc query `ListEffectiveWireGuardPeers(profile_id)` with exactly this condition, and
+    no other code decides who is in the list:
+    `p.public_key IS NOT NULL AND p.admin_revoked_at IS NULL AND d.state = 'active' AND d.uninstalled_at IS NULL AND
+    (w.device_group_id IS NULL OR EXISTS (SELECT 1 FROM device_group_member m WHERE m.device_group_id =
+    w.device_group_id AND m.device_id = p.device_id)) AND NOT EXISTS (SELECT 1 FROM revocation_request r WHERE
+    r.device_id = p.device_id AND r.action IN ('lock','destroy') AND r.status <> 'cancelled' AND r.requested_at >
+    COALESCE(p.lock_cleared_at, '-infinity'))` (`p` peer, `d` device, `w` profile; the last conjunct is the block of
+    decision 58). The audience part (the
+    last conjunct, with the two device conditions) is the query `ListWireGuardProfilesForDevice(device_id)` that the
+    compiler (decision 29) and the worker (decision 50) use.
+50. **Reported keys.** `health.network.wireguard[]` of a check-in goes to the new use case
+    `app.NetworkPeers.RecordKeys(ctx, deviceID, keys)`, called from `DeviceReports.RecordStatus`. Per entry, the
+    first rule that matches decides:
+    1. The profile is not in `ListWireGuardProfilesForDevice`, the row has `admin_revoked_at`, or the device is
+       blocked for the row by decision 58 → ignored, no event.
+    2. `public_key` is not the standard base64 of 32 bytes → ignored, logged without the value.
+    3. No row: `key_epoch` ≠ 1 → ignored, logged. Otherwise the worker locks the profile row (`FOR UPDATE`),
+       takes the lowest free host address of `address_pool` — not the network address, not the broadcast address,
+       not the pool's first host address (left to the gateway), not an address of any row of the profile — inserts
+       the row and records `network_profile.peer_added` (actor the device; params profile name, address, key
+       fingerprint). No free address → nothing is stored (the compiler reports it, decision 29).
+    4. Row, same key and same epoch → nothing.
+    5. `key_epoch` ≠ the row's → rejected, reason `wrong_epoch`.
+    6. The key is in the row's `retired_public_keys` → rejected, reason `retired_key`; the key is the `public_key`
+       of another row of the profile → rejected, reason `key_in_use`.
+    7. Otherwise the key is stored: a previous key is appended to `retired_public_keys` (the newest 32 are kept),
+       `key_updated_at = now()`, `rotation_requested_at = NULL`; event `device.wireguard_key_changed` with cause
+       `rotation` when the row had no key or had `rotation_requested_at`, else `unrequested`.
+    A rejection records `device.wireguard_key_rejected` (profile name, reason, key fingerprint) only when the
+    SHA-256 of the reported key differs from the row's `rejected_key_sha256`, and then stores it there. A stored or
+    first key queues `StateChanged` for the device. A key fingerprint in an event is the first 8 hex characters of
+    the SHA-256 of the 32 key bytes.
+51. **List for the gateway.** `GET /api/v1/network/wireguard-profiles/{id}/peers/export` (every organization role,
+    API tokens included) returns `text/plain; charset=utf-8` in the format of §6.4, sorted by address, with the
+    header `ETag: "<64 hex characters of the SHA-256 of the body>"`. A request whose `If-None-Match` equals that
+    ETag gets `304` without a body, without an audit event and without any write. A `200` runs through
+    `ActionRunner` (`network_profile.peers_exported`; params profile name, the first 12 hex characters of the ETag,
+    the number of peers) and sets `exported_etag` and `exported_at` on the profile. The body never contains a
+    preshared key.
+52. **Peer list for people.** `GET /api/v1/network/wireguard-profiles/{id}/peers` (list contract; `q` on hostname;
+    filter `status`; sort allow list `hostname`, `address`, `key_updated_at`, default `address`) returns every row
+    with `device_id`, `hostname`, `address`, `public_key` (null while awaited), `key_epoch`, `key_updated_at`,
+    `admin_revoked_at`, `admin_revoked_reason`, `blocking_revocation_id` (the newest blocking request of decision 58,
+    else null) and `status`: `revoked` (administrator's revocation), else `lock_requested` (blocked by decision 58),
+    else `device_inactive` (device not `active` or uninstalled), else `outside_audience`, else `awaiting_key` (no public
+    key), else `active`.
+53. **Is the gateway current?** The profile's detail representation (not the list) gains the read-only fields
+    `peers_etag` (computed from the current effective list), `exported_etag`, `exported_at` and `gateway_current`
+    (`exported_etag` is set and equals `peers_etag`).
+54. **Actions** (`org_admin`, step-up, `ActionRunner`; 404 `not_found` without a peer row; each queues
+    `StateChanged` for the affected devices):
+    - `POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/revoke` `{reason}` (1–500 characters): sets
+      `admin_revoked_at`, `admin_revoked_by`, `admin_revoked_reason`; the stored key is appended to
+      `retired_public_keys` and cleared. Already revoked → 409 `invalid_state`. Audit
+      `network_profile.peer_revoked`.
+    - `POST …/peers/{device_id}/reinstate`: clears the three revocation columns, sets `lock_cleared_at = now()`
+      and `key_epoch = key_epoch + 1`; a stored key is appended to `retired_public_keys` and cleared. Allowed when
+      the peer is revoked or blocked by decision 58; otherwise 409 `invalid_state`. Also 409 `invalid_state` while
+      the device has a `lock` or `destroy` request with status `requested`, `approved`, `issued` or `delivered`, and
+      when it has a `destroy` request with status `confirmed`. Audit `network_profile.peer_reinstated` (param
+      `after`: `revocation` or `lock`).
+    - `POST …/peers/{device_id}/rotate-key` `{immediate}` (boolean, default false): `key_epoch + 1`,
+      `rotation_requested_at = now()`; with `immediate` the stored key is appended to `retired_public_keys` and
+      cleared at once. Revoked → 409 `invalid_state`. Audit `network_profile.key_rotation_requested` (`scope:
+      "peer"`, `immediate`).
+    - `POST /api/v1/network/wireguard-profiles/{id}/rotate-keys` (no body): the non-immediate rotation for every
+      row of the profile that is not revoked. Audit `network_profile.key_rotation_requested` (`scope: "profile"`,
+      `peers` = number of rows).
+55. **A new key after a hand-over and after a quarantine.** `NetworkPeers.RenewForDevice(ctx, q, deviceID)` applies
+    the immediate rotation of decision 54 to every non-revoked row of the device and records no event of its own.
+    It is called inside the action of (a) `DeviceHandovers.HandOver` when the new input `RotateVPNKeys` is true (API
+    field `rotate_vpn_keys`, default true; the hand-over's audit params and the hand-over record gain
+    `rotated_vpn_keys`), and (b) the use case that moves a device from `quarantined` to `active`.
+56. **Ending a peer without an action of its own.** Retire, uninstall, quarantine, a Lock or Destroy request
+    (decision 58), leaving the profile's group,
+    deleting the profile (rows cascade; the delete is audited with the number of peers) and the organization
+    offboarding end a peer through decision 49 or the cascade. No hook, trigger or sweep is added for them, and
+    none of them records a WireGuard event.
+57. The write operations of this section and of §3.5 MUST NOT be added to the change-request registry (plan M21).
+58. **Lock and Destroy block a peer** (ADR 0066 decision 12; maintainer, 2026-12-10), by reading
+    `revocation_request` and nothing else. A device is blocked for a peer row while a request exists with `action
+    IN ('lock','destroy')`, `status <> 'cancelled'` and `requested_at` later than the row's `lock_cleared_at` (a row
+    that was never reinstated: any such request). So:
+
+    | Request status | Peer |
+    | --- | --- |
+    | `requested`, `approved`, `issued`, `delivered` | out of the list from the moment the request is recorded; cannot be reinstated |
+    | `cancelled` (the requester withdrew it) | back in the list by itself, with the key it had (a device that already dropped its key reports a new one, decision 50 rule 7) |
+    | `rejected`, `failed`, `expired`, `confirmed` Lock | stays out until an administrator reinstates it (new key) |
+    | `confirmed` Destroy | stays out; cannot be reinstated (409); the device returns only by a new enrollment |
+    | any status, action `self_lock` | no effect |
+
+    The block is a condition in the queries of decision 49 (list, compiler, worker rule 1), the status
+    `lock_requested` of decision 52 and the check in `reinstate`; it writes nothing when a request changes and
+    records no event of its own. The only change outside the network module is the grant of §6.3 (the compiler role
+    may read five columns of `revocation_request`). `agent/internal/revoke/`, `agent/cmd/paddock-revoke/`,
+    `pkg/revocation/`, `server/internal/app/revocations.go`, `server/internal/domain/revocation/` and the
+    `revocation-issuer` role MUST NOT be changed; if a criterion of PDK-1345 cannot be met without that, stop (§11).
+    The dead man's switch and its self-lock tokens are untouched and do not change a peer.
 
 ### 3.6 Network reconciler in the agent (PDK-1188)
 
@@ -168,27 +282,59 @@ its devices from one form.
     `/usr/local/share/ca-certificates/paddock/net-<name>.crt` (0644) then `update-ca-certificates`;
     `/etc/NetworkManager/system-connections/paddock-<name>.nmconnection` (0600 root) with the keyfiles of §6.5 then
     `nmcli connection reload` (new `System.Nmcli`). The connection UUID is the UUID v5 of the profile ID in the
-    namespace of the device ID. It removes its own files that left the bundle and MUST NOT read, change or delete
-    any other connection or certificate.
-32. WireGuard private keys are generated on the device (`crypto/ecdh` X25519), stored in
-    `/var/lib/paddock/network/wg-<profile id>.key` (0600 root) and never sent; the public key is reported in
-    `health.Report.Network.WireGuard[]{profile_id, public_key}`.
-33. Fail safe, with a probe so that a server outage does not switch tunnels off for good (design review
-    2026-12-08): when three consecutive check-ins failed while a Paddock WireGuard connection was active, the agent
-    runs `nmcli connection down` for every active Paddock WireGuard connection and makes one probe check-in at once.
-    - Probe succeeds → the tunnel cut the device off: the agent sets `autoconnect=false` in those keyfiles, keeps
-      them down, emits `network.profile_disabled{profile_id, reason: "server_unreachable"}` per connection and
-      leaves them off until the profile's content changes.
-    - Probe fails → the server is unreachable for another reason: the agent brings the same connections up again
-      (`nmcli connection up`), emits nothing, and probes again only after three more consecutive failed check-ins
-      and no earlier than 60 minutes after this probe.
-    Wi-Fi profiles are never brought up or down by the agent.
+    namespace of the device ID. It removes its own files that left the bundle (a WireGuard connection is brought
+    down with `nmcli connection down` first when it is active) and MUST NOT read, change or delete any other
+    connection or certificate. Its record is `/var/lib/paddock/network/state.json` (0600 root; directory 0700
+    root): per profile ID the key epoch and the SHA-256 of the keyfile it wrote.
+32. WireGuard keys (ADR 0066 decisions 1 and 2). For every WireGuard entry of the bundle, whatever its `address`:
+    when `/var/lib/paddock/network/wg-<profile id>.key` (0600 root; the standard base64 of the 32-byte private key)
+    is missing, or the recorded epoch differs from the entry's `key_epoch`, the agent creates a new X25519 key
+    (`crypto/ecdh`), replaces the file atomically and records the entry's epoch. The keyfile is written only when
+    `address` is not empty; with an empty `address` an existing keyfile of that profile is removed as in decision
+    31. The agent reports `health.Report.Network.WireGuard[]{profile_id, public_key, key_epoch}` in the check-in
+    when the list changed, until a check-in with it succeeded, and once a day (the rule of the software status).
+    When a profile leaves the bundle its key file is deleted. A private key MUST NOT appear in a log line, an
+    event, the health report or the diagnostics bundle.
+33. The fail-safe for a tunnel that cuts the device off is the guard of §3.6a (ticket PDK-1346). PDK-1188 ships
+    without it; the two tickets are released together (§7).
 34. A local change of a Paddock keyfile or certificate is drift (`config.drift_corrected`, resource `network`), not
     a tamper event. Report-only mode plans only. Secrets are opened with `secretbox.Open` at apply time; plaintext
     exists only in memory and in the 0600 keyfile.
-35. `network.profile_disabled` is emitted only while the bundle carries a `network` section; the server records it
-    as `device.network_profile_disabled` and the attention kind `network_profile_disabled` lists the device until
-    the profile changes.
+35. Server side of the guard's events: §3.6a decision 63.
+
+### 3.6a WireGuard guard, removal and diagnostics (PDK-1346; ADR 0066 decision 9)
+
+59. **Watched connections and failed check-ins.** The guard looks only at active connections whose name starts
+    with `paddock-` and whose type is `wireguard` (`nmcli -t -f NAME,TYPE connection show --active`) and that the
+    record of decision 31 lists. A check-in has failed when it ended without an HTTP response (transport error or
+    timeout); a response with any status code means the server was reached.
+60. **Trigger and probe.** After the third failed check-in in a row during which at least one watched connection
+    was active, the agent runs `nmcli connection down` for each of them and makes one check-in at once (the probe).
+61. **Probe succeeded.** The connections stay down. A series starts for each of them: the agent emits
+    `network.profile_disabled{profile_id, reason: "server_unreachable", hold_seconds}` once per series. For a
+    profile with `autoconnect: true` the keyfile is written with `autoconnect=false` for the hold: 300 s in the
+    first round of a series, 900 s in the second, 3600 s in every further round; when the hold ends the keyfile is
+    written as the bundle says and reloaded, so NetworkManager connects again. For a profile with `autoconnect:
+    false` there is no hold; the agent never brings it up. A series ends, with one event
+    `network.profile_enabled{profile_id, reason}`, when a check-in succeeded while the connection was active
+    (`connected`), when the keyfile content the bundle asks for changed (`profile_changed`), or when the profile
+    left the bundle (`profile_removed`). A trigger during a series starts its next round and emits nothing.
+62. **Probe failed.** The agent brings the same connections up again (`nmcli connection up`), emits nothing, and
+    evaluates the guard again only after three more failed check-ins in a row and at least 60 minutes.
+    The guard state (series, round, hold end, time of the last failed probe) is part of
+    `/var/lib/paddock/network/state.json` and survives an agent restart. The guard MUST NOT change, deactivate or
+    delete a connection that is not in the reconciler's record, and never acts on Wi-Fi.
+63. **Server.** The worker stores the newest `network.*` event of a device in `device_status.network_state`
+    (jsonb, the pattern of `login_state`) and records `device.network_profile_disabled` and
+    `device.network_profile_enabled` (actor the device). The attention kind `network_profile_disabled` lists a
+    device while that newest event is `network.profile_disabled`.
+64. **Removal and diagnostics.** The uninstall helper gains the step `networkProfiles` after `managedFiles`: it
+    brings Paddock's WireGuard connections down, removes
+    `/etc/NetworkManager/system-connections/paddock-*.nmconnection`,
+    `/usr/local/share/ca-certificates/paddock/net-*.crt` and `/var/lib/paddock/network/`, then runs `nmcli
+    connection reload` and `update-ca-certificates`; its result is one line of the uninstall report like every
+    step. The diagnostics bundle MUST NOT contain a file below `/var/lib/paddock/network/` or a NetworkManager
+    keyfile (a unit test asserts it).
 
 ### 3.7 Desktop policy on the server (PDK-1189)
 
@@ -198,7 +344,7 @@ its devices from one form.
 37. Resolution (`domain/desktop.Resolve`): no enabled row → no section. Otherwise `idle_lock_minutes` = the
     smallest non-NULL value; every boolean = true when any applicable enabled row sets it (strictest wins). The
     organization's row and the rows of the device's groups all count.
-38. The compiler renders `bundle.Desktop` (§6.1) for agents at or above `desktopAgent = "<M22 release>"`.
+38. The compiler renders `bundle.Desktop` (§6.1) for agents at or above `desktopAgent = "0.1.0-alpha.13"`.
 
 ### 3.8 Desktop reconciler in the agent (PDK-1190)
 
@@ -215,19 +361,37 @@ its devices from one form.
 42. Managed-file form: encoding switch (text / file upload → base64, size shown), trigger picker (the five kinds;
     a unit field for the two unit kinds), and the note that such a file needs an administrator and a step-up.
 43. Pages *Network* (route `/network`; three `DataList` tabs: CA certificates, Wi-Fi, VPN) with forms; a secret is
-    chosen from *Secrets* or created inline (the value field is write-only and never prefilled); the WireGuard
-    detail lists peers with the export. Page *Secrets* (route `/settings/secrets`). Deletes use `ConfirmDialog`
-    with the typed name.
+    chosen from *Secrets* or created inline (the value field is write-only and never prefilled). The WireGuard
+    detail shows: whether the gateway has the current list (`gateway_current`, `exported_at`, with the sentence
+    that Paddock sees the download, not the gateway's configuration); the export link and the URL for the gateway's
+    pull; the peers as a `DataList` with the status of decision 52; per peer *Revoke* (`ConfirmDialog`, typed
+    hostname, reason), *Reinstate* and *New key* (`ConfirmDialog`, with the choice "at once" and the note that the
+    tunnel is interrupted until the gateway fetched the list); *New keys for all devices* (`ConfirmDialog`, typed
+    profile name). The form that creates a WireGuard profile shows a
+    permanent information alert: Paddock's own server must be reachable for the devices without this VPN; a server
+    that can be reached only through it is not supported (ADR 0066 decision 11), with a link to
+    `network-profiles.md`. A peer with status `lock_requested` links to its revocation request, and *Reinstate* is
+    disabled with the reason while the request is open or a Destroy is confirmed. In the form of an existing
+    profile, device group and address pool are read-only. Deleting a
+    WireGuard profile names the gateway clean-up in the dialog. The hand-over dialog gains the option *New VPN keys*
+    (on by default). Page *Secrets* (route `/settings/secrets`). Deletes use `ConfirmDialog` with the typed name.
 44. Page *Desktop policy* (route `/settings/desktop`) with the settings of §6.3, each with the "what the user
     notices" help text; the device-group form gains the override. Device apply status shows `network` and
     `desktop` like every resource.
 
 ### 3.10 Gates and documents (PDK-1192)
 
-45. Gates of §8; runbooks `docs/operations/managed-files.md` (triggers, binary files), `network-profiles.md`,
-    `desktop-policy.md`; amendments to `openbao.md`, `upgrade.md`, `privacy.md`, `residual-risks.md`,
-    `audit-codes.md`, `iso27001-mapping.md` (A.7.7, A.8.1, A.8.20, A.8.24) and `architecture.md` (§6.2, §7.2,
-    §11.3, §11.6, §13, §16.1, §17.1).
+45. Gates of §8; runbooks `docs/operations/managed-files.md` (triggers, binary files), `network-profiles.md`
+    (including: the gateway's pull with a reference `wg syncconf` script and an `org_auditor` API token; the
+    supported topology of ADR 0066 decision 11; what a revocation, a rotation and a hand-over do and when they take
+    effect; the shared preshared key; the gateway clean-up after a profile delete and an organization offboarding;
+    the Wi-Fi lab checklist), `desktop-policy.md`; amendments to `openbao.md`, `upgrade.md`, `privacy.md` (public
+    key, tunnel address and hostname per device in the peer list), `residual-risks.md` (the three residual risks of
+    ADR 0066, RR-22 unchanged), `audit-codes.md`, `device-handover.md`, `uninstall.md`, `revocation.md` (a Lock or
+    Destroy request takes the device out of every VPN peer list at once; only the requester's cancellation brings it
+    back by itself; otherwise *Reinstate*, with a new key; a self-lock of the dead man's switch does not), `user-offboarding.md` (an offboarding without a hand-over does not
+    rotate VPN keys), `iso27001-mapping.md` (A.5.18, A.7.7, A.8.1, A.8.20, A.8.24) and `architecture.md` (§6.2,
+    §7.2, §11.3, §11.6, §13, §16.1, §17.1).
 
 ### 3.11 Every ticket of this plan
 
@@ -239,13 +403,16 @@ its devices from one form.
 48. Every new organization table is registered in `offboarding_table` with a free `delete_order` that is smaller
     than the order of every table it references: `device_sealed_secret`, `network_wifi_profile` and
     `network_wireguard_profile` < the order of `config_secret`; `network_wireguard_peer` < the order of
-    `network_wireguard_profile` and < 690 (`device`); `device_sealed_secret` < 690; `device_group_desktop_policy`
-    < 730 (`device_group`). `config_secret` itself has no lower bound.
+    `network_wireguard_profile` and < 690 (`device`); `device_sealed_secret` < 690; `device_group_desktop_policy`,
+    `network_ca_certificate`, `network_wifi_profile` and `network_wireguard_profile` < 730 (`device_group`). `config_secret` itself has no lower bound.
 
 ## 4. Non-goals
 
 - No free commands or scripts; no trigger outside the five; no trigger on managed units.
 - No OpenVPN, IPsec, wired 802.1X, per-user certificates (SCEP, EST, ACME) or stored EAP credentials.
+- No management of the VPN gateway, no scheduled key rotation, no per-device preshared key, no notification for a
+  gateway that does not fetch its list (follow-up ticket), no change to the revocation path or its server use cases:
+  Lock and Destroy act on a peer only through the read-time rule of decision 58 (ADR 0066).
 - No sealing of the device key to the TPM; no move of the Fleet enroll secret or the repository credential into
   `secrets` (follow-up to residual risk RR-22).
 - No declarative document, change set, staged rollout or revert for network profiles and the desktop policy.
@@ -261,7 +428,9 @@ its devices from one form.
 | `pkg/secretbox/` | new | HPKE seal and open |
 | `server/migrations/paddock/<next>_managed_file_triggers.sql`, `<next>_device_secrets_key.sql`, `<next>_config_secret.sql`, `<next>_network_profiles.sql`, `<next>_desktop_policy.sql` | new | §6.3 |
 | `server/internal/domain/managedconfig/`, `declarative/`, `network/` (new), `desktop/` (new) | change/new | rules |
-| `server/internal/app/managedconfig.go`, `configsecrets.go` (new), `networkprofiles.go` (new), `desktoppolicy.go` (new), `devicereports.go` | change/new | use cases |
+| `server/internal/app/managedconfig.go`, `configsecrets.go` (new), `networkprofiles.go` (new), `networkpeers.go` (new), `desktoppolicy.go` (new), `devicereports.go`, `devicehandover.go`, `devices.go` (quarantine resolved) | change/new | use cases |
+| `server/internal/adapters/postgres/queries/network.sql` (new) and the generated code (`make gen`) | new | queries of decisions 49–54 |
+| `agent/internal/agent/` (guard in the check-in loop), `agent/internal/uninstall/steps.go`, `agent/internal/diagnostics/` | change | §3.6a |
 | `server/internal/compiler/` (`secrets.go`, `network.go`, `desktop.go` new; `compiler.go`, `v2.go`) | change | render, sealing cache, gates |
 | `server/internal/transport/http/admin/handlers_network.go`, `handlers_secrets.go`, `handlers_desktop.go`, `handlers_managed.go` | new/change | handlers |
 | `deploy/compose/scripts/openbao-configure.sh`, `deploy/bundle/` upgrade and check steps | change | Transit key and policies |
@@ -273,7 +442,9 @@ its devices from one form.
 | `test/system/config_test.go` (extend), `network_test.go`, `desktop_test.go`, `suites.txt` | new/change | VM gates |
 | `docs/…`, `changelog.d/` | change | §3.10 |
 
-MUST NOT be touched: `agent/internal/revoke/`, `agent/cmd/paddock-revoke/`, `pkg/revocation/`; the login notice
+MUST NOT be touched: `agent/internal/revoke/`, `agent/cmd/paddock-revoke/`, `pkg/revocation/` and the server-side
+revocation use cases (`server/internal/app/revocations.go`, `server/internal/domain/revocation/`, the
+`revocation-issuer` role; decision 58 only reads `revocation_request`); the login notice
 behaviour of `notice.go` (only `withSystemDB` is generalized); `bundle.Inventory.EnrollSecret` and
 `bundle.SoftwareRepositoryAuth`; existing migrations.
 
@@ -312,7 +483,8 @@ type NetworkEAP struct {
 }
 type NetworkWireGuard struct {
 	ID, Name string; Autoconnect bool
-	Address  string   `json:"address"`                        // "10.20.0.7/22"; "" until allocated
+	Address  string   `json:"address"`                        // "10.20.0.7/22"; "" while the server has no key of the device
+	KeyEpoch int64    `json:"key_epoch"`                      // >= 1; a different epoch means a new device key
 	DNS      []string `json:"dns,omitempty"`
 	Peer     struct {
 		PublicKey, Endpoint string; AllowedIPs []string
@@ -335,6 +507,10 @@ type Desktop struct {
 // Bundle gains: Secrets []Secret `json:"secrets,omitempty"`; Network *Network `json:"network,omitempty"`;
 //               Desktop *Desktop `json:"desktop,omitempty"`
 // Apply order: hostname, time, file, [file triggers], network, systemd_unit, updates, software, desktop, login, sudo
+//
+// pkg/protocol (additive): health report field `network` = NetworkHealth{WireGuard []WireGuardKey `json:"wireguard"`};
+// WireGuardKey{ProfileID string `json:"profile_id"`; PublicKey string `json:"public_key"`; KeyEpoch int64 `json:"key_epoch"`}
+// Device events: network.profile_disabled{profile_id, reason, hold_seconds}, network.profile_enabled{profile_id, reason}
 ```
 
 ### 6.2 `pkg/secretbox`
@@ -347,6 +523,9 @@ var ErrOpen = errors.New("secret cannot be opened")   // every failure of Open, 
 ```
 
 ### 6.3 Migrations (forward-only; RLS `ENABLE` + `FORCE`; each new table registered in `offboarding_table`)
+
+The two `ALTER TABLE` lines at the end name tables as the plan knows them (`device_status`, `device_handover`); a
+different table name in the code for the same record is followed, a missing record is a stop condition (§11).
 
 ```sql
 ALTER TABLE managed_file ADD COLUMN content_encoding text NOT NULL DEFAULT 'text'
@@ -367,6 +546,8 @@ CREATE TABLE device_sealed_secret (
   FOREIGN KEY (organization_id, device_id) REFERENCES device (organization_id, id) ON DELETE CASCADE
 );  -- grants: paddock_compiler SELECT/INSERT/UPDATE/DELETE only
 
+-- network_ca_certificate, network_wifi_profile, network_wireguard_profile: FOREIGN KEY (organization_id, device_group_id)
+--   REFERENCES device_group (organization_id, id) ON DELETE RESTRICT (decision 25)
 CREATE TABLE network_ca_certificate (
   id uuid PRIMARY KEY, organization_id uuid NOT NULL REFERENCES organization(id), device_group_id uuid,
   name text NOT NULL CHECK (name ~ '^[a-z0-9][a-z0-9-]{0,62}$'), pem text NOT NULL,
@@ -382,18 +563,30 @@ CREATE TABLE network_wifi_profile (
 );
 CREATE TABLE network_wireguard_profile (
   id uuid PRIMARY KEY, organization_id uuid NOT NULL REFERENCES organization(id), device_group_id uuid,
-  name text NOT NULL, address_pool cidr NOT NULL, dns text[] NOT NULL DEFAULT '{}', autoconnect boolean NOT NULL DEFAULT false,
+  name text NOT NULL CHECK (name ~ '^[a-z0-9][a-z0-9-]{0,62}$'), address_pool cidr NOT NULL,
+  dns text[] NOT NULL DEFAULT '{}', autoconnect boolean NOT NULL DEFAULT false,
   peer_public_key text NOT NULL, peer_endpoint text NOT NULL, peer_allowed_ips text[] NOT NULL,
   peer_persistent_keepalive int NOT NULL DEFAULT 0 CHECK (peer_persistent_keepalive BETWEEN 0 AND 600),
   preshared_key_secret_id uuid REFERENCES config_secret(id),
-  updated_at timestamptz NOT NULL DEFAULT now(), updated_by uuid, UNIQUE NULLS NOT DISTINCT (organization_id, device_group_id, name)
+  exported_etag text, exported_at timestamptz,
+  updated_at timestamptz NOT NULL DEFAULT now(), updated_by uuid, UNIQUE (organization_id, name)
 );
 CREATE TABLE network_wireguard_peer (
   profile_id uuid NOT NULL REFERENCES network_wireguard_profile(id) ON DELETE CASCADE, device_id uuid NOT NULL,
-  organization_id uuid NOT NULL, public_key text NOT NULL, address inet NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (profile_id, device_id), UNIQUE (profile_id, address),
+  organization_id uuid NOT NULL, address inet NOT NULL,
+  public_key text, key_epoch bigint NOT NULL DEFAULT 1 CHECK (key_epoch >= 1),
+  key_updated_at timestamptz, rotation_requested_at timestamptz,
+  retired_public_keys text[] NOT NULL DEFAULT '{}', rejected_key_sha256 text,
+  admin_revoked_at timestamptz, admin_revoked_by uuid, admin_revoked_reason text CHECK (char_length(admin_revoked_reason) <= 500),
+  lock_cleared_at timestamptz,  -- set by reinstate; Lock/Destroy requests up to this time no longer block (decision 58)
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (profile_id, device_id), UNIQUE (profile_id, address), UNIQUE (profile_id, public_key),
   FOREIGN KEY (organization_id, device_id) REFERENCES device (organization_id, id) ON DELETE CASCADE
-);
+);  -- grants: paddock_api SELECT/UPDATE; paddock_worker SELECT/INSERT/UPDATE; paddock_compiler SELECT
+GRANT SELECT (organization_id, device_id, action, status, requested_at) ON revocation_request TO paddock_compiler;  -- PDK-1187 (its compiler query needs it), decision 58;
+  -- column grant only: never the envelope or the step-up data. Roles that already read the table (api, worker) keep their grants.
+ALTER TABLE device_status ADD COLUMN network_state jsonb;                           -- PDK-1346
+ALTER TABLE device_handover ADD COLUMN rotated_vpn_keys boolean NOT NULL DEFAULT false;  -- PDK-1345
 CREATE TABLE organization_desktop_policy (
   organization_id uuid PRIMARY KEY REFERENCES organization(id), enabled boolean NOT NULL DEFAULT false,
   idle_lock_minutes int CHECK (idle_lock_minutes BETWEEN 1 AND 60),
@@ -411,7 +604,22 @@ CREATE TABLE organization_desktop_policy (
 POST/GET /api/v1/config-secrets; GET/PUT/DELETE /api/v1/config-secrets/{id}
   create {name, value(base64)} → 201 {id, name, version, updated_at}; PUT {value(base64)} → 200; never returns value
 /api/v1/network/ca-certificates[/{id}], /network/wifi-profiles[/{id}], /network/wireguard-profiles[/{id}]
-/api/v1/network/wireguard-profiles/{id}/peers, …/peers/export
+GET  /api/v1/network/wireguard-profiles/{id}/peers                      list contract (decision 52)
+GET  /api/v1/network/wireguard-profiles/{id}/peers/export               200 text/plain + ETag | 304 (decision 51)
+POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/revoke      {reason}     → 200 peer | 409 invalid_state
+POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/reinstate               → 200 peer | 409 invalid_state (not revoked or blocked; Lock/Destroy open; Destroy confirmed)
+POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/rotate-key  {immediate}  → 200 peer | 409 invalid_state
+POST /api/v1/network/wireguard-profiles/{id}/rotate-keys                               → 200 {peers}
+WireGuardProfile (detail) gains read-only peers_etag, exported_etag, exported_at, gateway_current
+POST /api/v1/devices/{id}/hand-over gains rotate_vpn_keys (boolean, default true); the hand-over record gains rotated_vpn_keys
+(the hand-over path is the existing one of plan M20; only the field is new)
+
+Export body (exact; one block per effective peer, sorted by address, blocks separated by one empty line, LF line ends):
+# Paddock WireGuard peers: <profile name> <profile id>
+[Peer]
+# <hostname> <device id>
+PublicKey = <base64>
+AllowedIPs = <address>/32
 GET/PUT /api/v1/settings/desktop; PUT/DELETE /api/v1/device-groups/{id}/desktop-policy
 ManagedFile gains content_encoding ("text"|"base64"), triggers [string]
 ```
@@ -419,9 +627,14 @@ ManagedFile gains content_encoding ("text"|"base64"), triggers [string]
 Problem codes: `limit_reached` (409), `in_use` (409), `invalid_request` (422), `step_up_required` (403),
 `not_found` (404; also across organizations). Audit codes (new): `config_secret.created`, `config_secret.rotated`,
 `config_secret.deleted`, `network_profile.created`, `network_profile.updated`, `network_profile.deleted`,
-`network_profile.peers_exported`, `device.secrets_key_changed`, `device.network_profile_disabled`,
+`network_profile.peers_exported`, `network_profile.peer_added`, `network_profile.peer_revoked`,
+`network_profile.peer_reinstated`, `network_profile.key_rotation_requested`, `device.wireguard_key_changed`,
+`device.wireguard_key_rejected`, `device.secrets_key_changed`, `device.network_profile_disabled`,
+`device.network_profile_enabled`,
 `settings.desktop_changed`, `device_group.desktop_policy_changed`, `device_group.desktop_policy_removed`.
-Device event (new): `network.profile_disabled`.
+Device events (new): `network.profile_disabled`, `network.profile_enabled`. Compile warnings (new):
+`agent_too_old`, `secrets_unsupported`, `address_pool_exhausted`. Problem code `invalid_state` (409) as used by the
+existing device actions.
 
 ### 6.5 NetworkManager keyfiles (binding; `<…>` are values of the profile)
 
@@ -501,15 +714,23 @@ disable-user-list=true
 | 1 | PDK-1183 | §3.1 file contract and server | — | high |
 | 2 | PDK-1184 | §3.2 agent triggers | 1183 | high |
 | 3 | PDK-1185 | §3.3 device encryption key (package `pkg/secretbox`) | — | high |
-| 4 | PDK-1186 | §3.4 secrets store, OpenBao key, sealing cache | 1185; maintainer approval of ADR 0063 decision 3 | high |
-| 5 | PDK-1187 | §3.5 network profiles server | 1186 | high |
-| 6 | PDK-1188 | §3.6 network reconciler | 1184 (CA trigger), 1187 | high |
-| 7 | PDK-1189 | §3.7 desktop policy server | — | medium |
-| 8 | PDK-1190 | §3.8 desktop reconciler | 1189 | medium |
-| 9 | PDK-1191 | §3.9 portal | 1183, 1187, 1189 | medium |
-| 10 | PDK-1192 | §3.10 gates and documents | all | medium |
+| 4 | PDK-1186 | §3.4 secrets store, OpenBao key, sealing cache | 1185 (ADR 0063 decision 3 approved 2026-12-10) | high |
+| 5 | PDK-1187 | §3.5 network profiles server (CA, Wi-Fi, WireGuard profile, compiler section) | 1186 | high |
+| 6 | PDK-1345 | §3.5a WireGuard peers: keys, list for the gateway, rotation, revocation, hand-over | 1187 | high |
+| 7 | PDK-1188 | §3.6 network reconciler (CA, keyfiles, device key and epoch) | 1184 (CA trigger), 1187 | high |
+| 8 | PDK-1346 | §3.6a WireGuard guard, events and attention, removal, diagnostics | 1188 | high |
+| 9 | PDK-1189 | §3.7 desktop policy server | — | medium |
+| 10 | PDK-1190 | §3.8 desktop reconciler | 1189 | medium |
+| 11 | PDK-1191 | §3.9 portal | 1183, 1187, 1345, 1189 | medium |
+| 12 | PDK-1192 | §3.10 gates and documents | all | high |
 
-Lanes: {1183 → 1184}, {1185 → 1186 → 1187 → 1188}, {1189 → 1190} are independent until 1188 and 1191. Result and
+Chains: {1183 → 1184}, {1185 → 1186 → 1187 → (1345 ‖ 1188 → 1346)}, {1189 → 1190} are independent until 1188 and
+1191. Critical path: 1185 → 1186 → 1187 → 1188 → 1346 → 1192. PDK-1188 and PDK-1346 MUST reach a release together:
+a WireGuard reconciler without the guard MUST NOT ship (PDK-1192's gate `TestNetworkGates` proves the guard).
+Independent review: every ticket with risk high gets the external review; PDK-1185, PDK-1186, PDK-1345 and
+PDK-1346 additionally a security review against the threat model of ADR 0066 and ADR 0063. No ticket touches the
+revocation path; the two-person procedure (review by a second person and a test on real hardware) applies the
+moment one would, and that is a stop condition (§11). Result and
 check of each step are the acceptance criteria of its ticket; every step is verified with the Go tests of the
 touched packages and the gate named in §8, and leaves `make lint test` green.
 
@@ -520,25 +741,48 @@ touched packages and the gate named in §8, and leaves `make lint test` green.
   `fakesys`; base64 hash; `secretbox` round trip, wrong device, wrong secret ID, wrong version, truncated input
   (all `ErrOpen`), plus a fuzz target on `Open`; keyfile rendering golden files for each profile kind; dconf
   rendering golden files for each setting and the profile merge; `desktop.Resolve` strictest-wins; address
-  allocation (lowest free, exhausted pool).
+  allocation (lowest free, first host address skipped, exhausted pool); every rule of decision 50 in order; the
+  peer status precedence of decision 52; the guard as a state machine with `fakesys` and a fake clock (trigger,
+  probe succeeded with holds 300/900/3600/3600, probe failed and the 60-minute bound, restart in a hold, a foreign
+  connection never touched, one event per series); key creation on a missing file and on a different epoch; the
+  export body and ETag golden file.
 - **Integration:** sealing cache hit and miss (no new bundle version on an unchanged compile; a new one after a
   secret rotation or a device key change); compile warnings for old agents and missing keys; RLS: a second
   organization gets 404 on every new resource; `config_secret` value never readable through any query the api role
-  can run in clear (the column holds Transit ciphertext).
+  can run in clear (the column holds Transit ciphertext); the effective list drops a device after each of: retire,
+  uninstall recorded, quarantine, removal from the profile's group, administrator's revocation, and contains it
+  again only with a new key after reinstatement and after a resolved quarantine; the Lock and Destroy table of
+  decision 58 row by row (each status of each action, `self_lock` in every status, a request older than
+  `lock_cleared_at`, reinstate refused while open and after a confirmed Destroy); the compiler role can select the
+  five granted columns of `revocation_request` and is refused `envelope`; a retired key is rejected once
+  with one event; concurrent first keys of two devices get two addresses; hand-over with and without
+  `rotate_vpn_keys`.
 - **Acceptance:** `file_triggers_test.go` (tier and step-up for triggers and base64; limits; CA validation; old
   agent omitted with a warning; devicesim receives the fields); `config_secrets_test.go` (write-only, rotation,
   `in_use`, audit without value, API token refused); `network_profiles_test.go` (validation including the
   default-route rule; the bundle carries a sealed secret that the devicesim opens with its key and no other device
-  key opens; peers and export); `desktop_policy_test.go` (resolution, section rendering). Role-matrix and
+  key opens); `wireguard_peers_test.go` (devicesim reports a key → peer and address, bundle carries the address;
+  export `200` with ETag, `304` on `If-None-Match` without an audit event; an `org_auditor` API token can fetch the
+  export and cannot call an action; revoke → the export shrinks and `gateway_current` turns false until the next
+  fetch; a Lock request → the export shrinks before any approval or delivery, its cancellation → the peer is back,
+  a confirmed Lock → out until *Reinstate*, then a new epoch; rotation with and without `immediate`; the role matrix of every action); `desktop_policy_test.go` (resolution, section rendering). Role-matrix and
   list-contract gates cover every new operation. The secret-scan gate stays green (test keys follow ADR 0027).
 - **System (both VMs):** the managed-file gate in `test/system/config_test.go` extended: a file with `restart_unit` restarts a test unit exactly once
   per change; a CA file appears in `/etc/ssl/certs/ca-certificates.crt` and disappears when removed; a failed
   trigger is reported and retried. `TestNetworkGates` (suite `misc`): `nmcli connection show paddock-<name>`
-  lists Wi-Fi and WireGuard profiles with the expected properties; the PSK in the keyfile equals the secret; a
-  WireGuard profile with an unreachable server endpoint and full-tunnel routes is switched off after three failed
-  check-ins and the device recovers its check-in; with the server stopped instead (tunnel healthy), the tunnel is
-  brought up again after the failed probe, stays configured with its `autoconnect`, and no
-  `network.profile_disabled` is reported. `TestDesktopGates`: as a logged-in test user, `gsettings get
+  lists Wi-Fi and WireGuard profiles with the expected properties; the PSK in the keyfile equals the secret; the
+  public key in the peer list is the public half of the key in the device's keyfile; a key rotation changes both
+  and the old key is gone from the export; an administrator's revocation removes keyfile, key file and interface
+  from the device; a Lock requested for the VM takes it out of the export in the same minute (the existing Lock
+  gate is not changed: this case only reads the export around a Lock that a network-gate case requests and
+  cancels before issuance); a WireGuard profile whose routes cover the server and whose endpoint is dead is taken down
+  after three failed check-ins, the check-in recovers, the device is listed under attention, the connection is
+  tried again after the first hold and the attention entry ends once the endpoint works; with the server stopped
+  instead (tunnel healthy), the tunnel is brought up again after the failed probe, keeps its `autoconnect`, and no
+  `network.profile_disabled` is reported; a connection the test created by hand is unchanged throughout;
+  *Remove Paddock* leaves no `paddock-*` connection, no `net-*.crt` and no `/var/lib/paddock/network/`. The gate's
+  WireGuard gateway is a `wg` interface on the test host that applies the export with `wg syncconf` (the reference
+  script of `network-profiles.md`). `TestDesktopGates`: as a logged-in test user, `gsettings get
   org.gnome.desktop.session idle-delay` shows the value and `gsettings set` is refused for a locked key; removing
   the policy removes the lock.
 - Wi-Fi association is not testable on VirtualBox; the lab checklist in `network-profiles.md` covers it.
@@ -553,9 +797,17 @@ touched packages and the gate named in §8, and leaves `make lint test` green.
 - **F-12-1** Given a Wi-Fi profile with a passphrase secret, then the target device has the connection with the
   passphrase, the bundle object contains no readable passphrase, and no API response, audit event or log line
   contains it.
-- **F-12-2** Given a WireGuard profile, then an administrator sees every device's public key and tunnel address and
-  can export them; a device whose VPN cut it off from the server switches the VPN off by itself and the
-  administrator sees the device under attention.
+- **F-12-2** Given a WireGuard profile, then an administrator sees every device's public key, tunnel address and
+  status, the organization's gateway can fetch the list with a read-only token, and the administrator sees whether
+  the gateway has fetched the current list; the device's private key is in no API response, bundle, audit event,
+  log line or diagnostics bundle.
+- **F-12-3** Given a device that is retired, removed, quarantined, taken out of the profile's group, revoked by an
+  administrator, or for which a Lock or Destroy was requested, then the next list the gateway fetches does not contain it, without any action on the device; given
+  a device that is handed over, reinstated or released from quarantine, then its old key is never in the list again
+  and the device connects with a new key. An auditor finds each of these changes in the audit trail.
+- **F-12-4** Given a WireGuard profile that cuts a device off from its server, then the device takes that tunnel
+  down by itself, keeps every other connection, checks in again and tries the tunnel again later; an operator sees
+  the device under attention until the tunnel works; a user of the device keeps working throughout.
 - **F-13-1** Given a desktop policy with a 10-minute idle lock, then a user of a target device cannot change the
   setting and the screen locks after 10 minutes of idle time; an operator sees `desktop` as applied on the device.
 - **F-13-2** Given a device in two groups with 5 and 15 minutes, then 5 minutes applies.
@@ -563,26 +815,55 @@ touched packages and the gate named in §8, and leaves `make lint test` green.
 ## 10. Freedoms
 
 Internal names; the exact `crypto/hpke` calls behind `secretbox`; query shapes; the form layout in the portal; the
-German texts; how the agent counts failed check-ins for decision 33; the help texts of the desktop settings.
+German texts; how the agent keeps the counters of decisions 59–62; the help texts of the desktop settings.
 
 ## 11. Stop conditions
 
-Stop and report when: ADR 0063 decision 3 is not approved (PDK-1186 and everything after it in its lane wait);
-`crypto/hpke` in the pinned toolchain lacks the suite of decision 15; the compiler has no OpenBao client today and
-would need a new network path or dependency; NetworkManager on a test VM rewrites a Paddock keyfile in a way that
-makes drift detection by content impossible; `ubuntu-lock-on-suspend` does not exist in a target release's schema
-(then the key is left out for that release and the finding reported); a trigger would need an argument outside
-decision 11; any new Go module, npm package or container image would be needed.
+Stop and report when: `crypto/hpke` in the pinned toolchain lacks the suite of decision 15; the compiler has no
+OpenBao client today and would need a new network path or dependency; NetworkManager on a test VM rewrites a Paddock
+keyfile in a way that makes drift detection by content impossible, or keeps a WireGuard interface after its keyfile
+was removed and reloaded; `ubuntu-lock-on-suspend` does not exist in a target release's schema (then the key is left
+out for that release and the finding reported); a trigger would need an argument outside decision 11; the use case
+that moves a device from `quarantined` to `active` is not one function, or the hand-over has no record to extend
+(decision 55); the attention function cannot take a new kind without changing its measured plans (plan M17
+amendments on the attention queries; then the kind is reported and the ticket waits for the architect); a change
+would touch `agent/internal/revoke/`, `agent/cmd/paddock-revoke/`, `pkg/revocation/` or a server-side revocation
+use case; the status `cancelled` of a revocation request can be reached in another way than the requester's
+withdrawal, or the compiler role cannot be given the column grant of §6.3; any new Go module, npm package or container image would be needed.
 
 ## 12. Risks and open points
 
-- **Release fit.** M20 and M21 together fill 0.1.0-alpha.12 (about 18 tickets next to the maintenance work). This
-  plan has 10 tickets, 6 of them high risk, a new key path in OpenBao and three new VM gates; the maintainer
-  scheduled it for 0.1.0-alpha.13 as a whole (2026-12-08).
+- **Release fit.** The maintainer scheduled this plan for 0.1.0-alpha.13 as a whole (2026-12-08) and added
+  WireGuard to the first cut (2026-12-10): 12 tickets, 9 of them high risk, a new key path in OpenBao and three VM
+  gates. If the release runs late, the desktop chain (PDK-1189, PDK-1190) is independent and ships regardless; the
+  WireGuard tickets (PDK-1345, PDK-1346 and the WireGuard parts of PDK-1187, PDK-1188, PDK-1191) are the part that
+  can move as one block, because the compiler renders a WireGuard entry only when a profile exists.
 - A trigger restarts the wrong service: sensitive tier, step-up, change set and revert.
 - A lost device key (reinstall of the agent state) makes sealed secrets unreadable until the next compile: the new
   key arrives with the next check-in and triggers a recompile.
 - Settled by the maintainer on 2026-12-08: the default idle lock is 10 minutes when the policy is switched on;
   `disable_telemetry` sets GNOME keys only (not apport or whoopsie).
-- Open for the 0.1.0-alpha.13 planning (maintainer): the compiler's decrypt capability (ADR 0063 decision 3) and
-  whether WireGuard belongs in the first cut.
+- Settled by the maintainer on 2026-12-10: the compiler's decrypt capability (ADR 0063 decision 3) is approved;
+  WireGuard is in the first cut.
+- Settled by the maintainer on 2026-12-10 (decisions-alpha13 §2): Lock and Destroy end a VPN peer (decision 58);
+  no scheduled key rotation; no notification for a gateway that does not fetch (follow-up ticket, cut by PDK-1192);
+  a server reachable only through the managed tunnel is not supported, said in the runbook and in the form
+  (decision 43).
+- Decision 58 is fail closed: a rejected, failed or expired Lock keeps the VPN off until *Reinstate*. An
+  administrator who requests a Lock by mistake cancels it; a second administrator who rejects a Destroy has to
+  reinstate the peer as well. The runbook and the peer status say so.
+- Decision 58 gives the compiler role read access to five columns of `revocation_request`. It is the only contact
+  of this plan with the revocation data; the security review of PDK-1345 checks the grant and that no revocation
+  code changed.
+- A key change interrupts a device's tunnel for one check-in round plus the gateway's pull interval (ADR 0066
+  option D2); the dialogs say so.
+- A Paddock server that is reachable only through the managed tunnel is not supported (ADR 0066 decision 11); the
+  runbook states it, nothing enforces it.
+- Paddock sees that the gateway fetched a list, not that it applied it; the portal's wording says "fetched".
+- A managed Wi-Fi profile with `autoconnect` can be preferred by NetworkManager over a user's own network; the
+  agent never changes other connections, the user can switch by hand; no priority setting in this plan.
+- The attention function is performance-sensitive (plan M17 amendments, decisions-alpha12 §27, §45): the new kind
+  of decision 63 MUST come with the `EXPLAIN` evidence those amendments require, else stop (§11).
+- Size after the 2026-12-10 revision: 12 tickets, 9 of them high risk; about 5 000–6 500 changed lines including
+  tests; two more tickets and about 1 400 lines more than the draft of 2026-12-08, all from the WireGuard key
+  management.

@@ -1,9 +1,11 @@
 # 0064 — PostgreSQL 19: an in-place major upgrade shipped in the bundle
-Status: Proposed (architect, 2026-12-08; ticket PDK-1130). Main (2026-12-08, decisions-alpha12 §5): alpha.12 runs
-only the probes P1–P6 and the Renovate hold of decision 8 (PDK-1130); the implementation (PDK-1130b) is alpha.13. The
-probes decide the open options before the ADR can be accepted. **Needs dependency approval (user, via main):** the
-new image `paddock-pg-upgrade` (option B1) and, if P1 finds no Debian build, the PGDG package source for the
-pgBackRest image. Neither is chosen until that approval.
+Status: Accepted (proposed by the architect on 2026-12-08 with ticket PDK-1130; the probes P1–P5 ran in
+0.1.0-alpha.12 (`PDK-1130`, merged as #746); the maintainer decided the pgBackRest source on 2026-12-10: the PGDG apt
+repository, signed, version 2.59.2 or later, updated through the normal dependency process. The options the probes
+left open are fixed in the amendment of 2026-12-10 below, which is binding where it differs from the text above it.
+Implemented in 0.1.0-alpha.13, plan `docs/plans/M23-postgresql-19-upgrade.md`. The maintainer confirmed the new image
+`paddock-pg-upgrade` (option B1) on 2026-12-10, decisions-alpha13 §2: it is covered by the scope decision, derived from
+official images and pinned by digest in `versions.env`. Nothing is open in this ADR)
 
 ## Context
 
@@ -64,7 +66,7 @@ pgBackRest image. Neither is chosen until that approval.
   on 18 until Authentik documents 19, then moves with the same tool (chosen).** + No untested vendor combination.
   − Two PostgreSQL pins for a while.
 
-## Decision (proposed)
+## Decision
 
 1. **Tool.** The bundle ships `paddock-pg-upgrade` (B1, once approved as a dependency). `./paddock upgrade` detects that
    the major of `POSTGRES_IMAGE` differs between the old and the new `versions.env`. After the labelled pre-upgrade
@@ -119,3 +121,47 @@ pgBackRest image. Neither is chosen until that approval.
 - − Size: about 600–900 lines of shell, Dockerfile, compose, workflow and tests plus the CI and lab gates; risk high.
 - Follow-ups: Authentik's cluster to 19 once documented (same tool); `docs/architecture.md` names PostgreSQL 18 and
   changes with the implementation under this ADR (one line, as M6d decision 12 did).
+
+## Amendment 2026-12-10 — probe results, pgBackRest source, final options
+
+Source: the probe report of PDK-1130 (2026-12-08) and the maintainer's decision of 2026-12-10 (decisions-alpha13 §1).
+
+1. **pgBackRest (decision 2, P1).** Debian trixie and trixie-backports have no pgBackRest that supports PostgreSQL
+   19. The image `paddock-pgbackrest` installs `pgbackrest` from the PGDG apt repository
+   (`https://apt.postgresql.org/pub/repos/apt`, suite `trixie-pgdg`, component `main`), pinned to an exact version
+   that is 2.59.2 or later (2.60.1-1.pgdg13+1 at the time of the probe). The repository's signing key is a file in
+   the repository (`deploy/compose/pgbackrest/pgdg.asc`), referenced with `signed-by`. The key is the one the pinned
+   official `postgres:19` image already trusts (key ID `ACCC4CF8`); the implementing ticket takes it from that image,
+   compares it with `https://www.postgresql.org/media/keys/ACCC4CF8.asc`, writes the full fingerprint into the
+   Dockerfile, and the build fails unless the file has that fingerprint (the architect's record of it is
+   `B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8`, not re-verified on 2026-12-10: a difference from both
+   sources is a stop condition). The key has an expiry date; the expiry check of PDK-1321a covers this file too.
+   An apt pin restricts the PGDG source to the
+   packages `pgbackrest` and `libpq5`; everything else stays Debian's. The version is a line in
+   `deploy/compose/versions.env` that Renovate updates (datasource `deb`); a build from the upstream tarball was the
+   alternative and is rejected (a compiler tool chain in the image build, no signed package).
+2. **One repository path (option C).** P4 passed: **C1 is chosen, C2 is dropped.** After the upgrade the new
+   pgBackRest runs `stanza-upgrade` and a full backup. A rollback runs `stanza-upgrade` for the 18 cluster with the
+   **new** pgBackRest first and only then starts release N's backup role (2.55.1); N's first incremental backup
+   becomes a full one, which is expected.
+3. **Tool (decision 1, P3).** `paddock-pg-upgrade` is `FROM` the pinned `postgres:19` image plus `postgresql-18` and
+   `postgresql-client-18` from the PGDG source that image already configures, both pinned to the same exact
+   packaging version; that version's 18 minor MUST be equal to or higher than the minor of the outgoing
+   `POSTGRES_IMAGE` pin (a build check). The new cluster is created with `initdb --locale-provider=libc` and the old
+   cluster's locale, encoding and checksum setting, read from the old cluster. After the start on 19 the tool runs
+   `vacuumdb --all --analyze-in-stages --missing-stats-only`. `pg_upgrade` needs a cleanly shut down old cluster;
+   the tool refuses an old cluster whose control file does not say `shut down`.
+4. **Space (decision 1, P5).** `upgrade-check` FAILs when the free space of the volume's file system is below 1.5 ×
+   the size of the whole old directory `/var/lib/postgresql/<old major>/docker`, write-ahead log included (the probe
+   measured a peak of 1.43 ×; the 1.1 × of decision 1 on the data size alone would not have sufficed).
+5. **Authentik (option D, P2).** D2 stands: Authentik documents no PostgreSQL 19 support. `AUTHENTIK_POSTGRES_IMAGE`
+   is a pin of its own and stays on 18; the pgBackRest image backs up an 18 and a 19 cluster side by side, so the
+   data directory is derived per stanza (`PADDOCK_PG_MAJOR`, `AUTHENTIK_PG_MAJOR`, each read from its pin).
+6. **P6** (the Go suite and the acceptance gates on 19) was not run in 0.1.0-alpha.12 and is the first step of the
+   implementation; SQL that 19 rejects is a stop condition of the plan, not a decision of this ADR.
+7. **Renovate (decision 8).** The hold `allowedVersions: "<19"` is removed for `POSTGRES_IMAGE` by the ticket that
+   moves the pin and stays for `AUTHENTIK_POSTGRES_IMAGE`.
+8. **Dependencies.** Approved by the maintainer: the PGDG package source for the pgBackRest image. Confirmed
+   by the maintainer on 2026-12-10 (decisions-alpha13 §2): the image `paddock-pg-upgrade`, built from the already
+   pinned official image and its own package source.
+9. **ADR 0047** gets the amendment that decision 3 announced, dated 2026-12-10.
