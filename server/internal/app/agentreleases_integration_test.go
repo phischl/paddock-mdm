@@ -107,11 +107,11 @@ func newReleaseHarness(t *testing.T, development bool) releaseHarness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = super.Close(ctx) })
-	pub, priv, err := minisign.GenerateKey(rand.Reader)
+	pub, priv, err := minisign.GenerateEdDSAKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	revokePub, revokePriv, err := minisign.GenerateKey(rand.Reader)
+	revokePub, revokePriv, err := minisign.GenerateEdDSAKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

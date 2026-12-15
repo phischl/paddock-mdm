@@ -101,7 +101,7 @@ change request in both outcomes:
    as `failed` with `result_code: stale_request` (see section 4).
 3. The operation runs under the **approver's** session, through the same use case as the direct call.
 4. The request ends `executed` (with the ID of the executed change's audit event) or `failed` (with the problem code
-   of the operation as `result_code`).
+   of the operation as `result_code`, or with `outcome_unknown`, see *Interrupted approvals*).
 
 The executed change records its own audit event as it does today, with the extra params `change_request_id` and
 `requested_by`; its actor is the approver. So there are three events for one change: *requested*, *approved*, and the
@@ -128,11 +128,35 @@ round has run (409 `invalid_state`).
 
 Approving *claims* the request; nobody can approve, reject or cancel it a second time while it is executing. If the
 server stops before the execution ends, the request stays claimed and shows as waiting. The first worker round an
-**hour** after the approval ends it as `failed` with `result_code: interrupted` and records `change_request.expired`
-with `interrupted: true`. A gated change ends its request in its own transaction, so for most operations the change did
-not take effect; for operations with a step at the identity provider (`createUser`, `createUserGroup`,
-`addUserGroupMember`) it may have. After an `interrupted` request, look at the user or group before you request again
-(a truthful "outcome unknown" is tracked in PDK-1291).
+**hour** after the approval ends it in one of two ways:
+
+- `failed` with `result_code: interrupted`, recorded as `change_request.expired` with `interrupted: true`: the change
+  did **not** take effect. A gated change ends its request in its own transaction, so nothing of it committed.
+- `failed` with `result_code: outcome_unknown`, recorded as `change_request.outcome_unknown`: the change **may be in
+  effect**. Creating a user and adding a user to a group (`createUser`, `addUserGroupMember`) commit their change in
+  Paddock before they call the identity provider and mark the request in the same step; if the server stops before
+  the outcome is recorded, Paddock cannot tell whether the identity provider applied it. The portal shows the chip
+  *Outcome unknown* and a warning. The same happens without a server stop when recording the outcome fails: the
+  approval then answers at once with `outcome_unknown`.
+
+`change_request.outcome_unknown` names the approver (`approved_by`) and the event of the attempted change
+(`attempt_event_id`), which keeps its own outcome (`unknown` or `failure`). It belongs to the security preset of
+notification destinations ([notifications](notifications.md)). After an `outcome_unknown` request, look at the user or
+group in Paddock and at the identity provider before you request the change again, and record the check in the change
+record.
+
+Accepted residues (RR-164 in [residual risks](../compliance/residual-risks.md)):
+
+- `outcome_unknown` is conservative: a marked request whose identity provider call failed and was undone, followed by
+  a failed recording, also ends `outcome_unknown` although nothing is in effect. The reverse never happens.
+- An approved operation that no longer reaches the four-eyes gate when it runs commits on its own and is ended by the
+  approval afterwards; a server stop in the milliseconds between ends it `interrupted` although its change is in effect.
+- **Create a user group** (`createUserGroup`) commits the group without members first; the members that give users
+  administrator rights are added in the same step that ends the request `executed`, so `failed` or `interrupted` never
+  hides such a grant. But after a failed recording or a server stop the request ends `failed` (with a problem code) or
+  `interrupted` while the **empty group** exists in Paddock and possibly at the identity provider. It grants nothing;
+  a new request for the same slug answers `slug_taken`. After a `failed` or `interrupted` `createUserGroup` request,
+  look at the user groups and delete the empty group before you request again.
 
 ## 4. Stale requests
 
@@ -218,7 +242,7 @@ that ID.
 | Who asked for the change, and why? | `change_request.requested` (`reason`, `change_ref`, `body_sha256`), the request in *Approvals* |
 | Who approved, and what did they approve? | `change_request.approved` (`requested_by`), the request's stored body |
 | Did the change happen, and under whose session? | the executed change's own event (`change_request_id`, `requested_by`, actor = approver); `executed_event_id` of the request |
-| Why did it not happen? | `change_request.rejected`, `.cancelled`, `.expired`; the request's `result_code` (`stale_request`, `interrupted`, or the operation's problem code) |
+| Why did it not happen? | `change_request.rejected`, `.cancelled`, `.expired`, `.outcome_unknown`; the request's `result_code` (`stale_request`, `interrupted` (the change did not take effect), `outcome_unknown` (the change may be in effect), or the operation's problem code) |
 | When was four-eyes on? | `settings.approvals_changed`; `organization.four_eyes_disabled_by_platform` for the platform switch-off |
 
 All of these are in the audit chain ([audit-codes.md](../compliance/audit-codes.md)). Request rows are conveniences for

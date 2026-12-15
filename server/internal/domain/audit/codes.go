@@ -24,6 +24,11 @@ const (
 	CodeDeviceGroupRebootPolicyChanged Code = "device_group.reboot_policy_changed"
 	CodeDeviceGroupRebootPolicyRemoved Code = "device_group.reboot_policy_removed"
 
+	// Desktop policy (PDK-1189, ADR 0062).
+	CodeSettingsDesktopChanged          Code = "settings.desktop_changed"
+	CodeDeviceGroupDesktopPolicyChanged Code = "device_group.desktop_policy_changed"
+	CodeDeviceGroupDesktopPolicyRemoved Code = "device_group.desktop_policy_removed"
+
 	CodeEnrollmentTokenCreated   Code = "enrollment_token.created"
 	CodeEnrollmentTokenRevoked   Code = "enrollment_token.revoked"
 	CodeDeviceEnrolled           Code = "device.enrolled"
@@ -377,6 +382,7 @@ const (
 	CodeChangeRequestRejected                  Code = "change_request.rejected"
 	CodeChangeRequestCancelled                 Code = "change_request.cancelled"
 	CodeChangeRequestExpired                   Code = "change_request.expired"
+	CodeChangeRequestOutcomeUnknown            Code = "change_request.outcome_unknown"
 	// The daily compliance snapshot of an organization, sealed in the audit chain (plan M21 decision 14).
 	CodeComplianceSnapshotRecorded Code = "compliance.snapshot_recorded"
 	CodeComplianceExported         Code = "compliance.exported"
@@ -437,6 +443,9 @@ const (
 	CodeUserOffboardingStarted   Code = "user.offboarding_started"
 	CodeUserOffboardingCompleted Code = "user.offboarding_completed"
 	CodeUserOffboardingRetried   Code = "user.offboarding_retried"
+
+	// An organization whose create stopped between its transactions, moved on by the worker (PDK-1340).
+	CodeOrganizationProvisioningAbandoned Code = "organization.provisioning_abandoned"
 )
 
 // Definition documents one code (rendered into docs/compliance/audit-codes.md by `make gen`).
@@ -474,6 +483,18 @@ var adminOutcomes = []Outcome{OutcomeSuccess, OutcomeFailure, OutcomeDenied}
 // rebootParams are the settings of a reboot policy, with the old_ values when withOld.
 func rebootParams(withOld bool) []string {
 	params := []string{"mode", "notify_after_days", "deadline_days", "max_deferrals", "deferral_hours"}
+	if withOld {
+		for _, p := range slices.Clone(params) {
+			params = append(params, "old_"+p)
+		}
+	}
+	return params
+}
+
+// desktopParams are the settings of a desktop policy, with the old_ values when withOld.
+func desktopParams(withOld bool) []string {
+	params := []string{"enabled", "idle_lock_minutes", "lock_on_suspend", "hide_lock_screen_notifications",
+		"disable_automount", "removable_media_read_only", "disable_location", "disable_telemetry", "hide_user_list"}
 	if withOld {
 		for _, p := range slices.Clone(params) {
 			params = append(params, "old_"+p)
@@ -584,6 +605,27 @@ var registry = map[Code]Definition{
 		Code: CodeDeviceGroupRebootPolicyRemoved, Emitted: true,
 		Description: "The reboot policy of a device group was removed: its devices follow the organization's policy again.",
 		Params:      append([]string{"name"}, rebootParams(false)...),
+		Outcomes:    adminOutcomes,
+		Note:        "The params are the removed policy. Failure with not_found when the group has no policy.",
+	},
+	CodeSettingsDesktopChanged: {
+		Code: CodeSettingsDesktopChanged, Emitted: true,
+		Description: "An organization administrator or operator changed the GNOME desktop policy of the organization: screen lock after idle time, lock on suspend, lock-screen notifications, removable media, location, telemetry reports and the user list of the login screen.",
+		Params:      desktopParams(true),
+		Outcomes:    adminOutcomes,
+		Note:        "idle_lock_minutes is null when the idle lock is not managed; the old_ params are the settings before the change (the defaults without a stored row). Failure with invalid_request for an idle lock outside 1 to 60 minutes.",
+	},
+	CodeDeviceGroupDesktopPolicyChanged: {
+		Code: CodeDeviceGroupDesktopPolicyChanged, Emitted: true,
+		Description: "The desktop policy of a device group was set or changed: a device takes the strictest value of the organization's policy and the policies of its groups (the smallest idle lock, and every restriction any of them sets).",
+		Params:      append([]string{"name"}, desktopParams(true)...),
+		Outcomes:    adminOutcomes,
+		Note:        "The old_ params are null when the group had no policy of its own. Failure with invalid_request for an idle lock outside 1 to 60 minutes.",
+	},
+	CodeDeviceGroupDesktopPolicyRemoved: {
+		Code: CodeDeviceGroupDesktopPolicyRemoved, Emitted: true,
+		Description: "The desktop policy of a device group was removed: its devices follow the organization's policy and their other groups again.",
+		Params:      append([]string{"name"}, desktopParams(false)...),
 		Outcomes:    adminOutcomes,
 		Note:        "The params are the removed policy. Failure with not_found when the group has no policy.",
 	},
@@ -2259,7 +2301,7 @@ var registry = map[Code]Definition{
 		Description: "A second organization administrator approved a change request with a step-up; the server executes the stored operation at once under the approver's session, and that change records its own event with change_request_id and requested_by.",
 		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by"},
 		Outcomes:    adminOutcomes,
-		Note:        "Denied with self_approval (403) for the requester. Failure with invalid_state (409) unless the request is open. The request ends executed, or failed with stale_request when its target changed since the request or with the problem code of the executed operation.",
+		Note:        "Denied with self_approval (403) for the requester. Failure with invalid_state (409) unless the request is open. The request ends executed, or failed with stale_request when its target changed since the request, with the problem code of the executed operation, or with outcome_unknown when the change of an operation with an identity provider step committed but the end of its execution could not be recorded (then change_request.outcome_unknown is recorded).",
 	},
 	CodeChangeRequestRejected: {
 		Code: CodeChangeRequestRejected, Emitted: true,
@@ -2277,9 +2319,16 @@ var registry = map[Code]Definition{
 	},
 	CodeChangeRequestExpired: {
 		Code: CodeChangeRequestExpired, Emitted: true,
-		Description: "A change request expired 7 days after it was requested without a decision (actor: system; the worker's change request round). An approved request whose execution was interrupted (the server stopped before it finished; its change did not commit) is ended by the first round an hour after its approval as failed with result_code interrupted; interrupted is true then and false for an expiry.",
+		Description: "A change request expired 7 days after it was requested without a decision (actor: system; the worker's change request round). An approved request whose execution was interrupted before its change committed (the server stopped before it finished) is ended by the first round an hour after its approval as failed with result_code interrupted; interrupted is true then and false for an expiry. An interrupted request whose change may have committed records change_request.outcome_unknown instead.",
 		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by", "interrupted"},
 		Outcomes:    []Outcome{OutcomeSuccess},
+	},
+	CodeChangeRequestOutcomeUnknown: {
+		Code: CodeChangeRequestOutcomeUnknown, Emitted: true,
+		Description: "An approved change request ended failed with result_code outcome_unknown (actor: system): the change of an operation with an identity provider step (create a user, add a user group member) committed, but the end of its execution was not recorded, because the server stopped (ended by the first change request round an hour after the approval) or the recording failed. The change may be in effect: check the target before requesting it again. attempt_event_id is the event of the attempted change, which keeps its own outcome.",
+		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by", "approved_by", "attempt_event_id"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Recorded exactly once per request, in the transaction that ends it. approved_by is the approver's name. Target is the change request.",
 	},
 	CodeComplianceSnapshotRecorded: {
 		Code: CodeComplianceSnapshotRecorded, Emitted: true,
@@ -2570,6 +2619,13 @@ var registry = map[Code]Definition{
 		Params:      []string{"offboarding_id", "username", "steps"},
 		Outcomes:    adminOutcomes,
 		Note:        "steps lists the failed steps that run again. Failure with invalid_state (the offboarding is running or has no failed step) or not_found; denied with forbidden for another role.",
+	},
+	CodeOrganizationProvisioningAbandoned: {
+		Code: CodeOrganizationProvisioningAbandoned, Emitted: true,
+		Description: "The worker moved an organization that stayed in status provisioning for more than 5 minutes to provisioning_failed (actor: system): its create stopped between its transactions, for example on an API restart. The organization can now be created again with the same slug or deleted.",
+		Params:      []string{"slug", "age_seconds"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Platform pseudo-organization; recorded once per abandoned provisioning. age_seconds is the time since the provisioning started. The create's own organization.created event keeps its outcome (usually unknown with error_code reaped) and is not rewritten.",
 	},
 	CodeActionFinalizedUnknown: {
 		Code: CodeActionFinalizedUnknown, Emitted: false,

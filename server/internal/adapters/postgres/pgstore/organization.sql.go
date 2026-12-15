@@ -12,6 +12,33 @@ import (
 	"github.com/google/uuid"
 )
 
+const abandonOrganizationProvisioning = `-- name: AbandonOrganizationProvisioning :one
+UPDATE organization o SET status = 'provisioning_failed', idp_ensured_at = NULL, updated_at = now()
+FROM organization prev
+WHERE o.id = $1 AND prev.id = o.id AND o.status = 'provisioning'
+  AND o.updated_at < now() - make_interval(secs => $2::float8)
+RETURNING o.id, o.slug, floor(extract(epoch FROM now() - prev.updated_at))::bigint AS age_seconds
+`
+
+type AbandonOrganizationProvisioningParams struct {
+	ID           uuid.UUID
+	StaleSeconds float64
+}
+
+type AbandonOrganizationProvisioningRow struct {
+	ID         uuid.UUID
+	Slug       string
+	AgeSeconds int64
+}
+
+// prev is the row before the update (the caller holds its lock), for the age of the abandoned provisioning.
+func (q *Queries) AbandonOrganizationProvisioning(ctx context.Context, arg AbandonOrganizationProvisioningParams) (AbandonOrganizationProvisioningRow, error) {
+	row := q.db.QueryRow(ctx, abandonOrganizationProvisioning, arg.ID, arg.StaleSeconds)
+	var i AbandonOrganizationProvisioningRow
+	err := row.Scan(&i.ID, &i.Slug, &i.AgeSeconds)
+	return i, err
+}
+
 const advanceOrganizationOffboardingStep = `-- name: AdvanceOrganizationOffboardingStep :one
 UPDATE organization SET offboarding_step = $1, offboarding_error_code = NULL, updated_at = now()
 WHERE id = $2 AND status = 'deleting' AND offboarding_step = $3
@@ -913,6 +940,37 @@ func (q *Queries) ListOrganizationsClaimingDomains(ctx context.Context, arg List
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStaleProvisioningOrganizations = `-- name: ListStaleProvisioningOrganizations :many
+SELECT id FROM organization
+WHERE status = 'provisioning' AND updated_at < now() - make_interval(secs => $1::float8)
+ORDER BY updated_at, id
+`
+
+// Abandoned provisioning (PDK-1340): a create whose process stopped between its transactions leaves the organization in
+// status provisioning. The worker's sweep lists those older than its bound and moves each to provisioning_failed under
+// the row lock; the status guard makes a second replica's or a late create's transition win only once.
+// The age is measured with the database's clock, the one that wrote updated_at: a worker host whose clock runs ahead
+// must not abandon a create that is still running.
+func (q *Queries) ListStaleProvisioningOrganizations(ctx context.Context, staleSeconds float64) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listStaleProvisioningOrganizations, staleSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

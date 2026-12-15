@@ -483,7 +483,8 @@
       "recovery_exported": "{actor} hat die Wiederherstellungsschlüssel und lokalen Administratorpasswörter von {devices, plural, one {# Gerät} other {# Geräten}} exportiert, verschlüsselt mit {recipient, select, public_key {einem öffentlichen Schlüssel} other {einer Passphrase}}",
       "audit_retirement_requested": "Löschung von {slug}: die abschließende Prüfung des Audit-Protokolls wurde angefordert",
       "inactive_denied": "{actor} wurde abgewiesen: Die Organisation {organization_id} {status, select, deleted {ist gelöscht} other {wird gelöscht}} ({attempted_code})",
-      "four_eyes_disabled_by_platform": "Der Plattformbetreiber hat die Vier-Augen-Freigabe ausgeschaltet: {reason}"
+      "four_eyes_disabled_by_platform": "Der Plattformbetreiber hat die Vier-Augen-Freigabe ausgeschaltet: {reason}",
+      "provisioning_abandoned": "Die Organisation {slug} blieb {age_seconds, number} Sekunden in der Einrichtung und wurde auf „Einrichtung fehlgeschlagen“ gesetzt"
     },
     "device_group": {
       "created": "{actor} hat die Gerätegruppe {name} angelegt",
@@ -492,7 +493,9 @@
       "maintenance_window_changed": "{actor} hat das Wartungsfenster der Gerätegruppe {name} gesetzt",
       "maintenance_window_removed": "{actor} hat das Wartungsfenster der Gerätegruppe {name} entfernt",
       "reboot_policy_changed": "{actor} hat die Neustart-Richtlinie der Gerätegruppe {name} gesetzt: {mode, select, off {es passiert nichts} notify {Benutzer werden benachrichtigt} other {Geräte starten nach {deadline_days, number} Tagen neu}}",
-      "reboot_policy_removed": "{actor} hat die Neustart-Richtlinie der Gerätegruppe {name} entfernt"
+      "reboot_policy_removed": "{actor} hat die Neustart-Richtlinie der Gerätegruppe {name} entfernt",
+      "desktop_policy_changed": "{actor} hat die Desktop-Richtlinie der Gerätegruppe {name} gesetzt",
+      "desktop_policy_removed": "{actor} hat die Desktop-Richtlinie der Gerätegruppe {name} entfernt"
     },
     "enrollment_token": {
       "created": "{actor} hat das Registrierungstoken {name} angelegt",
@@ -720,6 +723,7 @@
       "login_changed": "{actor} hat die Anmeldeeinstellungen geändert",
       "dms_changed": "{actor} hat {enabled, select, true {den Totmannschalter mit einer Frist von {period_days, number} Tagen eingeschaltet} other {den Totmannschalter ausgeschaltet}}",
       "reboot_changed": "{actor} hat die Neustart-Richtlinie geändert: {mode, select, off {es passiert nichts} notify {Benutzer werden benachrichtigt} other {Geräte starten nach {deadline_days, number} Tagen neu}}, wenn ein Neustart aussteht",
+      "desktop_changed": "{actor} hat die Desktop-Richtlinie geändert",
       "updates_changed": "{actor} hat die Update-Einstellungen geändert",
       "managed_files_changed": "{actor} hat die freigegebenen Verzeichnisse für Operatoren der verwalteten Dateien geändert",
       "watched_units_changed": "{actor} hat die überwachten Dienste der Präsenzrichtlinie geändert",
@@ -832,7 +836,8 @@
       "approved": "{actor} hat den Änderungsantrag von {requested_by} für {operation} freigegeben",
       "rejected": "{actor} hat den Änderungsantrag von {requested_by} für {operation} abgelehnt: {decision_reason}",
       "cancelled": "{actor} hat den Änderungsantrag für {operation} zurückgezogen",
-      "expired": "{interrupted, select, true {Der freigegebene Änderungsantrag von {requested_by} für {operation} wurde unterbrochen, bevor die Änderung ausgeführt war} other {Der Änderungsantrag von {requested_by} für {operation} ist ohne Entscheidung abgelaufen}}"
+      "expired": "{interrupted, select, true {Der freigegebene Änderungsantrag von {requested_by} für {operation} wurde unterbrochen, bevor die Änderung ausgeführt war} other {Der Änderungsantrag von {requested_by} für {operation} ist ohne Entscheidung abgelaufen}}",
+      "outcome_unknown": "Das Ergebnis des Änderungsantrags von {requested_by} für {operation}, freigegeben von {approved_by}, wurde nicht erfasst; die Änderung kann wirksam sein"
     }
   },
   "organizations": {
@@ -4445,7 +4450,9 @@
     },
     "result": {
       "executed": "Die Änderung wurde ausgeführt.",
-      "failed": "Die Änderung wurde freigegeben, aber nicht ausgeführt ({code})."
+      "failed": "Die Änderung wurde freigegeben, aber nicht ausgeführt ({code}).",
+      "outcomeUnknownChip": "Ergebnis unbekannt",
+      "outcomeUnknown": "Die Änderung wurde freigegeben, ihr Ergebnis aber nicht erfasst: Sie kann wirksam sein. Prüfen Sie das Ziel, bevor Sie die Änderung erneut beantragen."
     }
   },
   "approvalSettings": {
