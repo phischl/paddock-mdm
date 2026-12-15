@@ -31,8 +31,14 @@ const RetentionDays = 400
 const ResultStale = "stale_request"
 
 // ResultInterrupted is the result_code of an approved request whose execution never finished (the server stopped in
-// between); its change did not commit, because a gated change ends its request in the executing transaction.
+// between) and that carries no marker; its change did not commit, because a gated change ends its request in the
+// executing transaction and an operation with an identity provider step marks it when its change commits.
 const ResultInterrupted = "interrupted"
+
+// ResultOutcomeUnknown is the result_code of an approved request whose change committed with its marker while the end
+// of its execution was not recorded (the server stopped or the recording failed after the identity provider step): the
+// change may be in effect (plan M21 amendment 2026-12-15 a, P2).
+const ResultOutcomeUnknown = "outcome_unknown"
 
 // Bounds of the texts of a request.
 const (

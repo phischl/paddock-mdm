@@ -2474,7 +2474,11 @@ export interface paths {
          * @description Roles: org_admin other than the requester (403 self_approval), with a step-up within the last 300 s (403
          *     step_up_required). 409 invalid_state unless the request is open. Approval executes the stored operation at
          *     once under the caller's session: the answer is the request with state executed, or failed with result_code
-         *     stale_request when the target changed since the request, or with the problem code of the operation.
+         *     stale_request when the target changed since the request, outcome_unknown when the change of an operation with
+         *     an identity provider step committed but its end could not be recorded (the change may be in effect; recorded as
+         *     change_request.outcome_unknown), or with the problem code of the operation. A request whose execution was
+         *     interrupted ends failed an hour after the approval, with interrupted when its change did not commit and with
+         *     outcome_unknown when it may have.
          */
         post: operations["approveChangeRequest"];
         delete?: never;
@@ -10295,7 +10299,7 @@ export interface components {
             /** Format: date-time */
             decided_at: string | null;
             decision_reason: string | null;
-            /** @description Of a failed request: stale_request when the target changed since the request, otherwise the problem code of the executed operation. */
+            /** @description Of a failed request: stale_request when the target changed since the request; interrupted when its execution was interrupted before its change committed; outcome_unknown when the change of an operation with an identity provider step committed but its end was not recorded, so the change may be in effect (check the target before requesting it again); otherwise the problem code of the executed operation. */
             result_code: string | null;
             /**
              * Format: uuid
