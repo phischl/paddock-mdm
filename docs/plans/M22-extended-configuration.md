@@ -1445,7 +1445,7 @@ out. Decisions 87–93; decision 86 is replaced and decision 85 renamed.
     changes. When the new resource cannot be sealed for a carryable reason while the old resource is in the copy
     rows, and the old profile still exists and its audience still contains the device, the old resource is carried
     (warning `secrets_carried` with the old resource ID). The new one is left out with its warning until it can be
-    sealed. In the same compile, the switch then replaces the old resource. Otherwise the device would lose a
+    sealed; the first compile that can seal the new one publishes it in place of the old one. Otherwise the device would lose a
     working network and gain none. A profile that was deleted, or that no
     longer targets the device, is absent from the render and therefore removed, never carried. A changed content
     of a still-targeted profile (SSID, security, EAP settings, endpoint, peer, allowed IPs, DNS, key epoch,
