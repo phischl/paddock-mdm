@@ -52,6 +52,9 @@ func TestSecretsPublicKey(t *testing.T) {
 			t.Fatalf("%s: key %q, want %q", step, got, want)
 		}
 	}
+	// Run may be cancelled before it has seen the 200 of the first check-in, so the agent may legitimately send the
+	// key once more; one synchronous cycle settles the acknowledgement before the omission is asserted.
+	a.Cycle(context.Background())
 	sent("acknowledged", "")
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
