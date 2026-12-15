@@ -221,6 +221,19 @@ Never edit the shipped files of a bundle to change behaviour: `./paddock verify`
 One subsection per release from 0.1.0-alpha.8 on, newest first. Each states what B changes for A's installation. The
 older notes are in the *Archive*.
 
+### 0.1.0-alpha.13, from 0.1.0-alpha.12
+
+**Authentik 2026.11 and its base URL.** This release runs Authentik 2026.11.0, which refuses to start without a base URL
+(the system setting *Base URL*) and fills that setting for an existing installation only from the environment variable
+`AUTHENTIK_WEB__BASE_URL`. The Compose files of this release set it from the variables the stack already uses for
+Authentik's public URL (`https://auth.<PADDOCK_DOMAIN>`, with `:<PADDOCK_HTTPS_PORT>` on the development stack), so
+nothing is added to your `.env` and no manual step is needed. `./paddock upgrade-check` has the item `authentik`, which
+fails if the Compose files of the bundle would leave the variable empty.
+
+To verify after the step `up`, open **System > Settings** in Authentik's admin interface: *Base URL* shows
+`https://auth.<PADDOCK_DOMAIN>`. A rollback to 0.1.0-alpha.12 returns to Authentik 2026.8, which does not need the
+setting and keeps it.
+
 ### 0.1.0-alpha.12, from 0.1.0-alpha.11
 
 The release notes of this release carry these lines (the lines of `CHANGELOG.md` are authoritative):
