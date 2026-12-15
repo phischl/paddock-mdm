@@ -561,17 +561,37 @@ func TestBackupRotation(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 	}
-	// The manifest names the new path once the mirror round that copies it ended. That first round after the switch
-	// copies the whole new repository path: 373 s as a round, 384-386 s from the fulls' end to the manifest (window 4,
-	// PDK-1380; the pre-switch runs took 449-464 s), against about 40 s for a normal round. A round already running at
-	// the fulls' end does not carry them, so one normal round may come first: 386 s + 40 s + 1 minute of margin. It
-	// stays below the mirror budget of 10 minutes a lane may hold; the earlier 3m24s (window 2, under load 10-28) was
-	// from a stack whose first round was shorter.
-	const mirrorWait = 386*time.Second + 40*time.Second + time.Minute
-	waitTargetManifest(t, client, mirrorWait, "the new key's path with a full of both stanzas", func(m backupManifest) bool {
-		return m.KeyID == g.KeyID && m.Contents.PgBackRest.Path == newPath && m.lastFull("paddock").After(after) &&
-			m.lastFull("authentik").After(after)
-	})
+	// The manifest names the new path once the first mirror round that copies it ended; nothing exposes a round's start
+	// or end, so the wait follows the copy itself: it fails when the bytes of the new path on the target stop growing
+	// for mirrorStall (2 minutes, the role's own bound for a stalled mirror, backuprole.mirrorStall), or when the copy
+	// outlasts the role's per-round budget (mirrorBudget, 10 minutes: the round stops there and the next one, about
+	// 40 s later, continues) plus that round and a minute of margin. The first round after a switch copies the whole new
+	// path (373 s on the devstack, window 4, PDK-1380), so a fixed number would be one run's measurement.
+	const (
+		mirrorStall  = 2 * time.Minute
+		mirrorBudget = 10 * time.Minute
+		mirrorCap    = mirrorBudget + 40*time.Second + time.Minute
+	)
+	mirrorStart, progressAt := time.Now(), time.Now()
+	var seen int64 = -1
+	for {
+		if m, ok := targetManifest(t, client); ok && m.KeyID == g.KeyID && m.Contents.PgBackRest.Path == newPath &&
+			m.lastFull("paddock").After(after) && m.lastFull("authentik").After(after) {
+			break
+		}
+		if n := targetBytes(t, client, newPath+"/"); n != seen {
+			seen, progressAt = n, time.Now()
+		}
+		if time.Since(progressAt) > mirrorStall {
+			t.Fatalf("the S3 target's copy of %s made no progress for %s (%d bytes) and its manifest does not show both fulls",
+				newPath, mirrorStall, seen)
+		}
+		if time.Since(mirrorStart) > mirrorCap {
+			t.Fatalf("the S3 target's manifest did not show both fulls of %s within %s of the fulls (%d bytes copied)", newPath,
+				mirrorCap, seen)
+		}
+		time.Sleep(time.Second)
+	}
 	if n := targetObjects(t, client, oldPath+"/"); n == 0 {
 		t.Fatalf("the S3 target lost the retired key's path %s before its expire", oldPath)
 	}
