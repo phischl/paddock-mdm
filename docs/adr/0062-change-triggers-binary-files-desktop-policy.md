@@ -87,8 +87,13 @@ Decision 1 is narrowed and the limits of B2 gain two bounds; the details are pla
 - **Trigger units.** A unit of `reload_unit` or `restart_unit` must also be a `.service` unit outside a closed
   refusal list (`dbus*` with every `dbus-org.*` alias, `display-manager`, `gdm`, `lightdm`, `sddm`, `user@`,
   `user-runtime-dir@`, the getty units, `emergency`, `rescue`): passing `policy.ValidateUnit` alone let an alias
-  restart logind or the display manager. The same list closes the gap for managed units in PDK-1377.
+  restart logind or the display manager. The list prevents accidents and is not a security boundary: the controls
+  against an administrator remain the sensitive tier, step-up, four-eyes approval, revert and audit. The unit files
+  of the same names below `/etc/systemd/system/` become denied paths. The same list closes the gap for managed
+  units in PDK-1377 through a separate check, so watched units keep `policy.ValidateUnit` unchanged.
 - **Bundle size.** The B2 limits alone allow about 28 MiB of envelope against the agent's 16 MiB. An organization's
   base64 files decode to at most 4 MiB in total (409 `limit_reached`), and the compiler never publishes an envelope
   above 12 MiB: the device keeps its previous bundle, a compile warning `bundle_too_large` and an attention kind of
-  the same name tell the operators. The agent's limit stays unchanged.
+  the same name tell the operators. The guard is also the backstop for a device outside the wave of an open
+  configuration rollout, which can carry the before-state and the current files at once. The agent's limit stays
+  unchanged.

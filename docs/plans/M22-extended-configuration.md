@@ -870,9 +870,10 @@ withdrawal, or the compiler role cannot be given the column grant of §6.3; any 
 
 ## Amendment 2026-12-15 (PDK-1183 review)
 
-Trigger: external review 1 of PDK-1183, findings M2 (bundle size) and M3 (trigger units). This amendment adds to
-decisions 2, 5 and 7 and to §7, §8, §11 and §12; it changes no earlier decision text. Decisions keep their numbers;
-the new ones are 65–72.
+Trigger: external review 1 of PDK-1183, findings M2 (bundle size) and M3 (trigger units); revised the same day after
+the independent review of this amendment (the cap of 4 MiB confirmed by the orchestrator). This amendment adds to
+decisions 2, 3, 5 and 7 and to §7, §8, §11 and §12; it changes no earlier decision text. Decisions keep their
+numbers; the new ones are 65–72.
 
 ### Bundle size: the numbers
 
@@ -887,8 +888,9 @@ same in every released agent. The compiler bounds nothing today. Size factors, e
 | DSSE envelope | 4/3 of the payload plus at most 1 KiB (`payloadType`, key ID, one signature) | `pkg/dsse.Envelope.Encode` |
 | base64 file content in the envelope | **16/9 ≈ 1.78** of the decoded bytes | product of the two base64 layers |
 
-So the limits of decision 5 alone (32 × 512 KiB = 16 MiB decoded) give about 28.4 MiB of envelope; about nine
-max-size files already reach 16 MiB together with an ordinary rest of the bundle.
+So the limits of decision 5 alone (32 × 512 KiB = 16 MiB decoded) give about 28.4 MiB of envelope. One max-size
+file costs about 0.89 MiB of envelope, so about 18 max-size files reach 16 MiB, about 17 together with an ordinary
+rest of the bundle.
 
 Everything else in a bundle, at a realistic heavy maximum (payload bytes; estimates from the section limits in the
 code on 2026-12-15 and the shapes of §6.1):
@@ -916,7 +918,8 @@ A typical organization is below 0.3 MiB of payload.
     MUST run on every write path that stores a base64 file or makes one larger: create, update (including a change
     from text to base64), declarative apply, a change request when it is executed, and the revert of a change set;
     it MUST run under the advisory lock that already serializes the count check (`LockBase64ManagedFiles`) and MUST
-    count the stored rows except the one being written plus the new size of that one. The decoded size is computed
+    count the stored rows except the one being written plus the new size of that one. The before-state of an open
+    configuration rollout is not counted (decision 70 names the backstop). The decoded size is computed
     from the stored strict base64 in SQL: `octet_length(content) / 4 * 3 - (octet_length(content) -
     octet_length(rtrim(content, '=')))`. Reason: the cap contributes at most 16/9 × 4 MiB ≈ 7.11 MiB of envelope,
     which leaves 4.9 MiB of envelope (3.7 MiB of payload) below the threshold of decision 66 for everything else,
@@ -930,26 +933,37 @@ A typical organization is below 0.3 MiB of payload.
     changed, or a forced re-publish) `render` computes after `bundle.Encode`
     `base64.StdEncoding.EncodedLen(len(payload)) + 1024`; when that bound exceeds `MaxEnvelopeBytes`, the bundle
     MUST NOT be signed or published: the device keeps its previous bundle (fail safe, design contract 8), and the
-    compile records the compile warning `bundle_too_large` with params `{"bytes": <bound>, "limit": 12582912}` next
-    to the other warnings of that render, the metric `bundles{result="too_large"}` and one `slog` warning line.
+    compile records the compile warning `bundle_too_large` with params `{"bytes": <bound>, "limit": 12582912}`
+    (decision 67 says how it is stored), the metric `bundles{result="too_large"}` and one `slog` warning line. The
+    other warnings of the refused render are dropped: they describe a bundle no device holds.
     `publish` additionally MUST NOT commit an envelope whose length exceeds `MaxEnvelopeBytes` (defensive; counted
     as `failed`). The bound is a field of `compiler.Config` that defaults to `12 << 20` when zero, so tests can
     lower it; it MUST NOT be an environment variable.
 67. **Interaction with the unchanged-hash skip.** The guard runs only after the content-hash comparison, on a
     bundle that would be published: an unchanged hash means the device already holds that bundle, which passed the
     guard when it was published. A refused bundle is not a render failure (`renderFailure`,
-    `device.bundle_render_failed`): `render` returns it like an unchanged bundle (`changed = false`) with its
-    warnings, so `recordWarnings` replaces the device's rows at its current `bundle_seq`. Every later compile of the
-    device renders again (its content hash differs from the published one) and replaces the rows; the first compile
-    whose bundle passes publishes it, and its warnings replace `bundle_too_large`. No new audit code: the condition
-    is state, not an action, and an audit event per compile would repeat at every recompile.
+    `device.bundle_render_failed`): `render` returns it with `changed = false` and a marker `tooLarge` on
+    `deviceWarnings`. For a marked device `recordDeviceWarnings` (at the device's current `bundle_seq`, as today)
+    MUST NOT delete or replace the rows of the current bundle, which keeps the contract of `listCompileWarnings`
+    ("a device whose bundle was blocked keeps those of its current bundle"); it writes only the one
+    `bundle_too_large` row: when one exists it updates its `params` and keeps its `created_at`, else it inserts it.
+    That row is outside the `maxDeviceWarnings` cap (it is never cut off), and the attention `since` is the moment
+    the device first got a refused bundle in the current series. The migration of decision 68 grants
+    `UPDATE (params) ON compile_warning TO paddock_compiler` for it. Every later compile of the device renders
+    again (its content hash differs from the published one); the first compile whose bundle passes publishes it,
+    and its warnings replace every row of the device, `bundle_too_large` included. No new audit code: the condition
+    is state, not an action, and an audit event per compile would repeat at every recompile. A bundle published
+    before PDK-1183b that already exceeds 16 MiB (text files allow it today) keeps its content hash and gets no
+    `bundle_too_large` row; this is accepted (alpha, no upgrade obligation for such content): its devices check in
+    without applying it, which the existing attention kind `config_behind` already lists after one hour.
 68. **Attention kind `bundle_too_large` (ticket PDK-1183b; new kind, the only one).** One new branch of
     `paddock_attention_conditions()`:
     `SELECT 'bundle_too_large', d.id, d.hostname, w.created_at, coalesce(w.params ->> 'bytes', ''),
     'bundle_too_large:' || d.id::text FROM compile_warning w JOIN d ON d.id = w.device_id WHERE d.state = 'active'
     AND w.code = 'bundle_too_large'`. The migration MUST add the partial index
     `compile_warning_bundle_too_large ON compile_warning (organization_id, device_id) WHERE code = 'bundle_too_large'`,
-    `GRANT SELECT ON compile_warning TO paddock_worker` and extend the policy `tenant` on `compile_warning` to
+    `GRANT SELECT ON compile_warning TO paddock_worker`, `GRANT UPDATE (params) ON compile_warning TO
+    paddock_compiler` (decision 67) and extend the policy `tenant` on `compile_warning` to
     `paddock_api, paddock_compiler, paddock_worker` (the worker reads the attention function for findings and has
     no access to `compile_warning` today), and MUST replace the function with its newest body plus this branch and
     no other change. The attention kind becomes an attention finding through the existing findings worker (plan M9
@@ -961,13 +975,21 @@ A typical organization is below 0.3 MiB of payload.
 69. **Order with PDK-1346.** PDK-1346 adds the attention kind `network_profile_disabled` (decision 63) by replacing
     the same function. Whichever of PDK-1183b and PDK-1346 merges second MUST rebase its function body on the
     other's migration and keep both branches.
-70. **Release.** PDK-1183 MAY merge with decision 65 alone: with the cap, base64 content cannot push a realistic
-    bundle over the guard. PDK-1183b MUST ship in 0.1.0-alpha.13, because text managed files have no count limit
+70. **Release and backstop.** PDK-1183 MAY merge with decision 65 alone: with the cap, base64 content in the current
+    configuration cannot push a realistic bundle over the guard. The cap does not bound a device outside the wave
+    of an open configuration rollout: it gets the before-state files plus the files written since
+    (`compiler/rollout.go::overlay`), and an urgent write (`changesets.go`, `opts.Urgent`) can add base64 content
+    while the rollout is open, so such a device can carry up to 2 × 4 MiB decoded (about 14.2 MiB of envelope).
+    PDK-1183b is the stated backstop for that case: the guard refuses the bundle, the device keeps its previous
+    one and the attention page shows it until the rollout completes or the content shrinks. Counting the
+    before-state in the cap was rejected: the before-state is a snapshot inside the rollout, not rows of
+    `managed_file`, so the cap check would have to parse it under the write lock on every base64 write, for a case
+    that needs a large urgent write during an open rollout. PDK-1183b MUST ship in 0.1.0-alpha.13, because text managed files have no count limit
     and can exceed the agent's limit without base64 today (about 57 max-size text files fill the room decision 65
     leaves). `maxBundle` in the agent MUST NOT change: deployed agents keep 16 MiB, and a raise is an agent contract
     change that does not help them.
 
-### Trigger units (amends decision 2; ticket PDK-1183)
+### Trigger units (amends decisions 2 and 3; ticket PDK-1183)
 
 71. Decision 2 is narrowed: the unit of `reload_unit:` and `restart_unit:` MUST end in `.service` and MUST NOT start,
     compared lower-case, with any entry of the closed list `policy.triggerRefusedUnits`: `dbus` (the bus,
@@ -977,21 +999,40 @@ A typical organization is below 0.3 MiB of payload.
     round 1 of PDK-1183 is confirmed with one change: `lightdm` and `sddm` are added (a restart of any display
     manager ends every graphical session; `gdm` is already refused by `ValidateUnit` and is listed for
     completeness of the trigger list). The three exceptions of decision 2 are checked before the list and stay. The
-    list is closed: an addition needs an architect decision.
-72. **Managed units with the same names (ticket PDK-1377, 0.1.0-alpha.13).** `policy.ValidateUnit` has the same gap
-    for managed units (stop or disable logind or the display manager through an alias). It is closed in
-    0.1.0-alpha.13 by PDK-1377, not in PDK-1183: the change narrows an existing contract shared with the agent and
-    needs its own treatment of stored units (an agent with the stricter check must not receive them). PDK-1377
-    MUST reuse the list of decision 71 for `ValidateUnit` (one list in `pkg/policy`), MUST NOT apply the
-    `.service` rule to managed units, and the compiler MUST leave a stored unit that fails `ValidateUnit` out of the
-    bundle with the compile warning `unit_refused` (params `{"unit": <name>}`). Reason for alpha.13: it is the same
-    session-ending administrator path as M3, the change is small, and the list exists.
+    list is closed: an addition needs an architect decision. `NetworkManager.service` and `polkit.service` are
+    deliberately allowed: restarting them interrupts the network or pending authorizations briefly but ends no
+    session, and a reload of their configuration is a stated use of triggers.
+    **Threat model.** The list prevents accidents; it is not a security boundary. An administrator who may write a
+    sensitive file can write `/etc/systemd/system/foo.service` with `ExecStart=systemctl restart gdm3` and trigger
+    `restart_unit:foo.service`. The controls against a malicious or careless administrator are those of every
+    sensitive file: the sensitive tier (`org_admin` only), step-up, four-eyes approval when the organization enables
+    it, the change set with revert, and the audit trail. To keep the accident case closed for files as well,
+    decision 3 is extended: `policy.deniedPrefixes` gains `/etc/systemd/system/` joined with every entry of the
+    list (`/etc/systemd/system/dbus`, `…/display-manager`, `…/lightdm`, `…/sddm`, `…/user@`, `…/user-runtime-dir@`,
+    `…/getty@`, `…/autovt@`, `…/serial-getty@`, `…/container-getty@`, `…/console-getty`, `…/emergency`,
+    `…/rescue`; `…/gdm` is denied already), built from the one list in `pkg/policy` so the two cannot drift. A stored
+    file that becomes denied is treated like the files denied by decision 3. Ticket PDK-1183.
+72. **Managed units with the same names (ticket PDK-1377, maintenance lane).** Managed units have the same gap (stop
+    or disable logind or the display manager through an alias). It is closed by PDK-1377, not in PDK-1183: the
+    change narrows an existing contract shared with the agent and needs its own treatment of stored units (an agent
+    with the stricter check must not receive them). `policy.ValidateUnit` itself MUST NOT change: it is also the
+    check of watched units (`server/internal/app/watchedunits.go::validateWatchedUnits`,
+    `agent/internal/reconcile/watch.go`, where one failing unit rejects the whole watch spec), and watching
+    `display-manager.service` or `dbus.service` is legitimate read-only monitoring. PDK-1377 MUST add
+    `policy.ValidateManagedUnit(name string) error` = `ValidateUnit` plus the list of decision 71 (the same slice,
+    compared lower-case, without the `.service` rule) and use it for managed units only: server create, update and
+    declarative apply (`managedconfig.go`, `declarative_exec.go`) and the agent's unit resource
+    (`agent/internal/reconcile/unit.go`); `ValidateTrigger` keeps its own check. The compiler MUST leave a stored
+    managed unit that fails `ValidateManagedUnit` out of the bundle with the compile warning `unit_refused` (params
+    `{"unit": <name>}`). Release: PDK-1377 is in the maintenance lane; it SHOULD ship in 0.1.0-alpha.13 because it
+    is the same session-ending administrator path as M3 and the change is small.
 
 ### Additions to §8, §11 and §12
 
 - §8: PDK-1183 tests the cap at 4 MiB exactly (accepted) and 4 MiB + 1 byte (409) on create, update, declarative
-  apply and change-request execution; PDK-1183b tests the guard with a lowered `Config.MaxEnvelopeBytes`
-  (warning recorded, no bundle row, device keeps `bundle_seq`; next compile below the bound publishes and clears the
+  apply, change-request execution and the revert of a change set; PDK-1183b tests the guard with a lowered `Config.MaxEnvelopeBytes`
+  (warning recorded, no bundle row, device keeps `bundle_seq` and the rows of its current bundle,
+  `created_at` of `bundle_too_large` kept across two refused compiles; next compile below the bound publishes and clears the
   warning and the attention row) and the attention branch (`bundle_too_large` listed for the device on the attention
   page for every role that reads it today, cleared after a publish).
 - §11: stop when a write path stores base64 content without passing the cap check; when the attention branch changes
