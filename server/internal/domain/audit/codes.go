@@ -963,7 +963,9 @@ var registry = map[Code]Definition{
 			"for longer than a fixed bound, and file names the path that blocks the check. reason baseline_reset: the agent's " +
 			"baseline of its own components was corrupt or missing and was recorded anew, and file names the baseline file. " +
 			"reason update_result_unstaged: an update result named no release the agent staged, the agent kept its baseline " +
-			"of its slots, and file names the update result.",
+			"of its slots, and file names the update result. reason key_file_insecure: a private key file of the device was a " +
+			"symlink, belonged to another user or was readable by others, and file names it; the agent repaired a loose mode. " +
+			"It does not use an encryption key that is a symlink or belongs to another user; the signing key is reported and stays in use.",
 		Params:   deviceEventParams,
 		Outcomes: []Outcome{OutcomeSuccess},
 	},
