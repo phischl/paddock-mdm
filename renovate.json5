@@ -75,6 +75,17 @@
       ],
       "datasourceTemplate": "docker",
     },
+    // pgBackRest of the image paddock-pgbackrest: the exact package of the PGDG apt suite the Dockerfile installs from
+    // (plan M23 decisions 4 and 5).
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^deploy/compose/versions\\.env$/"],
+      "matchStrings": ["(?m)^PGBACKREST_VERSION=(?<currentValue>\\S+)$"],
+      "datasourceTemplate": "deb",
+      "versioningTemplate": "deb",
+      "depNameTemplate": "pgbackrest",
+      "registryUrlTemplate": "https://apt.postgresql.org/pub/repos/apt?suite=trixie-pgdg&components=main&binaryArch=amd64",
+    },
     {
       "customType": "regex",
       "managerFilePatterns": ["/^server/cmd/paddock-server/compiler\\.go$/"],

@@ -8,11 +8,19 @@
 # the whole verify does not finish in time, then verify-ok stays), starts a new stanza with a full backup at once
 # (with --start-fast, a scheduled full without) when schedule.env names a new key's path, `restore` passes --at and --repo-path to pgBackRest, and `verify` writes
 # verify-ok only when the whole stanza verifies, after a running backup's lock and never older than the one there. Throwaway PostgreSQL and encrypted posix repositories in
-# volumes.
+# volumes. The image and its build (plan M23 decisions 2–4): no file names a major's data directory literally, run.sh
+# derives the directory per stanza and fails without its major, says that a stanza of the previous major needs
+# stanza-upgrade, creates the directory of a restore into a fresh volume; the image holds the pinned PGDG pgBackRest,
+# and its build fails on a key file with another key or an extra key and on an apt pin that lets PGDG supply more.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "$here/../../.." && pwd)"
 pg_image="$(grep '^POSTGRES_IMAGE=' "$here/../versions.env" | cut -d= -f2-)"
+base_image="$(grep '^COMPILER_RUNTIME_IMAGE=' "$here/../versions.env" | cut -d= -f2-)"
+pgbackrest_version="$(grep '^PGBACKREST_VERSION=' "$here/../versions.env" | cut -d= -f2-)"
+# The major as ./paddock and the Makefile derive it (lib.sh).
+major="$(bash -c '. "$1/../scripts/lib.sh" && echo "$PADDOCK_PG_MAJOR"' _ "$here")"
 image="${PADDOCK_PGBACKREST_IMAGE:-paddock-pgbackrest:dev}"
 id="paddock-pgbackrest-test-$$"
 failures=0
@@ -21,7 +29,10 @@ cleanup() {
   kill "${pusher_pid:-}" 2>/dev/null || true
   docker rm -f "$id-pg" "$id-pg2" "$id-serve" "$id-lock" >/dev/null 2>&1 || true
   docker volume rm "$id-data" "$id-sock" "$id-repo" "$id-state" "$id-data2" "$id-sock2" "$id-spool2" "$id-state2" \
-    "$id-bin" "$id-brepo" "$id-runtime" "$id-empty" "$id-rec" "$id-tl" >/dev/null 2>&1 || true
+    "$id-bin" "$id-brepo" "$id-runtime" "$id-empty" "$id-rec" "$id-tl" "$id-prev" "$id-state3" "$id-fresh" \
+    >/dev/null 2>&1 || true
+  docker rmi "$id-keystage" >/dev/null 2>&1 || true
+  rm -rf "${ctx:-}"
 }
 trap cleanup EXIT
 # The cipher pass the backup role would write into the runtime tmpfs (any text; pgBackRest derives the key from it).
@@ -29,6 +40,59 @@ pass="paddock-pgbackrest-test-pass"
 check() { # check <name> <condition result 0|1>
   if [[ "$2" == 0 ]]; then echo "ok   $1"; else echo "FAIL $1"; failures=$((failures + 1)); fi
 }
+
+# The literal is split so that this file does not match itself.
+literal="postgresql/""18"
+hits="$(cd "$root" && { grep -rn "$literal" deploy test .github Makefile || true; })"
+check "no file in deploy, test, .github or the Makefile names $literal${hits:+: $hits}" "$([[ -z $hits ]] && echo 0 || echo 1)"
+check "lib.sh derives the major of POSTGRES_IMAGE ($major)" "$([[ $major =~ ^[0-9]+$ ]] && echo 0 || echo 1)"
+got="$(docker run --rm --entrypoint pgbackrest "$image" version)"
+check "the image holds the pinned pgBackRest $pgbackrest_version ($got)" \
+  "$([[ $got == "pgBackRest ${pgbackrest_version%%-*}" ]] && echo 0 || echo 1)"
+for stanza in paddock authentik; do
+  var=PADDOCK_PG_MAJOR
+  [[ $stanza == authentik ]] && var=AUTHENTIK_PG_MAJOR
+  rc=0
+  out="$(docker run --rm -e PADDOCK_BACKUP_STANZA=$stanza "$image" info 2>&1)" || rc=$?
+  check "run.sh for stanza $stanza without $var fails and names it (exit $rc)" \
+    "$([[ $rc != 0 ]] && grep -q "$var is not set" <<<"$out" && echo 0 || echo 1)"
+done
+
+# The key and pin checks of the build, in a build context of their own with a changed key file or pin.
+ctx="$(mktemp -d)"
+mkdir -p "$ctx/deploy/compose/pgbackrest"
+cp "$here/Dockerfile" "$here/pgdg.asc" "$here/pgdg.pref" "$here/run.sh" "$ctx/deploy/compose/pgbackrest/"
+# build_ctx <target or ""> prints the build's output; its status is the build's.
+build_ctx() {
+  docker build --progress=plain ${1:+--target "$1"} -f "$ctx/deploy/compose/pgbackrest/Dockerfile" \
+    --build-arg COMPILER_RUNTIME_IMAGE="$base_image" --build-arg PGBACKREST_VERSION="$pgbackrest_version" "$ctx" 2>&1
+}
+rc=0
+build_ctx pgdg-key >/dev/null || rc=$?
+check "the key stage accepts the repository's key file (exit $rc)" "$([[ $rc == 0 ]] && echo 0 || echo 1)"
+# The key stage has gpg, which the host may lack: it writes the binary form of the key for the extra-key case.
+docker build -q --target pgdg-key -t "$id-keystage" -f "$ctx/deploy/compose/pgbackrest/Dockerfile" \
+  --build-arg COMPILER_RUNTIME_IMAGE="$base_image" "$ctx" >/dev/null
+# A second key: the Debian archive key of the base image.
+docker run --rm --entrypoint cat "$base_image" /usr/share/keyrings/debian-archive-trixie-stable.pgp \
+  >"$ctx/deploy/compose/pgbackrest/pgdg.asc"
+rc=0
+out="$(build_ctx pgdg-key)" || rc=$?
+check "the build fails on a key file with another key's fingerprint (exit $rc)" \
+  "$([[ $rc != 0 ]] && grep -q 'want exactly B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8' <<<"$out" && echo 0 || echo 1)"
+docker run --rm --entrypoint sh "$id-keystage" -c 'gpg --dearmor </pgdg.asc' >"$ctx/deploy/compose/pgbackrest/pgdg.asc"
+docker run --rm --entrypoint cat "$base_image" /usr/share/keyrings/debian-archive-trixie-stable.pgp \
+  >>"$ctx/deploy/compose/pgbackrest/pgdg.asc"
+rc=0
+out="$(build_ctx pgdg-key)" || rc=$?
+check "the build fails on a key file with an extra key (exit $rc)" \
+  "$([[ $rc != 0 ]] && grep -q 'want exactly' <<<"$out" && echo 0 || echo 1)"
+cp "$here/pgdg.asc" "$ctx/deploy/compose/pgbackrest/pgdg.asc"
+sed -i '0,/^Pin-Priority: 1$/s//Pin-Priority: 990/' "$ctx/deploy/compose/pgbackrest/pgdg.pref"
+rc=0
+out="$(build_ctx "")" || rc=$?
+check "the build fails when the pin lets PGDG supply other packages (exit $rc)" \
+  "$([[ $rc != 0 ]] && grep -q 'apt pin: postgresql-common from PGDG has priority 990, want 1' <<<"$out" && echo 0 || echo 1)"
 
 for v in data sock repo state; do docker volume create "$id-$v" >/dev/null; done
 docker run --rm -u 0 --entrypoint sh -v "$id-repo:/repo" -v "$id-state:/state" -v "$id-sock:/sock" "$image" \
@@ -44,7 +108,7 @@ docker exec -u postgres "$id-pg" psql -qc 'create table t as select g, md5(g::te
 pgb() {
   docker run --rm -v "$id-data:/var/lib/postgresql" -v "$id-sock:/var/run/postgresql" -v "$id-repo:/repo" \
     -v "$id-state:/state" -e PGBACKREST_LOCK_PATH=/state/lock -e PGBACKREST_STANZA=test -e PGBACKREST_REPO1_PATH=/repo \
-    -e PGBACKREST_REPO1_RETENTION_FULL=2 -e PGBACKREST_PG1_PATH=/var/lib/postgresql/18/docker \
+    -e PGBACKREST_REPO1_RETENTION_FULL=2 -e PGBACKREST_PG1_PATH="/var/lib/postgresql/$major/docker" \
     -e PGBACKREST_REPO1_CIPHER_TYPE=aes-256-cbc -e PGBACKREST_REPO1_CIPHER_PASS="$pass" \
     -e PGBACKREST_PG1_SOCKET_PATH=/var/run/postgresql -e PGBACKREST_LOG_LEVEL_CONSOLE=error \
     --entrypoint pgbackrest "$image" "$@"
@@ -110,7 +174,7 @@ for _ in $(seq 1 60); do docker exec "$id-pg2" pg_isready -U postgres >/dev/null
 sleep 2
 run_sh_args=(-v "$id-data2:/var/lib/postgresql" -v "$id-sock2:/var/run/postgresql" -v "$id-brepo:/backup-repo"
   -v "$id-repo:/backup-repo/$old_path" -v "$id-spool2:/pgbackrest-spool/test" -v "$id-state2:/var/lib/pgbackrest"
-  -v "$id-runtime:/run/paddock-backup:ro" -e PADDOCK_BACKUP_STANZA=test "$image")
+  -v "$id-runtime:/run/paddock-backup:ro" -e PADDOCK_BACKUP_STANZA=test -e PADDOCK_PG_MAJOR="$major" "$image")
 sets_before="$(pgb info --output=json | grep -o '"label":"[^"]*"' | wc -l)"
 
 # wait_log <container> <pattern> <seconds>: 0 when the pattern appears in the container's log in time.
@@ -264,6 +328,54 @@ check "restore --repo-path reads the named key's repository" \
 rc=0
 docker run --rm "${restore_args[@]}" restore --repo-path ../../etc >/dev/null 2>&1 || rc=$?
 check "restore refuses a repository path outside the set (exit $rc)" "$([[ $rc == 3 ]] && echo 0 || echo 1)"
+# A restore into a fresh volume: the image has no major's directory, run.sh creates the one of the stanza's major.
+docker volume create "$id-fresh" >/dev/null
+rc=0
+docker run --rm -v "$id-fresh:/var/lib/postgresql" -v "$id-bin:/opt/test-bin" -v "$id-brepo:/backup-repo" \
+  -v "$id-spool2:/pgbackrest-spool/test" -v "$id-runtime:/run/paddock-backup:ro" \
+  -e PATH=/opt/test-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin -e PADDOCK_BACKUP_STANZA=test \
+  -e PADDOCK_PG_MAJOR="$major" "$image" restore >/dev/null 2>&1 || rc=$?
+mode="$(docker run --rm --entrypoint stat -v "$id-fresh:/v" "$image" -c '%u %a' "/v/$major/docker" 2>/dev/null || true)"
+check "a restore into a fresh volume creates /var/lib/postgresql/$major/docker, uid 999, mode 700 (exit $rc, $mode)" \
+  "$([[ $rc == 0 && $mode == "999 700" ]] && echo 0 || echo 1)"
+
+# A repository whose stanza belongs to the previous major (the cluster before its pg_upgrade) is not refused as another
+# cluster: run.sh says that stanza-upgrade is needed and takes no backup. A pgbackrest earlier in PATH plays
+# stanza-create's mismatch (exit 28) and the repository's database list.
+for v in prev state3; do docker volume create "$id-$v" >/dev/null; done
+docker run --rm -i -u 0 --entrypoint sh -v "$id-prev:/bin-vol" -v "$id-state3:/state" "$image" \
+  -c 'cat >/bin-vol/pgbackrest && chmod 755 /bin-vol/pgbackrest && chown 999:999 /bin-vol /state' <<'MISMATCH'
+#!/bin/sh
+case " $* " in
+  *" stanza-create "*) echo "ERROR: [028]: backup and archive info files exist but do not match the database" >&2; exit 28 ;;
+  *" info "*) echo "[{\"db\":[{\"id\":1,\"system-id\":7,\"version\":\"$REPO_MAJOR\"}],\"name\":\"test\"}]" ;;
+  *" backup "*) echo "backup ran" >/opt/test-bin/backup-ran ;;
+esac
+MISMATCH
+# mismatch <repository major>: run.sh backup against the played repository; prints its output.
+mismatch() {
+  docker run --rm -v "$id-prev:/opt/test-bin" -v "$id-state3:/var/lib/pgbackrest" -v "$id-runtime:/run/paddock-backup:ro" \
+    -e PATH=/opt/test-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin -e PADDOCK_BACKUP_STANZA=test \
+    -e PADDOCK_PG_MAJOR="$major" -e REPO_MAJOR="$1" "$image" backup 2>&1
+}
+rc=0
+out="$(mismatch "$((major - 1))")" || rc=$?
+check "a stanza of the previous major $((major - 1)) asks for stanza-upgrade, no refusal (exit $rc)" \
+  "$([[ $rc != 0 ]] && grep -q "for PostgreSQL $((major - 1)), the major before this cluster's $major; no backups until stanza-upgrade runs" <<<"$out" &&
+    ! grep -q 'for another cluster' <<<"$out" && echo 0 || echo 1)"
+rc=0
+out="$(mismatch "$major")" || rc=$?
+check "a stanza of another cluster of the same major is still refused (exit $rc)" \
+  "$([[ $rc != 0 ]] && grep -q "holds stanza test for another cluster" <<<"$out" && echo 0 || echo 1)"
+rc=0
+out="$(mismatch "$((major - 2))")" || rc=$?
+check "a stanza two majors back is refused as another cluster (exit $rc)" \
+  "$([[ $rc != 0 ]] && grep -q "holds stanza test for another cluster" <<<"$out" && echo 0 || echo 1)"
+marker=0
+docker run --rm --entrypoint test -v "$id-state3:/state" -v "$id-prev:/opt/test-bin" "$image" \
+  -e /state/stanza -o -e /opt/test-bin/backup-ran || marker=$?
+check "a stanza of the previous major writes no marker and takes no backup" "$([[ $marker != 0 ]] && echo 0 || echo 1)"
+
 # Several timelines (after a restore and its promotion, gate BS4; decisions-alpha9 item 89): the staging starts at the
 # backup pgBackRest restored, on its timeline, with the timeline's history, not at the oldest backup's timeline.
 docker volume create "$id-tl" >/dev/null
@@ -332,12 +444,14 @@ docker run --rm "${run_sh_args[@]}" verify >/dev/null 2>&1 || rc=$?
 check "verify keeps a newer verify-ok (exit $rc)" "$([[ $rc == 0 && "$(verify_ok)" == 4102444800 ]] && echo 0 || echo 1)"
 rc=0
 docker run --rm -v "$id-data2:/var/lib/postgresql" -v "$id-sock2:/var/run/postgresql" -v "$id-brepo:/backup-repo" \
-  -v "$id-state2:/var/lib/pgbackrest" -v "$id-empty:/run/paddock-backup:ro" -e PADDOCK_BACKUP_STANZA=test "$image" \
+  -v "$id-state2:/var/lib/pgbackrest" -v "$id-empty:/run/paddock-backup:ro" -e PADDOCK_BACKUP_STANZA=test \
+  -e PADDOCK_PG_MAJOR="$major" "$image" \
   verify >/dev/null 2>&1 || rc=$?
 check "verify without the key file fails (exit $rc)" "$([[ $rc == 3 ]] && echo 0 || echo 1)"
 rc=0
 docker run --rm -v "$id-data2:/var/lib/postgresql" -v "$id-sock2:/var/run/postgresql" -v "$id-brepo:/backup-repo" \
-  -v "$id-state2:/var/lib/pgbackrest" -v "$id-empty:/run/paddock-backup:ro" -e PADDOCK_BACKUP_STANZA=test "$image" \
+  -v "$id-state2:/var/lib/pgbackrest" -v "$id-empty:/run/paddock-backup:ro" -e PADDOCK_BACKUP_STANZA=test \
+  -e PADDOCK_PG_MAJOR="$major" "$image" \
   backup >/dev/null 2>&1 || rc=$?
 check "a one-off backup without the key file fails (exit $rc)" "$([[ $rc == 3 ]] && echo 0 || echo 1)"
 
