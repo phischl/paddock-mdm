@@ -24,6 +24,11 @@ const (
 	CodeDeviceGroupRebootPolicyChanged Code = "device_group.reboot_policy_changed"
 	CodeDeviceGroupRebootPolicyRemoved Code = "device_group.reboot_policy_removed"
 
+	// Desktop policy (PDK-1189, ADR 0062).
+	CodeSettingsDesktopChanged          Code = "settings.desktop_changed"
+	CodeDeviceGroupDesktopPolicyChanged Code = "device_group.desktop_policy_changed"
+	CodeDeviceGroupDesktopPolicyRemoved Code = "device_group.desktop_policy_removed"
+
 	CodeEnrollmentTokenCreated   Code = "enrollment_token.created"
 	CodeEnrollmentTokenRevoked   Code = "enrollment_token.revoked"
 	CodeDeviceEnrolled           Code = "device.enrolled"
@@ -247,6 +252,7 @@ const (
 	CodeDeviceClockDrift             Code = "device.clock_drift"
 	CodeDeviceClockDriftCleared      Code = "device.clock_drift_cleared"
 	CodeDeviceOSReleaseChanged       Code = "device.os_release_changed"
+	CodeDeviceSecretsKeyChanged      Code = "device.secrets_key_changed"
 	CodeAuditChainVerified           Code = "audit.chain_verified"
 	CodeAuditChainVerificationFailed Code = "audit.chain_verification_failed"
 	CodeAdminRoleGranted             Code = "admin.role_granted"
@@ -486,6 +492,18 @@ func rebootParams(withOld bool) []string {
 	return params
 }
 
+// desktopParams are the settings of a desktop policy, with the old_ values when withOld.
+func desktopParams(withOld bool) []string {
+	params := []string{"enabled", "idle_lock_minutes", "lock_on_suspend", "hide_lock_screen_notifications",
+		"disable_automount", "removable_media_read_only", "disable_location", "disable_telemetry", "hide_user_list"}
+	if withOld {
+		for _, p := range slices.Clone(params) {
+			params = append(params, "old_"+p)
+		}
+	}
+	return params
+}
+
 // withChangeSetParams appends the params of the audit events of configuration writes that record a change set (plan
 // M11 decisions 19, 26 and 31): rollout is immediate, staged or urgent, rollout_id names the rollout a staged change
 // set started, urgent_reason is the reason of the urgent opt-out.
@@ -588,6 +606,27 @@ var registry = map[Code]Definition{
 		Code: CodeDeviceGroupRebootPolicyRemoved, Emitted: true,
 		Description: "The reboot policy of a device group was removed: its devices follow the organization's policy again.",
 		Params:      append([]string{"name"}, rebootParams(false)...),
+		Outcomes:    adminOutcomes,
+		Note:        "The params are the removed policy. Failure with not_found when the group has no policy.",
+	},
+	CodeSettingsDesktopChanged: {
+		Code: CodeSettingsDesktopChanged, Emitted: true,
+		Description: "An organization administrator or operator changed the GNOME desktop policy of the organization: screen lock after idle time, lock on suspend, lock-screen notifications, removable media, location, telemetry reports and the user list of the login screen.",
+		Params:      desktopParams(true),
+		Outcomes:    adminOutcomes,
+		Note:        "idle_lock_minutes is null when the idle lock is not managed; the old_ params are the settings before the change (the defaults without a stored row). Failure with invalid_request for an idle lock outside 1 to 60 minutes.",
+	},
+	CodeDeviceGroupDesktopPolicyChanged: {
+		Code: CodeDeviceGroupDesktopPolicyChanged, Emitted: true,
+		Description: "The desktop policy of a device group was set or changed: a device takes the strictest value of the organization's policy and the policies of its groups (the smallest idle lock, and every restriction any of them sets).",
+		Params:      append([]string{"name"}, desktopParams(true)...),
+		Outcomes:    adminOutcomes,
+		Note:        "The old_ params are null when the group had no policy of its own. Failure with invalid_request for an idle lock outside 1 to 60 minutes.",
+	},
+	CodeDeviceGroupDesktopPolicyRemoved: {
+		Code: CodeDeviceGroupDesktopPolicyRemoved, Emitted: true,
+		Description: "The desktop policy of a device group was removed: its devices follow the organization's policy and their other groups again.",
+		Params:      append([]string{"name"}, desktopParams(false)...),
 		Outcomes:    adminOutcomes,
 		Note:        "The params are the removed policy. Failure with not_found when the group has no policy.",
 	},
@@ -931,13 +970,13 @@ var registry = map[Code]Definition{
 	CodeManagedFileCreated: {
 		Code: CodeManagedFileCreated, Emitted: true,
 		Description: "A managed file was defined for the organization or a device group.",
-		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier"}),
+		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier", "content_encoding", "triggers"}),
 		Outcomes:    adminOutcomes,
 	},
 	CodeManagedFileUpdated: {
 		Code: CodeManagedFileUpdated, Emitted: true,
 		Description: "A managed file definition was changed.",
-		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier", "content_changed", "old_path"}),
+		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier", "content_changed", "old_path", "content_encoding", "triggers"}),
 		Outcomes:    adminOutcomes,
 	},
 	CodeManagedFileDeleted: {
@@ -1737,6 +1776,13 @@ var registry = map[Code]Definition{
 		Params:      []string{"old_id", "old_version_id", "new_id", "new_version_id"},
 		Outcomes:    []Outcome{OutcomeSuccess},
 		Note:        "The values are the ID and VERSION_ID of os-release; an old value is empty when the device enrolled without one.",
+	},
+	CodeDeviceSecretsKeyChanged: {
+		Code: CodeDeviceSecretsKeyChanged, Emitted: true,
+		Description: "A device reported another encryption key than the one stored for it, for example after its key file was deleted or replaced (actor: system). The new key replaces the stored one and the device is recompiled, so that its configuration secrets are sealed to the new key.",
+		Params:      []string{"old_fingerprint", "new_fingerprint"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "A fingerprint is the first 8 hex characters of the SHA-256 of the 32-byte public key; no other key material is recorded. The first key a device reports is stored without an event; it recompiles the device too.",
 	},
 	CodeAuditChainVerified: {
 		Code: CodeAuditChainVerified, Emitted: true,

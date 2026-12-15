@@ -15,9 +15,9 @@ import (
 type clock struct {
 	mu  sync.Mutex
 	now time.Time
-	// hold, when set, keeps Sleep from advancing time until it is closed, so a test can act before Pickup runs out
-	// however slowly the host schedules it.
-	hold chan struct{}
+	// gate, when set, makes every Sleep wait for one receive (or the close) before it advances time, so the test
+	// decides how much virtual time passes between its own steps however slowly the host schedules it.
+	gate chan struct{}
 }
 
 func (c *clock) Now() time.Time {
@@ -27,8 +27,8 @@ func (c *clock) Now() time.Time {
 }
 
 func (c *clock) Sleep(_ context.Context, d time.Duration) error {
-	if c.hold != nil {
-		<-c.hold
+	if c.gate != nil {
+		<-c.gate
 	}
 	c.mu.Lock()
 	c.now = c.now.Add(d)
@@ -55,30 +55,36 @@ func hand(l paths.Layout, c *clock) <-chan handResult {
 // returns the outcome and removes the response.
 func TestHandAnswered(t *testing.T) {
 	l := paths.Layout{Root: t.TempDir()}
-	c := &clock{now: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC), hold: make(chan struct{})}
+	c := &clock{now: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC), gate: make(chan struct{})}
 	out := hand(l, c)
 	var req *release.Request
-	for range 5000 {
+	// The bound only ends a test that would hang; the loop leaves at the first claim.
+	for deadline := time.Now().Add(time.Minute); req == nil && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		r, err := release.Claim(l, c.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r != nil {
-			req = r
-			break
-		}
-		time.Sleep(time.Millisecond)
+		req = r
 	}
-	close(c.hold)
 	if req == nil || string(req.Envelope) != "envelope" {
 		t.Fatalf("request %+v", req)
 	}
 	if err := release.Answer(l, release.Response{Nonce: req.Nonce, State: release.StateRunning}); err != nil {
 		t.Fatal(err)
 	}
+	// Hand is parked in its first Sleep; the first send lets it read the running answer, and the second is only
+	// accepted once Hand is parked in the next Sleep, i.e. after it has read it. No virtual time passes without a send.
+	for range 2 {
+		select {
+		case c.gate <- struct{}{}:
+		case <-time.After(time.Minute):
+			t.Fatal("Hand did not reach its next Sleep")
+		}
+	}
 	if err := release.Answer(l, release.Response{Nonce: req.Nonce, State: release.StateDone, Started: true, CommandID: "c"}); err != nil {
 		t.Fatal(err)
 	}
+	close(c.gate)
 	got := <-out
 	if got.err != nil || !got.resp.Started || got.resp.CommandID != "c" {
 		t.Fatalf("hand: %+v %v", got.resp, got.err)

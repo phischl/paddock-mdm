@@ -352,6 +352,7 @@
     "unsupported_compression": "Das Steuerarchiv des Pakets ist mit einem Verfahren komprimiert, das Paddock nicht liest. Bauen Sie es mit dpkg-deb -Zgzip oder -Zzstd.",
     "repository_not_ready": "Der Signaturschlüssel des Repositorys wird noch erzeugt. Versuchen Sie es in einer Minute erneut.",
     "in_use": "Dieser Eintrag wird noch verwendet. Entfernen Sie zuerst, was ihn verwendet.",
+    "limit_reached": "Die Organisation hat die Höchstzahl für diese Art von Eintrag erreicht. Entfernen Sie zuerst einen.",
     "path_not_allowed": "Dieser Pfad ist nicht erlaubt. Verwenden Sie einen Pfad unterhalb von /etc/, /usr/local/etc/ oder /opt/ außerhalb der gesperrten Pfade.",
     "unit_not_allowed": "Diese Unit ist nicht erlaubt. Units von Paddock, Himmelblau, Fleet, SSH, GDM und systemd selbst sind geschützt.",
     "fingerprint_mismatch": "Der Fingerabdruck des Schlüssels stimmt nicht mit dem eingegebenen überein.",
@@ -493,7 +494,9 @@
       "maintenance_window_changed": "{actor} hat das Wartungsfenster der Gerätegruppe {name} gesetzt",
       "maintenance_window_removed": "{actor} hat das Wartungsfenster der Gerätegruppe {name} entfernt",
       "reboot_policy_changed": "{actor} hat die Neustart-Richtlinie der Gerätegruppe {name} gesetzt: {mode, select, off {es passiert nichts} notify {Benutzer werden benachrichtigt} other {Geräte starten nach {deadline_days, number} Tagen neu}}",
-      "reboot_policy_removed": "{actor} hat die Neustart-Richtlinie der Gerätegruppe {name} entfernt"
+      "reboot_policy_removed": "{actor} hat die Neustart-Richtlinie der Gerätegruppe {name} entfernt",
+      "desktop_policy_changed": "{actor} hat die Desktop-Richtlinie der Gerätegruppe {name} gesetzt",
+      "desktop_policy_removed": "{actor} hat die Desktop-Richtlinie der Gerätegruppe {name} entfernt"
     },
     "enrollment_token": {
       "created": "{actor} hat das Registrierungstoken {name} angelegt",
@@ -608,7 +611,8 @@
       "event_seq_reset": "Die Ereignisnummerierung des Geräts {target} wurde zurückgesetzt: höchste Nummer {reported_high} nach {previous_high} (Zählerrücksetzung)",
       "clock_drift": "Die Uhr des Geräts {target} weicht um {offset_s, number} Sekunden von der des Servers ab (Schwelle {threshold_s, number} Sekunden)",
       "clock_drift_cleared": "Die Uhr des Geräts {target} weicht wieder um höchstens {threshold_s, number} Sekunden von der des Servers ab",
-      "os_release_changed": "Das Betriebssystem des Geräts {target} wechselte von {old_id} {old_version_id} zu {new_id} {new_version_id}"
+      "os_release_changed": "Das Betriebssystem des Geräts {target} wechselte von {old_id} {old_version_id} zu {new_id} {new_version_id}",
+      "secrets_key_changed": "Der Verschlüsselungsschlüssel des Geräts {target} wechselte von {old_fingerprint} zu {new_fingerprint}"
     },
     "revocation": {
       "requested": "{actor} hat {action, select, lock {die Sperre} destroy {die Vernichtung} other {den Widerruf}} von {hostname} angefordert",
@@ -721,6 +725,7 @@
       "login_changed": "{actor} hat die Anmeldeeinstellungen geändert",
       "dms_changed": "{actor} hat {enabled, select, true {den Totmannschalter mit einer Frist von {period_days, number} Tagen eingeschaltet} other {den Totmannschalter ausgeschaltet}}",
       "reboot_changed": "{actor} hat die Neustart-Richtlinie geändert: {mode, select, off {es passiert nichts} notify {Benutzer werden benachrichtigt} other {Geräte starten nach {deadline_days, number} Tagen neu}}, wenn ein Neustart aussteht",
+      "desktop_changed": "{actor} hat die Desktop-Richtlinie geändert",
       "updates_changed": "{actor} hat die Update-Einstellungen geändert",
       "managed_files_changed": "{actor} hat die freigegebenen Verzeichnisse für Operatoren der verwalteten Dateien geändert",
       "watched_units_changed": "{actor} hat die überwachten Dienste der Präsenzrichtlinie geändert",

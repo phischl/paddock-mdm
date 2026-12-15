@@ -658,6 +658,68 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
         "409": { $ref: "#/components/responses/Problem" }
 
+  /api/v1/device-groups/{id}/desktop-policy:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getDeviceGroupDesktopPolicy
+      tags: [device-groups]
+      description: "Roles: org_admin, org_operator, org_auditor. The group's desktop policy override (ADR 0062). 404 not_found when the group has none, is unknown or is another organization's."
+      responses:
+        "200":
+          description: The device group's desktop policy.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GroupDesktopPolicy" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+    put:
+      operationId: setDeviceGroupDesktopPolicy
+      tags: [device-groups]
+      description: |
+        Roles: org_admin, org_operator. Sets or replaces the group's desktop policy (ADR 0062, plan M22 decision 37). A
+        device takes the strictest value of the organization's row and the rows of its groups: the smallest
+        idle_lock_minutes and every restriction that any enabled row sets. A row that is not enabled counts for nothing.
+        Ranges as in PUT /api/v1/settings/desktop; a group row without idle_lock_minutes leaves the idle lock to the
+        other rows. An unknown group or another organization's is 404 not_found. The group's devices are recompiled.
+      x-paddock-audit: device_group.desktop_policy_changed
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DesktopSettingsInput" }
+      responses:
+        "200":
+          description: The policy as stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GroupDesktopPolicy" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+    delete:
+      operationId: deleteDeviceGroupDesktopPolicy
+      tags: [device-groups]
+      description: "Roles: org_admin, org_operator. Removes the group's desktop policy: its devices follow the organization's settings and their other groups again. 404 not_found when the group has none."
+      x-paddock-audit: device_group.desktop_policy_removed
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      responses:
+        "204":
+          description: Removed.
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+
   /api/v1/audit-events:
     get:
       operationId: listAuditEvents
@@ -2387,8 +2449,12 @@ paths:
       operationId: createManagedFile
       tags: [managed-config]
       description: |
-        Roles: org_admin, org_operator. A file on a sensitive path needs org_admin (403 forbidden) and a step-up
-        (403 step_up_required); a denied path is 422 path_not_allowed (see ManagedFileCreate.path).
+        Roles: org_admin, org_operator. A file on a sensitive path, with triggers or with base64 content needs org_admin
+        (403 forbidden) and a step-up (403 step_up_required); a denied path is 422 path_not_allowed (see
+        ManagedFileCreate.path); invalid base64 content, triggers or CA certificates are 422 invalid_request; a 33rd
+        file with base64 content in the organization, or one that brings the organization's base64 files above 4 MiB
+        decoded in total, is 409 limit_reached. The request body may be up to 1 MiB (base64 content decodes to at
+        most 512 KiB).
       x-paddock-audit: managed_file.created
       parameters:
         - $ref: "#/components/parameters/Csrf"
@@ -2434,9 +2500,11 @@ paths:
       operationId: updateManagedFile
       tags: [managed-config]
       description: |
-        Roles: org_admin, org_operator. The scope (device_group_id) cannot be changed. A file on a sensitive path
-        afterwards, or any change of a file that was on one, needs org_admin (403 forbidden) and a step-up (403
-        step_up_required).
+        Roles: org_admin, org_operator. The scope (device_group_id) cannot be changed. A file that is sensitive
+        afterwards (path, triggers or base64 content), or any change of a file that was, needs org_admin (403
+        forbidden) and a step-up (403 step_up_required). The rules of ManagedFileCreate apply to content,
+        content_encoding and triggers (422 invalid_request, 409 limit_reached). The request body may be up to 1 MiB
+        (base64 content decodes to at most 512 KiB).
       x-paddock-audit: managed_file.updated
       parameters:
         - $ref: "#/components/parameters/Csrf"
@@ -3517,6 +3585,51 @@ paths:
         "409": { $ref: "#/components/responses/Problem" }
         "422": { $ref: "#/components/responses/Problem" }
 
+  /api/v1/settings/desktop:
+    get:
+      operationId: getDesktopSettings
+      tags: [settings]
+      description: "Roles: org_admin, org_operator, org_auditor. The organization's GNOME desktop policy (ADR 0062); switched off with every restriction off (and lock_on_suspend on) until changed."
+      responses:
+        "200":
+          description: The desktop settings.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DesktopSettings" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+    put:
+      operationId: updateDesktopSettings
+      tags: [settings]
+      description: |
+        Roles: org_admin, org_operator. Replaces the organization's GNOME desktop policy (ADR 0062): screen lock after
+        idle time, lock on suspend, hidden lock-screen notifications, no automount of removable media, read-only
+        removable media, no location services, no telemetry reports and a hidden user list on the login screen.
+        idle_lock_minutes is 1 to 60; anything else is 422 invalid_request. Switching the policy on (no stored row, or a
+        stored row that was off) without idle_lock_minutes sets the default of 10 minutes; while it stays on, an absent
+        or null value leaves the idle lock unmanaged. A device takes the strictest value of this row and the rows of its
+        device groups. Devices with agents before 0.1.0-alpha.13 and devices without an enabled policy get no desktop
+        section. A setting takes effect at the user's next sign-in. Every device is recompiled.
+      x-paddock-audit: settings.desktop_changed
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DesktopSettingsInput" }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DesktopSettings" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+
   /api/v1/settings/rollout:
     get:
       operationId: getRolloutSettings
@@ -3779,7 +3892,8 @@ paths:
         approval: operation is the operation ID of the admin API, path_params its path parameters, body its request
         body, decoded strictly with the operation's own request type. 409 invalid_state while four-eyes is off; 422
         invalid_request for an operation that cannot be requested, a body the operation refuses, a reason outside 2 to
-        500 or a change_ref above 200 characters. The request expires after 7 days.
+        500 or a change_ref above 200 characters. The request expires after 7 days. The request body may be up to
+        1 MiB, so a managed file with base64 content of up to 512 KiB decoded fits.
       x-paddock-audit: change_request.requested
       parameters:
         - $ref: "#/components/parameters/Csrf"
@@ -4827,8 +4941,10 @@ paths:
         an available package named more users than a bundle carries; params users, kept) and flatpak_forbidden (an
         entry forbids or uninstalls the flatpak package on the device, so its required or available Flatpak
         application is left out; params flatpak_ref) and flatpak_users_truncated (a user-scope Flatpak application
-        targeted more users on the device than a bundle carries; params users, kept, flatpak_ref). A warning names the
-        assignment and catalog entry it concerns.
+        targeted more users on the device than a bundle carries; params users, kept, flatpak_ref) and agent_too_old
+        (the device's agent is older than a configuration item needs, so the item is left out; params resource, the
+        bundle resource ID such as file:<path>, and required_version). A warning names the assignment and catalog
+        entry it concerns, or none when it concerns the device only.
         The search matches the hostname and the code. A device, assignment or entry of another organization matches
         nothing.
       x-paddock-list:
@@ -12020,6 +12136,50 @@ components:
         max_deferrals: { type: integer }
         deferral_hours: { type: integer }
         updated_at: { type: string, format: date-time }
+    DesktopSettingsInput:
+      type: object
+      required: [enabled]
+      additionalProperties: false
+      description: The server checks the ranges and answers a violation with 422 invalid_request. Booleans left out are false, except lock_on_suspend, which is true.
+      properties:
+        enabled: { type: boolean, description: "A row that is not enabled counts for nothing." }
+        idle_lock_minutes: { type: integer, minimum: 1, maximum: 60, nullable: true, description: "Minutes of idle time until the screen locks; absent or null leaves the idle lock to the other rows (see the default of the organization settings)." }
+        lock_on_suspend: { type: boolean, description: "Lock the screen when the device suspends (default true)." }
+        hide_lock_screen_notifications: { type: boolean, description: "No notification content on the lock screen." }
+        disable_automount: { type: boolean, description: "Removable media is not mounted or opened automatically and nothing autoruns." }
+        removable_media_read_only: { type: boolean, description: "Removable storage is mounted read-only." }
+        disable_location: { type: boolean, description: "Location services are off." }
+        disable_telemetry: { type: boolean, description: "GNOME problem and usage reports are off." }
+        hide_user_list: { type: boolean, description: "The login screen shows no list of users." }
+    DesktopSettings:
+      type: object
+      required: [enabled, idle_lock_minutes, lock_on_suspend, hide_lock_screen_notifications, disable_automount, removable_media_read_only, disable_location, disable_telemetry, hide_user_list]
+      properties:
+        enabled: { type: boolean }
+        idle_lock_minutes: { type: integer, nullable: true }
+        lock_on_suspend: { type: boolean, description: "Lock the screen when the device suspends (default true)." }
+        hide_lock_screen_notifications: { type: boolean, description: "No notification content on the lock screen." }
+        disable_automount: { type: boolean, description: "Removable media is not mounted or opened automatically and nothing autoruns." }
+        removable_media_read_only: { type: boolean, description: "Removable storage is mounted read-only." }
+        disable_location: { type: boolean, description: "Location services are off." }
+        disable_telemetry: { type: boolean, description: "GNOME problem and usage reports are off." }
+        hide_user_list: { type: boolean, description: "The login screen shows no list of users." }
+        updated_at: { type: string, format: date-time, description: Absent until the settings were changed. }
+    GroupDesktopPolicy:
+      type: object
+      required: [device_group_id, enabled, idle_lock_minutes, lock_on_suspend, hide_lock_screen_notifications, disable_automount, removable_media_read_only, disable_location, disable_telemetry, hide_user_list, updated_at]
+      properties:
+        device_group_id: { type: string, format: uuid }
+        enabled: { type: boolean }
+        idle_lock_minutes: { type: integer, nullable: true }
+        lock_on_suspend: { type: boolean, description: "Lock the screen when the device suspends (default true)." }
+        hide_lock_screen_notifications: { type: boolean, description: "No notification content on the lock screen." }
+        disable_automount: { type: boolean, description: "Removable media is not mounted or opened automatically and nothing autoruns." }
+        removable_media_read_only: { type: boolean, description: "Removable storage is mounted read-only." }
+        disable_location: { type: boolean, description: "Location services are off." }
+        disable_telemetry: { type: boolean, description: "GNOME problem and usage reports are off." }
+        hide_user_list: { type: boolean, description: "The login screen shows no list of users." }
+        updated_at: { type: string, format: date-time }
     RolloutSettings:
       type: object
       required: [enabled, waves, min_wave_minutes, failure_threshold_percent, failure_threshold_min, canary_device_group_id]
@@ -12615,11 +12775,11 @@ components:
         hostname: { type: string }
         assignment_id: { type: string, format: uuid, nullable: true, description: "The software assignment the warning concerns; null when it concerns the device only." }
         catalog_entry_id: { type: string, format: uuid, nullable: true, description: "The catalog entry of that assignment." }
-        code: { type: string, description: "audience_truncated, flatpak_forbidden or flatpak_users_truncated; the list of codes may grow." }
+        code: { type: string, description: "audience_truncated, flatpak_forbidden, flatpak_users_truncated or agent_too_old; the list of codes may grow." }
         params:
           type: object
           additionalProperties: true
-          description: The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref); never user names.
+          description: The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version); never user names.
         created_at: { type: string, format: date-time, description: The compile that recorded the warning. }
     CompileWarningPage:
       type: object
@@ -14479,7 +14639,7 @@ components:
         denied (refused; an existing definition is not shipped to devices).
     ManagedFile:
       type: object
-      required: [id, device_group_id, path, mode, owner, group, content, tier, sensitive_confirmed_at, created_at, updated_at]
+      required: [id, device_group_id, path, mode, owner, group, content, content_encoding, triggers, tier, sensitive_confirmed_at, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         device_group_id: { type: string, format: uuid, nullable: true, description: null = every device. }
@@ -14487,7 +14647,16 @@ components:
         mode: { type: string }
         owner: { type: string }
         group: { type: string }
-        content: { type: string }
+        content:
+          type: string
+          description: |
+            The file itself (content_encoding text) or the standard base64 of its bytes (base64): at most 512 KiB
+            decoded per file, 32 base64 files and 4 MiB decoded in total per organization.
+        content_encoding: { $ref: "#/components/schemas/ManagedFileContentEncoding" }
+        triggers:
+          type: array
+          items: { type: string }
+          description: The reactions the agent runs when the file changes (see ManagedFileCreate.triggers).
         tier: { $ref: "#/components/schemas/ManagedFileTier" }
         sensitive_confirmed_at:
           type: string
@@ -14506,16 +14675,34 @@ components:
           type: string
           maxLength: 1024
           description: |
-            Below /etc/, /usr/local/etc/ or /opt/. The path falls into one of three tiers: denied paths (the protected
-            areas, the loader, boot, kernel and identity configuration, the units of Paddock and its components) are
-            refused with 422 path_not_allowed; a path below an operator root of the organization (GET
+            Below /etc/, /usr/local/etc/, /opt/ or /usr/local/share/ca-certificates/paddock/. The path falls into one of
+            three tiers: denied paths (the protected areas, the loader, boot, kernel and identity configuration, the
+            units of Paddock and its components, the files of the desktop policy and the network profiles) are refused
+            with 422 path_not_allowed; a path below an operator root of the organization (GET
             /api/v1/settings/managed-files) is ordinary unless it has an execute bit, a script or shared-object suffix
             or a .d directory component; every other path is sensitive and needs the org_admin role (403 forbidden
-            otherwise) and a step-up (403 step_up_required; API tokens cannot satisfy it).
+            otherwise) and a step-up (403 step_up_required; API tokens cannot satisfy it). Below
+            /usr/local/share/ca-certificates/paddock/ only <name>.crt files (lower-case letters, digits and hyphens, not
+            starting with net-) with mode 0644, owner and group root are allowed; they are sensitive and must contain
+            one or more PEM CERTIFICATE blocks (422 invalid_request otherwise).
         mode: { type: string, pattern: "^0[0-7]{3}$", default: "0644" }
         owner: { type: string, default: root }
         group: { type: string, default: root }
-        content: { type: string, description: "UTF-8 text, at most 64 KiB." }
+        content: { type: string, description: "UTF-8 text, at most 64 KiB (content_encoding text), or the standard base64 of at most 512 KiB without line breaks (base64)." }
+        content_encoding: { $ref: "#/components/schemas/ManagedFileContentEncoding" }
+        triggers:
+          type: array
+          maxItems: 4
+          items: { type: string }
+          description: |
+            Reactions the agent runs once after the file was created, changed or removed, each at most once per file:
+            systemd_daemon_reload, update_ca_certificates, dconf_update, reload_unit:<unit>, restart_unit:<unit>. The
+            unit must be a .service unit Paddock may control and not session- or system-critical (not dbus*, including
+            the dbus-org.* aliases, display-manager, gdm, lightdm, sddm, user@*, user-runtime-dir@*, the getty units,
+            emergency or rescue); reload_unit:ssh.service, restart_unit:systemd-resolved.service and
+            restart_unit:systemd-timesyncd.service are allowed as well. A file with triggers is sensitive. Devices
+            with an agent before 0.1.0-alpha.13 do not get a file with triggers, base64 content or below the CA root
+            (compile warning agent_too_old). Default none.
     ManagedFileUpdate:
       type: object
       additionalProperties: false
@@ -14525,6 +14712,20 @@ components:
         owner: { type: string }
         group: { type: string }
         content: { type: string }
+        content_encoding: { $ref: "#/components/schemas/ManagedFileContentEncoding" }
+        triggers:
+          type: array
+          maxItems: 4
+          items: { type: string }
+          description: See ManagedFileCreate.triggers; an empty list removes every trigger.
+    ManagedFileContentEncoding:
+      type: string
+      enum: [text, base64]
+      default: text
+      description: |
+        How content holds the file (plan M22 decisions 5 and 65). base64 content is sensitive: at most 512 KiB decoded
+        per file, at most 32 such files per organization, and at most 4 MiB decoded in total per organization (409
+        limit_reached otherwise).
     ManagedFilePage:
       type: object
       required: [items, page, page_size, total, total_capped, sort]

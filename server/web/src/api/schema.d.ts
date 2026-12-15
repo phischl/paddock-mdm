@@ -417,6 +417,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/device-groups/{id}/desktop-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. The group's desktop policy override (ADR 0062). 404 not_found when the group has none, is unknown or is another organization's. */
+        get: operations["getDeviceGroupDesktopPolicy"];
+        /**
+         * @description Roles: org_admin, org_operator. Sets or replaces the group's desktop policy (ADR 0062, plan M22 decision 37). A
+         *     device takes the strictest value of the organization's row and the rows of its groups: the smallest
+         *     idle_lock_minutes and every restriction that any enabled row sets. A row that is not enabled counts for nothing.
+         *     Ranges as in PUT /api/v1/settings/desktop; a group row without idle_lock_minutes leaves the idle lock to the
+         *     other rows. An unknown group or another organization's is 404 not_found. The group's devices are recompiled.
+         */
+        put: operations["setDeviceGroupDesktopPolicy"];
+        post?: never;
+        /** @description Roles: org_admin, org_operator. Removes the group's desktop policy: its devices follow the organization's settings and their other groups again. 404 not_found when the group has none. */
+        delete: operations["deleteDeviceGroupDesktopPolicy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/audit-events": {
         parameters: {
             query?: never;
@@ -1641,8 +1668,12 @@ export interface paths {
         get: operations["listManagedFiles"];
         put?: never;
         /**
-         * @description Roles: org_admin, org_operator. A file on a sensitive path needs org_admin (403 forbidden) and a step-up
-         *     (403 step_up_required); a denied path is 422 path_not_allowed (see ManagedFileCreate.path).
+         * @description Roles: org_admin, org_operator. A file on a sensitive path, with triggers or with base64 content needs org_admin
+         *     (403 forbidden) and a step-up (403 step_up_required); a denied path is 422 path_not_allowed (see
+         *     ManagedFileCreate.path); invalid base64 content, triggers or CA certificates are 422 invalid_request; a 33rd
+         *     file with base64 content in the organization, or one that brings the organization's base64 files above 4 MiB
+         *     decoded in total, is 409 limit_reached. The request body may be up to 1 MiB (base64 content decodes to at
+         *     most 512 KiB).
          */
         post: operations["createManagedFile"];
         delete?: never;
@@ -1669,9 +1700,11 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * @description Roles: org_admin, org_operator. The scope (device_group_id) cannot be changed. A file on a sensitive path
-         *     afterwards, or any change of a file that was on one, needs org_admin (403 forbidden) and a step-up (403
-         *     step_up_required).
+         * @description Roles: org_admin, org_operator. The scope (device_group_id) cannot be changed. A file that is sensitive
+         *     afterwards (path, triggers or base64 content), or any change of a file that was, needs org_admin (403
+         *     forbidden) and a step-up (403 step_up_required). The rules of ManagedFileCreate apply to content,
+         *     content_encoding and triggers (422 invalid_request, 409 limit_reached). The request body may be up to 1 MiB
+         *     (base64 content decodes to at most 512 KiB).
          */
         patch: operations["updateManagedFile"];
         trace?: never;
@@ -2293,6 +2326,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/desktop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. The organization's GNOME desktop policy (ADR 0062); switched off with every restriction off (and lock_on_suspend on) until changed. */
+        get: operations["getDesktopSettings"];
+        /**
+         * @description Roles: org_admin, org_operator. Replaces the organization's GNOME desktop policy (ADR 0062): screen lock after
+         *     idle time, lock on suspend, hidden lock-screen notifications, no automount of removable media, read-only
+         *     removable media, no location services, no telemetry reports and a hidden user list on the login screen.
+         *     idle_lock_minutes is 1 to 60; anything else is 422 invalid_request. Switching the policy on (no stored row, or a
+         *     stored row that was off) without idle_lock_minutes sets the default of 10 minutes; while it stays on, an absent
+         *     or null value leaves the idle lock unmanaged. A device takes the strictest value of this row and the rows of its
+         *     device groups. Devices with agents before 0.1.0-alpha.13 and devices without an enabled policy get no desktop
+         *     section. A setting takes effect at the user's next sign-in. Every device is recompiled.
+         */
+        put: operations["updateDesktopSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/rollout": {
         parameters: {
             query?: never;
@@ -2431,7 +2491,8 @@ export interface paths {
          *     approval: operation is the operation ID of the admin API, path_params its path parameters, body its request
          *     body, decoded strictly with the operation's own request type. 409 invalid_state while four-eyes is off; 422
          *     invalid_request for an operation that cannot be requested, a body the operation refuses, a reason outside 2 to
-         *     500 or a change_ref above 200 characters. The request expires after 7 days.
+         *     500 or a change_ref above 200 characters. The request expires after 7 days. The request body may be up to
+         *     1 MiB, so a managed file with base64 content of up to 512 KiB decoded fits.
          */
         post: operations["createChangeRequest"];
         delete?: never;
@@ -3101,8 +3162,10 @@ export interface paths {
          *     an available package named more users than a bundle carries; params users, kept) and flatpak_forbidden (an
          *     entry forbids or uninstalls the flatpak package on the device, so its required or available Flatpak
          *     application is left out; params flatpak_ref) and flatpak_users_truncated (a user-scope Flatpak application
-         *     targeted more users on the device than a bundle carries; params users, kept, flatpak_ref). A warning names the
-         *     assignment and catalog entry it concerns.
+         *     targeted more users on the device than a bundle carries; params users, kept, flatpak_ref) and agent_too_old
+         *     (the device's agent is older than a configuration item needs, so the item is left out; params resource, the
+         *     bundle resource ID such as file:<path>, and required_version). A warning names the assignment and catalog
+         *     entry it concerns, or none when it concerns the device only.
          *     The search matches the hostname and the code. A device, assignment or entry of another organization matches
          *     nothing.
          */
@@ -8107,6 +8170,72 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        /** @description The server checks the ranges and answers a violation with 422 invalid_request. Booleans left out are false, except lock_on_suspend, which is true. */
+        DesktopSettingsInput: {
+            /** @description A row that is not enabled counts for nothing. */
+            enabled: boolean;
+            /** @description Minutes of idle time until the screen locks; absent or null leaves the idle lock to the other rows (see the default of the organization settings). */
+            idle_lock_minutes?: number | null;
+            /** @description Lock the screen when the device suspends (default true). */
+            lock_on_suspend?: boolean;
+            /** @description No notification content on the lock screen. */
+            hide_lock_screen_notifications?: boolean;
+            /** @description Removable media is not mounted or opened automatically and nothing autoruns. */
+            disable_automount?: boolean;
+            /** @description Removable storage is mounted read-only. */
+            removable_media_read_only?: boolean;
+            /** @description Location services are off. */
+            disable_location?: boolean;
+            /** @description GNOME problem and usage reports are off. */
+            disable_telemetry?: boolean;
+            /** @description The login screen shows no list of users. */
+            hide_user_list?: boolean;
+        };
+        DesktopSettings: {
+            enabled: boolean;
+            idle_lock_minutes: number | null;
+            /** @description Lock the screen when the device suspends (default true). */
+            lock_on_suspend: boolean;
+            /** @description No notification content on the lock screen. */
+            hide_lock_screen_notifications: boolean;
+            /** @description Removable media is not mounted or opened automatically and nothing autoruns. */
+            disable_automount: boolean;
+            /** @description Removable storage is mounted read-only. */
+            removable_media_read_only: boolean;
+            /** @description Location services are off. */
+            disable_location: boolean;
+            /** @description GNOME problem and usage reports are off. */
+            disable_telemetry: boolean;
+            /** @description The login screen shows no list of users. */
+            hide_user_list: boolean;
+            /**
+             * Format: date-time
+             * @description Absent until the settings were changed.
+             */
+            updated_at?: string;
+        };
+        GroupDesktopPolicy: {
+            /** Format: uuid */
+            device_group_id: string;
+            enabled: boolean;
+            idle_lock_minutes: number | null;
+            /** @description Lock the screen when the device suspends (default true). */
+            lock_on_suspend: boolean;
+            /** @description No notification content on the lock screen. */
+            hide_lock_screen_notifications: boolean;
+            /** @description Removable media is not mounted or opened automatically and nothing autoruns. */
+            disable_automount: boolean;
+            /** @description Removable storage is mounted read-only. */
+            removable_media_read_only: boolean;
+            /** @description Location services are off. */
+            disable_location: boolean;
+            /** @description GNOME problem and usage reports are off. */
+            disable_telemetry: boolean;
+            /** @description The login screen shows no list of users. */
+            hide_user_list: boolean;
+            /** Format: date-time */
+            updated_at: string;
+        };
         RolloutSettings: {
             /** @description Staged configuration rollouts are off by default. */
             enabled: boolean;
@@ -8773,9 +8902,9 @@ export interface components {
              * @description The catalog entry of that assignment.
              */
             catalog_entry_id: string | null;
-            /** @description audience_truncated, flatpak_forbidden or flatpak_users_truncated; the list of codes may grow. */
+            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated or agent_too_old; the list of codes may grow. */
             code: string;
-            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref); never user names. */
+            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version); never user names. */
             params: {
                 [key: string]: unknown;
             };
@@ -10550,7 +10679,14 @@ export interface components {
             mode: string;
             owner: string;
             group: string;
+            /**
+             * @description The file itself (content_encoding text) or the standard base64 of its bytes (base64): at most 512 KiB
+             *     decoded per file, 32 base64 files and 4 MiB decoded in total per organization.
+             */
             content: string;
+            content_encoding: components["schemas"]["ManagedFileContentEncoding"];
+            /** @description The reactions the agent runs when the file changes (see ManagedFileCreate.triggers). */
+            triggers: string[];
             tier: components["schemas"]["ManagedFileTier"];
             /**
              * Format: date-time
@@ -10569,12 +10705,16 @@ export interface components {
              */
             device_group_id?: string;
             /**
-             * @description Below /etc/, /usr/local/etc/ or /opt/. The path falls into one of three tiers: denied paths (the protected
-             *     areas, the loader, boot, kernel and identity configuration, the units of Paddock and its components) are
-             *     refused with 422 path_not_allowed; a path below an operator root of the organization (GET
+             * @description Below /etc/, /usr/local/etc/, /opt/ or /usr/local/share/ca-certificates/paddock/. The path falls into one of
+             *     three tiers: denied paths (the protected areas, the loader, boot, kernel and identity configuration, the
+             *     units of Paddock and its components, the files of the desktop policy and the network profiles) are refused
+             *     with 422 path_not_allowed; a path below an operator root of the organization (GET
              *     /api/v1/settings/managed-files) is ordinary unless it has an execute bit, a script or shared-object suffix
              *     or a .d directory component; every other path is sensitive and needs the org_admin role (403 forbidden
-             *     otherwise) and a step-up (403 step_up_required; API tokens cannot satisfy it).
+             *     otherwise) and a step-up (403 step_up_required; API tokens cannot satisfy it). Below
+             *     /usr/local/share/ca-certificates/paddock/ only <name>.crt files (lower-case letters, digits and hyphens, not
+             *     starting with net-) with mode 0644, owner and group root are allowed; they are sensitive and must contain
+             *     one or more PEM CERTIFICATE blocks (422 invalid_request otherwise).
              */
             path: string;
             /** @default 0644 */
@@ -10583,8 +10723,20 @@ export interface components {
             owner: string;
             /** @default root */
             group: string;
-            /** @description UTF-8 text, at most 64 KiB. */
+            /** @description UTF-8 text, at most 64 KiB (content_encoding text), or the standard base64 of at most 512 KiB without line breaks (base64). */
             content: string;
+            content_encoding?: components["schemas"]["ManagedFileContentEncoding"];
+            /**
+             * @description Reactions the agent runs once after the file was created, changed or removed, each at most once per file:
+             *     systemd_daemon_reload, update_ca_certificates, dconf_update, reload_unit:<unit>, restart_unit:<unit>. The
+             *     unit must be a .service unit Paddock may control and not session- or system-critical (not dbus*, including
+             *     the dbus-org.* aliases, display-manager, gdm, lightdm, sddm, user@*, user-runtime-dir@*, the getty units,
+             *     emergency or rescue); reload_unit:ssh.service, restart_unit:systemd-resolved.service and
+             *     restart_unit:systemd-timesyncd.service are allowed as well. A file with triggers is sensitive. Devices
+             *     with an agent before 0.1.0-alpha.13 do not get a file with triggers, base64 content or below the CA root
+             *     (compile warning agent_too_old). Default none.
+             */
+            triggers?: string[];
         };
         ManagedFileUpdate: {
             path?: string;
@@ -10592,7 +10744,18 @@ export interface components {
             owner?: string;
             group?: string;
             content?: string;
+            content_encoding?: components["schemas"]["ManagedFileContentEncoding"];
+            /** @description See ManagedFileCreate.triggers; an empty list removes every trigger. */
+            triggers?: string[];
         };
+        /**
+         * @description How content holds the file (plan M22 decisions 5 and 65). base64 content is sensitive: at most 512 KiB decoded
+         *     per file, at most 32 such files per organization, and at most 4 MiB decoded in total per organization (409
+         *     limit_reached otherwise).
+         * @default text
+         * @enum {string}
+         */
+        ManagedFileContentEncoding: "text" | "base64";
         ManagedFilePage: {
             items: components["schemas"]["ManagedFile"][];
             page: number;
@@ -11974,6 +12137,93 @@ export interface operations {
         };
     };
     deleteDeviceGroupRebootPolicy: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+        };
+    };
+    getDeviceGroupDesktopPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The device group's desktop policy. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupDesktopPolicy"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    setDeviceGroupDesktopPolicy: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DesktopSettingsInput"];
+            };
+        };
+        responses: {
+            /** @description The policy as stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupDesktopPolicy"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    deleteDeviceGroupDesktopPolicy: {
         parameters: {
             query?: never;
             header: {
@@ -15217,6 +15467,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RebootSettings"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    getDesktopSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The desktop settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DesktopSettings"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    updateDesktopSettings: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DesktopSettingsInput"];
+            };
+        };
+        responses: {
+            /** @description Updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DesktopSettings"];
                 };
             };
             400: components["responses"]["Problem"];

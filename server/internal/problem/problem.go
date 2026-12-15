@@ -55,6 +55,9 @@ var (
 	ExportLimit   = &Error{Code: "export_limit", Status: http.StatusConflict}
 	AlreadyExists = &Error{Code: "already_exists", Status: http.StatusConflict}
 	InUse         = &Error{Code: "in_use", Status: http.StatusConflict}
+	// LimitReached: a write would exceed an organization's limit on a kind of resource (plan M22 decision 5: managed
+	// files with base64 content).
+	LimitReached  = &Error{Code: "limit_reached", Status: http.StatusConflict}
 	SettingLocked = &Error{Code: "setting_locked", Status: http.StatusConflict}
 	// Conflict: a unique value is held by another resource of the organization (plan M8h decision 4: a device name).
 	Conflict       = &Error{Code: "conflict", Status: http.StatusConflict}

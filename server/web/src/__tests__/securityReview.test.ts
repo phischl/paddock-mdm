@@ -38,7 +38,7 @@ beforeEach(() => {
     generated_at: '2026-10-16T00:00:00Z', root_grants: { total: 1, items: [{ profile: shell, assignments: 2 }] },
     sensitive_files: empty, denied_files: {
       total: 1, items: [{
-        id: 'f1', device_group_id: null, path: '/etc/ld.so.preload', mode: '0644', owner: 'root', group: 'root', content: '',
+        id: 'f1', device_group_id: null, path: '/etc/ld.so.preload', mode: '0644', owner: 'root', group: 'root', content: '', content_encoding: 'text', triggers: [],
         tier: 'denied', sensitive_confirmed_at: null, created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z',
       }],
     },

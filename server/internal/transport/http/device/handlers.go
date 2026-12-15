@@ -17,6 +17,7 @@ import (
 	"github.com/phischl/paddock-mdm/pkg/dsse"
 	"github.com/phischl/paddock-mdm/pkg/protocol"
 	"github.com/phischl/paddock-mdm/pkg/revocation"
+	"github.com/phischl/paddock-mdm/pkg/secretbox"
 	"github.com/phischl/paddock-mdm/server/internal/devicecache"
 	"github.com/phischl/paddock-mdm/server/internal/domain/agentrelease"
 	domaindevice "github.com/phischl/paddock-mdm/server/internal/domain/device"
@@ -253,6 +254,7 @@ func (g *gateway) checkin(w http.ResponseWriter, r *http.Request) {
 		CloneSuspected: known && dev.headers.Seq < expected-1, DeliveredCommands: delivered,
 		ClockOffsetS:     received.Unix() - dev.headers.Timestamp,
 		FleetDeviceToken: boundedFleetDeviceToken(req.FleetDeviceToken), FleetEnrollmentResetAt: boundedResetAt(req.FleetEnrollmentResetAt, received),
+		SecretsPublicKey: g.boundedSecretsKey(r.Context(), dev.id, req.SecretsPublicKey),
 	}
 	body, err := json.Marshal(hb)
 	if err != nil {
@@ -697,6 +699,21 @@ func boundedFleetDeviceToken(token string) string {
 		return token
 	}
 	return ""
+}
+
+// boundedSecretsKey decodes a reported encryption key that is the standard base64 of secretbox.KeySize bytes; anything
+// else is dropped so that the check-in still succeeds, and logged with its length only, never the value (plan M22
+// decision 16).
+func (g *gateway) boundedSecretsKey(ctx context.Context, device uuid.UUID, key string) []byte {
+	if key == "" {
+		return nil
+	}
+	b, err := base64.StdEncoding.DecodeString(key)
+	if err != nil || len(b) != secretbox.KeySize {
+		slog.WarnContext(ctx, "ignoring a malformed device encryption key", "device_id", device, "length", len(key))
+		return nil
+	}
+	return b
 }
 
 // boundedResetAt keeps an announced enrollment reset no later than 5 minutes after the receive time and no older than

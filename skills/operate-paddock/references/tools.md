@@ -56,13 +56,16 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | --- | --- | --- | --- |
 | `createDeviceGroup` | write | no | POST /api/v1/device-groups |
 | `deleteDeviceGroup` | write | yes | While a configuration rollout is open, a group that scopes one of its staged items or is its canary group is refused with 409 rollout_conflict; the items of a deleted group are removed from every device at once (plan M11 amendment R6.13). |
+| `deleteDeviceGroupDesktopPolicy` | write | yes | Removes the group's desktop policy: its devices follow the organization's settings and their other groups again. |
 | `deleteDeviceGroupMaintenanceWindow` | write | yes | Removes the group's window: its devices apply their software policy at the next pass unless another group of theirs has a window. |
 | `deleteDeviceGroupRebootPolicy` | write | yes | Removes the group's reboot policy: its devices follow the organization's settings again. |
 | `getDeviceGroup` | read | no | GET /api/v1/device-groups/{id} |
+| `getDeviceGroupDesktopPolicy` | read | no | The group's desktop policy override (ADR 0062). |
 | `getDeviceGroupMaintenanceWindow` | read | no | GET /api/v1/device-groups/{id}/maintenance-window |
 | `getDeviceGroupRebootPolicy` | read | no | The group's reboot policy override (ADR 0058). |
 | `listDeviceGroupDevices` | read | no | The members of a device group. |
 | `listDeviceGroups` | read | no | GET /api/v1/device-groups |
+| `setDeviceGroupDesktopPolicy` | write | no | Sets or replaces the group's desktop policy (ADR 0062, plan M22 decision 37). |
 | `setDeviceGroupMaintenanceWindow` | write | no | Sets or replaces the group's maintenance window (plan M13c decision 4): the group's devices install and remove the software of their policy only inside the union of the windows of their groups; urgent assignments, the users' own self-service operations and source files do not wait. |
 | `setDeviceGroupRebootPolicy` | write | no | Sets or replaces the group's reboot policy (ADR 0058 decision 1). |
 | `updateDeviceGroup` | write | no | While a configuration rollout is open, renaming a group that scopes one of its staged items or is its canary group is refused with 409 rollout_conflict (plan M11 amendment R6.13). |
@@ -144,7 +147,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 
 | Tool | Class | Destructive | Summary |
 | --- | --- | --- | --- |
-| `createManagedFile` | write | no | A file on a sensitive path needs org_admin (403 forbidden) and a step-up (403 step_up_required); a denied path is 422 path_not_allowed (see ManagedFileCreate.path). |
+| `createManagedFile` | write | no | A file on a sensitive path, with triggers or with base64 content needs org_admin (403 forbidden) and a step-up (403 step_up_required); a denied path is 422 path_not_allowed (see ManagedFileCreate.path); invalid base64 content, triggers or CA certificates are 422 invalid_request; a 33rd file with base64 content in the organization, or one that brings the organization's base64 files above 4 MiB decoded in total, is 409 limit_reached. |
 | `createManagedUnit` | write | no | POST /api/v1/managed-units |
 | `deleteManagedFile` | write | yes | DELETE /api/v1/managed-files/{id} |
 | `deleteManagedUnit` | write | yes | DELETE /api/v1/managed-units/{id} |
@@ -243,6 +246,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | --- | --- | --- | --- |
 | `getBaselineSettings` | read | no | Whether the organization uses the compliance baseline and the checks that do not apply to it, with their reasons (plan M21 decisions 6 and 7). |
 | `getDMSSettings` | read | no | The dead man's switch; off with the defaults until changed. |
+| `getDesktopSettings` | read | no | The organization's GNOME desktop policy (ADR 0062); switched off with every restriction off (and lock_on_suspend on) until changed. |
 | `getLoginSettings` | read | no | GET /api/v1/settings/login |
 | `getManagedFileSettings` | read | no | The operator roots of the managed files (ADR 0034 amendment 2026-10-16); empty until changed. |
 | `getPatchSlaSettings` | read | no | The patch SLA (plan M13c decision 17): days a vulnerability with a fixed version may stay open per severity, 0 = no SLA; the defaults 7/30/90/0 until changed. |
@@ -253,6 +257,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `getWatchedUnits` | read | no | The third-party systemd services of the presence policy: the agents report when one of them stops. |
 | `updateBaselineSettings` | write | no | Replaces the selection: enabled and the exceptions, each a check_key of the baseline catalog with a reason of 2 to 500 characters (listed once). |
 | `updateDMSSettings` | write | no | Replaces the dead man's switch settings (plan M4c decision 15): period_days 7–365 (the portal warns below 30), distinct warn_days below the period. |
+| `updateDesktopSettings` | write | no | Replaces the organization's GNOME desktop policy (ADR 0062): screen lock after idle time, lock on suspend, hidden lock-screen notifications, no automount of removable media, read-only removable media, no location services, no telemetry reports and a hidden user list on the login screen. |
 | `updateLoginSettings` | write | no | Replaces the login settings; every device is recompiled. |
 | `updatePatchSlaSettings` | write | no | Replaces the patch SLA: critical_days, high_days, medium_days and low_days, each 0 to 365 (0 = the severity has no SLA). |
 | `updatePrivacySettings` | write | no | Replaces the privacy settings: retired_inventory_days (1–365; the inventory of a retired device, in Paddock and in Fleet, is deleted that many days after retirement), audit_search_recorded (searches of the audit log are recorded as audit.searched, once per administrator, hour and set of filters) and inventory_view_recorded (views of a device's software and vulnerabilities are recorded as device.inventory_viewed, once per administrator, device and day). |

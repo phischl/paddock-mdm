@@ -96,6 +96,9 @@ type Bundle struct {
 	// Reboot is the device's reboot policy (schema v2 only, ADR 0058). Agents that do not know the section ignore it;
 	// a device whose resolved mode is off has no section.
 	Reboot *Reboot `json:"reboot,omitempty"`
+	// Desktop is the device's GNOME desktop policy (schema v2 only, ADR 0062). Agents that do not know the section
+	// ignore it; a device without an enabled policy has no section.
+	Desktop *Desktop `json:"desktop,omitempty"`
 }
 
 // WatchSpec is the watch section: the systemd services of third-party agents (an EDR or SIEM agent) the device only
@@ -235,14 +238,37 @@ type Resource struct {
 	Spec json.RawMessage `json:"spec"`
 }
 
-// FileSpec is the spec of a TypeFile resource.
+// FileSpec is the spec of a TypeFile resource. A non-empty file sets exactly one of Content and ContentBase64
+// (standard base64 of the bytes, ADR 0062); ContentSHA256 is over the file's bytes. Triggers are the reactions of the
+// closed list of policy.ValidateTrigger that the agent runs when the file changes, at most MaxFileTriggers.
 type FileSpec struct {
-	Path          string `json:"path"`
-	Mode          string `json:"mode"`
-	Owner         string `json:"owner"`
-	Group         string `json:"group"`
-	Content       string `json:"content"`
-	ContentSHA256 string `json:"content_sha256"` // hex
+	Path          string   `json:"path"`
+	Mode          string   `json:"mode"`
+	Owner         string   `json:"owner"`
+	Group         string   `json:"group"`
+	Content       string   `json:"content"`
+	ContentBase64 string   `json:"content_base64,omitempty"`
+	ContentSHA256 string   `json:"content_sha256"` // hex
+	Triggers      []string `json:"triggers,omitempty"`
+}
+
+// MaxFileTriggers bounds the triggers of one file (plan M22 decision 2).
+const MaxFileTriggers = 4
+
+// Bytes returns the file's bytes: Content, or the decoded ContentBase64. Both set, or a ContentBase64 that is no
+// standard base64, is an error.
+func (s FileSpec) Bytes() ([]byte, error) {
+	if s.ContentBase64 == "" {
+		return []byte(s.Content), nil
+	}
+	if s.Content != "" {
+		return nil, errors.New("file " + s.Path + ": content and content_base64 are exclusive")
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(s.ContentBase64)
+	if err != nil {
+		return nil, fmt.Errorf("file %s: content_base64: %w", s.Path, err)
+	}
+	return data, nil
 }
 
 // UnitSpec is the spec of a TypeSystemdUnit resource.
@@ -963,9 +989,14 @@ func SoftwareResource(s SoftwareSpec) (Resource, error) {
 	return resource(TypeSoftware, TypeSoftware, s)
 }
 
-// FileResource builds a file resource; ContentSHA256 is computed from Content.
+// FileResource builds a file resource; ContentSHA256 is computed from Content, or from the decoded ContentBase64. Both
+// set, or a ContentBase64 that is no standard base64, is an error.
 func FileResource(s FileSpec) (Resource, error) {
-	sum := sha256.Sum256([]byte(s.Content))
+	data, err := s.Bytes()
+	if err != nil {
+		return Resource{}, err
+	}
+	sum := sha256.Sum256(data)
 	s.ContentSHA256 = hex.EncodeToString(sum[:])
 	return resource("file:"+s.Path, TypeFile, s)
 }
