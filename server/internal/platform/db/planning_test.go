@@ -165,14 +165,15 @@ const (
 )
 
 // planSeeded lists the tables planOrgs and planStatsOrgs fill, in the order that removes their rows (foreign keys).
-var planSeeded = []string{"device_event_seen", "bundle", "inventory_policy_result", "device_inventory_ref", "device_command",
-	"vulnerability_finding", "device_status", "device"}
+var planSeeded = []string{"compile_warning", "device_event_seen", "bundle", "inventory_policy_result", "device_inventory_ref",
+	"device_command", "vulnerability_finding", "device_status", "device"}
 
 // planOrgs seeds a small organization and one of planLargeDevices devices, each device with status, a bundle,
 // planEventsPerDev seen events, an inventory reference and the passing results of the agent's two inventory policies,
 // set-based like the devstack's; it returns both organizations and a device of each. In the large organization
-// planMarkedDevices devices have a reported fleetd silence and planMarkedDevices an alerted unknown agent binary, so
-// the attention branches fleetd_silent and agent_binary_changed have rows (plan M5a amendment 2026-12-09 i, I-5).
+// planMarkedDevices devices have a reported fleetd silence, planMarkedDevices an alerted unknown agent binary and
+// planMarkedDevices a bundle_too_large compile warning, so the attention branches fleetd_silent, agent_binary_changed
+// (plan M5a amendment 2026-12-09 i, I-5) and bundle_too_large (plan M22 decision 68) have rows.
 // The rows are removed again in Cleanup: the package's tests share one database.
 func planOrgs(t *testing.T) (small, large, smallDevice, largeDevice uuid.UUID) {
 	t.Helper()
@@ -226,7 +227,8 @@ func planSeedOrgs(t *testing.T) (super *pgx.Conn, small, large uuid.UUID) {
 }
 
 // planSeedOrg fills one organization with n devices as planOrgs describes. The large organization (marked) also gets
-// the rare rows of the attention branches planMarkedDevices at a time: fleetd_silent, agent_binary_changed and, when
+// the rare rows of the attention branches planMarkedDevices at a time: fleetd_silent, agent_binary_changed,
+// bundle_too_large and, when
 // rare is set, uninstall_pending (a device_command row each) and patch_sla_breached (a vulnerability_finding row each,
 // past the organization's default critical SLA); ADR 0055 amendment 2026-12-09 (8), condition 7.
 func planSeedOrg(t *testing.T, super *pgx.Conn, org uuid.UUID, n int, rare bool) {
@@ -261,6 +263,9 @@ func planSeedOrg(t *testing.T, super *pgx.Conn, org uuid.UUID, n int, rare bool)
 			{"UPDATE inventory_policy_result SET passing = false, failing_since = now(), alerted_at = now() " +
 				"WHERE policy_key = 'paddock_agent_binary_known' " +
 				"AND device_id IN (SELECT id FROM device WHERE organization_id = $1 ORDER BY id DESC LIMIT $2)", []any{org, planMarkedDevices}},
+			{"INSERT INTO compile_warning (organization_id, device_id, code, params) " +
+				"SELECT organization_id, id, 'bundle_too_large', '{\"bytes\": 13000000, \"limit\": 12582912}' " +
+				"FROM device WHERE organization_id = $1 ORDER BY id OFFSET $2 * 3 LIMIT $2", []any{org, planMarkedDevices}},
 		}...)
 	}
 	if rare {

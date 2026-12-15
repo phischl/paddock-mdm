@@ -31,6 +31,10 @@ const (
 	// WarningAgentTooOld: the device's agent is older than a configuration item needs, so the item is left out
 	// (plan M22 decision 7); params resource (the bundle resource ID) and required_version.
 	WarningAgentTooOld = "agent_too_old"
+	// WarningBundleTooLarge: the device's next bundle exceeded MaxEnvelopeBytes and was not published, so the device
+	// keeps its previous bundle (plan M22 decisions 66 and 67); params bytes (the envelope bound) and limit. It is kept
+	// next to the warnings of the current bundle, outside maxDeviceWarnings, with the created_at of the first refusal.
+	WarningBundleTooLarge = "bundle_too_large"
 )
 
 // maxDeviceWarnings bounds the warnings one compile stores for a device, so a catalog with many assignments cannot
@@ -61,6 +65,9 @@ func assignmentWarnings(assignments []pgstore.SoftwareAssignment, code string, p
 type deviceWarnings struct {
 	seq      int64
 	warnings []compileWarning
+	// tooLarge: the compile refused the device's bundle; warnings is only its bundle_too_large, which joins the rows
+	// of the current bundle instead of replacing them.
+	tooLarge bool
 }
 
 // recordWarnings replaces the stored warnings of every device in warnings with those of its latest compile, so the
@@ -88,7 +95,8 @@ func (c *Compiler) recordWarnings(ctx context.Context, org uuid.UUID, warnings m
 	return nil
 }
 
-// recordDeviceWarnings replaces the stored warnings of device with dw unless its bundle_seq moved on.
+// recordDeviceWarnings replaces the stored warnings of device with dw unless its bundle_seq moved on. A refused bundle
+// (dw.tooLarge) keeps the rows of the current bundle and only updates or inserts its bundle_too_large row.
 func recordDeviceWarnings(ctx context.Context, q *pgstore.Queries, org, device uuid.UUID, dw deviceWarnings) error {
 	seq, err := q.LockDeviceBundleSeq(ctx, device)
 	if db.IsNoRows(err) || (err == nil && seq != dw.seq) {
@@ -96,6 +104,9 @@ func recordDeviceWarnings(ctx context.Context, q *pgstore.Queries, org, device u
 	}
 	if err != nil {
 		return fmt.Errorf("lock device bundle seq: %w", err)
+	}
+	if dw.tooLarge {
+		return recordTooLarge(ctx, q, org, device, dw.warnings)
 	}
 	if err := q.DeleteCompileWarnings(ctx, device); err != nil {
 		return fmt.Errorf("delete compile warnings: %w", err)
@@ -113,6 +124,30 @@ func recordDeviceWarnings(ctx context.Context, q *pgstore.Queries, org, device u
 		}
 		if err := q.InsertCompileWarning(ctx, pgstore.InsertCompileWarningParams{OrganizationID: org, DeviceID: device,
 			AssignmentID: w.assignment, CatalogEntryID: w.entry, Code: w.code, Params: params}); err != nil {
+			return fmt.Errorf("insert compile warning: %w", err)
+		}
+	}
+	return nil
+}
+
+// recordTooLarge stores the bundle_too_large warning of a refused bundle. An existing row keeps its created_at, so the
+// attention since is the first refusal of the current series (plan M22 decision 67); the device's row lock from
+// LockDeviceBundleSeq serializes the update-or-insert.
+func recordTooLarge(ctx context.Context, q *pgstore.Queries, org, device uuid.UUID, ws []compileWarning) error {
+	for _, w := range ws {
+		params, err := json.Marshal(w.params)
+		if err != nil {
+			return fmt.Errorf("encode compile warning params: %w", err)
+		}
+		n, err := q.UpdateCompileWarningParams(ctx, pgstore.UpdateCompileWarningParamsParams{DeviceID: device, Code: w.code, Params: params})
+		if err != nil {
+			return fmt.Errorf("update compile warning: %w", err)
+		}
+		if n > 0 {
+			continue
+		}
+		if err := q.InsertCompileWarning(ctx, pgstore.InsertCompileWarningParams{OrganizationID: org, DeviceID: device,
+			Code: w.code, Params: params}); err != nil {
 			return fmt.Errorf("insert compile warning: %w", err)
 		}
 	}

@@ -13,6 +13,16 @@ import (
 // MetricPruned exposes the prune counter so a test can read its deltas.
 var MetricPruned = metricPruned
 
+// MetricBundles exposes the bundle counter so a test can read its deltas.
+var MetricBundles = metricBundles
+
+// PublishPayload signs and publishes payload as the next bundle of device at bundle seq, bypassing render and its size
+// guard, so a test reaches the defensive check in publish.
+func (c *Compiler) PublishPayload(ctx context.Context, org, device uuid.UUID, seq int64, payload []byte) (committed []uuid.UUID, err error) {
+	committed, _, err = c.publish(systemContext(ctx, org), org, []rendered{{device: device, oldSeq: seq, schema: 2, payload: payload}})
+	return committed, err
+}
+
 // RecordWarningsAt records warnings with codes for device as a compile that saw bundle seq would, so a test can
 // replay an outdated compile's write after a newer one.
 func (c *Compiler) RecordWarningsAt(ctx context.Context, org, device uuid.UUID, seq int64, codes ...string) error {

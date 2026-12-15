@@ -179,3 +179,23 @@ func (q *Queries) LockDeviceBundleSeq(ctx context.Context, id uuid.UUID) (int64,
 	err := row.Scan(&bundle_seq)
 	return bundle_seq, err
 }
+
+const updateCompileWarningParams = `-- name: UpdateCompileWarningParams :execrows
+UPDATE compile_warning SET params = $1 WHERE device_id = $2 AND code = $3
+`
+
+type UpdateCompileWarningParamsParams struct {
+	Params   json.RawMessage
+	DeviceID uuid.UUID
+	Code     string
+}
+
+// The compiler updates the bundle_too_large row of a device whose bundle it refused again; created_at stays the first
+// refusal (plan M22 decision 67).
+func (q *Queries) UpdateCompileWarningParams(ctx context.Context, arg UpdateCompileWarningParamsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateCompileWarningParams, arg.Params, arg.DeviceID, arg.Code)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}

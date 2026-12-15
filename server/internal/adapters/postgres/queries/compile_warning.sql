@@ -11,6 +11,11 @@ DELETE FROM compile_warning WHERE device_id = @device_id;
 INSERT INTO compile_warning (organization_id, device_id, assignment_id, catalog_entry_id, code, params)
 VALUES (@organization_id, @device_id, sqlc.narg(assignment_id), sqlc.narg(catalog_entry_id), @code, @params);
 
+-- name: UpdateCompileWarningParams :execrows
+-- The compiler updates the bundle_too_large row of a device whose bundle it refused again; created_at stays the first
+-- refusal (plan M22 decision 67).
+UPDATE compile_warning SET params = @params WHERE device_id = @device_id AND code = @code;
+
 -- name: ListCompileWarnings :many
 SELECT w.id, w.device_id, d.hostname, w.assignment_id, w.catalog_entry_id, w.code, w.params, w.created_at
 FROM compile_warning w JOIN device d ON d.id = w.device_id
