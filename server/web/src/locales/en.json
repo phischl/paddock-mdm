@@ -832,7 +832,8 @@
       "approved": "{actor} approved the change request of {requested_by} for {operation}",
       "rejected": "{actor} rejected the change request of {requested_by} for {operation}: {decision_reason}",
       "cancelled": "{actor} cancelled the change request for {operation}",
-      "expired": "{interrupted, select, true {The approved change request of {requested_by} for {operation} was interrupted before its change was executed} other {The change request of {requested_by} for {operation} expired without a decision}}"
+      "expired": "{interrupted, select, true {The approved change request of {requested_by} for {operation} was interrupted before its change was executed} other {The change request of {requested_by} for {operation} expired without a decision}}",
+      "outcome_unknown": "The outcome of the change request of {requested_by} for {operation}, approved by {approved_by}, was not recorded; the change may be in effect"
     }
   },
   "organizations": {
@@ -4445,7 +4446,9 @@
     },
     "result": {
       "executed": "The change was carried out.",
-      "failed": "The change was approved but not carried out ({code})."
+      "failed": "The change was approved but not carried out ({code}).",
+      "outcomeUnknownChip": "Outcome unknown",
+      "outcomeUnknown": "The change was approved, but its outcome was not recorded: it may be in effect. Check the target before you request the change again."
     }
   },
   "approvalSettings": {

@@ -832,7 +832,8 @@
       "approved": "{actor} hat den Änderungsantrag von {requested_by} für {operation} freigegeben",
       "rejected": "{actor} hat den Änderungsantrag von {requested_by} für {operation} abgelehnt: {decision_reason}",
       "cancelled": "{actor} hat den Änderungsantrag für {operation} zurückgezogen",
-      "expired": "{interrupted, select, true {Der freigegebene Änderungsantrag von {requested_by} für {operation} wurde unterbrochen, bevor die Änderung ausgeführt war} other {Der Änderungsantrag von {requested_by} für {operation} ist ohne Entscheidung abgelaufen}}"
+      "expired": "{interrupted, select, true {Der freigegebene Änderungsantrag von {requested_by} für {operation} wurde unterbrochen, bevor die Änderung ausgeführt war} other {Der Änderungsantrag von {requested_by} für {operation} ist ohne Entscheidung abgelaufen}}",
+      "outcome_unknown": "Das Ergebnis des Änderungsantrags von {requested_by} für {operation}, freigegeben von {approved_by}, wurde nicht erfasst; die Änderung kann wirksam sein"
     }
   },
   "organizations": {
@@ -4445,7 +4446,9 @@
     },
     "result": {
       "executed": "Die Änderung wurde ausgeführt.",
-      "failed": "Die Änderung wurde freigegeben, aber nicht ausgeführt ({code})."
+      "failed": "Die Änderung wurde freigegeben, aber nicht ausgeführt ({code}).",
+      "outcomeUnknownChip": "Ergebnis unbekannt",
+      "outcomeUnknown": "Die Änderung wurde freigegeben, ihr Ergebnis aber nicht erfasst: Sie kann wirksam sein. Prüfen Sie das Ziel, bevor Sie die Änderung erneut beantragen."
     }
   },
   "approvalSettings": {

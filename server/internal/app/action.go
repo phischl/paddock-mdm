@@ -884,6 +884,7 @@ func (r *ActionRunner) RunExternal(ctx context.Context, scope Scope, spec Action
 		return r.finishStarted(ctx, q, rec, externalErr)
 	})
 	if err != nil {
+		markDeferredOutcomeUnknown(ctx)
 		// tx2 failed: finalize the action as failure in a new transaction; if that fails too, the reaper does it.
 		cause := err
 		if externalErr != nil {
