@@ -493,6 +493,21 @@ func (r *ActionRunner) RecordOnce(ctx context.Context, spec ActionSpec,
 // changes), such as a system transition that must be recorded at most once.
 func (r *ActionRunner) RecordOnceWith(ctx context.Context, spec ActionSpec,
 	claim func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error), after ...AfterFunc) (bool, error) {
+	return r.recordOnce(ctx, spec, claim, false, after...)
+}
+
+// RecordOnceOrChange is RecordOnceWith for a system change that is audited only in some cases: when claim returns
+// false nothing is recorded, but the state changes it queued are still written in the same transaction. A device's
+// first encryption key is such a change: it alters what the device's compile contains without being an event of its
+// own (plan M22 decision 17, PDK-1185 fix round 1).
+func (r *ActionRunner) RecordOnceOrChange(ctx context.Context, spec ActionSpec,
+	claim func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error)) (bool, error) {
+	return r.recordOnce(ctx, spec, claim, true)
+}
+
+func (r *ActionRunner) recordOnce(ctx context.Context, spec ActionSpec,
+	claim func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error), changesUnrecorded bool,
+	after ...AfterFunc) (bool, error) {
 	ctx = op.With(ctx, string(spec.Code))
 	p, ok := principal.From(ctx)
 	if !ok || p.Kind != principal.KindSystem {
@@ -502,8 +517,14 @@ func (r *ActionRunner) RecordOnceWith(ctx context.Context, spec ActionSpec,
 	recorded := false
 	err := r.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
 		fresh, err := claim(ctx, q, rec)
-		if err != nil || !fresh {
+		if err != nil {
 			return err
+		}
+		if !fresh {
+			if changesUnrecorded {
+				return insertStateChanges(ctx, q, rec)
+			}
+			return nil
 		}
 		recorded = true
 		if err := r.insertFinished(ctx, q, rec, nil); err != nil {

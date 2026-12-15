@@ -1737,10 +1737,10 @@ var registry = map[Code]Definition{
 	},
 	CodeDeviceSecretsKeyChanged: {
 		Code: CodeDeviceSecretsKeyChanged, Emitted: true,
-		Description: "A device reported another encryption key than the one stored for it, for example after its agent state was reinstalled (actor: the device's check-in, recorded by the system). The new key replaces the stored one and the device is recompiled, so that its configuration secrets are sealed to the new key.",
+		Description: "A device reported another encryption key than the one stored for it, for example after its key file was deleted or replaced (actor: system). The new key replaces the stored one and the device is recompiled, so that its configuration secrets are sealed to the new key.",
 		Params:      []string{"old_fingerprint", "new_fingerprint"},
 		Outcomes:    []Outcome{OutcomeSuccess},
-		Note:        "A fingerprint is the first 8 hex characters of the SHA-256 of the 32-byte public key; no other key material is recorded. The first key a device reports is stored without an event.",
+		Note:        "A fingerprint is the first 8 hex characters of the SHA-256 of the 32-byte public key; no other key material is recorded. The first key a device reports is stored without an event; it recompiles the device too.",
 	},
 	CodeAuditChainVerified: {
 		Code: CodeAuditChainVerified, Emitted: true,

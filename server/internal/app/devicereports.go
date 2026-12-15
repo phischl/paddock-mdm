@@ -73,11 +73,13 @@ func (d *DeviceReports) RecordFleetReport(ctx context.Context, hb ingest.Heartbe
 	})
 }
 
-// RecordSecretsKey stores the encryption key a heartbeat carries for the active device of the organization in ctx (plan
-// M22 decision 17). The first key is stored without an audit event; a key that replaces a different stored key records
-// device.secrets_key_changed with the fingerprints of both and queues a recompile, so that the device's secrets are
-// sealed to the new key. A heartbeat received before the stored key's, one of a suspected clone and a key that is not
-// secretbox.KeySize bytes change nothing; the last is logged without its value.
+// RecordSecretsKey stores the encryption key a heartbeat carries for a device of the organization in ctx that is not
+// retired or rejected (plan M22 decision 17). Every stored key queues a recompile, so that the device's secrets are
+// sealed to it; the first key is stored without an audit event, a key that replaces a different stored key records
+// device.secrets_key_changed with the fingerprints of both. A heartbeat received before the stored key's, one of a
+// suspected clone and a key that is not secretbox.KeySize bytes change nothing; the last is logged without its value.
+// A quarantined device stores its key too: the agent reports it only until a check-in succeeded, which the gateway
+// already answered.
 func (d *DeviceReports) RecordSecretsKey(ctx context.Context, hb ingest.Heartbeat) error {
 	key := hb.SecretsPublicKey
 	if len(key) == 0 || hb.CloneSuspected {
@@ -88,12 +90,12 @@ func (d *DeviceReports) RecordSecretsKey(ctx context.Context, hb ingest.Heartbea
 		return nil
 	}
 	spec := ActionSpec{Code: audit.CodeDeviceSecretsKeyChanged, Target: &audit.Target{Type: "device", ID: hb.DeviceID.String()}}
-	_, err := d.runner.RecordOnceWith(ctx, spec, func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error) {
+	_, err := d.runner.RecordOnceOrChange(ctx, spec, func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error) {
 		dev, err := q.LockDevice(ctx, hb.DeviceID)
 		if err != nil {
 			return false, notFound(err)
 		}
-		if dev.State != device.StateActive || bytes.Equal(dev.SecretsPublicKey, key) ||
+		if dev.State == device.StateRetired || dev.State == device.StateRejected || bytes.Equal(dev.SecretsPublicKey, key) ||
 			dev.SecretsKeyUpdatedAt != nil && !dev.SecretsKeyUpdatedAt.Before(hb.ReceivedAt) {
 			return false, nil
 		}
@@ -101,12 +103,12 @@ func (d *DeviceReports) RecordSecretsKey(ctx context.Context, hb ingest.Heartbea
 			ReceivedAt: hb.ReceivedAt, DeviceID: hb.DeviceID}); err != nil {
 			return false, err
 		}
+		rec.StateChanged(statechange.ScopeDevice, hb.DeviceID)
 		if dev.SecretsPublicKey == nil {
 			return false, nil
 		}
 		rec.SetParam("old_fingerprint", secretsKeyFingerprint(dev.SecretsPublicKey))
 		rec.SetParam("new_fingerprint", secretsKeyFingerprint(key))
-		rec.StateChanged(statechange.ScopeDevice, hb.DeviceID)
 		return true, nil
 	})
 	return err

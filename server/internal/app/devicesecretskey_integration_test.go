@@ -15,10 +15,12 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/problem"
 )
 
-// TestCheckinStoresSecretsKey (plan M22 decision 17): the first key a check-in reports is stored without an audit
-// event or recompile; a different key replaces it with one device.secrets_key_changed carrying the 8-hex-character
-// fingerprints only and one recompile. The same key again, an older heartbeat, a key of the wrong size, a suspected
-// clone's heartbeat and a quarantined device change nothing, and another organization's context finds no device.
+// TestCheckinStoresSecretsKey (plan M22 decision 17, PDK-1185 fix round 1): the first key a check-in reports is stored
+// without an audit event and queues a recompile, so a device compiled without a key gets one with it; a different key
+// replaces it with one device.secrets_key_changed carrying the 8-hex-character fingerprints only and one recompile. A
+// quarantined device stores a new key the same way. The same key again, an older heartbeat, a key of the wrong size, a
+// suspected clone's heartbeat and a retired or rejected device change nothing, and another organization's context
+// finds no device.
 func TestCheckinStoresSecretsKey(t *testing.T) {
 	h := newReleaseHarness(t, true)
 	org, dev := h.device(t)
@@ -65,45 +67,52 @@ func TestCheckinStoresSecretsKey(t *testing.T) {
 				wantEvents, wantRecompiles)
 		}
 	}
-	first, second := bytes.Repeat([]byte{0x11}, 32), bytes.Repeat([]byte{0x22}, 32)
+	first, second, third := bytes.Repeat([]byte{0x11}, 32), bytes.Repeat([]byte{0x22}, 32), bytes.Repeat([]byte{0x33}, 32)
+	setState := func(state string) {
+		t.Helper()
+		if _, err := h.super.Exec(ctx, "UPDATE device SET state = $2 WHERE id = $1", dev, state); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	beat(nil)
 	expect("no key", nil, 0, 0)
 	beat(first)
-	expect("first key", first, 0, 0)
+	expect("first key", first, 0, 1)
 	beat(first)
-	expect("same key", first, 0, 0)
+	expect("same key", first, 0, 1)
 	beat(second[:31])
 	beat(append(bytes.Clone(second), 0x22))
-	expect("wrong size", first, 0, 0)
+	expect("wrong size", first, 0, 1)
 	beat(second, func(hb *ingest.Heartbeat) { hb.CloneSuspected = true })
-	expect("suspected clone", first, 0, 0)
+	expect("suspected clone", first, 0, 1)
 	beat(second)
-	expect("replaced key", second, 1, 1)
+	expect("replaced key", second, 1, 2)
 	beat(second)
-	expect("replaced key again", second, 1, 1)
+	expect("replaced key again", second, 1, 2)
 	beat(first, func(hb *ingest.Heartbeat) { hb.ReceivedAt = at.Add(-30 * time.Minute) })
-	expect("older heartbeat", second, 1, 1)
+	expect("older heartbeat", second, 1, 2)
 
-	if _, err := h.super.Exec(ctx, "UPDATE device SET state = 'quarantined' WHERE id = $1", dev); err != nil {
-		t.Fatal(err)
+	setState("quarantined")
+	beat(third)
+	expect("quarantined", third, 2, 3)
+	for _, state := range []string{"retired", "rejected"} {
+		setState(state)
+		beat(first)
+		expect(state, third, 2, 3)
 	}
-	beat(first)
-	expect("quarantined", second, 1, 1)
-	if _, err := h.super.Exec(ctx, "UPDATE device SET state = 'active' WHERE id = $1", dev); err != nil {
-		t.Fatal(err)
-	}
+	setState("active")
 
 	err := h.reports.RecordSecretsKey(systemCtx(other), ingest.Heartbeat{DeviceID: dev, OrganizationID: other,
 		ReceivedAt: at.Add(time.Hour), SecretsPublicKey: first})
 	if !errors.Is(err, problem.NotFound) {
 		t.Fatalf("another organization: %v, want not_found", err)
 	}
-	expect("another organization", second, 1, 1)
+	expect("another organization", third, 2, 3)
 
 	var params map[string]any
 	var raw, target string
-	if err := h.super.QueryRow(ctx, "SELECT params, params::text, target ->> 'id' FROM action WHERE organization_id = $1 AND code = 'device.secrets_key_changed'",
+	if err := h.super.QueryRow(ctx, "SELECT params, params::text, target ->> 'id' FROM action WHERE organization_id = $1 AND code = 'device.secrets_key_changed' ORDER BY started_at, id LIMIT 1",
 		org).Scan(&params, &raw, &target); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +121,7 @@ func TestCheckinStoresSecretsKey(t *testing.T) {
 		target != dev.String() {
 		t.Fatalf("params %v target %s", params, target)
 	}
-	for _, key := range [][]byte{first, second} {
+	for _, key := range [][]byte{first, second, third} {
 		sum := sha256.Sum256(key)
 		b, _ := json.Marshal(key)
 		if strings.Contains(raw, hex.EncodeToString(key)) || strings.Contains(raw, strings.Trim(string(b), `"`)) ||
