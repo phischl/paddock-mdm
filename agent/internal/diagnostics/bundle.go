@@ -51,6 +51,9 @@ func publicBundleFields() map[string]bool {
 		// The repository user is the same constant for every organization (app.RepositoryUsername), so it reveals
 		// nothing; software.repository.password is the organization's read credential and is deliberately absent.
 		"software.repository.host", "software.repository.username",
+		// A sealed configuration secret keeps its ID and version; enc and ciphertext are left out although only the
+		// device's enc.key opens them, so a diagnostics bundle never carries a secret in any form (plan M22 §3.4).
+		"secrets.id", "secrets.version",
 		"resources.spec:time.ntp",
 		"resources.spec:file.path", "resources.spec:file.mode", "resources.spec:file.owner", "resources.spec:file.group",
 		"resources.spec:file.content_sha256",
