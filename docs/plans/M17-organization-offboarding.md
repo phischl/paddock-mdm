@@ -3932,18 +3932,23 @@ not changed. No migration, no API contract change (`deletion.last_error_code` is
    `fleet.refs_invalid` of `organization.offboarding_counts`. `organization.deleted` carries the same total as the
    param `fleet_refs_invalid`, always present (0 included), appended after `fleet_hosts_deleted` (maintainer decision,
    main decisions-alpha13 §M14: the final event is complete evidence without a join of the step events). No new audit code;
-   one event per completed step as before.
+   one event per completed step as before. The note of `organization.deletion_step_completed` no longer names Fleet among
+   the stores whose call can undercount: with decision 5 the step counts each host once.
 5. **Exact counts.** The step stores every non-empty page it finished, the last one included, in one statement
    (`SaveOrganizationOffboardingFleetPage`: deleted hosts, invalid references, the cursor = the page's last reference,
    error code cleared) and returns the count 0 in every case, on failure too. A page that fails is stored not at all
    and counted when a later attempt finishes it. `count` and `fleet_refs_invalid` are then exact, however often the
    step is retried.
-6. **Test fixtures keep references that are not numbers** (`pc-…`, `o1-…`, `ext-…`, `acceptance-missing`); with
-   decision 2 their organizations delete cleanly. A fixture that inserts `device_inventory_ref` by SQL MUST NOT use
-   a reference that is a valid host reference: the development stack's Fleet holds the real hosts of the test VMs,
-   and the deletion of a gate organization, the retention round or the removal of a left host would delete the host
-   such a reference names. `docs/operations/testing-strategy.md` states the rule. `device_inventory_ref.external_id`
-   gets no CHECK constraint.
+6. **Fixtures of tests against a running stack keep references that are not numbers** (`pc-…`, `o1-…`, `ext-…`,
+   `acceptance-missing`); with decision 2 their organizations delete cleanly. The rule covers `test/acceptance/` and
+   `test/system/` only: a fixture there that inserts `device_inventory_ref` by SQL MUST NOT use a valid host
+   reference, because the stack's Fleet holds the real hosts of the test VMs, and the deletion of a gate
+   organization, the retention round or the removal of a left host would delete the host such a reference names.
+   Go tests whose inventory system is a fake (unit and integration tests under `server/`, for example the numeric
+   references in `inventory_binding_integration_test.go`, `retention_inventory_integration_test.go`,
+   `worker/retention_test.go` and `migrate/inventory_host_binding_test.go`) are exempt and stay unchanged: no Fleet is
+   behind them. `docs/operations/testing-strategy.md` states the rule. `device_inventory_ref.external_id` gets no
+   CHECK constraint.
 7. **Step `authentik`: not changed now.** The Authentik adapter classifies every failure as `upstream_unavailable`
    (`upstream(err)`), no permanent refusal has been observed, and the objects it deletes are found by name in
    Authentik, not through references stored in Paddock, so the fixture cause does not apply. Which Authentik answers
