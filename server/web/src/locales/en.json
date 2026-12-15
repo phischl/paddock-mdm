@@ -493,7 +493,9 @@
       "maintenance_window_changed": "{actor} set the maintenance window of the device group {name}",
       "maintenance_window_removed": "{actor} removed the maintenance window of the device group {name}",
       "reboot_policy_changed": "{actor} set the restart policy of the device group {name}: {mode, select, off {nothing happens} notify {users are told} other {devices restart after {deadline_days, number} days}}",
-      "reboot_policy_removed": "{actor} removed the restart policy of the device group {name}"
+      "reboot_policy_removed": "{actor} removed the restart policy of the device group {name}",
+      "desktop_policy_changed": "{actor} set the desktop policy of the device group {name}",
+      "desktop_policy_removed": "{actor} removed the desktop policy of the device group {name}"
     },
     "enrollment_token": {
       "created": "{actor} created the enrollment token {name}",
@@ -721,6 +723,7 @@
       "login_changed": "{actor} changed the login settings",
       "dms_changed": "{actor} {enabled, select, true {turned on the dead man's switch with a period of {period_days, number} days} other {turned off the dead man's switch}}",
       "reboot_changed": "{actor} changed the restart policy: {mode, select, off {nothing happens} notify {users are told} other {devices restart after {deadline_days, number} days}} when a restart is pending",
+      "desktop_changed": "{actor} changed the desktop policy",
       "updates_changed": "{actor} changed the update settings",
       "managed_files_changed": "{actor} changed the operator roots of the managed files",
       "watched_units_changed": "{actor} changed the watched units of the presence policy",

@@ -417,6 +417,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/device-groups/{id}/desktop-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. The group's desktop policy override (ADR 0062). 404 not_found when the group has none, is unknown or is another organization's. */
+        get: operations["getDeviceGroupDesktopPolicy"];
+        /**
+         * @description Roles: org_admin, org_operator. Sets or replaces the group's desktop policy (ADR 0062, plan M22 decision 37). A
+         *     device takes the strictest value of the organization's row and the rows of its groups: the smallest
+         *     idle_lock_minutes and every restriction that any enabled row sets. A row that is not enabled counts for nothing.
+         *     Ranges as in PUT /api/v1/settings/desktop; a group row without idle_lock_minutes leaves the idle lock to the
+         *     other rows. An unknown group or another organization's is 404 not_found. The group's devices are recompiled.
+         */
+        put: operations["setDeviceGroupDesktopPolicy"];
+        post?: never;
+        /** @description Roles: org_admin, org_operator. Removes the group's desktop policy: its devices follow the organization's settings and their other groups again. 404 not_found when the group has none. */
+        delete: operations["deleteDeviceGroupDesktopPolicy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/audit-events": {
         parameters: {
             query?: never;
@@ -2286,6 +2313,33 @@ export interface paths {
          *     device is recompiled.
          */
         put: operations["updateRebootSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/desktop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. The organization's GNOME desktop policy (ADR 0062); switched off with every restriction off (and lock_on_suspend on) until changed. */
+        get: operations["getDesktopSettings"];
+        /**
+         * @description Roles: org_admin, org_operator. Replaces the organization's GNOME desktop policy (ADR 0062): screen lock after
+         *     idle time, lock on suspend, hidden lock-screen notifications, no automount of removable media, read-only
+         *     removable media, no location services, no telemetry reports and a hidden user list on the login screen.
+         *     idle_lock_minutes is 1 to 60; anything else is 422 invalid_request. Switching the policy on (no stored row, or a
+         *     stored row that was off) without idle_lock_minutes sets the default of 10 minutes; while it stays on, an absent
+         *     or null value leaves the idle lock unmanaged. A device takes the strictest value of this row and the rows of its
+         *     device groups. Devices with agents before 0.1.0-alpha.13 and devices without an enabled policy get no desktop
+         *     section. A setting takes effect at the user's next sign-in. Every device is recompiled.
+         */
+        put: operations["updateDesktopSettings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -8107,6 +8161,72 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        /** @description The server checks the ranges and answers a violation with 422 invalid_request. Booleans left out are false, except lock_on_suspend, which is true. */
+        DesktopSettingsInput: {
+            /** @description A row that is not enabled counts for nothing. */
+            enabled: boolean;
+            /** @description Minutes of idle time until the screen locks; absent or null leaves the idle lock to the other rows (see the default of the organization settings). */
+            idle_lock_minutes?: number | null;
+            /** @description Lock the screen when the device suspends (default true). */
+            lock_on_suspend?: boolean;
+            /** @description No notification content on the lock screen. */
+            hide_lock_screen_notifications?: boolean;
+            /** @description Removable media is not mounted or opened automatically and nothing autoruns. */
+            disable_automount?: boolean;
+            /** @description Removable storage is mounted read-only. */
+            removable_media_read_only?: boolean;
+            /** @description Location services are off. */
+            disable_location?: boolean;
+            /** @description GNOME problem and usage reports are off. */
+            disable_telemetry?: boolean;
+            /** @description The login screen shows no list of users. */
+            hide_user_list?: boolean;
+        };
+        DesktopSettings: {
+            enabled: boolean;
+            idle_lock_minutes: number | null;
+            /** @description Lock the screen when the device suspends (default true). */
+            lock_on_suspend: boolean;
+            /** @description No notification content on the lock screen. */
+            hide_lock_screen_notifications: boolean;
+            /** @description Removable media is not mounted or opened automatically and nothing autoruns. */
+            disable_automount: boolean;
+            /** @description Removable storage is mounted read-only. */
+            removable_media_read_only: boolean;
+            /** @description Location services are off. */
+            disable_location: boolean;
+            /** @description GNOME problem and usage reports are off. */
+            disable_telemetry: boolean;
+            /** @description The login screen shows no list of users. */
+            hide_user_list: boolean;
+            /**
+             * Format: date-time
+             * @description Absent until the settings were changed.
+             */
+            updated_at?: string;
+        };
+        GroupDesktopPolicy: {
+            /** Format: uuid */
+            device_group_id: string;
+            enabled: boolean;
+            idle_lock_minutes: number | null;
+            /** @description Lock the screen when the device suspends (default true). */
+            lock_on_suspend: boolean;
+            /** @description No notification content on the lock screen. */
+            hide_lock_screen_notifications: boolean;
+            /** @description Removable media is not mounted or opened automatically and nothing autoruns. */
+            disable_automount: boolean;
+            /** @description Removable storage is mounted read-only. */
+            removable_media_read_only: boolean;
+            /** @description Location services are off. */
+            disable_location: boolean;
+            /** @description GNOME problem and usage reports are off. */
+            disable_telemetry: boolean;
+            /** @description The login screen shows no list of users. */
+            hide_user_list: boolean;
+            /** Format: date-time */
+            updated_at: string;
+        };
         RolloutSettings: {
             /** @description Staged configuration rollouts are off by default. */
             enabled: boolean;
@@ -12000,6 +12120,93 @@ export interface operations {
             409: components["responses"]["Problem"];
         };
     };
+    getDeviceGroupDesktopPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The device group's desktop policy. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupDesktopPolicy"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    setDeviceGroupDesktopPolicy: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DesktopSettingsInput"];
+            };
+        };
+        responses: {
+            /** @description The policy as stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupDesktopPolicy"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    deleteDeviceGroupDesktopPolicy: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+        };
+    };
     listAuditEvents: {
         parameters: {
             query?: {
@@ -15217,6 +15424,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RebootSettings"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    getDesktopSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The desktop settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DesktopSettings"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    updateDesktopSettings: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DesktopSettingsInput"];
+            };
+        };
+        responses: {
+            /** @description Updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DesktopSettings"];
                 };
             };
             400: components["responses"]["Problem"];

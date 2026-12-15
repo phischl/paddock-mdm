@@ -96,6 +96,9 @@ type Bundle struct {
 	// Reboot is the device's reboot policy (schema v2 only, ADR 0058). Agents that do not know the section ignore it;
 	// a device whose resolved mode is off has no section.
 	Reboot *Reboot `json:"reboot,omitempty"`
+	// Desktop is the device's GNOME desktop policy (schema v2 only, ADR 0062). Agents that do not know the section
+	// ignore it; a device without an enabled policy has no section.
+	Desktop *Desktop `json:"desktop,omitempty"`
 }
 
 // WatchSpec is the watch section: the systemd services of third-party agents (an EDR or SIEM agent) the device only
