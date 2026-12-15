@@ -352,6 +352,7 @@
     "unsupported_compression": "The package's control archive uses a compression Paddock does not read. Build it with dpkg-deb -Zgzip or -Zzstd.",
     "repository_not_ready": "The repository's signing key is still being generated. Try again in a minute.",
     "in_use": "This item is still in use. Remove what uses it first.",
+    "limit_reached": "The organization has reached the limit for this kind of item. Remove one first.",
     "path_not_allowed": "This path is not allowed. Use a path below /etc/, /usr/local/etc/ or /opt/ outside the denied paths.",
     "unit_not_allowed": "This unit is not allowed. Units of Paddock, Himmelblau, Fleet, SSH, GDM and systemd itself are protected.",
     "fingerprint_mismatch": "The key's fingerprint does not match the one you entered.",

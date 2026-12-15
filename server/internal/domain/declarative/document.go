@@ -132,14 +132,18 @@ type PermissionProfile struct {
 	Lecture             string   `json:"lecture"`
 }
 
-// ManagedFile is a managed file; key: DeviceGroup and Path.
+// ManagedFile is a managed file; key: DeviceGroup and Path. ContentEncoding and Triggers are additive (plan M22
+// decision 6): absent is text and no triggers, also in change-set before-states recorded before they existed, and
+// they are omitted when empty, so a document written before them stays valid.
 type ManagedFile struct {
-	Path        string  `json:"path"`
-	DeviceGroup *string `json:"device_group"`
-	Mode        string  `json:"mode"`
-	Owner       string  `json:"owner"`
-	Group       string  `json:"group"`
-	Content     string  `json:"content"`
+	Path            string   `json:"path"`
+	DeviceGroup     *string  `json:"device_group"`
+	Mode            string   `json:"mode"`
+	Owner           string   `json:"owner"`
+	Group           string   `json:"group"`
+	Content         string   `json:"content"`
+	ContentEncoding string   `json:"content_encoding,omitempty"`
+	Triggers        []string `json:"triggers,omitempty"`
 }
 
 // ManagedUnit is a managed systemd unit; key: DeviceGroup and Unit.
@@ -195,9 +199,12 @@ func (p *PermissionProfile) UnmarshalJSON(b []byte) error {
 // UnmarshalJSON fills the defaults of absent fields.
 func (f *ManagedFile) UnmarshalJSON(b []byte) error {
 	type plain ManagedFile
-	v := plain{Mode: "0644", Owner: "root", Group: "root"}
+	v := plain{Mode: "0644", Owner: "root", Group: "root", ContentEncoding: "text", Triggers: []string{}}
 	if err := json.Unmarshal(b, &v); err != nil {
 		return err
+	}
+	if v.Triggers == nil {
+		v.Triggers = []string{}
 	}
 	*f = ManagedFile(v)
 	return nil
