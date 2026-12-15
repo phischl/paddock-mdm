@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile/fakesys"
@@ -210,5 +211,53 @@ func TestFileRemoveMakesTriggersPending(t *testing.T) {
 	}
 	if len(f.Managed.Triggers) != 0 {
 		t.Fatalf("forgotten files keep no triggers: %v", f.Managed.Triggers)
+	}
+}
+
+// deadlineSys records the deadline of every trigger command it is given.
+type deadlineSys struct {
+	*fakesys.System
+	deadlines []time.Time
+}
+
+func (d *deadlineSys) record(ctx context.Context) {
+	if dl, ok := ctx.Deadline(); ok {
+		d.deadlines = append(d.deadlines, dl)
+	}
+}
+
+func (d *deadlineSys) Systemctl(ctx context.Context, args ...string) (string, int, error) {
+	d.record(ctx)
+	return d.System.Systemctl(ctx, args...)
+}
+
+func (d *deadlineSys) UpdateCACertificates(ctx context.Context) (string, int, error) {
+	d.record(ctx)
+	return d.System.UpdateCACertificates(ctx)
+}
+
+func (d *deadlineSys) Dconf(ctx context.Context, args ...string) (string, int, error) {
+	d.record(ctx)
+	return d.System.Dconf(ctx, args...)
+}
+
+// TestRunTriggerDeadline (review 1): every trigger command gets a deadline of at most 120 s from the call, also when
+// the caller's context has none.
+func TestRunTriggerDeadline(t *testing.T) {
+	sys := &deadlineSys{System: fakesys.New()}
+	sys.Units["app.service"] = &fakesys.Unit{State: "enabled", Active: true}
+	triggers := []string{"systemd_daemon_reload", "update_ca_certificates", "dconf_update", "reload_unit:app.service", "restart_unit:app.service"}
+	for _, trigger := range triggers {
+		start := time.Now()
+		if err := reconcile.RunTrigger(context.Background(), sys, trigger); err != nil {
+			t.Fatalf("%s: %v", trigger, err)
+		}
+		dl := sys.deadlines[len(sys.deadlines)-1]
+		if dl.Before(start.Add(119*time.Second)) || dl.After(time.Now().Add(120*time.Second)) {
+			t.Errorf("%s: deadline %v after the call, want 120s", trigger, dl.Sub(start))
+		}
+	}
+	if len(sys.deadlines) != len(triggers) {
+		t.Fatalf("%d of %d commands had a deadline", len(sys.deadlines), len(triggers))
 	}
 }

@@ -153,7 +153,7 @@ func TestTriggerFailureAndRetry(t *testing.T) {
 }
 
 // TestPendingTriggerSurvivesRestart: an agent killed after the triggers were persisted and before they ran runs them
-// at its next pass, from managed.json alone.
+// at its next pass, from managed.json alone; a pending trigger the policy refuses is dropped and never run.
 func TestPendingTriggerSurvivesRestart(t *testing.T) {
 	ctx := context.Background()
 	sys, _, path := triggerFixture(t)
@@ -161,7 +161,8 @@ func TestPendingTriggerSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.AddPending([]string{"restart_unit:b.service", "systemd_daemon_reload"}); err != nil {
+	// restart_unit:gdm.service stands for a managed.json changed outside the agent: the policy refuses it.
+	if _, err := m.AddPending([]string{"restart_unit:b.service", "systemd_daemon_reload", "restart_unit:gdm.service"}); err != nil {
 		t.Fatal(err)
 	}
 	m2, err := reconcile.LoadManaged(path)
@@ -178,6 +179,9 @@ func TestPendingTriggerSurvivesRestart(t *testing.T) {
 	}
 	if a.TriggersPending() {
 		t.Fatal("still pending")
+	}
+	if m3, err := reconcile.LoadManaged(path); err != nil || len(m3.PendingTriggers) != 0 {
+		t.Fatalf("the refused trigger must leave managed.json: %v, %v", m3, err)
 	}
 }
 
