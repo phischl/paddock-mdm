@@ -51,8 +51,20 @@ func testCA(t *testing.T) string {
 func newNetworkWorld(t *testing.T) *secretsWorld {
 	t.Helper()
 	tr := &fakeTransit{values: map[string]transitEntry{}}
-	return &secretsWorld{world: newWorldConfig(t, func(c *compiler.Config) { c.Secrets = tr }), transit: tr}
+	w := &secretsWorld{world: newWorldConfig(t, func(c *compiler.Config) { c.Secrets = tr }), transit: tr}
+	// The worlds of the package share their organization: profiles left behind would reach the bundles of later tests,
+	// whose compilers have no Transit client, and a Lock request would block their devices.
+	t.Cleanup(func() {
+		for _, table := range []string{"network_wireguard_peer", "network_wifi_profile", "network_wireguard_profile", "network_ca_certificate"} {
+			w.exec("DELETE FROM "+table+" WHERE organization_id = $1", w.org)
+		}
+		w.exec("DELETE FROM revocation_request WHERE organization_id = $1 AND reason = $2", w.org, networkGateReason)
+	})
+	return w
 }
+
+// networkGateReason marks the revocation requests of these tests, so their cleanup removes exactly those.
+const networkGateReason = "network gate"
 
 func (w *secretsWorld) ca(name string, group any) uuid.UUID {
 	w.t.Helper()
@@ -81,12 +93,12 @@ func (w *secretsWorld) revocation(dev uuid.UUID, action, status string, at time.
 	w.t.Helper()
 	id := uuid.Must(uuid.NewV7())
 	if action == "self_lock" {
-		w.exec(`INSERT INTO revocation_request (id, organization_id, device_id, action, status, requested_at, period_days)
-			VALUES ($1, $2, $3, 'self_lock', $4, $5, 7)`, id, w.org, dev, status, at)
+		w.exec(`INSERT INTO revocation_request (id, organization_id, device_id, action, status, requested_at, period_days, reason)
+			VALUES ($1, $2, $3, 'self_lock', $4, $5, 7, $6)`, id, w.org, dev, status, at, networkGateReason)
 		return id
 	}
-	w.exec(`INSERT INTO revocation_request (id, organization_id, device_id, action, status, requested_by, requested_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`, id, w.org, dev, action, status, uuid.New(), at)
+	w.exec(`INSERT INTO revocation_request (id, organization_id, device_id, action, status, requested_by, requested_at, reason)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, id, w.org, dev, action, status, uuid.New(), at, networkGateReason)
 	return id
 }
 
@@ -325,4 +337,70 @@ func TestCompilerRevocationColumns(t *testing.T) {
 			t.Errorf("%s: %v, want permission denied", column, err)
 		}
 	}
+}
+
+func (w *secretsWorld) pskWiFi(name string, group any, secret uuid.UUID) {
+	w.t.Helper()
+	w.exec(`INSERT INTO network_wifi_profile (id, organization_id, device_group_id, name, ssid, security, psk_secret_id)
+		VALUES ($1, $2, $3, $4, 'Office', 'wpa_psk', $5)`, uuid.Must(uuid.NewV7()), w.org, group, name, secret)
+}
+
+// expectHeld fails unless dev kept bundle version seq without Wi-Fi profiles and has a secrets_held warning for reason.
+func (w *secretsWorld) expectHeld(dev uuid.UUID, seq int64, reason string) {
+	w.t.Helper()
+	if got := w.version(dev); got != seq {
+		w.t.Fatalf("%s: bundle %d published, want %d kept", reason, got, seq)
+	}
+	if b := w.fetch(dev); b.Network == nil || len(b.Network.WiFi) != 0 || len(b.Network.CACertificates) != 1 {
+		w.t.Fatalf("%s: network %+v", reason, b.Network)
+	}
+	for _, x := range w.warnings(dev) {
+		if x.code == compiler.WarningSecretsHeld && x.params["reason"] == reason && strings.HasPrefix(fmt.Sprint(x.params["resource_id"]), "wifi:") {
+			return
+		}
+	}
+	w.t.Fatalf("%s: warnings %+v, want secrets_held", reason, w.warnings(dev))
+}
+
+// TestNetworkSecretsHold is the ticket addendum of PDK-1187 (design contract point 8): a network profile whose secret
+// cannot be sealed for a device never leaves the device; the device keeps its current bundle with secrets_held, for
+// each reason: no encryption key, a key the value cannot be sealed to, a secret Transit refuses, more secrets than a
+// bundle carries.
+func TestNetworkSecretsHold(t *testing.T) {
+	w := newNetworkWorld(t)
+	w.ca("corp-ca", nil)
+	noKey, _ := w.keyedDevice(compiler.SecretsAgent)
+	w.exec("UPDATE device SET secrets_public_key = NULL WHERE id = $1", noKey)
+	badKey, _ := w.keyedDevice(compiler.SecretsAgent)
+	w.exec("UPDATE device SET secrets_public_key = $2 WHERE id = $1", badKey, make([]byte, 32))
+	refusedFor, _ := w.keyedDevice(compiler.SecretsAgent)
+	w.exec("INSERT INTO device_group_member (organization_id, device_group_id, device_id) VALUES ($1, $2, $3)", w.org, w.g1, refusedFor)
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	seqs := map[uuid.UUID]int64{noKey: w.version(noKey), badKey: w.version(badKey), refusedFor: w.version(refusedFor)}
+
+	sid, refused := uuid.New(), uuid.New()
+	w.store(sid, 1, "office-passphrase")
+	w.exec(`INSERT INTO config_secret (id, organization_id, name, ciphertext) VALUES ($1, $2, 'refused', 'vault:v1:not-for-this-context')`,
+		refused, w.org)
+	w.pskWiFi("office", nil, sid)
+	w.pskWiFi("office", w.g1, refused)
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	w.expectHeld(noKey, seqs[noKey], compiler.WarningSecretsUnsupported)
+	w.expectHeld(badKey, seqs[badKey], compiler.WarningSecretsKeyInvalid)
+	w.expectHeld(refusedFor, seqs[refusedFor], compiler.WarningSecretsUnavailable)
+
+	t.Run("more secrets than a bundle carries", func(t *testing.T) {
+		w := newNetworkWorld(t)
+		w.ca("corp-ca", nil)
+		d, _ := w.keyedDevice(compiler.SecretsAgent)
+		w.mustCompile(statechange.ScopeDevice, d)
+		seq := w.version(d)
+		for i := range bundle.MaxSecrets + 1 {
+			id := uuid.New()
+			w.store(id, 1, fmt.Sprintf("value-%d", i))
+			w.pskWiFi(fmt.Sprintf("wifi-%03d", i), nil, id)
+		}
+		w.mustCompile(statechange.ScopeDevice, d)
+		w.expectHeld(d, seq, compiler.WarningSecretsTruncated)
+	})
 }

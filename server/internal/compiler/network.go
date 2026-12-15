@@ -155,40 +155,27 @@ func conflictWarnings(kind string, conflicts []managedconfig.Conflict) []compile
 	return out
 }
 
-// networkSecretUses are the Wi-Fi passphrases and WireGuard preshared keys of b's network section; each use's drop
-// removes its profile from the section.
+// networkSecretUses are the Wi-Fi passphrases and WireGuard preshared keys of b's network section. Every one holds
+// (design contract point 8, ticket addendum of PDK-1187): a device whose network secret cannot be sealed keeps its
+// current bundle instead of losing a profile that may be its way onto the network.
 func networkSecretUses(b *bundle.Bundle) []secretUse {
 	if b.Network == nil {
 		return nil
 	}
 	var uses []secretUse
 	for _, w := range b.Network.WiFi {
-		if w.PSKSecretID == "" {
-			continue
+		if w.PSKSecretID != "" {
+			uses = append(uses, secretUse{resource: network.KindWiFi + ":" + w.ID,
+				secrets: []uuid.UUID{uuid.MustParse(w.PSKSecretID)}, hold: true})
 		}
-		id := w.ID
-		uses = append(uses, secretUse{resource: network.KindWiFi + ":" + id, secrets: []uuid.UUID{uuid.MustParse(w.PSKSecretID)},
-			drop: func() {
-				b.Network.WiFi = slices.DeleteFunc(b.Network.WiFi, func(x bundle.NetworkWiFi) bool { return x.ID == id })
-			}})
 	}
 	for _, g := range b.Network.WireGuard {
-		if g.Peer.PresharedKeySecretID == "" {
-			continue
+		if g.Peer.PresharedKeySecretID != "" {
+			uses = append(uses, secretUse{resource: network.KindWireGuard + ":" + g.ID,
+				secrets: []uuid.UUID{uuid.MustParse(g.Peer.PresharedKeySecretID)}, hold: true})
 		}
-		id := g.ID
-		uses = append(uses, secretUse{resource: network.KindWireGuard + ":" + id,
-			secrets: []uuid.UUID{uuid.MustParse(g.Peer.PresharedKeySecretID)},
-			drop: func() {
-				b.Network.WireGuard = slices.DeleteFunc(b.Network.WireGuard, func(x bundle.NetworkWireGuard) bool { return x.ID == id })
-			}})
 	}
 	return uses
-}
-
-// emptyNetwork reports whether a network section carries nothing after its secret uses were dropped.
-func emptyNetwork(n *bundle.Network) bool {
-	return n == nil || len(n.CACertificates)+len(n.WiFi)+len(n.WireGuard) == 0
 }
 
 // scopeOf is the device group of a scoped definition, nil for the organization.
