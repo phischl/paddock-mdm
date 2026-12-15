@@ -202,6 +202,39 @@ func TestDeleteHost(t *testing.T) {
 	}
 }
 
+// TestHostRefInvalid (PDK-1375, plan M17 amendment 2026-12-15 ac decision 1): only the canonical decimal of a positive
+// integer is a Fleet host ID; DeleteHost and HostSeenAt send no request for any other reference and answer
+// invalid_state with ports.ErrHostRefInvalid, while Fleet's own refusal of a valid host is invalid_state without it.
+func TestHostRefInvalid(t *testing.T) {
+	ctx := context.Background()
+	f, srv := newFake(t)
+	c := client(srv.URL)
+	for _, ref := range []ports.HostRef{"", "0", "007", "+7", "-7", "pc-1"} {
+		requests := len(f.requests)
+		if err := c.DeleteHost(ctx, ref); !errors.Is(err, problem.InvalidState) || !errors.Is(err, ports.ErrHostRefInvalid) {
+			t.Fatalf("DeleteHost(%q): %v, want invalid_state and ErrHostRefInvalid", ref, err)
+		}
+		if _, err := c.HostSeenAt(ctx, ref); !errors.Is(err, problem.InvalidState) || !errors.Is(err, ports.ErrHostRefInvalid) {
+			t.Fatalf("HostSeenAt(%q): %v, want invalid_state and ErrHostRefInvalid", ref, err)
+		}
+		if len(f.requests) != requests {
+			t.Fatalf("reference %q: %d requests sent, want none", ref, len(f.requests)-requests)
+		}
+	}
+	if err := c.DeleteHost(ctx, "7"); err != nil || f.requests[len(f.requests)-1] != "DELETE /api/v1/fleet/hosts/7" {
+		t.Fatalf("DeleteHost(7): %v, last request %q", err, f.requests[len(f.requests)-1])
+	}
+	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(fleetError))
+	}))
+	t.Cleanup(refused.Close)
+	err := client(refused.URL).DeleteHost(ctx, "7")
+	if !errors.Is(err, problem.InvalidState) || errors.Is(err, ports.ErrHostRefInvalid) {
+		t.Fatalf("Fleet's refusal: %v, want invalid_state without ErrHostRefInvalid", err)
+	}
+}
+
 // TestDeleteHostForeign404 (plan M10 amendment 2026-10-30): only Fleet's own JSON error body makes a 404 "already
 // gone"; a 404 from anything else between Paddock and Fleet is an upstream_unavailable failure, so no deletion is
 // recorded.

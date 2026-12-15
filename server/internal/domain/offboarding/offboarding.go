@@ -43,8 +43,11 @@ func Next(step string) (next string, ok bool) {
 // The error codes a failed step stores in organization.offboarding_error_code and records as error_code of
 // organization.deletion_step_failed (plan M17 §6, amendment 2026-11-15 k addendum point 3, amendment j point 5, main §37).
 const (
-	ErrorAuthentikUnavailable   = "authentik_unavailable"
-	ErrorFleetUnavailable       = "fleet_unavailable"
+	ErrorAuthentikUnavailable = "authentik_unavailable"
+	ErrorFleetUnavailable     = "fleet_unavailable"
+	// ErrorFleetHostRefused: Fleet refused to delete one host of the organization; the step never skips it (plan M17
+	// amendment 2026-12-15 ac).
+	ErrorFleetHostRefused       = "fleet_host_refused"
 	ErrorObjectStoreUnavailable = "object_store_unavailable"
 	ErrorObjectRetained         = "object_retained"
 	ErrorValkeyUnavailable      = "valkey_unavailable"
@@ -60,6 +63,6 @@ const (
 
 // ErrorCodes is the closed set of step error codes.
 func ErrorCodes() []string {
-	return []string{ErrorAuthentikUnavailable, ErrorFleetUnavailable, ErrorObjectStoreUnavailable, ErrorObjectRetained,
-		ErrorValkeyUnavailable, ErrorOutboxPending, ErrorAuditWriterPending, ErrorDatabase, ErrorSigningUnavailable, ErrorFinalizeWaiting}
+	return []string{ErrorAuthentikUnavailable, ErrorFleetUnavailable, ErrorFleetHostRefused, ErrorObjectStoreUnavailable,
+		ErrorObjectRetained, ErrorValkeyUnavailable, ErrorOutboxPending, ErrorAuditWriterPending, ErrorDatabase, ErrorSigningUnavailable, ErrorFinalizeWaiting}
 }
