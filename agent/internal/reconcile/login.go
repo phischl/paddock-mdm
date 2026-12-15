@@ -498,13 +498,13 @@ func failureCause(err error) string {
 }
 
 // fail reports login.apply_failed once per distinct failure and returns the error result. A package operation
-// killed at its timeout has reason timeout. A lasting deny-list failure is reported again once another login.* event
+// killed at its timeout has reason timeout. A lasting failure of any stage is reported again once another login.* event
 // replaced it on the server.
 func (l *Login) fail(id, stage string, err error) Result {
 	key := stage + ": " + failureCause(err)
-	// A failing deny list holds back a lock's session action and a suspension; the admin must see it for as long as
-	// it lasts, not only until the next login.* event (for example login.nss_shield) replaces it.
-	replaced := stage == protocol.LoginStageDenyList && l.Events.loginCount() != l.failureReports
+	// The attention page reads only the newest login.* event of a device; a lasting failure must see it for as long
+	// as it lasts, not only until another login.* event (for example login.nss_shield) replaces it.
+	replaced := l.Events.loginCount() != l.failureReports
 	if key != l.lastFailure || replaced {
 		l.lastFailure = key
 		ev := protocol.LoginApplyFailed{Stage: stage, Message: err.Error()}
