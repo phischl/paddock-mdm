@@ -1199,7 +1199,10 @@ this amendment bounds the frequency of the retry and ends it only for triggers n
     unit_absent: <t1>, <t2>`: on each file resource of the bundle that names a covered trigger and whose outcome is
     `applied`, and on `file:P` of each record that held it (an outcome `file:P` with status `applied` is added when
     the report has none). Applies to named triggers as well: a file whose unit is not installed is written, and the
-    unit reads it when it appears. Logged as `slog.InfoContext(ctx, "unit trigger dropped; the unit does not exist",
+    unit reads it when it appears. systemd answers `not-found` only after a daemon-reload: when a unit file is
+    removed without `systemd_daemon_reload` pending in the same pass (decision 10 runs it before every unit
+    trigger), `show` still reports the cached `loaded` state, the step takes the failure path, and a removal-record
+    trigger ends by the cap of decision 83 instead. Logged as `slog.InfoContext(ctx, "unit trigger dropped; the unit does not exist",
     "trigger", t)`.
 83. **Security set and retry cap (maintainer §M18).** Retries without a limit (backoff up to 24 h) apply to a
     removal record only for the closed set {`systemd_daemon_reload`, `update_ca_certificates`, `dconf_update`}
@@ -1209,7 +1212,9 @@ this amendment bounds the frequency of the retry and ends it only for triggers n
     device out of its configured policy; `systemd_daemon_reload` loads unit files and drop-ins that carry `User=`,
     capabilities and sandboxing, so a removed drop-in that stays loaded keeps its permissions in force. The
     remaining kinds (`reload_unit`, `restart_unit`) act on one service: in a removal record they are dropped after
-    `apply.TriggerRemovalMaxFailures = 10` consecutive failures (about 42 h of backed-off attempts), in the pass of
+    `apply.TriggerRemovalMaxFailures = 10` consecutive failures counted from the removal: `Managed.AddRemoval` MUST
+    reset `Retry[t].Failures` to 0 (and `NextAttempt` to zero) for every trigger it adds to a record, so failures
+    collected while the trigger was still named do not count toward the cap (about 42 h of backed-off attempts), in the pass of
     the 10th failure, with the note `trigger_dropped: retries_exhausted: <t>` on `file:P` (outcome `applied`, added
     when absent) in an apply pass; in a drift pass the drop is logged and `file:P` goes into `ChangedIDs`, so the
     server row leaves `failed`. A **named** trigger (a bundle file names it) is not capped, whatever its kind: the
@@ -1315,12 +1320,16 @@ into), in the same save.
       the unit; `systemctl try-restart foo.service` exits 5 and `systemctl show` answers `LoadState=not-found`:
       nothing is retried (no pending trigger, no record, no retry entry in `managed.json`), the report holds
       `file:<path>` `applied` with `trigger_dropped: unit_absent: restart_unit:foo.service` and no `trigger_failed`
-      outcome (so no attention row). Variants: `show` answers `LoadState=loaded` or fails → normal failure path,
+      outcome (so no attention row). The fixture removes the unit file with `systemd_daemon_reload` in the same pass
+      (systemd answers `not-found` only after a daemon-reload); without it the fake `show` answers the cached
+      `loaded` and the trigger takes the failure path, ending by the cap of test 12. Variants: `show` answers `LoadState=loaded` or fails → normal failure path,
       trigger stays pending with a retry entry. A named `restart_unit:bar.service` whose unit does not exist →
       file outcome `applied` with the unit_absent note.
   12. Retry cap: a removal-record `restart_unit` of an existing unit failing 10 times is dropped with
       `retries_exhausted`; a removal-record `update_ca_certificates` failing 12 times stays pending with
-      `NextAttempt − now` = 24 h; a named `restart_unit` failing 12 times stays pending.
+      `NextAttempt − now` = 24 h; a named `restart_unit` failing 12 times stays pending. Variant: a named
+      `restart_unit:X` with 9 failures whose file is then removed has `Failures = 0` after `AddRemoval` and is
+      dropped only after 10 further failures.
   13. Clock jump: a retry entry with `NextAttempt` = now + 30 days makes the step due in a drift pass.
 - §8 (PDK-1184c): the attention branch lists a device with a `failed` `trigger_failed: …` row and not one with a
   `failed` row of another message or an `applied` row; the row leaves the list after a `drift_corrected` upsert and
