@@ -49,6 +49,9 @@ func publicBundleFields() map[string]bool {
 		"software.windows.duration_minutes", "software.windows.timezone",
 		"reboot.mode", "reboot.notify_after_days", "reboot.deadline_days", "reboot.max_deferrals", "reboot.deferral_hours",
 		"reboot.windows.days", "reboot.windows.start_minute", "reboot.windows.duration_minutes", "reboot.windows.timezone",
+		"desktop.idle_lock_seconds", "desktop.lock_on_suspend", "desktop.hide_lock_screen_notifications",
+		"desktop.disable_automount", "desktop.removable_media_read_only", "desktop.disable_location",
+		"desktop.disable_telemetry", "desktop.hide_user_list",
 		// The repository user is the same constant for every organization (app.RepositoryUsername), so it reveals
 		// nothing; software.repository.password is the organization's read credential and is deliberately absent.
 		"software.repository.host", "software.repository.username",

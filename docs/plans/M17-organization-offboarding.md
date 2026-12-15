@@ -3877,3 +3877,124 @@ above 11.5 s (two such pages exceed 23 s), is a stop: report the figures to main
 The 25 s bound, `PruneInterval`, `PruneGrace`, `PruneRetryAfter`, `PurgeBatch`, the stop rules of amendment w point
 3.4, the counter, the alert, `./paddock bundles prune`, the data model, the grant, `docs/adr/`, `docs/architecture.md`,
 `docs/compliance/residual-risks.md` (RR-146 and RR-147 texts stay correct), dependencies and images.
+
+## Amendment 2026-12-15 ac — permanent errors of the step `fleet`: a reference that names no host is skipped and counted, a refused host fails with its own code (architect decision; ticket PDK-1375)
+
+Status: Accepted. Binding; where it contradicts decisions 6, 11 and 19, §6 (error codes) or amendment s point 1.3 for
+the step `fleet`, it wins. It changes no ADR: ADR 0052 decision 3 ("hosts of the organization's devices") is applied,
+not changed. No migration, no API contract change (`deletion.last_error_code` is an open string), no dependency.
+
+### 1. What was found (PDK-1375)
+
+- A deleting organization stayed at the step `fleet` with `fleet_unavailable` for ever. Its device carried the
+  inventory reference `pc-<device uuid>`, written by an acceptance fixture. `fleet.Client.DeleteHost` answers such a
+  reference, and Fleet's own refusal of one host, with `problem.InvalidState` (plan M10 amendments 2026-10-30); the step
+  wrapped every error as `fleet_unavailable`, which the runbook describes as "continues by itself".
+- Production writes only Fleet's numeric host ID (`strconv.Itoa`) into `device_inventory_ref.external_id`.
+- The step's count was not exact: a step that failed inside a page stored the hosts deleted so far, and the next
+  attempt counted them again (Fleet's 404 counts as deleted), although the registry promises "never too high".
+- `PaddockOrganizationDeletionStuck` fired as designed; the gap was a wrong code and no operator action that helps.
+
+### 2. Options
+
+| Case | Option | Assessment |
+| --- | --- | --- |
+| Reference that cannot name a host | A: skip, WARN, count in the step's event | **Chosen.** No Fleet host can exist under it, so nothing stays in Fleet (same reasoning as "a host Fleet no longer knows counts as deleted"). The count keeps it visible as evidence. |
+| | B: fail the step with a code | Rejected: no operator action resolves it short of editing the database by hand. |
+| | C: `CHECK (external_id ~ '^[1-9][0-9]*$')` plus numeric fixtures | Rejected: binds the generic column to Fleet's ID format, and forces fixtures to numeric fakes that can name a real host of the Fleet they run against (point 6). |
+| Fleet refuses a valid host | A: own closed code, keep retrying, alert, runbook action | **Chosen.** The host's data must not stay in Fleet (ADR 0052, OFB-4); the operator can resolve it in Fleet, after which the retry sees a 404. |
+| | B: skip and count | Rejected: leaves personal inventory data in Fleet after `organization.deleted`. |
+| | C: terminal state `deletion_failed` | Rejected: a new lifecycle state and a resume action for a case the existing retry, gauge and alert already cover. |
+
+### 3. Decisions
+
+1. **A valid host reference** is the canonical decimal form of a positive integer: `strconv.Atoi` succeeds, the value
+   is ≥ 1 and `strconv.Itoa(value)` equals the reference. `"007"`, `"+7"`, `"-7"`, `"0"`, `""` and `"pc-…"` are invalid.
+   `fleet.Client.DeleteHost` and `fleet.Client.HostSeenAt` use one helper for it and send no request for an invalid
+   reference. Their error wraps **both** `problem.InvalidState` (as before, so the retention round and
+   `RemoveLeftInventoryHost` behave unchanged) and the new sentinel `ports.ErrHostRefInvalid`. `HostInventory` is not
+   changed.
+2. **Step `fleet`, per host** (after the unchanged in-use check `FleetHostInUseOutside`):
+   - `DeleteHost` returns nil → the host counts as deleted.
+   - the error is `ports.ErrHostRefInvalid` → the host is skipped and counted as an invalid reference; the worker logs
+     `organization deletion skips an inventory reference that names no Fleet host` at WARN with `organization`,
+     `device` and `reference`; the step goes on with the next host.
+   - any other error that is `problem.InvalidState` → the step fails with the new code `fleet_host_refused`.
+   - every other error → `fleet_unavailable`, as before.
+3. **Error code `fleet_host_refused`** joins the closed set `offboarding.ErrorCodes()` (now 11 codes) and the note of
+   `organization.deletion_step_failed`. Nothing else is new: the step is retried with the existing backoff,
+   `organization.deletion_step_failed` is recorded once per code and deletion (amendment s point 3),
+   `paddock_offboarding_step_failing{step="fleet",error_code="fleet_host_refused"}` shows it and
+   `PaddockOrganizationDeletionStuck` fires at the 30-minute backoff. The step never skips a refused host and no
+   operator override exists.
+4. **Audit param `fleet_refs_invalid`** on `organization.deletion_step_completed`, present exactly when `step` is
+   `fleet` (0 included): the invalid references skipped over all attempts, each once. It is read from the key
+   `fleet.refs_invalid` of `organization.offboarding_counts`. `organization.deleted` carries the same total as the
+   param `fleet_refs_invalid`, always present (0 included), appended after `fleet_hosts_deleted` (maintainer decision,
+   main decisions-alpha13 §M14: the final event is complete evidence without a join of the step events). No new audit code;
+   one event per completed step as before. The note of `organization.deletion_step_completed` no longer names Fleet among
+   the stores whose call can undercount: with decision 5 the step counts each host once.
+5. **Exact counts.** The step stores every non-empty page it finished, the last one included, in one statement
+   (`SaveOrganizationOffboardingFleetPage`: deleted hosts, invalid references, the cursor = the page's last reference,
+   error code cleared) and returns the count 0 in every case, on failure too. A page that fails is stored not at all
+   and counted when a later attempt finishes it. `count` and `fleet_refs_invalid` are then exact, however often the
+   step is retried.
+6. **Fixtures of tests against a running stack keep references that are not numbers** (`pc-…`, `o1-…`, `ext-…`,
+   `acceptance-missing`); with decision 2 their organizations delete cleanly. The rule covers `test/acceptance/` and
+   `test/system/` only: a fixture there that inserts `device_inventory_ref` by SQL MUST NOT use a valid host
+   reference, because the stack's Fleet holds the real hosts of the test VMs, and the deletion of a gate
+   organization, the retention round or the removal of a left host would delete the host such a reference names.
+   Go tests whose inventory system is a fake (unit and integration tests under `server/`, for example the numeric
+   references in `inventory_binding_integration_test.go`, `retention_inventory_integration_test.go`,
+   `worker/retention_test.go` and `migrate/inventory_host_binding_test.go`) are exempt and stay unchanged: no Fleet is
+   behind them. `docs/operations/testing-strategy.md` states the rule. `device_inventory_ref.external_id` gets no
+   CHECK constraint.
+7. **Step `authentik`: not changed now.** The Authentik adapter classifies every failure as `upstream_unavailable`
+   (`upstream(err)`), no permanent refusal has been observed, and the objects it deletes are found by name in
+   Authentik, not through references stored in Paddock, so the fixture cause does not apply. Which Authentik answers
+   are permanent is a classification of its own (follow-up ticket, analysis first).
+
+### 4. Runbook (binding, `docs/operations/organization-offboarding.md`)
+
+- The row `fleet_unavailable` gets the meaning "Fleet cannot be reached, or answers in a way that concerns every host
+  alike (its API token, a proxy in front of it, throttling)"; action unchanged.
+- New row `fleet_host_refused`, step `fleet`. Meaning: Fleet answered but refused to delete one host of the
+  organization; the step does not skip it, because the host's data would stay in Fleet after the deletion. Action:
+  find the device, the Fleet host ID and Fleet's message in the worker log (`organization deletion step failed;
+  retried` or `organization deletion step keeps failing; retried at the longest backoff`); resolve what Fleet reports
+  or delete that host in Fleet (host page, or `DELETE /api/v1/fleet/hosts/<id>`); the step continues at its next
+  attempt, at most 30 minutes later, because a host Fleet no longer knows counts as deleted; do not edit Paddock's
+  database.
+- A paragraph on `fleet_refs_invalid`: what is skipped, the WARN line, that the value is 0 on a production system and
+  that a higher value there is to be reported with the worker log lines.
+
+### 5. Tests (binding)
+
+Adapter: invalid forms of decision 1 for `DeleteHost` and `HostSeenAt` (no request, both sentinels); a refused host
+is `InvalidState` without `ErrHostRefInvalid`. Domain: the closed set has 11 codes. Integration
+(`offboarding_steps_integration_test.go`, fake inventory): skip and count; refusal fails with `fleet_host_refused`,
+one failure event over several attempts, completes after the refusal ends, exact `count`; unavailable stays
+`fleet_unavailable`; exact counts over a failure inside the second page. Acceptance: a gate organization whose device
+carries a reference that is not a number reaches `deleted`, and its `fleet` step event and its `organization.deleted`
+both show `fleet_refs_invalid: 1`; an integration test covers 0 in `organization.deleted`.
+The existing `TestOffboardingFleetStepPages` passes with unchanged assertions.
+
+### 6. Not changed
+
+The step order, the lifecycle states, the backoff, the alert rule, the other params of `organization.deleted`, the
+OpenAPI contracts, the
+retention round, `RemoveLeftInventoryHost`, the Authentik adapter, the data model (no migration), `docs/adr/`,
+`docs/architecture.md`, dependencies and images.
+
+### 7. Maintainer decisions and follow-up tickets (main decisions-alpha13 §M14, 2026-12-15)
+
+1. `organization.deleted` carries `fleet_refs_invalid`: yes (decision 4).
+2. No operator override for a refused host (decision 3 stands; ADR 0052).
+3. Step `authentik`: which Authentik refusals are permanent (decision 7) is analysed in PDK-1383 (alpha.13, M3); it
+   does not block PDK-1375.
+4. The portal shows the generic text `problems.internal` for every step error code, because no `problems.<code>` key
+   exists for the offboarding codes; the code itself is visible in the API, the audit log and the gauge, and the
+   runbook row of point 4 above is the operator's reference. Texts for all 11 codes: PDK-1382 (alpha.14).
+5. Still open, default applies: retention round and `RemoveLeftInventoryHost` with an invalid reference of a retired
+   device — check whether a purge then fails in every round; if so apply decision 2's skip there (analysis ticket,
+   created by the implementer of PDK-1375).

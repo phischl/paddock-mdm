@@ -115,7 +115,7 @@ func TestAgentReleasePublishFromHost(t *testing.T) {
 // and stores nothing.
 func TestAgentReleasePublishFromHostRefusesBadSignatures(t *testing.T) {
 	h := newReleaseHarness(t, false)
-	_, otherKey, err := minisign.GenerateKey(rand.Reader)
+	_, otherKey, err := minisign.GenerateEdDSAKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
