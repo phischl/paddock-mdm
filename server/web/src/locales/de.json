@@ -352,6 +352,7 @@
     "unsupported_compression": "Das Steuerarchiv des Pakets ist mit einem Verfahren komprimiert, das Paddock nicht liest. Bauen Sie es mit dpkg-deb -Zgzip oder -Zzstd.",
     "repository_not_ready": "Der Signaturschlüssel des Repositorys wird noch erzeugt. Versuchen Sie es in einer Minute erneut.",
     "in_use": "Dieser Eintrag wird noch verwendet. Entfernen Sie zuerst, was ihn verwendet.",
+    "limit_reached": "Die Organisation hat die Höchstzahl für diese Art von Eintrag erreicht. Entfernen Sie zuerst einen.",
     "path_not_allowed": "Dieser Pfad ist nicht erlaubt. Verwenden Sie einen Pfad unterhalb von /etc/, /usr/local/etc/ oder /opt/ außerhalb der gesperrten Pfade.",
     "unit_not_allowed": "Diese Unit ist nicht erlaubt. Units von Paddock, Himmelblau, Fleet, SSH, GDM und systemd selbst sind geschützt.",
     "fingerprint_mismatch": "Der Fingerabdruck des Schlüssels stimmt nicht mit dem eingegebenen überein.",
@@ -493,7 +494,9 @@
       "maintenance_window_changed": "{actor} hat das Wartungsfenster der Gerätegruppe {name} gesetzt",
       "maintenance_window_removed": "{actor} hat das Wartungsfenster der Gerätegruppe {name} entfernt",
       "reboot_policy_changed": "{actor} hat die Neustart-Richtlinie der Gerätegruppe {name} gesetzt: {mode, select, off {es passiert nichts} notify {Benutzer werden benachrichtigt} other {Geräte starten nach {deadline_days, number} Tagen neu}}",
-      "reboot_policy_removed": "{actor} hat die Neustart-Richtlinie der Gerätegruppe {name} entfernt"
+      "reboot_policy_removed": "{actor} hat die Neustart-Richtlinie der Gerätegruppe {name} entfernt",
+      "desktop_policy_changed": "{actor} hat die Desktop-Richtlinie der Gerätegruppe {name} gesetzt",
+      "desktop_policy_removed": "{actor} hat die Desktop-Richtlinie der Gerätegruppe {name} entfernt"
     },
     "enrollment_token": {
       "created": "{actor} hat das Registrierungstoken {name} angelegt",
@@ -727,6 +730,7 @@
       "login_changed": "{actor} hat die Anmeldeeinstellungen geändert",
       "dms_changed": "{actor} hat {enabled, select, true {den Totmannschalter mit einer Frist von {period_days, number} Tagen eingeschaltet} other {den Totmannschalter ausgeschaltet}}",
       "reboot_changed": "{actor} hat die Neustart-Richtlinie geändert: {mode, select, off {es passiert nichts} notify {Benutzer werden benachrichtigt} other {Geräte starten nach {deadline_days, number} Tagen neu}}, wenn ein Neustart aussteht",
+      "desktop_changed": "{actor} hat die Desktop-Richtlinie geändert",
       "updates_changed": "{actor} hat die Update-Einstellungen geändert",
       "managed_files_changed": "{actor} hat die freigegebenen Verzeichnisse für Operatoren der verwalteten Dateien geändert",
       "watched_units_changed": "{actor} hat die überwachten Dienste der Präsenzrichtlinie geändert",
@@ -839,7 +843,8 @@
       "approved": "{actor} hat den Änderungsantrag von {requested_by} für {operation} freigegeben",
       "rejected": "{actor} hat den Änderungsantrag von {requested_by} für {operation} abgelehnt: {decision_reason}",
       "cancelled": "{actor} hat den Änderungsantrag für {operation} zurückgezogen",
-      "expired": "{interrupted, select, true {Der freigegebene Änderungsantrag von {requested_by} für {operation} wurde unterbrochen, bevor die Änderung ausgeführt war} other {Der Änderungsantrag von {requested_by} für {operation} ist ohne Entscheidung abgelaufen}}"
+      "expired": "{interrupted, select, true {Der freigegebene Änderungsantrag von {requested_by} für {operation} wurde unterbrochen, bevor die Änderung ausgeführt war} other {Der Änderungsantrag von {requested_by} für {operation} ist ohne Entscheidung abgelaufen}}",
+      "outcome_unknown": "Das Ergebnis des Änderungsantrags von {requested_by} für {operation}, freigegeben von {approved_by}, wurde nicht erfasst; die Änderung kann wirksam sein"
     }
   },
   "organizations": {
@@ -998,6 +1003,7 @@
       "imported": "Agent {version} ist veröffentlicht. Starten Sie seinen Rollout auf der Release-Seite.",
       "openRelease": "Agent {version} öffnen",
       "problems": {
+        "invalid_request": "Das Release wurde abgelehnt. Liegt es an einer Signaturdatei: Es werden nur Ed25519-minisign-Schlüssel unterstützt und Signaturdateien dürfen höchstens 4 KiB groß sein. Erzeugen Sie einen Schlüssel mit `minisign -G -E` (Go-Tool ab v0.4) oder dem Referenz-minisign `-G` und signieren Sie das Release erneut.",
         "upstream_unavailable": "Der Artefaktspeicher hat nicht geantwortet. Es wurde nichts ausgerollt; versuchen Sie den Import erneut."
       }
     }
@@ -4452,7 +4458,9 @@
     },
     "result": {
       "executed": "Die Änderung wurde ausgeführt.",
-      "failed": "Die Änderung wurde freigegeben, aber nicht ausgeführt ({code})."
+      "failed": "Die Änderung wurde freigegeben, aber nicht ausgeführt ({code}).",
+      "outcomeUnknownChip": "Ergebnis unbekannt",
+      "outcomeUnknown": "Die Änderung wurde freigegeben, ihr Ergebnis aber nicht erfasst: Sie kann wirksam sein. Prüfen Sie das Ziel, bevor Sie die Änderung erneut beantragen."
     }
   },
   "approvalSettings": {

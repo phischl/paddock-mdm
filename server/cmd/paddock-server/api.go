@@ -270,6 +270,7 @@ func serveAPI(ctx context.Context, l *config.Loader, common config.Common) error
 		ConfigRollouts:   app.NewConfigRollouts(runner, orgPool),
 		Updates:          app.NewUpdates(runner, orgPool),
 		RebootPolicies:   app.NewRebootPolicies(runner, orgPool),
+		DesktopPolicies:  app.NewDesktopPolicies(runner, orgPool),
 		Privacy:          app.NewPrivacy(runner, orgPool),
 		ReadAudit:        app.NewReadAudit(runner),
 		Attention:        app.NewAttention(orgPool),

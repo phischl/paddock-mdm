@@ -24,6 +24,11 @@ const (
 	CodeDeviceGroupRebootPolicyChanged Code = "device_group.reboot_policy_changed"
 	CodeDeviceGroupRebootPolicyRemoved Code = "device_group.reboot_policy_removed"
 
+	// Desktop policy (PDK-1189, ADR 0062).
+	CodeSettingsDesktopChanged          Code = "settings.desktop_changed"
+	CodeDeviceGroupDesktopPolicyChanged Code = "device_group.desktop_policy_changed"
+	CodeDeviceGroupDesktopPolicyRemoved Code = "device_group.desktop_policy_removed"
+
 	CodeEnrollmentTokenCreated   Code = "enrollment_token.created"
 	CodeEnrollmentTokenRevoked   Code = "enrollment_token.revoked"
 	CodeDeviceEnrolled           Code = "device.enrolled"
@@ -383,6 +388,7 @@ const (
 	CodeChangeRequestRejected                  Code = "change_request.rejected"
 	CodeChangeRequestCancelled                 Code = "change_request.cancelled"
 	CodeChangeRequestExpired                   Code = "change_request.expired"
+	CodeChangeRequestOutcomeUnknown            Code = "change_request.outcome_unknown"
 	// The daily compliance snapshot of an organization, sealed in the audit chain (plan M21 decision 14).
 	CodeComplianceSnapshotRecorded Code = "compliance.snapshot_recorded"
 	CodeComplianceExported         Code = "compliance.exported"
@@ -483,6 +489,18 @@ var adminOutcomes = []Outcome{OutcomeSuccess, OutcomeFailure, OutcomeDenied}
 // rebootParams are the settings of a reboot policy, with the old_ values when withOld.
 func rebootParams(withOld bool) []string {
 	params := []string{"mode", "notify_after_days", "deadline_days", "max_deferrals", "deferral_hours"}
+	if withOld {
+		for _, p := range slices.Clone(params) {
+			params = append(params, "old_"+p)
+		}
+	}
+	return params
+}
+
+// desktopParams are the settings of a desktop policy, with the old_ values when withOld.
+func desktopParams(withOld bool) []string {
+	params := []string{"enabled", "idle_lock_minutes", "lock_on_suspend", "hide_lock_screen_notifications",
+		"disable_automount", "removable_media_read_only", "disable_location", "disable_telemetry", "hide_user_list"}
 	if withOld {
 		for _, p := range slices.Clone(params) {
 			params = append(params, "old_"+p)
@@ -593,6 +611,27 @@ var registry = map[Code]Definition{
 		Code: CodeDeviceGroupRebootPolicyRemoved, Emitted: true,
 		Description: "The reboot policy of a device group was removed: its devices follow the organization's policy again.",
 		Params:      append([]string{"name"}, rebootParams(false)...),
+		Outcomes:    adminOutcomes,
+		Note:        "The params are the removed policy. Failure with not_found when the group has no policy.",
+	},
+	CodeSettingsDesktopChanged: {
+		Code: CodeSettingsDesktopChanged, Emitted: true,
+		Description: "An organization administrator or operator changed the GNOME desktop policy of the organization: screen lock after idle time, lock on suspend, lock-screen notifications, removable media, location, telemetry reports and the user list of the login screen.",
+		Params:      desktopParams(true),
+		Outcomes:    adminOutcomes,
+		Note:        "idle_lock_minutes is null when the idle lock is not managed; the old_ params are the settings before the change (the defaults without a stored row). Failure with invalid_request for an idle lock outside 1 to 60 minutes.",
+	},
+	CodeDeviceGroupDesktopPolicyChanged: {
+		Code: CodeDeviceGroupDesktopPolicyChanged, Emitted: true,
+		Description: "The desktop policy of a device group was set or changed: a device takes the strictest value of the organization's policy and the policies of its groups (the smallest idle lock, and every restriction any of them sets).",
+		Params:      append([]string{"name"}, desktopParams(true)...),
+		Outcomes:    adminOutcomes,
+		Note:        "The old_ params are null when the group had no policy of its own. Failure with invalid_request for an idle lock outside 1 to 60 minutes.",
+	},
+	CodeDeviceGroupDesktopPolicyRemoved: {
+		Code: CodeDeviceGroupDesktopPolicyRemoved, Emitted: true,
+		Description: "The desktop policy of a device group was removed: its devices follow the organization's policy and their other groups again.",
+		Params:      append([]string{"name"}, desktopParams(false)...),
 		Outcomes:    adminOutcomes,
 		Note:        "The params are the removed policy. Failure with not_found when the group has no policy.",
 	},
@@ -929,20 +968,22 @@ var registry = map[Code]Definition{
 			"for longer than a fixed bound, and file names the path that blocks the check. reason baseline_reset: the agent's " +
 			"baseline of its own components was corrupt or missing and was recorded anew, and file names the baseline file. " +
 			"reason update_result_unstaged: an update result named no release the agent staged, the agent kept its baseline " +
-			"of its slots, and file names the update result.",
+			"of its slots, and file names the update result. reason key_file_insecure: a private key file of the device was a " +
+			"symlink, belonged to another user or was readable by others, and file names it; the agent repaired a loose mode. " +
+			"It does not use an encryption key that is a symlink or belongs to another user; the signing key is reported and stays in use.",
 		Params:   deviceEventParams,
 		Outcomes: []Outcome{OutcomeSuccess},
 	},
 	CodeManagedFileCreated: {
 		Code: CodeManagedFileCreated, Emitted: true,
 		Description: "A managed file was defined for the organization or a device group.",
-		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier"}),
+		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier", "content_encoding", "triggers"}),
 		Outcomes:    adminOutcomes,
 	},
 	CodeManagedFileUpdated: {
 		Code: CodeManagedFileUpdated, Emitted: true,
 		Description: "A managed file definition was changed.",
-		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier", "content_changed", "old_path"}),
+		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier", "content_changed", "old_path", "content_encoding", "triggers"}),
 		Outcomes:    adminOutcomes,
 	},
 	CodeManagedFileDeleted: {
@@ -2296,7 +2337,7 @@ var registry = map[Code]Definition{
 		Description: "A second organization administrator approved a change request with a step-up; the server executes the stored operation at once under the approver's session, and that change records its own event with change_request_id and requested_by.",
 		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by"},
 		Outcomes:    adminOutcomes,
-		Note:        "Denied with self_approval (403) for the requester. Failure with invalid_state (409) unless the request is open. The request ends executed, or failed with stale_request when its target changed since the request or with the problem code of the executed operation.",
+		Note:        "Denied with self_approval (403) for the requester. Failure with invalid_state (409) unless the request is open. The request ends executed, or failed with stale_request when its target changed since the request, with the problem code of the executed operation, or with outcome_unknown when the change of an operation with an identity provider step committed but the end of its execution could not be recorded (then change_request.outcome_unknown is recorded).",
 	},
 	CodeChangeRequestRejected: {
 		Code: CodeChangeRequestRejected, Emitted: true,
@@ -2314,9 +2355,16 @@ var registry = map[Code]Definition{
 	},
 	CodeChangeRequestExpired: {
 		Code: CodeChangeRequestExpired, Emitted: true,
-		Description: "A change request expired 7 days after it was requested without a decision (actor: system; the worker's change request round). An approved request whose execution was interrupted (the server stopped before it finished; its change did not commit) is ended by the first round an hour after its approval as failed with result_code interrupted; interrupted is true then and false for an expiry.",
+		Description: "A change request expired 7 days after it was requested without a decision (actor: system; the worker's change request round). An approved request whose execution was interrupted before its change committed (the server stopped before it finished) is ended by the first round an hour after its approval as failed with result_code interrupted; interrupted is true then and false for an expiry. An interrupted request whose change may have committed records change_request.outcome_unknown instead.",
 		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by", "interrupted"},
 		Outcomes:    []Outcome{OutcomeSuccess},
+	},
+	CodeChangeRequestOutcomeUnknown: {
+		Code: CodeChangeRequestOutcomeUnknown, Emitted: true,
+		Description: "An approved change request ended failed with result_code outcome_unknown (actor: system): the change of an operation with an identity provider step (create a user, add a user group member) committed, but the end of its execution was not recorded, because the server stopped (ended by the first change request round an hour after the approval) or the recording failed. The change may be in effect: check the target before requesting it again. attempt_event_id is the event of the attempted change, which keeps its own outcome.",
+		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by", "approved_by", "attempt_event_id"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Recorded exactly once per request, in the transaction that ends it. approved_by is the approver's name. Target is the change request.",
 	},
 	CodeComplianceSnapshotRecorded: {
 		Code: CodeComplianceSnapshotRecorded, Emitted: true,
@@ -2499,16 +2547,16 @@ var registry = map[Code]Definition{
 	CodeOrganizationDeletionStepCompleted: {
 		Code: CodeOrganizationDeletionStepCompleted, Emitted: true,
 		Description: "The worker completed one step of an organization's deletion (actor: system).",
-		Params:      []string{"slug", "step", "count", "uninstalls_reissued", "disarms_issued"},
+		Params:      []string{"slug", "step", "count", "uninstalls_reissued", "disarms_issued", "fleet_refs_invalid"},
 		Outcomes:    []Outcome{OutcomeSuccess},
-		Note:        "Platform pseudo-organization. step is sessions, devices, outbox, authentik, fleet, objects, valkey, audit_final, database or tombstone; count is what the step removed or recorded over all its attempts; the database step stores it after each batch in a transaction of its own, the other steps per attempt, so a worker that stops between a database batch and its stored count, or inside one call to Authentik, Fleet, the object store or Valkey, can undercount that batch or call (a lower bound, never too high). For step devices, count is the devices recorded as offboarded (each once, however often the step runs), uninstalls_reissued counts the devices that got a fresh uninstall because they had none they could still act on, or whose pending uninstall would have expired within the retention and was replaced with the same mode (plan M17 amendments e point 10 and m point 2), and disarms_issued counts the delete_self_lock commands that disarm the devices' dead man's switch (amendment n); both are totals over all attempts of the step.",
+		Note:        "Platform pseudo-organization. step is sessions, devices, outbox, authentik, fleet, objects, valkey, audit_final, database or tombstone; count is what the step removed or recorded over all its attempts; the database step stores it after each batch in a transaction of its own, the other steps per attempt, so a worker that stops between a database batch and its stored count, or inside one call to Authentik, the object store or Valkey, can undercount that batch or call (a lower bound, never too high). The fleet step stores each finished page of hosts together with its position, so its count names each host once, however often a page is retried. For step devices, count is the devices recorded as offboarded (each once, however often the step runs), uninstalls_reissued counts the devices that got a fresh uninstall because they had none they could still act on, or whose pending uninstall would have expired within the retention and was replaced with the same mode (plan M17 amendments e point 10 and m point 2), and disarms_issued counts the delete_self_lock commands that disarm the devices' dead man's switch (amendment n); both are totals over all attempts of the step. For step fleet, fleet_refs_invalid counts the inventory references that cannot name a Fleet host (anything but Fleet's numeric host ID) and were skipped, each once (plan M17 amendment 2026-12-15 ac).",
 	},
 	CodeOrganizationDeletionStepFailed: {
 		Code: CodeOrganizationDeletionStepFailed, Emitted: true,
 		Description: "A step of an organization's deletion failed and is retried in the next round (actor: system).",
 		Params:      []string{"slug", "step", "error_code"},
 		Outcomes:    []Outcome{OutcomeFailure},
-		Note:        "Platform pseudo-organization; recorded once per step and error code until the step succeeds (the worker metric paddock_offboarding_step_failing shows a failure for as long as it lasts). error_code is authentik_unavailable, fleet_unavailable, object_store_unavailable, object_retained (Object Lock keeps objects of the organization), valkey_unavailable, outbox_pending (unpublished outbox rows of the organization), audit_writer_pending (step audit_final: the audit writer has not acknowledged the final verification more than one hour after the request), database_error, signing_unavailable (step devices: the uninstall commands could not be signed) or finalize_waiting (step devices or tombstone, after more than one hour waiting for organization transactions that were open when the deletion started). step uninstalls: the worker's issue of the deletion's uninstalls while the deletion is pending (plan M17 amendment x).",
+		Note:        "Platform pseudo-organization; recorded once per step and error code until the step succeeds (the worker metric paddock_offboarding_step_failing shows a failure for as long as it lasts). error_code is authentik_unavailable, fleet_unavailable, fleet_host_refused (step fleet: Fleet refused to delete one host of the organization; the step does not skip it), object_store_unavailable, object_retained (Object Lock keeps objects of the organization), valkey_unavailable, outbox_pending (unpublished outbox rows of the organization), audit_writer_pending (step audit_final: the audit writer has not acknowledged the final verification more than one hour after the request), database_error, signing_unavailable (step devices: the uninstall commands could not be signed) or finalize_waiting (step devices or tombstone, after more than one hour waiting for organization transactions that were open when the deletion started). step uninstalls: the worker's issue of the deletion's uninstalls while the deletion is pending (plan M17 amendment x).",
 	},
 	CodeOrganizationDeletionUninstallsIssued: {
 		Code: CodeOrganizationDeletionUninstallsIssued, Emitted: true,
@@ -2520,9 +2568,9 @@ var registry = map[Code]Definition{
 	CodeOrganizationDeleted: {
 		Code: CodeOrganizationDeleted, Emitted: true,
 		Description: "The worker deleted an organization's data and left its tombstone in status deleted (actor: system).",
-		Params:      []string{"slug", "devices_offboarded", "devices_pending_dropped", "rows_deleted", "objects_deleted", "authentik_objects_deleted", "fleet_hosts_deleted", "audit_final_outcome"},
+		Params:      []string{"slug", "devices_offboarded", "devices_pending_dropped", "rows_deleted", "objects_deleted", "authentik_objects_deleted", "fleet_hosts_deleted", "fleet_refs_invalid", "audit_final_outcome"},
 		Outcomes:    []Outcome{OutcomeSuccess},
-		Note:        "Platform pseudo-organization. The audit evidence of the organization is kept until its retention ends. The counts are the sums of the steps' counts (organization.deletion_step_completed), lower bounds when a worker stopped inside a step. audit_final_outcome is verified or failed, the outcome of the final verification of the organization's audit chain (ADR 0052 decision 6); failed does not stop the deletion and raises PaddockAuditFinalVerificationFailed. devices_pending_dropped counts the devices still pending approval that were deleted without an uninstall: they never received a bundle and cannot verify one (plan M17 amendment m point 1).",
+		Note:        "Platform pseudo-organization. The audit evidence of the organization is kept until its retention ends. The counts are the sums of the steps' counts (organization.deletion_step_completed), lower bounds when a worker stopped inside a step. audit_final_outcome is verified or failed, the outcome of the final verification of the organization's audit chain (ADR 0052 decision 6); failed does not stop the deletion and raises PaddockAuditFinalVerificationFailed. devices_pending_dropped counts the devices still pending approval that were deleted without an uninstall: they never received a bundle and cannot verify one (plan M17 amendment m point 1). fleet_refs_invalid counts the inventory references that cannot name a Fleet host and were skipped by the step fleet (plan M17 amendment 2026-12-15 ac).",
 	},
 	CodePlatformOffboardedDeviceUninstalled: {
 		Code: CodePlatformOffboardedDeviceUninstalled, Emitted: true,

@@ -29,6 +29,9 @@ const (
 	// targeted more users on the device than a bundle carries; the first bundle.MaxSoftwareAudience by user name keep
 	// it (architect decision A10-11).
 	WarningFlatpakUsersTruncated = "flatpak_users_truncated"
+	// WarningAgentTooOld: the device's agent is older than a configuration item needs, so the item is left out
+	// (plan M22 decision 7); params resource (the bundle resource ID) and required_version.
+	WarningAgentTooOld = "agent_too_old"
 )
 
 // maxDeviceWarnings bounds the warnings one compile stores for a device, so a catalog with many assignments cannot

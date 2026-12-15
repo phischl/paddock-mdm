@@ -330,6 +330,9 @@ func (c *Compiler) readInputs(ctx context.Context, org uuid.UUID, events []state
 		if in.keys.Reboot, err = loadReboot(ctx, q); err != nil {
 			return err
 		}
+		if in.keys.Desktop, err = loadDesktop(ctx, q); err != nil {
+			return err
+		}
 		if in.keys.Disk, err = loadDisk(ctx, q); err != nil {
 			return err
 		}
@@ -673,7 +676,8 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 			keys.Software = overlay.applySoftware(keys.Software)
 		}
 	}
-	resources, err := managedconfig.Resources(defs.Resolve(groups))
+	effective, fileWarnings := gateFiles(defs.Resolve(groups), t.agent)
+	resources, err := managedconfig.Resources(effective)
 	if err != nil {
 		return rendered{}, false, nil, err
 	}
@@ -683,6 +687,7 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 	var updatesSection *bundle.UpdatesSpec
 	var diskSection *bundle.DiskSpec
 	var rebootSection *bundle.Reboot
+	var desktopSection *bundle.Desktop
 	var softwareSection *bundle.SoftwareSpec
 	var warnings []compileWarning
 	agent := bundle.AgentCfg{CheckinIntervalS: CheckinIntervalS}
@@ -726,8 +731,10 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 			windows = keys.Software.deviceWindows(ctx, t.id, groups)
 		}
 		rebootSection = keys.Reboot.section(groups, t.agent, windows)
+		desktopSection = keys.Desktop.section(groups, t.agent)
 		bundle.SortResources(resources)
 	}
+	warnings = append(fileWarnings, warnings...)
 	b := bundle.Bundle{
 		SchemaVersion: schema, BundleVersion: t.seq + 1, DeviceID: t.id.String(),
 		OrganizationID: org.String(), IssuedAt: c.now().UTC().Truncate(time.Second),
@@ -742,6 +749,7 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		b.Watch = v2.Watch
 		b.Software = softwareSection
 		b.Reboot = rebootSection
+		b.Desktop = desktopSection
 	}
 	sealed, err := c.sealSecrets(ctx, org, t, c.secretUses(t.id, &b), secrets)
 	if err != nil {
@@ -781,6 +789,8 @@ type v2Trust struct {
 	Updates *orgUpdates `json:"-"`
 	// Reboot is the organization's reboot policy and its groups' overrides (ADR 0058), not part of the digest.
 	Reboot *orgReboot `json:"-"`
+	// Desktop is the organization's desktop policy and its groups' overrides (ADR 0062), not part of the digest.
+	Desktop *orgDesktop `json:"-"`
 	// Disk is the organization's disk unlock mode and its groups' overrides (plan M8d decision 46), not part of the
 	// digest.
 	Disk *orgDisk `json:"-"`

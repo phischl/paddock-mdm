@@ -17,6 +17,8 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/app"
 	"github.com/phischl/paddock-mdm/server/internal/domain/audit"
 	"github.com/phischl/paddock-mdm/server/internal/domain/offboarding"
+	"github.com/phischl/paddock-mdm/server/internal/ports"
+	"github.com/phischl/paddock-mdm/server/internal/problem"
 )
 
 // slicedJob is the deletion with a clock that moves 10 s at every reading: inside a round (a far deadline), every
@@ -423,6 +425,147 @@ func TestOffboardingFleetStepPages(t *testing.T) {
 	if !w.fleet.hosts["host-"+w.otherDevice.String()] {
 		t.Fatal("the other organization's host was deleted")
 	}
+}
+
+// addFleetRefs gives the organization one retired device per reference, each with that inventory reference.
+func (w *offboardWorld) addFleetRefs(t *testing.T, refs ...string) {
+	t.Helper()
+	w.exec(t, `WITH d AS (INSERT INTO device (id, organization_id, hostname, state)
+		SELECT gen_random_uuid(), $1, 'ref-' || r, 'retired' FROM unnest($2::text[]) r RETURNING id, hostname)
+		INSERT INTO device_inventory_ref (device_id, organization_id, external_id) SELECT id, $1, substr(hostname, 5) FROM d`,
+		w.org, refs)
+}
+
+// fleetAttempt runs the step fleet once and returns the error code it fails with ("" when it did not fail).
+func (w *offboardWorld) fleetAttempt(t *testing.T, job *app.Offboarding) string {
+	t.Helper()
+	_, err := job.Advance(context.Background(), w.org)
+	var oe *app.OffboardingError
+	if err != nil && !errors.As(err, &oe) {
+		t.Fatalf("step fleet: %v", err)
+	}
+	if oe == nil {
+		return ""
+	}
+	return oe.Code
+}
+
+// TestOffboardingFleetStepSkipsInvalidRef (PDK-1375 AC1, AC1b, plan M17 amendment 2026-12-15 ac decision 2): a
+// reference that names no Fleet host is skipped and counted, and the step completes in one unit instead of retrying
+// fleet_unavailable for ever; organization.deleted carries the same fleet_refs_invalid.
+func TestOffboardingFleetStepSkipsInvalidRef(t *testing.T) {
+	w := newOffboardWorld(t)
+	job := w.job()
+	w.addFleetRefs(t, "pc-invalid", "fx-valid")
+	w.fleet.errs = map[string]error{"pc-invalid": fmt.Errorf("%w: %w: fleet: invalid host reference %q", problem.InvalidState,
+		ports.ErrHostRefInvalid, "pc-invalid")}
+	w.requestDue(t, job)
+	w.advanceTo(t, job, offboarding.StepFleet)
+
+	p := w.expectCompleted(t, w.slicedJob(), offboarding.StepFleet, 2)
+	if p["fleet_refs_invalid"] != float64(1) {
+		t.Fatalf("fleet_refs_invalid %v, want 1", p["fleet_refs_invalid"])
+	}
+	if codes := w.failedCodes(t); len(codes) != 0 {
+		t.Fatalf("failure events %v, want none", codes)
+	}
+	w.advanceTo(t, job, "")
+	ev := w.stepEvents(t, audit.CodeOrganizationDeleted)
+	if len(ev) != 1 || ev[0].Params["fleet_refs_invalid"] != float64(1) || ev[0].Params["fleet_hosts_deleted"] != float64(2) {
+		t.Fatalf("organization.deleted %+v", ev)
+	}
+}
+
+// TestOffboardingFleetStepNoInvalidRef (PDK-1375 AC1b): without a skipped reference, fleet_refs_invalid is 0 and
+// present in the step's completion and in organization.deleted.
+func TestOffboardingFleetStepNoInvalidRef(t *testing.T) {
+	w := newOffboardWorld(t)
+	job := w.job()
+	w.requestDue(t, job)
+	w.advanceTo(t, job, offboarding.StepFleet)
+	p := w.expectCompleted(t, job, offboarding.StepFleet, 1)
+	if v, ok := p["fleet_refs_invalid"]; !ok || v != float64(0) {
+		t.Fatalf("step fleet_refs_invalid %v (present %v), want 0", v, ok)
+	}
+	w.advanceTo(t, job, "")
+	ev := w.stepEvents(t, audit.CodeOrganizationDeleted)
+	if len(ev) != 1 {
+		t.Fatalf("organization.deleted %+v", ev)
+	}
+	if v, ok := ev[0].Params["fleet_refs_invalid"]; !ok || v != float64(0) {
+		t.Fatalf("organization.deleted fleet_refs_invalid %v (present %v), want 0", v, ok)
+	}
+}
+
+// TestOffboardingFleetStepHostRefused (PDK-1375 AC2, AC3, AC4, decision 3): Fleet's refusal of a valid host fails the
+// step with fleet_host_refused, recorded once over three attempts, and the host is not skipped; once Fleet no longer
+// refuses, the step completes and counts every host once although the host before the refused one was deleted at
+// every attempt.
+func TestOffboardingFleetStepHostRefused(t *testing.T) {
+	w := newOffboardWorld(t)
+	job := w.job()
+	w.addFleetRefs(t, "fx-a", "fx-refused")
+	w.fleet.errs = map[string]error{"fx-refused": fmt.Errorf("%w: delete fleet host 7: HTTP 422", problem.InvalidState)}
+	w.requestDue(t, job)
+	w.advanceTo(t, job, offboarding.StepFleet)
+
+	for i := range 3 {
+		if code := w.fleetAttempt(t, job); code != offboarding.ErrorFleetHostRefused {
+			t.Fatalf("attempt %d: code %q, want fleet_host_refused", i+1, code)
+		}
+	}
+	if _, step, code := w.state(t); step != offboarding.StepFleet || code != offboarding.ErrorFleetHostRefused {
+		t.Fatalf("at %s with %q, want fleet with fleet_host_refused", step, code)
+	}
+	if codes := w.failedCodes(t); len(codes) != 1 || codes[0] != offboarding.ErrorFleetHostRefused {
+		t.Fatalf("failure events %v, want one fleet_host_refused", codes)
+	}
+	if slices.Contains(w.fleet.deleted, "fx-refused") {
+		t.Fatal("the refused host was skipped as deleted")
+	}
+
+	w.fleet.errs = nil
+	p := w.expectCompleted(t, job, offboarding.StepFleet, 3)
+	if p["fleet_refs_invalid"] != float64(0) {
+		t.Fatalf("fleet_refs_invalid %v, want 0", p["fleet_refs_invalid"])
+	}
+}
+
+// TestOffboardingFleetStepUnavailable (PDK-1375 AC6): Fleet failing or unreachable still fails the step with
+// fleet_unavailable.
+func TestOffboardingFleetStepUnavailable(t *testing.T) {
+	w := newOffboardWorld(t)
+	job := w.job()
+	w.fleet.errs = map[string]error{"host-" + w.device.String(): fmt.Errorf("%w: fleet: connection refused", problem.UpstreamUnavailable)}
+	w.requestDue(t, job)
+	w.advanceTo(t, job, offboarding.StepFleet)
+	if code := w.fleetAttempt(t, job); code != offboarding.ErrorFleetUnavailable {
+		t.Fatalf("code %q, want fleet_unavailable", code)
+	}
+}
+
+// TestOffboardingFleetStepPageRetried (PDK-1375 AC4, decision 4): a failure on page 2 keeps page 1 stored with its
+// position; the retried page counts no host twice, so the completion reports every host once.
+func TestOffboardingFleetStepPageRetried(t *testing.T) {
+	w := newOffboardWorld(t)
+	job := w.job()
+	refs := make([]string, 250)
+	for i := range refs {
+		refs[i] = fmt.Sprintf("fp-%03d", i+1)
+	}
+	w.addFleetRefs(t, refs...)
+	w.fleet.errs = map[string]error{"fp-220": fmt.Errorf("%w: fleet: HTTP 503", problem.UpstreamUnavailable)}
+	w.requestDue(t, job)
+	w.advanceTo(t, job, offboarding.StepFleet)
+
+	if code := w.fleetAttempt(t, job); code != offboarding.ErrorFleetUnavailable {
+		t.Fatalf("code %q, want fleet_unavailable", code)
+	}
+	if c, n := w.cursor(t), w.stored(t, offboarding.StepFleet); c != "fp-200" || n != 200 {
+		t.Fatalf("after the failure on page 2: cursor %q, %d stored; want fp-200, 200", c, n)
+	}
+	w.fleet.errs = nil
+	w.expectCompleted(t, job, offboarding.StepFleet, 251)
 }
 
 // TestOffboardingObjectsStepYields (PDK-1087 AC3, amendment 2026-11-16 s point 1.4): a purge that stops at the slice

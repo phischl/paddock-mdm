@@ -338,6 +338,16 @@ func (o OS) Dconf(ctx context.Context, args ...string) (string, int, error) {
 	return command(ctx, "dconf", args...)
 }
 
+// UpdateCACertificates implements System. It runs like a package tool: the hooks below
+// /etc/ca-certificates/update.d/ inherit the output pipes, so only killing the process group bounds the run to
+// TriggerTimeout.
+func (o OS) UpdateCACertificates(ctx context.Context) (string, int, error) {
+	if o.testRoot() {
+		return "", -1, errTestRoot
+	}
+	return packageCommand(ctx, TriggerTimeout, nil, "update-ca-certificates")
+}
+
 // Gpasswd implements System.
 func (o OS) Gpasswd(ctx context.Context, args ...string) (string, int, error) {
 	if o.testRoot() {

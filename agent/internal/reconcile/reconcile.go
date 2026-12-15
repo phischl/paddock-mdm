@@ -91,6 +91,8 @@ type System interface {
 	EvalSymlinks(path string) (string, error)
 	// Dconf runs dconf (update: compile the system databases).
 	Dconf(ctx context.Context, args ...string) (output string, exit int, err error)
+	// UpdateCACertificates runs update-ca-certificates without arguments (plan M22 decision 11).
+	UpdateCACertificates(ctx context.Context) (output string, exit int, err error)
 	// Gpasswd runs gpasswd (-d <user> <group>).
 	Gpasswd(ctx context.Context, args ...string) (output string, exit int, err error)
 	// Rename renames a file within the file system (rename(2)).

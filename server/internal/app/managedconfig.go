@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -83,18 +85,21 @@ func (m *ManagedConfig) GetFile(ctx context.Context, id uuid.UUID) (pgstore.Mana
 }
 
 // FileInput are the fields of a managed file; nil keeps the current value on update (Path, Mode, Owner, Group,
-// Content) or means "organization-wide" on create (DeviceGroupID).
+// Content, ContentEncoding, Triggers) or means "organization-wide" on create (DeviceGroupID); on create a nil
+// ContentEncoding is text and nil Triggers none.
 type FileInput struct {
-	DeviceGroupID *uuid.UUID
-	Path          *string
-	Mode          *string
-	Owner         *string
-	Group         *string
-	Content       *string
+	DeviceGroupID   *uuid.UUID
+	Path            *string
+	Mode            *string
+	Owner           *string
+	Group           *string
+	Content         *string
+	ContentEncoding *string
+	Triggers        *[]string
 }
 
-// CreateFile defines a managed file (audited: managed_file.created). A file on a sensitive path needs an organization
-// administrator with a step-up (ADR 0034 decision 2).
+// CreateFile defines a managed file (audited: managed_file.created). A file on a sensitive path, with triggers or with
+// base64 content needs an organization administrator with a step-up (ADR 0034 decision 2, ADR 0062 decision 3).
 func (m *ManagedConfig) CreateFile(ctx context.Context, in FileInput, opts ...WriteOptions) (pgstore.ManagedFile, error) {
 	var f pgstore.ManagedFile
 	spec := SpecManagedFileCreate
@@ -107,6 +112,7 @@ func (m *ManagedConfig) CreateFile(ctx context.Context, in FileInput, opts ...Wr
 		next := pgstore.ManagedFile{
 			Path: deref(in.Path, ""), Mode: deref(in.Mode, "0644"), Owner: deref(in.Owner, "root"),
 			Grp: deref(in.Group, "root"), Content: deref(in.Content, ""),
+			ContentEncoding: deref(in.ContentEncoding, managedconfig.EncodingText), Triggers: deref(in.Triggers, []string{}),
 		}
 		recordFile(rec, next, in.DeviceGroupID, roots)
 		tier, err := validateFile(next, roots)
@@ -118,6 +124,9 @@ func (m *ManagedConfig) CreateFile(ctx context.Context, in FileInput, opts ...Wr
 				return err
 			}
 		}
+		if err := requireBase64Slot(ctx, q, uuid.Nil, next); err != nil {
+			return err
+		}
 		if err := requireGroups(ctx, q, optionalID(in.DeviceGroupID)); err != nil {
 			return err
 		}
@@ -128,8 +137,8 @@ func (m *ManagedConfig) CreateFile(ctx context.Context, in FileInput, opts ...Wr
 		at, by := confirmation(ctx, tier == policy.TierSensitive)
 		f, err = q.InsertManagedFile(ctx, pgstore.InsertManagedFileParams{
 			ID: uuid.Must(uuid.NewV7()), OrganizationID: org, DeviceGroupID: nullID(in.DeviceGroupID), Path: next.Path,
-			Mode: next.Mode, Owner: next.Owner, Grp: next.Grp, Content: next.Content, SensitiveConfirmedAt: at,
-			SensitiveConfirmedBy: by,
+			Mode: next.Mode, Owner: next.Owner, Grp: next.Grp, Content: next.Content, ContentEncoding: next.ContentEncoding,
+			Triggers: next.Triggers, SensitiveConfirmedAt: at, SensitiveConfirmedBy: by,
 		})
 		if db.IsUniqueViolation(err, "") {
 			return problem.AlreadyExists.WithDetail("this path is already managed in this scope")
@@ -144,9 +153,9 @@ func (m *ManagedConfig) CreateFile(ctx context.Context, in FileInput, opts ...Wr
 	return f, err
 }
 
-// UpdateFile changes a managed file; its scope is fixed (audited: managed_file.updated). A file that is on a
-// sensitive path afterwards, or a change of a file that was on one, needs an organization administrator with a
-// step-up (ADR 0034 decision 2).
+// UpdateFile changes a managed file; its scope is fixed (audited: managed_file.updated). A file that is sensitive
+// afterwards (path, triggers or base64 content), or a change of a file that was, needs an organization administrator
+// with a step-up (ADR 0034 decision 2, ADR 0062 decision 3).
 func (m *ManagedConfig) UpdateFile(ctx context.Context, id uuid.UUID, in FileInput, opts ...WriteOptions) (pgstore.ManagedFile, error) {
 	var f pgstore.ManagedFile
 	spec := SpecManagedFileUpdate
@@ -163,6 +172,7 @@ func (m *ManagedConfig) UpdateFile(ctx context.Context, id uuid.UUID, in FileInp
 		next := old
 		next.Path, next.Mode, next.Owner = deref(in.Path, old.Path), deref(in.Mode, old.Mode), deref(in.Owner, old.Owner)
 		next.Grp, next.Content = deref(in.Group, old.Grp), deref(in.Content, old.Content)
+		next.ContentEncoding, next.Triggers = deref(in.ContentEncoding, old.ContentEncoding), deref(in.Triggers, old.Triggers)
 		rec.SetTarget(audit.Target{Type: "managed_file", ID: id.String(), Display: next.Path})
 		recordFile(rec, next, groupPtr(old.DeviceGroupID), roots)
 		rec.SetParam("content_changed", next.Content != old.Content)
@@ -173,16 +183,19 @@ func (m *ManagedConfig) UpdateFile(ctx context.Context, id uuid.UUID, in FileInp
 		if err != nil {
 			return err
 		}
-		oldTier, _ := policy.Classify(old.Path, old.Mode, roots)
+		oldTier := ManagedFileTier(old, roots)
 		if tier == policy.TierSensitive || (oldTier == policy.TierSensitive && fileChanged(old, next)) {
 			if err := requireSensitiveFile(ctx, q, rec); err != nil {
 				return err
 			}
 		}
+		if err := requireBase64Slot(ctx, q, id, next); err != nil {
+			return err
+		}
 		at, by := confirmation(ctx, tier == policy.TierSensitive)
 		f, err = q.UpdateManagedFile(ctx, pgstore.UpdateManagedFileParams{
 			ID: id, Path: next.Path, Mode: next.Mode, Owner: next.Owner, Grp: next.Grp, Content: next.Content,
-			SetSensitive: true, SensitiveConfirmedAt: at, SensitiveConfirmedBy: by,
+			ContentEncoding: next.ContentEncoding, Triggers: next.Triggers, SetSensitive: true, SensitiveConfirmedAt: at, SensitiveConfirmedBy: by,
 		})
 		if db.IsUniqueViolation(err, "") {
 			return problem.AlreadyExists.WithDetail("this path is already managed in this scope")
@@ -222,12 +235,50 @@ func recordFile(rec Recorder, f pgstore.ManagedFile, group *uuid.UUID, roots []s
 	rec.SetParam("mode", f.Mode)
 	rec.SetParam("owner", f.Owner)
 	rec.SetParam("group", f.Grp)
-	tier, _ := policy.Classify(f.Path, f.Mode, roots)
-	rec.SetParam("tier", string(tier))
+	rec.SetParam("content_encoding", f.ContentEncoding)
+	rec.SetParam("triggers", f.Triggers)
+	rec.SetParam("tier", string(ManagedFileTier(f, roots)))
 }
 
-// validateFile checks a definition and returns the tier of its path under the organization's operator roots; a denied
-// path is problem.PathNotAllowed.
+// ManagedFileTier is the tier of a definition: the tier of its path under the organization's operator roots, raised to
+// sensitive for a file with triggers or base64 content (ADR 0062 decision 3). A malformed path or mode is "".
+func ManagedFileTier(f pgstore.ManagedFile, roots []string) policy.Tier {
+	tier, err := policy.Classify(f.Path, f.Mode, roots)
+	if err != nil {
+		return ""
+	}
+	if tier == policy.TierOrdinary && (len(f.Triggers) > 0 || f.ContentEncoding == managedconfig.EncodingBase64) {
+		return policy.TierSensitive
+	}
+	return tier
+}
+
+// requireBase64Slot refuses a definition with base64 content when the organization has MaxBase64Files others already,
+// or when the decoded bytes of the others plus this one exceed MaxBase64BytesPerOrg (problem.LimitReached, plan M22
+// decisions 5 and 65); id is the definition an update changes, uuid.Nil on create. Every write path that stores base64
+// content calls it: create, update, declarative apply and change-set revert, and a change request through them.
+func requireBase64Slot(ctx context.Context, q *pgstore.Queries, id uuid.UUID, f pgstore.ManagedFile) error {
+	if f.ContentEncoding != managedconfig.EncodingBase64 {
+		return nil
+	}
+	if err := q.LockBase64ManagedFiles(ctx); err != nil {
+		return fmt.Errorf("lock base64 managed files: %w", err)
+	}
+	usage, err := q.Base64ManagedFileUsage(ctx, id)
+	if err != nil {
+		return fmt.Errorf("count base64 managed files: %w", err)
+	}
+	if usage.Files >= managedconfig.MaxBase64Files {
+		return problem.LimitReached.WithDetail(fmt.Sprintf("an organization has at most %d managed files with base64 content", managedconfig.MaxBase64Files))
+	}
+	if usage.Bytes+managedconfig.Base64DecodedSize(f.Content) > managedconfig.MaxBase64BytesPerOrg {
+		return problem.LimitReached.WithDetail("the managed files with base64 content of an organization decode to at most 4 MiB in total")
+	}
+	return nil
+}
+
+// validateFile checks a definition and returns its tier (fileTier); a denied path is problem.PathNotAllowed, invalid
+// content, encoding, triggers or CA certificates problem.InvalidRequestUnprocessed (plan M22 decision 5).
 func validateFile(f pgstore.ManagedFile, roots []string) (policy.Tier, error) {
 	if err := policy.ValidatePath(f.Path); err != nil {
 		return policy.TierDenied, problem.PathNotAllowed.WithDetail(err.Error())
@@ -239,15 +290,35 @@ func validateFile(f pgstore.ManagedFile, roots []string) (policy.Tier, error) {
 	}
 	for _, err := range []error{
 		policy.ValidateMode(f.Mode), policy.ValidateOwner(f.Owner), policy.ValidateOwner(f.Grp),
-		managedconfig.ValidateContent(f.Content),
 	} {
 		if err != nil {
 			return "", problem.InvalidRequest.WithDetail(err.Error())
 		}
 	}
-	tier, err := policy.Classify(f.Path, f.Mode, roots)
-	if err != nil || tier == policy.TierDenied {
+	// Text content keeps its 400 of before; the rules of plan M22 decision 5 answer 422.
+	if f.ContentEncoding == managedconfig.EncodingText {
+		if err := managedconfig.ValidateContent(f.Content); err != nil {
+			return "", problem.InvalidRequest.WithDetail(err.Error())
+		}
+	}
+	data, err := managedconfig.ValidateEncodedContent(f.Content, f.ContentEncoding)
+	if err != nil {
+		return "", problem.InvalidRequestUnprocessed.WithDetail(err.Error())
+	}
+	if err := policy.ValidateTriggers(f.Triggers); err != nil {
+		return "", problem.InvalidRequestUnprocessed.WithDetail(err.Error())
+	}
+	tier := ManagedFileTier(f, roots)
+	if tier == "" || tier == policy.TierDenied {
 		return policy.TierDenied, problem.PathNotAllowed.WithDetail(policy.ErrPathNotAllowed.Error())
+	}
+	if strings.HasPrefix(f.Path, policy.CARoot) {
+		if err := policy.ValidateCAFile(f.Path, f.Mode, f.Owner, f.Grp); err != nil {
+			return "", problem.InvalidRequestUnprocessed.WithDetail(err.Error())
+		}
+		if err := managedconfig.ValidateCACertificates(data); err != nil {
+			return "", problem.InvalidRequestUnprocessed.WithDetail(err.Error())
+		}
 	}
 	return tier, nil
 }
@@ -267,7 +338,7 @@ func (m *ManagedConfig) ConfirmSensitive(ctx context.Context, id uuid.UUID) (pgs
 		if err != nil {
 			return err
 		}
-		tier, _ := policy.Classify(cur.Path, cur.Mode, roots)
+		tier := ManagedFileTier(cur, roots)
 		rec.SetTarget(audit.Target{Type: "managed_file", ID: id.String(), Display: cur.Path})
 		rec.SetParam("path", cur.Path)
 		rec.SetParam("device_group_id", idParam(groupPtr(cur.DeviceGroupID)))
@@ -285,7 +356,7 @@ func (m *ManagedConfig) ConfirmSensitive(ctx context.Context, id uuid.UUID) (pgs
 // fileChanged reports whether any field of a definition changes.
 func fileChanged(old, next pgstore.ManagedFile) bool {
 	return old.Path != next.Path || old.Mode != next.Mode || old.Owner != next.Owner || old.Grp != next.Grp ||
-		old.Content != next.Content
+		old.Content != next.Content || old.ContentEncoding != next.ContentEncoding || !slices.Equal(old.Triggers, next.Triggers)
 }
 
 // requireSensitiveFile is the rule of ADR 0034 decision 2 for tier-S paths: an organization administrator with a

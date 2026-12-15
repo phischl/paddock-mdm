@@ -253,9 +253,12 @@ func (r *ReleaseImports) fetch(ctx context.Context, version string) ([]HostArtif
 		if err != nil {
 			return nil, nil, err
 		}
-		sig, err := r.download(ctx, assets[want.Name+".minisig"], githubreleases.MaxMinisigBytes)
+		sig, err := r.source.Download(ctx, assets[want.Name+".minisig"], githubreleases.MaxMinisigBytes)
+		if errors.Is(err, githubreleases.ErrTooLarge) {
+			return nil, nil, problem.InvalidRequest.WithDetail(want.Name + ".minisig exceeds 4 KiB; " + errOnlyEd25519)
+		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, sourceProblem(err)
 		}
 		if want.Package == "" {
 			if _, err := r.verify(r.releases.verify, want, body, sig, version); err != nil {
@@ -293,6 +296,9 @@ func (r *ReleaseImports) download(ctx context.Context, a githubreleases.Asset, m
 func (r *ReleaseImports) verify(verify VerifyRelease, a agentrelease.SourceAsset, body, sig []byte, version string) (string, error) {
 	if len(body) == 0 {
 		return "", problem.InvalidRequest.WithDetail(a.Name + " is empty")
+	}
+	if kindErr := checkSignatureKind(sig); kindErr != nil {
+		return "", problem.InvalidRequest.WithDetail(a.Name + ": " + problem.From(kindErr).Detail)
 	}
 	comment, err := checkFile(verify, a.Package, a.Arch, body, base64.StdEncoding.EncodeToString(sig))
 	if err != nil {

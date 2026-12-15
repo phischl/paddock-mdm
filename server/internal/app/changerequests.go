@@ -23,6 +23,9 @@ var (
 	SpecChangeRequestApprove = ActionSpec{Code: audit.CodeChangeRequestApproved, AllowedRoles: RolesAdmin, RequiresStepUp: true}
 	SpecChangeRequestReject  = ActionSpec{Code: audit.CodeChangeRequestRejected, AllowedRoles: RolesAdmin}
 	SpecChangeRequestCancel  = ActionSpec{Code: audit.CodeChangeRequestCancelled, AllowedRoles: RolesAdmin}
+	// SpecChangeRequestOutcomeUnknown ends a marked request whose execution was not recorded (system principal only,
+	// plan M21 amendment 2026-12-15 a, P5).
+	SpecChangeRequestOutcomeUnknown = ActionSpec{Code: audit.CodeChangeRequestOutcomeUnknown}
 )
 
 // ChangeOperation is one stored operation bound to its decoded input, from the registry of the admin API
@@ -220,7 +223,9 @@ const changeRequestBookkeepingTimeout = 30 * time.Second
 // change_request.approved) and executes it at once in this order (plan M21 decision 28): the approval is recorded,
 // the stored fingerprint is compared with the target's current one (different: failed with stale_request), the
 // operation runs with the approver's context marked by WithChangeRequest, and the request ends executed (with the
-// executed action's event ID) or failed (with the problem code). Both outcomes return the request without an error.
+// executed action's event ID) or failed (with the problem code, or with outcome_unknown when the change of an operation
+// with an identity provider step committed but its end could not be recorded). Every outcome returns the request
+// without an error.
 func (c *ChangeRequests) Approve(ctx context.Context, id uuid.UUID, resolve ChangeOperationResolver) (pgstore.ChangeRequest, error) {
 	spec := SpecChangeRequestApprove
 	spec.Target = &audit.Target{Type: "change_request", ID: id.String()}
@@ -256,6 +261,9 @@ func (c *ChangeRequests) Approve(ctx context.Context, id uuid.UUID, resolve Chan
 	// A client that disconnects after the execution must not leave the request claimed until the interruption sweep.
 	bookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), changeRequestBookkeepingTimeout)
 	defer cancel()
+	if m.outcomeUnknown {
+		return c.approvedOutcomeUnknown(bookCtx, claimed)
+	}
 	err = c.org.InOrg(bookCtx, func(ctx context.Context, q *pgstore.Queries) error {
 		if m.finished && execErr == nil {
 			r, err := q.GetChangeRequest(ctx, id)
@@ -281,6 +289,62 @@ func (c *ChangeRequests) Approve(ctx context.Context, id uuid.UUID, resolve Chan
 		return out, fmt.Errorf("finish change request %s: %w", id, err)
 	}
 	return out, nil
+}
+
+// approvedOutcomeUnknown ends the approved request r whose change committed with its marker while the transaction that
+// records its execution failed (plan M21 amendment 2026-12-15 a, P3). When the round ended it first, the request is
+// read as the round left it. An error leaves the request to the round.
+func (c *ChangeRequests) approvedOutcomeUnknown(ctx context.Context, r pgstore.ChangeRequest) (pgstore.ChangeRequest, error) {
+	p, _ := principal.From(ctx)
+	sys := principal.With(ctx, principal.Principal{Kind: principal.KindSystem, Display: "api", OrganizationID: p.OrganizationID})
+	out, ended, err := c.endOutcomeUnknown(sys, r, nil)
+	if err != nil {
+		return out, fmt.Errorf("finish change request %s: %w", r.ID, err)
+	}
+	if ended {
+		return out, nil
+	}
+	err = c.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+		var err error
+		out, err = q.GetChangeRequest(ctx, r.ID)
+		return err
+	})
+	if err != nil {
+		return out, fmt.Errorf("read change request %s: %w", r.ID, err)
+	}
+	return out, nil
+}
+
+// endOutcomeUnknown ends the marked request r failed with result_code outcome_unknown and records
+// change_request.outcome_unknown exactly once, in the same transaction (plan M21 amendment 2026-12-15 a, P5). ctx
+// carries a system principal of the request's organization. claimedBefore is nil on the approval's path and bounds the
+// claim's age in the round. ended is false when the request was not in the guarded state (another path ended it).
+func (c *ChangeRequests) endOutcomeUnknown(ctx context.Context, r pgstore.ChangeRequest,
+	claimedBefore *time.Time) (out pgstore.ChangeRequest, ended bool, err error) {
+	code := changerequest.ResultOutcomeUnknown
+	ended, err = c.runner.RecordOnceInScope(ctx, ScopeOrg, SpecChangeRequestOutcomeUnknown,
+		func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error) {
+			row, err := q.EndChangeRequestOutcomeUnknown(ctx, pgstore.EndChangeRequestOutcomeUnknownParams{
+				ID: r.ID, ResultCode: &code, ClaimedBefore: claimedBefore})
+			if db.IsNoRows(err) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			changeRequestParams(rec, row)
+			rec.SetParam("requested_by", row.RequestedByName)
+			if row.DecidedByName != nil {
+				rec.SetParam("approved_by", *row.DecidedByName)
+			}
+			rec.SetParam("attempt_event_id", row.AttemptActionID.UUID.String())
+			out = row
+			return true, nil
+		})
+	if err != nil {
+		return pgstore.ChangeRequest{}, false, err
+	}
+	return out, ended, nil
 }
 
 // execute runs a claimed request. The marker it returns tells how the execution ended: stale (the target changed),
@@ -374,14 +438,16 @@ func (c *ChangeRequests) close(ctx context.Context, spec ActionSpec, id uuid.UUI
 }
 
 // Expire ends the context organization's open requests past their expiry (system principal, plan M21 decision 29;
-// audited: change_request.expired per request) and returns how many it expired.
+// audited: change_request.expired per request, change_request.outcome_unknown for a marked one) and returns how many
+// it ended.
 func (c *ChangeRequests) Expire(ctx context.Context, now time.Time) (int, error) {
 	if p, ok := principal.From(ctx); !ok || p.Kind != principal.KindSystem {
 		return 0, problem.Unauthenticated
 	}
 	// A claimed request whose execution did not finish within an hour was interrupted (the server stopped); the next
 	// round after that hour ends it failed with result_code interrupted, regardless of its expires_at
-	// (ExpireChangeRequest).
+	// (ExpireChangeRequest); one whose change committed with its marker ends with outcome_unknown instead (plan M21
+	// amendment 2026-12-15 a, P4).
 	claimedBefore := now.Add(-time.Hour)
 	var due []pgstore.ChangeRequest
 	if err := c.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
@@ -395,6 +461,17 @@ func (c *ChangeRequests) Expire(ctx context.Context, now time.Time) (int, error)
 	expired := 0
 	var errs []error
 	for _, r := range due {
+		if r.DecidedBy.Valid && r.AttemptActionID.Valid {
+			_, done, err := c.endOutcomeUnknown(ctx, r, &claimedBefore)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("end change request %s: %w", r.ID, err))
+				continue
+			}
+			if done {
+				expired++
+			}
+			continue
+		}
 		spec := ActionSpec{Code: audit.CodeChangeRequestExpired, Params: map[string]any{"requested_by": r.RequestedByName}}
 		done, err := c.runner.RecordOnceInScope(ctx, ScopeOrg, spec, func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error) {
 			changeRequestParams(rec, r)

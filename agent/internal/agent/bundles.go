@@ -81,8 +81,9 @@ func (a *Agent) handleBundle(ctx context.Context, ref *protocol.BundleRef) {
 	a.event(protocol.EventBundleApplied, rep)
 }
 
-// drift re-plans the current bundle and corrects what changed locally (plan M2b decision 11); a report-only bundle
-// is neither planned nor corrected (plan M11 decision 9), its report came with the bundle.
+// drift re-plans the current bundle and corrects what changed locally (plan M2b decision 11) and retries the
+// pending triggers whose backoff ended (plan M22 decisions 12 and 75); a report-only bundle is neither planned nor corrected (plan M11 decision
+// 9), its report came with the bundle.
 func (a *Agent) drift(ctx context.Context) {
 	if a.current == nil {
 		return
@@ -92,7 +93,7 @@ func (a *Agent) drift(ctx context.Context) {
 		return
 	}
 	ids := apply.Drifted(a.d.Applier.Plan(ctx, a.current))
-	if len(ids) == 0 {
+	if len(ids) == 0 && !a.d.Applier.TriggersDue() {
 		return
 	}
 	rep := a.d.Applier.ApplyResources(ctx, a.current, ids)

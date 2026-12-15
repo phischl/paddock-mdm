@@ -1,8 +1,8 @@
 -- name: InsertManagedFile :one
-INSERT INTO managed_file (id, organization_id, device_group_id, path, mode, owner, grp, content, sensitive_confirmed_at,
-  sensitive_confirmed_by)
-VALUES (@id, @organization_id, sqlc.narg(device_group_id), @path, @mode, @owner, @grp, @content,
-  sqlc.narg(sensitive_confirmed_at), sqlc.narg(sensitive_confirmed_by))
+INSERT INTO managed_file (id, organization_id, device_group_id, path, mode, owner, grp, content, content_encoding,
+  triggers, sensitive_confirmed_at, sensitive_confirmed_by)
+VALUES (@id, @organization_id, sqlc.narg(device_group_id), @path, @mode, @owner, @grp, @content, @content_encoding,
+  @triggers::text[], sqlc.narg(sensitive_confirmed_at), sqlc.narg(sensitive_confirmed_by))
 RETURNING *;
 
 -- name: GetManagedFile :one
@@ -33,11 +33,24 @@ SELECT count(*) FROM (
 ) matching;
 
 -- name: UpdateManagedFile :one
-UPDATE managed_file SET path = @path, mode = @mode, owner = @owner, grp = @grp, content = @content, updated_at = now(),
+UPDATE managed_file SET path = @path, mode = @mode, owner = @owner, grp = @grp, content = @content,
+  content_encoding = @content_encoding, triggers = @triggers::text[], updated_at = now(),
   sensitive_confirmed_at = CASE WHEN @set_sensitive::bool THEN sqlc.narg(sensitive_confirmed_at) ELSE sensitive_confirmed_at END,
   sensitive_confirmed_by = CASE WHEN @set_sensitive::bool THEN sqlc.narg(sensitive_confirmed_by) ELSE sensitive_confirmed_by END
 WHERE id = @id
 RETURNING *;
+
+-- name: LockBase64ManagedFiles :exec
+-- Serializes the writes of managed files with base64 content in the transaction's organization, so two concurrent
+-- writes cannot both take the last of the MaxBase64Files slots. Released at the end of the transaction.
+SELECT pg_advisory_xact_lock(hashtextextended('managed_file_base64:' || current_setting('paddock.org_id'), 0));
+
+-- name: Base64ManagedFileUsage :one
+-- The number and the decoded bytes of the organization's managed files with base64 content, but the one with id (the
+-- file an update changes), for the limits of plan M22 decisions 5 and 65. The content is strict padded base64.
+SELECT count(*)::bigint AS files,
+  coalesce(sum(octet_length(content) / 4 * 3 - (octet_length(content) - octet_length(rtrim(content, '=')))), 0)::bigint AS bytes
+FROM managed_file WHERE content_encoding = 'base64' AND id <> @id;
 
 -- name: ConfirmManagedFileSensitive :one
 UPDATE managed_file SET sensitive_confirmed_at = now(), sensitive_confirmed_by = sqlc.narg(confirmed_by)

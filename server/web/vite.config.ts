@@ -23,6 +23,11 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // One isolated jsdom + Vuetify worker per file costs about 2.4 s of startup and a full CPU while it mounts.
+    // Vitest's default of cores - 1 (21 on the 22-core development host) made tests that mount App.vue take 4 to 5 s
+    // under load, right at the 5 s default timeout (PDK-1374). Six workers measured 1 to 2 s per test at higher
+    // load with the same total run time, so the default timeout stays.
+    maxWorkers: 6,
     include: ['src/**/*.test.ts'],
     setupFiles: ['src/__tests__/setup.ts'],
     // Vuetify ships CSS imports in its modules; Vite must process them.

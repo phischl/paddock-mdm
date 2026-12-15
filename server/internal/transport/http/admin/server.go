@@ -68,6 +68,7 @@ type Deps struct {
 	ConfigStatus    *app.ConfigStatus
 	Updates         *app.Updates
 	RebootPolicies  *app.RebootPolicies
+	DesktopPolicies *app.DesktopPolicies
 	RolloutSettings *app.RolloutSettings
 	ConfigRollouts  *app.ConfigRollouts
 	Privacy         *app.Privacy
@@ -193,6 +194,8 @@ var privileged = map[string]struct {
 	"DELETE /api/v1/device-groups/{id}/maintenance-window":                 {app.ScopeOrg, app.SpecMaintenanceWindowDelete},
 	"PUT /api/v1/device-groups/{id}/reboot-policy":                         {app.ScopeOrg, app.SpecRebootPolicySet},
 	"DELETE /api/v1/device-groups/{id}/reboot-policy":                      {app.ScopeOrg, app.SpecRebootPolicyDelete},
+	"PUT /api/v1/device-groups/{id}/desktop-policy":                        {app.ScopeOrg, app.SpecDesktopPolicySet},
+	"DELETE /api/v1/device-groups/{id}/desktop-policy":                     {app.ScopeOrg, app.SpecDesktopPolicyDelete},
 	"POST /api/platform/v1/organizations":                                  {app.ScopePlatform, app.SpecOrganizationCreate},
 	"POST /api/platform/v1/sessions/end-all":                               {app.ScopePlatform, app.SpecSessionsEndAll},
 	"POST /api/platform/v1/openbao/auto-unseal/enable":                     {app.ScopePlatform, app.SpecAutoUnsealEnable},
@@ -284,6 +287,7 @@ var privileged = map[string]struct {
 	"DELETE /api/v1/config-secrets/{id}":                                   {app.ScopeOrg, app.SpecConfigSecretDelete},
 	"PUT /api/v1/settings/updates":                                         {app.ScopeOrg, app.SpecUpdateSettings},
 	"PUT /api/v1/settings/reboot":                                          {app.ScopeOrg, app.SpecRebootSettings},
+	"PUT /api/v1/settings/desktop":                                         {app.ScopeOrg, app.SpecDesktopSettings},
 	"PUT /api/v1/settings/privacy":                                         {app.ScopeOrg, app.SpecPrivacySettings},
 	"PUT /api/v1/settings/patch-sla":                                       {app.ScopeOrg, app.SpecPatchSLASettings},
 	"PUT /api/v1/settings/baseline":                                        {app.ScopeOrg, app.SpecBaselineSettings},
@@ -403,7 +407,7 @@ func NewHandler(d Deps) http.Handler {
 		devices: d.Devices, managed: d.Managed, releases: d.Releases, users: d.Users, userOffboardings: d.UserOffboardings, userGroups: d.UserGroups,
 		logins: d.Logins, loginSettings: d.LoginSettings, watchedUnits: d.WatchedUnits, configSecrets: d.ConfigSecrets, loginHistory: d.LoginHistory, agentUpdates: d.AgentUpdates, uninstalls: d.Uninstalls, conversions: d.Conversions, privileges: d.Privileges, commands: d.Commands, handovers: d.Handovers,
 		localAdmin: d.LocalAdmin, autoinstall: d.Autoinstall, disk: d.Disk, recoveryExports: d.RecoveryExports, revocations: d.Revocations, dms: d.DMS,
-		inventory: d.Inventory, configStatus: d.ConfigStatus, updates: d.Updates, reboot: d.RebootPolicies, rolloutSettings: d.RolloutSettings, configRollouts: d.ConfigRollouts, privacy: d.Privacy, readAudit: d.ReadAudit, attention: d.Attention, findings: d.Findings, notifications: d.Notifications, accountList: d.AccountList, overview: d.Overview, apiTokens: d.APITokens, softwareSources: d.SoftwareSources, softwarePackages: d.SoftwarePackages, softwareCatalog: d.SoftwareCatalog, softwareRequests: d.SoftwareRequests, softwareStatus: d.SoftwareStatus, compileWarnings: d.CompileWarnings, backupTargets: d.BackupTargets, backupSchedule: d.BackupSchedule, backupRuns: d.BackupRuns, backupRestorePlans: d.BackupRestorePlans,
+		inventory: d.Inventory, configStatus: d.ConfigStatus, updates: d.Updates, reboot: d.RebootPolicies, desktop: d.DesktopPolicies, rolloutSettings: d.RolloutSettings, configRollouts: d.ConfigRollouts, privacy: d.Privacy, readAudit: d.ReadAudit, attention: d.Attention, findings: d.Findings, notifications: d.Notifications, accountList: d.AccountList, overview: d.Overview, apiTokens: d.APITokens, softwareSources: d.SoftwareSources, softwarePackages: d.SoftwarePackages, softwareCatalog: d.SoftwareCatalog, softwareRequests: d.SoftwareRequests, softwareStatus: d.SoftwareStatus, compileWarnings: d.CompileWarnings, backupTargets: d.BackupTargets, backupSchedule: d.BackupSchedule, backupRuns: d.BackupRuns, backupRestorePlans: d.BackupRestorePlans,
 		securityReview: d.SecurityReview,
 		accessReview:   d.AccessReview,
 		patchSLA:       d.PatchSLA, patchCompliance: d.PatchCompliance, baseline: d.Baseline, compliance: d.Compliance,
@@ -607,6 +611,17 @@ func PrivilegedRoles(pattern string) ([]principal.Role, bool) {
 // maxBodyBytes bounds the body of every admin API request without its own limit (plan M8s decision 32).
 const maxBodyBytes = 256 << 10
 
+// managedFileBodyBytes bounds the body of a managed file's create and update, and of a change request, which carries
+// such a body when four-eyes approval holds a sensitive file back (ADR 0061): the base64 of the largest binary file
+// (managedconfig.MaxBase64Bytes, about 683 KiB encoded) with the other fields (plan M22 decision 5).
+const managedFileBodyBytes = 1 << 20
+
+// changeRequestsPath is the collection of the four-eyes change requests.
+const changeRequestsPath = "/api/v1/change-requests"
+
+// managedFilesPath is the collection of the managed files.
+const managedFilesPath = "/api/v1/managed-files"
+
 // artifactUploadPrefix is the path prefix of the agent release uploads, whose handlers bound the body to
 // agentrelease.MaxArtifactBytes themselves.
 const artifactUploadPrefix = "/api/platform/v1/agent-releases/"
@@ -618,7 +633,7 @@ const artifactUploadDeadline = 30 * time.Minute
 // limitBody bounds request bodies one byte above their limit, so that a larger body is refused while it is read
 // (400 invalid_request, audited by rejected) and a body of exactly the limit reaches the use case: PUT /api/v1/config
 // at app.MaxDocumentBytes, the artifact uploads not at all, a package upload at maxPackageUploadBytes, every other
-// request at maxBodyBytes.
+// request at maxBodyBytes, a managed file's create and update and a change request at managedFileBodyBytes.
 func limitBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -627,11 +642,23 @@ func limitBody(next http.Handler) http.Handler {
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, artifactUploadPrefix):
 		case r.Method == http.MethodPost && r.URL.Path == packageUploadPath:
 			r.Body = http.MaxBytesReader(w, r.Body, maxPackageUploadBytes+1)
+		case managedFileWrite(r):
+			r.Body = http.MaxBytesReader(w, r.Body, managedFileBodyBytes+1)
 		default:
 			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes+1)
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// managedFileWrite reports a managed file's create (POST on the collection) or update (PATCH on one file), or the
+// creation of a change request (POST on its collection).
+func managedFileWrite(r *http.Request) bool {
+	if r.Method == http.MethodPost && (r.URL.Path == managedFilesPath || r.URL.Path == changeRequestsPath) {
+		return true
+	}
+	id, ok := strings.CutPrefix(r.URL.Path, managedFilesPath+"/")
+	return ok && r.Method == http.MethodPatch && id != "" && !strings.Contains(id, "/")
 }
 
 // strictMiddlewares wrap every operation of the admin API.
