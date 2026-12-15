@@ -73,6 +73,9 @@ func imagePins() map[string]PinInfo {
 		"GITLEAKS_IMAGE":         {Name: "gitleaks", GitHub: "gitleaks/gitleaks", Gates: []string{gateGitleaks}},
 		"TRIVY_IMAGE":            {Name: "trivy", GitHub: "aquasecurity/trivy", Gates: acc},
 		"NGINX_IMAGE":            {Name: "nginx", Gates: acc},
+
+		// Authentik documents no PostgreSQL 19 (ADR 0064 amendment 2026-12-10 point 5): its cluster follows the 18 line.
+		"AUTHENTIK_POSTGRES_IMAGE": {Name: "authentik_postgres", Line: "18.", Gates: []string{gateRestoreDrill, gateAuthentik, gateAcceptance}},
 	}
 }
 
