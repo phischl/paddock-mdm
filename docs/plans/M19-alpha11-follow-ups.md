@@ -494,7 +494,8 @@ the architect decision that PDK-1197 asked for. Point 4 replaces the removal dat
 
 ## Amendment 2026-12-15 b — a manifest without usable history starts its history at its own time (architect, PDK-1197a)
 
-Status: Proposed (architect, 2026-12-15); it becomes binding when main schedules PDK-1197a. It replaces the third
+Status: Accepted (architect, 2026-12-15; accepted by main on the same day with the conditions of point 5,
+decisions-alpha13 §M4). It replaces the third
 sentence of D2 point 2 ("A manifest without `schema_history` … is migrated by writing one entry with `since` = the
 oldest restorable point of the set") and closes point 5 of amendment 2026-12-15 a.
 
@@ -514,3 +515,9 @@ oldest restorable point of the set") and closes point 5 of amendment 2026-12-15 
 4. Alternatives rejected: refusing to overwrite an unparsable manifest (the set would stop describing new backups
    until an operator intervenes); keeping the old rule for the reader only (two rules for one field, and the reader
    is where the wrong schema is acted upon).
+5. **Conditions of the acceptance (main, decisions-alpha13 §M4).** (a) The refusal names the reason and the way
+   out: the point precedes the set's schema history, and the operator restores with the bundle of the release that
+   wrote the set (or chooses a later point). The existing preflight message of `restore.sh` says both and stays as
+   it is; a test pins both parts. (b) `docs/operations/upgrade.md` (the section of 0.1.0-alpha.13) and the changelog
+   fragment of PDK-1197a state the side effect of point 1 for sets written before 0.1.0-alpha.12. Both are part of
+   PDK-1197a's implementation.

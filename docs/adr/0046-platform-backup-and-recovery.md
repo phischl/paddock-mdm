@@ -274,10 +274,15 @@ be refused exactly when it is needed. A later removal needs a new architect deci
 
 ## Amendment 2026-12-15 b — a manifest without usable history (PDK-1197a, plan M19 amendment 2026-12-15 b)
 
-Status: Proposed (architect, 2026-12-15); binding when main schedules PDK-1197a.
+Status: Accepted (architect, 2026-12-15; accepted by main on the same day, decisions-alpha13 §M4).
 
 A manifest without `schema_history` has its schema in force from its own `generated_at`, no longer from the oldest
 restorable point of the set; earlier points report `schema.exact=false` and are refused by the restore preflight.
 A previous manifest that does not parse makes the backup role start a new history at the new manifest's
 `generated_at`. Both rules fail closed where the earlier ones could report an older schema for a point at which a
 newer one ran.
+
+Conditions of the acceptance: the refusal names the reason and the way out (restore with the bundle of the release
+that wrote the set, or choose a later point), and the upgrade document and the changelog of 0.1.0-alpha.13 state that
+a set written before 0.1.0-alpha.12 can be restored to a point in time only from its manifest's time on with a newer
+bundle.
