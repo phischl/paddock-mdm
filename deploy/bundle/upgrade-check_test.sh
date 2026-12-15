@@ -228,6 +228,30 @@ run 2 "missing directory" "$work/does-not-exist"
 run 2 "this directory" "$work/new"
 if [[ ! -e "$work/new/.env" ]]; then pass "needs no .env in this directory"; else fail ".env appeared in the new directory"; fi
 
+# Authentik 2026.11 needs a base URL: the item fails while the bundle's Compose files leave AUTHENTIK_WEB__BASE_URL
+# empty, passes once they set it, and is absent for an older Authentik.
+ak_ref=ghcr.io/goauthentik/server
+printf 'AUTHENTIK_IMAGE=%s:2026.11.0@sha256:3333333333333333333333333333333333333333333333333333333333333333\n' "$ak_ref" >>"$work/new/versions.env"
+printf 'services:\n  authentik-server:\n    environment:\n      AUTHENTIK_WEB__WORKERS: 4\n' >>"$work/new/compose.yaml"
+run 1 "Authentik 2026.11 without a base URL" "$work/old2"
+has "authentik FAIL names the setting" '^FAIL +authentik +Authentik 2026\.11\.0 needs a base URL .*AUTHENTIK_WEB__BASE_URL'
+printf 'services:\n  authentik-server:\n    environment:\n      AUTHENTIK_WEB__BASE_URL: ""\n' >>"$work/new/compose.prod.yaml"
+run 1 "Authentik 2026.11 with an empty base URL" "$work/old2"
+has "an empty value is a FAIL too" '^FAIL +authentik '
+# shellcheck disable=SC2016 # the Compose interpolation is written literally
+printf 'services:\n  authentik-server:\n    environment:\n      AUTHENTIK_WEB__BASE_URL: https://auth.${PADDOCK_DOMAIN}\n' >>"$work/new/compose.prod.yaml"
+run 0 "Authentik 2026.11 with a base URL" "$work/old2"
+has "authentik PASS" '^PASS +authentik +AUTHENTIK_WEB__BASE_URL is set'
+cp "$work/new/compose.prod.yaml" "$work/compose.prod.saved"
+printf 'services:\n  authentik-server:\n    environment:\n      AUTHENTIK_WEB__BASE_URL: ""\n' >>"$work/new/compose.prod.yaml"
+run 1 "Authentik 2026.11 with a later empty override" "$work/old2"
+has "a later empty override is a FAIL" '^FAIL +authentik '
+cp "$work/compose.prod.saved" "$work/new/compose.prod.yaml"
+sed -i "s#^AUTHENTIK_IMAGE=.*#AUTHENTIK_IMAGE=$ak_ref:2026.8.6@sha256:3333333333333333333333333333333333333333333333333333333333333333#" "$work/new/versions.env"
+sed -i '/AUTHENTIK_WEB__BASE_URL/d' "$work/new/compose.prod.yaml"
+run 0 "Authentik 2026.8 needs no base URL" "$work/old2"
+hasnt "no authentik item for 2026.8" '^(PASS|FAIL) +authentik '
+
 # build.sh ships what the check reads.
 "$here/build.sh" --version 0.1.0-alpha.7 --channel stable --images local --out "$work/b" >/dev/null 2>&1 || true
 if [[ -f "$work/b/paddock-deploy-0.1.0-alpha.7/RELEASES" ]]; then

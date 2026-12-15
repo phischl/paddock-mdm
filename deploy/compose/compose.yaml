@@ -391,6 +391,9 @@ services:
       # two let simultaneous logins queue for half a minute (docs/operations/capacity.md, "Authentik web workers").
       # authentik-worker inherits the setting and ignores it.
       AUTHENTIK_WEB__WORKERS: ${PADDOCK_AUTHENTIK_WEB_WORKERS:-4}
+      # Authentik 2026.11 refuses to start without a base URL and backfills the system setting only from this value; it is
+      # Authentik's public URL, as in PADDOCK_AUTHENTIK_URL (compose.prod.yaml sets the one without a port).
+      AUTHENTIK_WEB__BASE_URL: https://auth.${PADDOCK_DOMAIN:-paddock.localhost}:${PADDOCK_HTTPS_PORT:-8443}
       PADDOCK_PUBLIC_ADMIN_URL: ${PADDOCK_PUBLIC_ADMIN_URL:-https://admin.paddock.localhost:8443}
       # Exported from files by /paddock/entrypoint.sh so that no secret is visible in `docker inspect`.
       AUTHENTIK_BOOTSTRAP_PASSWORD_FROMFILE: /run/secrets/authentik_bootstrap_password
