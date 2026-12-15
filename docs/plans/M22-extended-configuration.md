@@ -1492,8 +1492,9 @@ out. Decisions 87–93; decision 86 is replaced and decision 85 renamed.
     2 KiB). When a carried Wi-Fi entry names a CA ID that the fresh render does not contain (the CA was replaced by
     resolution or no longer targets the device), the stored CA entry is carried with it. If the fresh render
     contains the CA ID, the fresh entry is used (one entry per ID). This keeps the trust the device already had; it
-    adds none. PDK-1187 additionally refuses to delete a CA certificate while a Wi-Fi profile references it (409
-    `in_use`). Agent defence (PDK-1188): a Wi-Fi entry whose `eap.ca_certificate_id` is missing from the bundle is
+    adds none. PDK-1187 additionally refuses to delete a CA certificate (409 `in_use`) while a Wi-Fi profile references
+    it **or** while any `device_published_secret_use` row of the organization names it (`spec -> 'ca' ->> 'id'`),
+    as decision 89a does for secrets, so a carried CA cannot outlive its deletion. Agent defence (PDK-1188): a Wi-Fi entry whose `eap.ca_certificate_id` is missing from the bundle is
     reported `failed`, and that profile's existing files are kept, never rewritten without the CA.
 89a. **Deleting a carried secret.** Decision 20 is extended: deleting a configuration secret returns 409 `in_use`
     also while any `device_published_secret_use.secret_ids` of the organization contains it. Otherwise the cascade
