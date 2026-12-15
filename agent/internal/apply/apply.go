@@ -26,7 +26,7 @@ var SchemaVersions = []int{bundle.SchemaVersion, bundle.SchemaVersion2}
 // order is the apply order of resource types: units may depend on files; sudo rights follow the login component
 // that resolves their users. The updates, software and hostname sections take the places of their types
 // (bundle.TypeUpdates, …); the hostname comes first so that everything after it runs under the device's name.
-var order = []string{bundle.TypeHostname, bundle.TypeTime, bundle.TypeFile, bundle.TypeSystemdUnit, bundle.TypeUpdates, bundle.TypeSoftware,
+var order = []string{bundle.TypeHostname, bundle.TypeTime, bundle.TypeFile, bundle.TypeSystemdUnit, bundle.TypeUpdates, bundle.TypeSoftware, bundle.TypeDesktop,
 	bundle.TypeLogin, bundle.TypeSudo}
 
 // ResourceError is one entry of Report.Errors.
@@ -68,6 +68,7 @@ type Applier struct {
 	recs      map[string]reconcile.Reconciler
 	updates   *reconcile.Updates
 	software  *reconcile.Software
+	desktop   *reconcile.Desktop
 	file      *reconcile.File
 	login     *reconcile.Login
 	inventory *reconcile.Inventory
@@ -137,6 +138,7 @@ func New(sys reconcile.System, managed *reconcile.Managed, events *reconcile.Eve
 		login:    login,
 		updates:  &reconcile.Updates{Sys: sys, Events: events},
 		software: &reconcile.Software{Sys: sys, Events: events},
+		desktop:  &reconcile.Desktop{Sys: sys},
 		recs: map[string]reconcile.Reconciler{
 			bundle.TypeFile: file, bundle.TypeSystemdUnit: &reconcile.Unit{Sys: sys}, bundle.TypeTime: &reconcile.Time{Sys: sys},
 			bundle.TypeLogin: login, bundle.TypeSudo: &reconcile.Sudo{Sys: sys, Events: events},
@@ -158,6 +160,12 @@ func (a *Applier) sorted(b *bundle.Bundle, keep func(bundle.Resource) bool) []bu
 		}
 		if typ == bundle.TypeSoftware {
 			if r, ok := a.softwareResource(b); ok && keep(r) {
+				out = append(out, r)
+			}
+			continue
+		}
+		if typ == bundle.TypeDesktop {
+			if r, ok := a.desktopResource(b); ok && keep(r) {
 				out = append(out, r)
 			}
 			continue
@@ -209,6 +217,20 @@ func (a *Applier) softwareResource(b *bundle.Bundle) (bundle.Resource, bool) {
 	return r, err == nil
 }
 
+// desktopResource is the desktop section as a resource; without the section, an empty one while Paddock's dconf files
+// are still on the device, so that the reconciler removes them (plan M22 decision 40).
+func (a *Applier) desktopResource(b *bundle.Bundle) (bundle.Resource, bool) {
+	spec := b.Desktop
+	if spec == nil {
+		if !a.desktop.Residue() {
+			return bundle.Resource{}, false
+		}
+		spec = &bundle.Desktop{}
+	}
+	r, err := bundle.DesktopResource(*spec)
+	return r, err == nil
+}
+
 // reconciler returns the reconciler of a resource type of bundle b.
 func (a *Applier) reconciler(b *bundle.Bundle, typ string) (reconcile.Reconciler, bool) {
 	if typ == bundle.TypeHostname {
@@ -225,6 +247,9 @@ func (a *Applier) reconciler(b *bundle.Bundle, typ string) (reconcile.Reconciler
 	}
 	if typ == bundle.TypeSoftware {
 		return a.software, true
+	}
+	if typ == bundle.TypeDesktop {
+		return a.desktop, true
 	}
 	rec, ok := a.recs[typ]
 	return rec, ok
