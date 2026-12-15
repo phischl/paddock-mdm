@@ -31,6 +31,10 @@ fleetd), and publish only the public key:
 minisign -G -p paddock-release.pub -s paddock-release.key   # offline; choose a strong passphrase
 ```
 
+The key must be an Ed25519 key: the agent accepts signature files of at most 4 KiB (ADR 0043 decision 5). The Go
+minisign command from version 0.4.0 creates post-quantum SLH-DSA keys by default, whose signatures are about 8 KB;
+with that tool add `-E` to `-G`.
+
 Then give the key to the release workflow (once, and again after a rotation):
 
 1. Create the GitHub environment `release` (*Settings → Environments*): deployment branches and tags *Selected* with
