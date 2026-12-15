@@ -267,20 +267,28 @@ func TestAttentionFleetdSilent(t *testing.T) {
 func TestAttentionBundleTooLarge(t *testing.T) {
 	alice := login(t, env.Alice)
 	d := activeDevice(t, alice, namedGroup(t, alice, "bundle too large"), "att-btl-"+uniqueSuffix())
-	ctx := testContext(t, time.Minute)
+	ctx := testContext(t, 3*time.Minute)
 	if _, _, err := d.Checkin(ctx); err != nil {
 		t.Fatal(err)
 	}
 	hostname := getDevice(t, alice, d.DeviceID).Hostname
 	db := ownerDB(t)
-	if _, err := db.Exec(ctx, `INSERT INTO compile_warning (organization_id, device_id, code, params)
-		SELECT organization_id, id, 'bundle_too_large', '{"bytes": 13000000, "limit": 12582912}' FROM device WHERE id = $1`, d.DeviceID); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
 		_, _ = db.Exec(context.Background(), "DELETE FROM compile_warning WHERE device_id = $1 AND code = 'bundle_too_large'", d.DeviceID)
 	})
 	q := url.Values{"q": {hostname}, "kind": {"bundle_too_large"}, "page_size": {"10"}}
+	// The device's first compile replaces every warning row of the device when it records its warnings, which can
+	// happen after its bundle is visible; the row is written until no compile removes it any more.
+	waitBundleVersion(t, alice, d.DeviceID)
+	eventually(t, "the bundle_too_large row stays", 30*time.Second, func() bool {
+		if _, err := db.Exec(ctx, `INSERT INTO compile_warning (organization_id, device_id, code, params)
+			SELECT organization_id, id, 'bundle_too_large', '{"bytes": 13000000, "limit": 12582912}' FROM device d WHERE id = $1
+			AND NOT EXISTS (SELECT 1 FROM compile_warning w WHERE w.device_id = d.id AND w.code = 'bundle_too_large')`, d.DeviceID); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Second)
+		return listCount(t, alice, "/api/v1/attention", q) == 1
+	})
 	readers := map[string]*env.Portal{
 		"org_admin":    alice,
 		"org_auditor":  login(t, env.Bob),
