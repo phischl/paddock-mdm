@@ -9,11 +9,16 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/phischl/paddock-mdm/pkg/bundle"
 )
 
 // Policy errors.
 var (
-	ErrPathNotAllowed = errors.New("path must be an absolute, normalized path below /etc/, /usr/local/etc/ or /opt/ and outside the denied paths")
+	ErrPathNotAllowed = errors.New("path must be an absolute, normalized path below /etc/, /usr/local/etc/, /opt/ or " + CARoot + " and outside the denied paths")
+	ErrCAFile         = errors.New("a file below " + CARoot + " must be named <name>.crt (lower-case letters, digits and hyphens), have mode 0644 and belong to root:root")
+	ErrInvalidTrigger = errors.New("a trigger must be systemd_daemon_reload, update_ca_certificates, dconf_update, reload_unit:<unit> or restart_unit:<unit> with a .service unit Paddock may control that is not session- or system-critical")
+	ErrTriggerList    = errors.New("a file names at most 4 triggers, each once")
 	ErrUnitNotAllowed = errors.New("unit must be a .service, .timer, .socket or .path unit not managed by Paddock, Himmelblau, Fleet (fleet*, orbit*), SSH, GDM or systemd")
 	ErrInvalidMode    = errors.New("mode must be four octal digits without setuid, setgid or sticky bit, e.g. 0644")
 	ErrInvalidOwner   = errors.New("owner and group must match ^[a-z_][a-z0-9_-]{0,31}$")
@@ -29,8 +34,15 @@ const (
 	TierDenied    Tier = "denied"    // refused by server and agent
 )
 
+// CARoot is the directory of the organization's CA certificates (ADR 0062 decision 2): only <name>.crt files with mode
+// 0644 owned by root:root, always sensitive. update-ca-certificates reads it below /usr/local/share/ca-certificates/.
+const CARoot = "/usr/local/share/ca-certificates/paddock/"
+
 // allowedRoots are the directories below which files may be managed.
-var allowedRoots = []string{"/etc/", "/usr/local/etc/", "/opt/"}
+var allowedRoots = []string{"/etc/", "/usr/local/etc/", "/opt/", CARoot}
+
+// caFileName is the name of a file directly below CARoot.
+var caFileName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}\.crt$`)
 
 // The path catalog of plan M8s §6.2. Denied paths belong to a protected area on the device (CLAUDE.md), to Paddock
 // or fleetd, to the patch management (/etc/apt/), or change the loader, the boot chain, the kernel or the identity
@@ -43,6 +55,9 @@ var (
 		"/etc/passwd", "/etc/shadow", "/etc/group", "/etc/gshadow", "/etc/default/orbit", "/etc/default/grub",
 		"/etc/ld.so.preload", "/etc/ld.so.conf", "/etc/krb5.conf", "/etc/login.defs", "/etc/shells", "/etc/securetty",
 		"/etc/environment", "/etc/sysctl.conf", "/etc/systemd/system.conf",
+		// The dconf profile and databases the desktop policy and the login notice own (plan M22 decision 3).
+		"/etc/dconf/profile/user", "/etc/dconf/db/local.d/00-paddock", "/etc/dconf/db/local.d/locks/00-paddock",
+		"/etc/dconf/db/gdm.d/91-paddock-desktop", "/etc/dconf/db/gdm.d/90-paddock-notice",
 	}
 	deniedDirs = []string{
 		"/etc/sudoers.d/", "/etc/pam.d/", "/etc/security/", "/etc/himmelblau/", "/etc/paddock/", "/opt/paddock/",
@@ -57,11 +72,13 @@ var (
 		// Type-wide drop-ins apply to every unit of their type, Paddock's own included (plan M8s decision 7h-bis).
 		"/etc/systemd/system/service.d/", "/etc/systemd/system/socket.d/", "/etc/systemd/system/timer.d/", "/etc/systemd/system/path.d/", "/etc/systemd/system/mount.d/", "/etc/systemd/system/automount.d/", "/etc/systemd/system/swap.d/", "/etc/systemd/system/target.d/", "/etc/systemd/system/slice.d/", "/etc/systemd/system/scope.d/",
 	}
-	deniedPrefixes = []string{
+	deniedPrefixes = append([]string{
 		"/etc/systemd/system/paddock", "/etc/systemd/system/orbit", "/etc/systemd/system/himmelblau",
 		"/etc/systemd/system/fleet", "/etc/systemd/system/ssh", "/etc/systemd/system/gdm",
 		"/etc/systemd/system/systemd-", "/etc/systemd/system/sudo",
-	}
+		// Connections and CA certificates of the network profiles (plan M22 decision 3).
+		"/etc/NetworkManager/system-connections/paddock-", CARoot + "net-",
+	}, triggerRefusedUnitPaths()...)
 	sensitiveFiles = []string{"/etc/crontab", "/etc/bash.bashrc", "/etc/logrotate.conf"}
 	sensitiveDirs  = []string{
 		"/etc/cron.d/", "/etc/cron.hourly/", "/etc/cron.daily/", "/etc/cron.weekly/", "/etc/cron.monthly/",
@@ -75,13 +92,20 @@ var (
 // malformed → error; outside the allowed roots → TierDenied; denied catalog → TierDenied; sensitive catalog →
 // TierSensitive; not below any operator root → TierSensitive; below an operator root but with an execute bit, a
 // script or shared-object suffix, or a path component ending in ".d" → TierSensitive; otherwise TierOrdinary (ADR
-// 0034 amendment 2026-10-16, plan M8s decision 7a).
+// 0034 amendment 2026-10-16, plan M8s decision 7a). A file below CARoot is TierSensitive with mode 0644 and
+// TierDenied with any other (ADR 0062 decision 3).
 func Classify(p, mode string, operatorRoots []string) (Tier, error) {
 	if !wellFormed(p) || !modePattern.MatchString(mode) {
 		return "", ErrPathNotAllowed
 	}
 	if denied(p) {
 		return TierDenied, nil
+	}
+	if strings.HasPrefix(p, CARoot) {
+		if mode != "0644" {
+			return TierDenied, nil
+		}
+		return TierSensitive, nil
 	}
 	if slices.Contains(sensitiveFiles, p) || inDirs(p, sensitiveDirs) {
 		return TierSensitive, nil
@@ -122,6 +146,9 @@ func denied(p string) bool {
 	if !below || slices.Contains(deniedFiles, p) || inDirs(p, deniedDirs) {
 		return true
 	}
+	if name, ok := strings.CutPrefix(p, CARoot); ok && !caFileName.MatchString(name) {
+		return true
+	}
 	return slices.ContainsFunc(deniedPrefixes, func(prefix string) bool { return strings.HasPrefix(p, prefix) })
 }
 
@@ -156,6 +183,8 @@ var neverOperator = []string{
 	"/etc/openldap/", "/etc/audisp/", "/etc/skel/", "/etc/csh*", "/etc/tcsh*", "/etc/ksh*", "/etc/php*",
 	// Service environment files and container runtimes (plan M8s fix round 3).
 	"/etc/sysconfig/", "/etc/docker/", "/etc/containers/",
+	// The CA root is always sensitive (ADR 0062 decision 3).
+	"/usr/local/share/",
 }
 
 // ValidateOperatorRoot checks one operator root (plan M8s decision 7b): a normalized directory of the form
@@ -195,6 +224,94 @@ func ValidateOperatorRoot(root string) error {
 			} else if related(entry) {
 				return ErrOperatorRoot
 			}
+		}
+	}
+	return nil
+}
+
+// ValidateCAFile checks the mode and ownership of a file below CARoot (ADR 0062 decision 2); any other path is valid.
+// The name is checked by ValidatePath and Classify.
+func ValidateCAFile(p, mode, owner, group string) error {
+	if strings.HasPrefix(p, CARoot) && (mode != "0644" || owner != "root" || group != "root") {
+		return ErrCAFile
+	}
+	return nil
+}
+
+// Trigger names (ADR 0062 decision 1, plan M22 decision 2). TriggerReloadUnit and TriggerRestartUnit are prefixes
+// followed by a unit name.
+const (
+	TriggerSystemdDaemonReload  = "systemd_daemon_reload"
+	TriggerUpdateCACertificates = "update_ca_certificates"
+	TriggerDconfUpdate          = "dconf_update"
+	TriggerReloadUnit           = "reload_unit:"
+	TriggerRestartUnit          = "restart_unit:"
+)
+
+// unitTriggerExceptions are the unit triggers whose unit ValidateUnit refuses but which are allowed anyway, and the
+// only ones (plan M22 decision 2): the units a managed SSH, resolver or time configuration needs.
+var unitTriggerExceptions = []string{
+	TriggerReloadUnit + "ssh.service", TriggerRestartUnit + "systemd-resolved.service",
+	TriggerRestartUnit + "systemd-timesyncd.service",
+}
+
+// triggerRefusedUnits is the closed list of unit name prefixes, compared lower-case, that a trigger never reloads or
+// restarts (plan M22 decision 71): the message bus and every D-Bus alias of a reserved unit (dbus-org.freedesktop.*),
+// the display managers, the per-user and per-login units and the emergency and rescue services. Restarting one ends
+// every session of the device or leaves it unusable. An addition needs an architect decision. NetworkManager and
+// polkit are deliberately absent: restarting them ends no session.
+var triggerRefusedUnits = []string{
+	"dbus", "display-manager", "gdm", "lightdm", "sddm", "user@", "user-runtime-dir@", "getty@", "autovt@",
+	"serial-getty@", "container-getty@", "console-getty", "emergency", "rescue",
+}
+
+// triggerRefusedUnitPaths are the unit file and drop-in paths below /etc/systemd/system/ of triggerRefusedUnits,
+// denied for managed files so a file cannot replace or extend such a unit either (plan M22 decision 71).
+func triggerRefusedUnitPaths() []string {
+	out := make([]string, 0, len(triggerRefusedUnits))
+	for _, u := range triggerRefusedUnits {
+		out = append(out, "/etc/systemd/system/"+u)
+	}
+	return out
+}
+
+// ValidateTrigger checks one trigger of a managed file: one of the three fixed names, or reload_unit:<unit> or
+// restart_unit:<unit> with a .service unit that passes ValidateUnit and is not in triggerRefusedUnits, or one of the
+// three exceptions. Server and agent share it.
+func ValidateTrigger(t string) error {
+	switch t {
+	case TriggerSystemdDaemonReload, TriggerUpdateCACertificates, TriggerDconfUpdate:
+		return nil
+	}
+	if slices.Contains(unitTriggerExceptions, t) {
+		return nil
+	}
+	unit, ok := strings.CutPrefix(t, TriggerReloadUnit)
+	if !ok {
+		unit, ok = strings.CutPrefix(t, TriggerRestartUnit)
+	}
+	if !ok || !strings.HasSuffix(unit, ".service") || ValidateUnit(unit) != nil {
+		return ErrInvalidTrigger
+	}
+	lower := strings.ToLower(unit)
+	if slices.ContainsFunc(triggerRefusedUnits, func(prefix string) bool { return strings.HasPrefix(lower, prefix) }) {
+		return ErrInvalidTrigger
+	}
+	return nil
+}
+
+// ValidateTriggers checks the trigger list of a managed file: at most bundle.MaxFileTriggers entries, none twice, each
+// valid under ValidateTrigger.
+func ValidateTriggers(ts []string) error {
+	if len(ts) > bundle.MaxFileTriggers {
+		return ErrTriggerList
+	}
+	for i, t := range ts {
+		if err := ValidateTrigger(t); err != nil {
+			return err
+		}
+		if slices.Contains(ts[:i], t) {
+			return ErrTriggerList
 		}
 	}
 	return nil

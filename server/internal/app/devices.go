@@ -588,7 +588,8 @@ type EffectiveConfig struct {
 	Rollout   *DeviceRollout // the open configuration rollout; nil without one
 }
 
-// EffectiveConfig resolves the managed files and units of a device (plan M2a decision 7).
+// EffectiveConfig resolves the managed files and units of a device (plan M2a decision 7), without the files its
+// agent is too old for (managedconfig.GateFiles), as the compiler renders them.
 func (d *Devices) EffectiveConfig(ctx context.Context, id uuid.UUID) (EffectiveConfig, error) {
 	if _, err := RequireOrg(ctx, RolesRead); err != nil {
 		return EffectiveConfig{}, err
@@ -606,7 +607,11 @@ func (d *Devices) EffectiveConfig(ctx context.Context, id uuid.UUID) (EffectiveC
 		if err != nil {
 			return err
 		}
-		eff := defs.Resolve(groups)
+		agent, err := q.GetDeviceAgentVersion(ctx, id)
+		if err != nil {
+			return fmt.Errorf("agent version: %w", err)
+		}
+		eff, _ := managedconfig.GateFiles(defs.Resolve(groups), agent)
 		for _, f := range eff.Files {
 			out.Files = append(out.Files, defs.fileRows[f.ID])
 		}
@@ -679,6 +684,7 @@ func LoadManagedDefinitions(ctx context.Context, q *pgstore.Queries) (ManagedDef
 		out.fileRows[f.ID] = f
 		out.Files = append(out.Files, managedconfig.File{
 			ID: f.ID, GroupID: groupPtr(f.DeviceGroupID), Path: f.Path, Mode: f.Mode, Owner: f.Owner, Group: f.Grp, Content: f.Content,
+			ContentEncoding: f.ContentEncoding, Triggers: f.Triggers,
 		})
 	}
 	units, err := q.ListAllManagedUnits(ctx)

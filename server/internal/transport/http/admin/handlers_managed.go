@@ -50,12 +50,14 @@ func (h *handlers) CreateManagedFile(ctx context.Context, req adminapi.CreateMan
 
 // newFileOf maps the body of createManagedFile to the use case's input, for the handler and the registry.
 func newFileOf(b adminapi.ManagedFileCreate) app.FileInput {
-	return app.FileInput{DeviceGroupID: b.DeviceGroupId, Path: &b.Path, Mode: b.Mode, Owner: b.Owner, Group: b.Group, Content: &b.Content}
+	return app.FileInput{DeviceGroupID: b.DeviceGroupId, Path: &b.Path, Mode: b.Mode, Owner: b.Owner, Group: b.Group, Content: &b.Content,
+		ContentEncoding: (*string)(b.ContentEncoding), Triggers: b.Triggers}
 }
 
 // fileUpdateOf maps the body of updateManagedFile to the use case's input, for the handler and the registry.
 func fileUpdateOf(b adminapi.ManagedFileUpdate) app.FileInput {
-	return app.FileInput{Path: b.Path, Mode: b.Mode, Owner: b.Owner, Group: b.Group, Content: b.Content}
+	return app.FileInput{Path: b.Path, Mode: b.Mode, Owner: b.Owner, Group: b.Group, Content: b.Content,
+		ContentEncoding: (*string)(b.ContentEncoding), Triggers: b.Triggers}
 }
 
 func (h *handlers) GetManagedFile(ctx context.Context, req adminapi.GetManagedFileRequestObject) (adminapi.GetManagedFileResponseObject, error) {
@@ -98,18 +100,19 @@ func (h *handlers) operatorRoots(ctx context.Context) ([]string, error) {
 func toManagedFile(f pgstore.ManagedFile, roots []string) adminapi.ManagedFile {
 	return adminapi.ManagedFile{
 		Id: f.ID, DeviceGroupId: idPtr(f.DeviceGroupID), Path: f.Path, Mode: f.Mode, Owner: f.Owner, Group: f.Grp,
-		Content: f.Content, Tier: adminapi.ManagedFileTier(fileTier(f, roots)),
+		Content: f.Content, ContentEncoding: adminapi.ManagedFileContentEncoding(f.ContentEncoding), Triggers: nonNil(f.Triggers),
+		Tier:                 adminapi.ManagedFileTier(fileTier(f, roots)),
 		SensitiveConfirmedAt: utcPtr(f.SensitiveConfirmedAt), CreatedAt: f.CreatedAt.UTC(), UpdatedAt: f.UpdatedAt.UTC(),
 	}
 }
 
-// fileTier is the tier of a stored definition; a row the policy cannot classify counts as denied, as in the compiler.
+// fileTier is the tier of a stored definition (app.ManagedFileTier); a row the policy cannot classify counts as
+// denied, as in the compiler.
 func fileTier(f pgstore.ManagedFile, roots []string) policy.Tier {
-	tier, err := policy.Classify(f.Path, f.Mode, roots)
-	if err != nil {
-		return policy.TierDenied
+	if tier := app.ManagedFileTier(f, roots); tier != "" {
+		return tier
 	}
-	return tier
+	return policy.TierDenied
 }
 
 func (h *handlers) ListManagedUnits(ctx context.Context, req adminapi.ListManagedUnitsRequestObject) (adminapi.ListManagedUnitsResponseObject, error) {

@@ -881,6 +881,8 @@ type ManagedFile struct {
 	UpdatedAt            time.Time
 	SensitiveConfirmedAt *time.Time
 	SensitiveConfirmedBy uuid.NullUUID
+	ContentEncoding      string
+	Triggers             []string
 }
 
 type ManagedUnit struct {
