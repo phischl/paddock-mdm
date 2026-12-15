@@ -59,6 +59,9 @@ const root = ref<HTMLElement | null>(null)
 // Rows are clickable (pointer cursor) only when the page listens to row-click.
 const rowClickable = !!getCurrentInstance()?.vnode.props?.onRowClick
 
+/** Enum filters with more options than this become searchable: Vuetify only renders the options in view. */
+const searchableFilterOptions = 10
+
 const keys = computed(() => filterKeys(props.filters))
 const sortKeys = computed(() => props.columns.filter((c) => c.sortable).map((c) => c.key))
 const defaults = computed<ListParams>(() => ({
@@ -284,7 +287,19 @@ defineExpose({ reload: load })
           :key="f.kind === 'enum' ? f.key : f.from"
         >
           <v-select
-            v-if="f.kind === 'enum'"
+            v-if="f.kind === 'enum' && f.options.length <= searchableFilterOptions"
+            :model-value="f.single ? (filterValues(f.key)[0] ?? null) : filterValues(f.key)"
+            :label="t(f.label)"
+            :items="f.options.map((o) => ({ value: o.value, title: optionTitle(o) }))"
+            :multiple="!f.single"
+            clearable
+            :hint="f.hint ? t(f.hint) : undefined"
+            :hide-details="f.hint ? 'auto' : true"
+            :data-testid="'list-filter-' + f.key"
+            @update:model-value="(v: string[] | string | null) => update({ [f.key]: Array.isArray(v) ? v : v ? [v] : [] })"
+          />
+          <v-autocomplete
+            v-else-if="f.kind === 'enum'"
             :model-value="f.single ? (filterValues(f.key)[0] ?? null) : filterValues(f.key)"
             :label="t(f.label)"
             :items="f.options.map((o) => ({ value: o.value, title: optionTitle(o) }))"
@@ -333,7 +348,20 @@ defineExpose({ reload: load })
             :key="f.kind === 'enum' ? f.key : f.from"
           >
             <v-select
-              v-if="f.kind === 'enum'"
+              v-if="f.kind === 'enum' && f.options.length <= searchableFilterOptions"
+              :model-value="f.single ? (filterValues(f.key)[0] ?? null) : filterValues(f.key)"
+              :label="t(f.label)"
+              :items="f.options.map((o) => ({ value: o.value, title: optionTitle(o) }))"
+              :multiple="!f.single"
+              clearable
+              :hint="f.hint ? t(f.hint) : undefined"
+              :persistent-hint="!!f.hint"
+              :hide-details="!f.hint"
+              :data-testid="'list-filter-' + f.key"
+              @update:model-value="(v: string[] | string | null) => update({ [f.key]: Array.isArray(v) ? v : v ? [v] : [] })"
+            />
+            <v-autocomplete
+              v-else-if="f.kind === 'enum'"
               :model-value="f.single ? (filterValues(f.key)[0] ?? null) : filterValues(f.key)"
               :label="t(f.label)"
               :items="f.options.map((o) => ({ value: o.value, title: optionTitle(o) }))"

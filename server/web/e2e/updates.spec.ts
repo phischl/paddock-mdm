@@ -127,7 +127,9 @@ test('organization admin manages updates, holds and install now', async ({ page,
   // The attention list filters by kind and links to the devices.
   await page.getByTestId('nav-attention').click()
   await expect(page.getByRole('heading', { name: 'Attention', exact: true })).toBeVisible()
+  // The kind filter is searchable: Vuetify renders only the options in view, so type to narrow the menu.
   await page.getByTestId('list-filter-kind').click()
+  await page.getByRole('combobox', { name: 'Condition' }).fill('Agent outdated')
   await page.getByRole('option', { name: 'Agent outdated' }).click()
   await page.keyboard.press('Escape')
   await expect(page).toHaveURL(/kind=agent_outdated/)
