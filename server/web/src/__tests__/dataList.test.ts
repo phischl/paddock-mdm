@@ -125,6 +125,29 @@ describe('DataList', () => {
     expect(typed.value).toBe('')
   })
 
+  it('picks the only match with Enter', async () => {
+    const fetch = vi.fn((p: ListParams) => Promise.resolve(pageOf(p, 1)))
+    const { router, w } = await mountList('/list', fetch, undefined, { filters: [attentionFilter] })
+    const input = w.get('[data-testid="list-filter-kind"] input')
+    await input.trigger('focus')
+    await input.setValue('outdated')
+    await vi.waitFor(() => expect(document.querySelector('[role="option"]')).not.toBeNull())
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(router.currentRoute.value.query.kind).toEqual(['agent_outdated']))
+  })
+
+  it('drops the typed search when the menu closes without a pick', async () => {
+    const fetch = vi.fn((p: ListParams) => Promise.resolve(pageOf(p, 1)))
+    const { router, w } = await mountList('/list', fetch, undefined, { filters: [attentionFilter] })
+    const input = w.get('[data-testid="list-filter-kind"] input')
+    await input.trigger('focus')
+    await input.setValue('outdated')
+    await vi.waitFor(() => expect(document.querySelector('[role="option"]')).not.toBeNull())
+    await input.trigger('keydown', { key: 'Escape' })
+    await vi.waitFor(() => expect((w.findAll('[data-testid="list-filter-kind"] input').at(-1)!.element as HTMLInputElement).value).toBe(''))
+    expect(router.currentRoute.value.query.kind).toBeUndefined()
+  })
+
   it('searches the long filter in the mobile filter sheet too', async () => {
     resize(390)
     const fetch = vi.fn((p: ListParams) => Promise.resolve(pageOf(p, 1)))
