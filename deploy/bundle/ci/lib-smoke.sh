@@ -146,7 +146,7 @@ smoke_secrets() {
   audit_paddock secrets
   mkdir -p "$W/keys" "$CP_DIR/.secrets/release-production"
   for key in minisign revoke-minisign; do
-    [[ -f "$W/keys/$key.key" ]] || (cd "$SMOKE_REPO/agent" && GOTOOLCHAIN=auto go run aead.dev/minisign/cmd/minisign -G -W \
+    [[ -f "$W/keys/$key.key" ]] || (cd "$SMOKE_REPO/agent" && GOTOOLCHAIN=auto go run aead.dev/minisign/cmd/minisign -G -E -W \
       -p "$W/keys/$key.pub" -s "$W/keys/$key.key" </dev/null >/dev/null)
     cp "$W/keys/$key.pub" "$CP_DIR/.secrets/release-production/$key.pub"
   done
