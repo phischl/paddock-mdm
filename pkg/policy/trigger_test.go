@@ -1,0 +1,103 @@
+package policy
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestValidateTrigger(t *testing.T) {
+	accepted := []string{
+		"systemd_daemon_reload", "update_ca_certificates", "dconf_update", "reload_unit:nginx.service",
+		"restart_unit:cups.service",
+		// The three exceptions of plan M22 decision 2.
+		"reload_unit:ssh.service", "restart_unit:systemd-resolved.service", "restart_unit:systemd-timesyncd.service",
+	}
+	for _, tr := range accepted {
+		if err := ValidateTrigger(tr); err != nil {
+			t.Errorf("%q refused: %v", tr, err)
+		}
+	}
+	refused := []string{
+		"restart_unit:paddock-supervisor.service", "reload_unit:systemd-logind.service", "restart_unit:ssh.service",
+		"reload_unit:systemd-resolved.service", "restart_unit:systemd-timesyncd", "reboot", "", "restart_unit:",
+		"restart_unit:my unit.service", "restart_unit:nginx", "reload_unit:gdm.service", "restart_unit:fleet.service",
+		"Systemd_daemon_reload", "update_ca_certificates ", "restart_unit:nginx.service --now", "stop_unit:nginx.service",
+		"restart_unit:nginx.service;reboot",
+	}
+	for _, tr := range refused {
+		if err := ValidateTrigger(tr); !errors.Is(err, ErrInvalidTrigger) {
+			t.Errorf("%q accepted (%v)", tr, err)
+		}
+	}
+}
+
+func TestValidateTriggers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		list []string
+		want error
+	}{
+		{"empty", nil, nil},
+		{"four", []string{"systemd_daemon_reload", "update_ca_certificates", "dconf_update", "reload_unit:nginx.service"}, nil},
+		{"five", []string{"systemd_daemon_reload", "update_ca_certificates", "dconf_update", "reload_unit:nginx.service", "restart_unit:nginx.service"}, ErrTriggerList},
+		{"duplicate", []string{"dconf_update", "dconf_update"}, ErrTriggerList},
+		{"invalid entry", []string{"dconf_update", "reboot"}, ErrInvalidTrigger},
+	} {
+		if err := ValidateTriggers(tc.list); !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
+
+func TestCARoot(t *testing.T) {
+	for _, tc := range []struct {
+		path, mode string
+		want       Tier
+	}{
+		{"/usr/local/share/ca-certificates/paddock/corp.crt", "0644", TierSensitive},
+		{"/usr/local/share/ca-certificates/paddock/corp-root-2.crt", "0644", TierSensitive},
+		{"/usr/local/share/ca-certificates/paddock/corp.crt", "0600", TierDenied},
+		{"/usr/local/share/ca-certificates/paddock/corp.crt", "0755", TierDenied},
+		{"/usr/local/share/ca-certificates/paddock/net-x.crt", "0644", TierDenied},
+		{"/usr/local/share/ca-certificates/paddock/Corp.crt", "0644", TierDenied},
+		{"/usr/local/share/ca-certificates/paddock/corp.pem", "0644", TierDenied},
+		{"/usr/local/share/ca-certificates/paddock/-corp.crt", "0644", TierDenied},
+		{"/usr/local/share/ca-certificates/paddock/sub/corp.crt", "0644", TierDenied},
+		{"/usr/local/share/ca-certificates/other.crt", "0644", TierDenied},
+		{"/etc/dconf/profile/user", "0644", TierDenied},
+		{"/etc/dconf/db/local.d/00-paddock", "0644", TierDenied},
+		{"/etc/dconf/db/local.d/locks/00-paddock", "0644", TierDenied},
+		{"/etc/dconf/db/gdm.d/91-paddock-desktop", "0644", TierDenied},
+		{"/etc/dconf/db/gdm.d/90-paddock-notice", "0644", TierDenied},
+		{"/etc/NetworkManager/system-connections/paddock-office.nmconnection", "0600", TierDenied},
+		{"/etc/NetworkManager/system-connections/office.nmconnection", "0600", TierSensitive},
+		{"/etc/dconf/db/local.d/10-site", "0644", TierSensitive},
+	} {
+		got, err := Classify(tc.path, tc.mode, []string{"/etc/dconf/", "/etc/myapp/"})
+		if err != nil || got != tc.want {
+			t.Errorf("Classify(%s, %s) = %s, %v; want %s", tc.path, tc.mode, got, err, tc.want)
+		}
+	}
+	if err := ValidatePath("/usr/local/share/ca-certificates/paddock/corp.crt"); err != nil {
+		t.Errorf("CA file refused by ValidatePath: %v", err)
+	}
+	for _, p := range []string{"/usr/local/share/ca-certificates/paddock/net-x.crt", "/usr/local/share/ca-certificates/paddock/", "/usr/local/share/ca-certificates/paddock/x.txt"} {
+		if err := ValidatePath(p); !errors.Is(err, ErrPathNotAllowed) {
+			t.Errorf("%s accepted by ValidatePath", p)
+		}
+	}
+	if err := ValidateOperatorRoot(CARoot); err == nil {
+		t.Error("the CA root is accepted as an operator root")
+	}
+	if err := ValidateCAFile("/usr/local/share/ca-certificates/paddock/corp.crt", "0644", "root", "root"); err != nil {
+		t.Errorf("valid CA file refused: %v", err)
+	}
+	for _, f := range [][3]string{{"0640", "root", "root"}, {"0644", "app", "root"}, {"0644", "root", "ssl-cert"}} {
+		if err := ValidateCAFile("/usr/local/share/ca-certificates/paddock/corp.crt", f[0], f[1], f[2]); !errors.Is(err, ErrCAFile) {
+			t.Errorf("CA file with %v accepted", f)
+		}
+	}
+	if err := ValidateCAFile("/etc/app.conf", "0600", "app", "app"); err != nil {
+		t.Errorf("file outside the CA root refused: %v", err)
+	}
+}

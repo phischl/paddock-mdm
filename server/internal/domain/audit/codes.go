@@ -927,13 +927,13 @@ var registry = map[Code]Definition{
 	CodeManagedFileCreated: {
 		Code: CodeManagedFileCreated, Emitted: true,
 		Description: "A managed file was defined for the organization or a device group.",
-		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier"}),
+		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier", "content_encoding", "triggers"}),
 		Outcomes:    adminOutcomes,
 	},
 	CodeManagedFileUpdated: {
 		Code: CodeManagedFileUpdated, Emitted: true,
 		Description: "A managed file definition was changed.",
-		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier", "content_changed", "old_path"}),
+		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier", "content_changed", "old_path", "content_encoding", "triggers"}),
 		Outcomes:    adminOutcomes,
 	},
 	CodeManagedFileDeleted: {

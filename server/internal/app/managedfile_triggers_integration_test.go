@@ -1,0 +1,233 @@
+package app_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/phischl/paddock-mdm/server/internal/app"
+	"github.com/phischl/paddock-mdm/server/internal/domain/declarative"
+	"github.com/phischl/paddock-mdm/server/internal/domain/managedconfig"
+	"github.com/phischl/paddock-mdm/server/internal/principal"
+	"github.com/phischl/paddock-mdm/server/internal/problem"
+)
+
+// selfSignedPEM returns a PEM CERTIFICATE block of a fresh self-signed CA.
+func selfSignedPEM(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "Paddock Test CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+// TestManagedFileTriggersTier (PDK-1183, ADR 0062 decision 3): a file with triggers or base64 content is sensitive
+// even below an operator root: an operator is forbidden, an administrator needs a step-up; the audit event records
+// the triggers and the encoding. Changing the triggers of a file that had none follows the same rule.
+func TestManagedFileTriggersTier(t *testing.T) {
+	h := newWriteHarness(t)
+	admin := h.account(t, principal.RoleOrgAdmin, false)
+	steppedUp := h.account(t, principal.RoleOrgAdmin, true)
+	operator := h.account(t, principal.RoleOrgOperator, true)
+	ctx := func(p principal.Principal) context.Context { return principal.With(context.Background(), p) }
+	triggers := []string{"dconf_update"}
+	withTrigger := app.FileInput{Path: strPtr("/etc/myapp/trigger.conf"), Content: strPtr("x"), Triggers: &triggers}
+
+	got := h.during(t, func() {
+		if _, err := h.files.CreateFile(ctx(operator), withTrigger); !errors.Is(err, problem.Forbidden) {
+			t.Errorf("operator with a trigger = %v", err)
+		}
+		if _, err := h.files.CreateFile(ctx(admin), withTrigger); !errors.Is(err, problem.StepUpRequired) {
+			t.Errorf("admin without step-up = %v", err)
+		}
+	})
+	if strings.Join(got, ",") != "managed_file.created:denied:forbidden,managed_file.created:denied:step_up_required" {
+		t.Fatalf("actions %v", got)
+	}
+	f, err := h.files.CreateFile(ctx(steppedUp), withTrigger)
+	if err != nil {
+		t.Fatalf("stepped-up admin = %v", err)
+	}
+	if !slices.Equal(f.Triggers, triggers) || f.ContentEncoding != managedconfig.EncodingText || f.SensitiveConfirmedAt == nil {
+		t.Fatalf("stored %+v", f)
+	}
+	ev := h.lastEvent(t)
+	if ev["tier"] != "sensitive" || ev["content_encoding"] != "text" || fmt.Sprint(ev["triggers"]) != "[dconf_update]" {
+		t.Fatalf("event params %+v", ev)
+	}
+
+	b64 := managedconfig.EncodingBase64
+	binary := app.FileInput{Path: strPtr("/etc/myapp/blob.bin"), Content: strPtr("AAEC"), ContentEncoding: &b64}
+	if _, err := h.files.CreateFile(ctx(operator), binary); !errors.Is(err, problem.Forbidden) {
+		t.Fatalf("operator with base64 = %v", err)
+	}
+	if _, err := h.files.CreateFile(ctx(steppedUp), binary); err != nil {
+		t.Fatalf("stepped-up admin with base64 = %v", err)
+	}
+
+	plain, err := h.files.CreateFile(ctx(operator), app.FileInput{Path: strPtr("/etc/myapp/plain.conf"), Content: strPtr("a")})
+	if err != nil {
+		t.Fatalf("operator plain file = %v", err)
+	}
+	restart := []string{"restart_unit:myapp.service"}
+	if _, err := h.files.UpdateFile(ctx(operator), plain.ID, app.FileInput{Triggers: &restart}); !errors.Is(err, problem.Forbidden) {
+		t.Fatalf("operator adding a trigger = %v", err)
+	}
+	if _, err := h.files.UpdateFile(ctx(operator), f.ID, app.FileInput{Triggers: &[]string{}}); !errors.Is(err, problem.Forbidden) {
+		t.Fatalf("operator removing the trigger of a sensitive file = %v", err)
+	}
+	if u, err := h.files.UpdateFile(ctx(steppedUp), plain.ID, app.FileInput{Triggers: &restart}); err != nil || !slices.Equal(u.Triggers, restart) {
+		t.Fatalf("admin adding a trigger = %+v, %v", u.Triggers, err)
+	}
+}
+
+// TestManagedFileContentRules (PDK-1183, plan M22 decision 5): invalid triggers, oversized or malformed base64 and
+// non-PEM content below the CA root are 422; a valid CA file is created; the 33rd base64 file is 409 limit_reached,
+// also through an update that switches a text file to base64.
+func TestManagedFileContentRules(t *testing.T) {
+	h := newWriteHarness(t)
+	ctx := principal.With(context.Background(), h.account(t, principal.RoleOrgAdmin, true))
+	b64 := managedconfig.EncodingBase64
+	unprocessable := func(name string, in app.FileInput) {
+		t.Helper()
+		_, err := h.files.CreateFile(ctx, in)
+		if !errors.Is(err, problem.InvalidRequestUnprocessed) || problem.From(err).Status != 422 {
+			t.Errorf("%s = %v, want 422 invalid_request", name, err)
+		}
+	}
+	over := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0xaa}, managedconfig.MaxBase64Bytes+1))
+	unprocessable("512 KiB + 1", app.FileInput{Path: strPtr("/opt/myapp/big.bin"), Content: &over, ContentEncoding: &b64})
+	unprocessable("not base64", app.FileInput{Path: strPtr("/opt/myapp/bad.bin"), Content: strPtr("%%%"), ContentEncoding: &b64})
+	for _, tr := range [][]string{{"reboot"}, {"restart_unit:paddock-supervisor.service"}, {"dconf_update", "dconf_update"},
+		{"dconf_update", "systemd_daemon_reload", "update_ca_certificates", "reload_unit:a.service", "reload_unit:b.service"}} {
+		unprocessable(fmt.Sprint(tr), app.FileInput{Path: strPtr("/opt/myapp/t.conf"), Content: strPtr("x"), Triggers: &tr})
+	}
+	encoding := "hex"
+	unprocessable("unknown encoding", app.FileInput{Path: strPtr("/opt/myapp/e.conf"), Content: strPtr("00"), ContentEncoding: &encoding})
+	ca := "/usr/local/share/ca-certificates/paddock/corp.crt"
+	unprocessable("non-PEM CA", app.FileInput{Path: &ca, Content: strPtr("not a certificate\n")})
+	unprocessable("CA owned by another user", app.FileInput{Path: &ca, Content: strPtr(selfSignedPEM(t)), Owner: strPtr("app")})
+	if _, err := h.files.CreateFile(ctx, app.FileInput{Path: &ca, Content: strPtr("x"), Mode: strPtr("0600")}); !errors.Is(err, problem.PathNotAllowed) {
+		t.Errorf("CA with mode 0600 = %v", err)
+	}
+	if _, err := h.files.CreateFile(ctx, app.FileInput{Path: strPtr("/usr/local/share/ca-certificates/paddock/net-x.crt"), Content: strPtr(selfSignedPEM(t))}); !errors.Is(err, problem.PathNotAllowed) {
+		t.Errorf("reserved net- CA = %v", err)
+	}
+	pemCA := selfSignedPEM(t) + selfSignedPEM(t)
+	update := []string{"update_ca_certificates"}
+	created, err := h.files.CreateFile(ctx, app.FileInput{Path: &ca, Content: &pemCA, Triggers: &update})
+	if err != nil {
+		t.Fatalf("valid CA file = %v", err)
+	}
+	if ev := h.lastEvent(t); ev["tier"] != "sensitive" {
+		t.Fatalf("CA event %+v", ev)
+	}
+	if _, err := h.files.UpdateFile(ctx, created.ID, app.FileInput{Content: strPtr("garbage")}); !errors.Is(err, problem.InvalidRequestUnprocessed) {
+		t.Errorf("CA update to non-PEM = %v", err)
+	}
+
+	limit := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, managedconfig.MaxBase64Bytes))
+	if _, err := h.files.CreateFile(ctx, app.FileInput{Path: strPtr("/opt/myapp/b0.bin"), Content: &limit, ContentEncoding: &b64}); err != nil {
+		t.Fatalf("512 KiB base64 = %v", err)
+	}
+	for i := 1; i < managedconfig.MaxBase64Files; i++ {
+		if _, err := h.files.CreateFile(ctx, app.FileInput{Path: strPtr(fmt.Sprintf("/opt/myapp/b%d.bin", i)), Content: strPtr("AA=="), ContentEncoding: &b64}); err != nil {
+			t.Fatalf("base64 file %d = %v", i, err)
+		}
+	}
+	var err33 error
+	got := h.during(t, func() {
+		_, err33 = h.files.CreateFile(ctx, app.FileInput{Path: strPtr("/opt/myapp/b32.bin"), Content: strPtr("AA=="), ContentEncoding: &b64})
+	})
+	if !errors.Is(err33, problem.LimitReached) || problem.From(err33).Status != 409 ||
+		!slices.Equal(got, []string{"managed_file.created:failure:limit_reached"}) {
+		t.Fatalf("33rd base64 file = %v, actions %v", err33, got)
+	}
+	text, err := h.files.CreateFile(ctx, app.FileInput{Path: strPtr("/opt/myapp/text.conf"), Content: strPtr("x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.files.UpdateFile(ctx, text.ID, app.FileInput{Content: strPtr("AA=="), ContentEncoding: &b64}); !errors.Is(err, problem.LimitReached) {
+		t.Fatalf("switch to base64 at the limit = %v", err)
+	}
+	if n := h.count(t, "SELECT count(*) FROM managed_file WHERE content_encoding = 'base64' AND organization_id = $1", h.org); n != managedconfig.MaxBase64Files {
+		t.Fatalf("base64 files %d", n)
+	}
+}
+
+// TestManagedFileRevertTriggers (PDK-1183, plan M22 decision 6): the change-set before-state carries
+// content_encoding and triggers, and a revert restores both.
+func TestManagedFileRevertTriggers(t *testing.T) {
+	h := newWriteHarness(t)
+	steppedUp := h.account(t, principal.RoleOrgAdmin, true)
+	ctx := principal.With(context.Background(), steppedUp)
+	b64 := managedconfig.EncodingBase64
+	triggers := []string{"restart_unit:myapp.service", "systemd_daemon_reload"}
+	path := "/etc/myapp/revert.bin"
+	if _, err := h.files.CreateFile(ctx, app.FileInput{Path: &path, Content: strPtr("AAEC"), ContentEncoding: &b64, Triggers: &triggers}); err != nil {
+		t.Fatal(err)
+	}
+	doc := h.export(t, steppedUp)
+	for i, f := range *doc.ManagedFiles {
+		if f.Path == path {
+			if f.ContentEncoding != b64 || !slices.Equal(f.Triggers, triggers) {
+				t.Fatalf("exported %+v", f)
+			}
+			(*doc.ManagedFiles)[i].Content, (*doc.ManagedFiles)[i].ContentEncoding, (*doc.ManagedFiles)[i].Triggers = "plain", "text", []string{}
+		}
+	}
+	original, _, err := h.config.Apply(ctx, raw(t, doc), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before declarative.ManagedFile
+	if err := json.Unmarshal(h.lastChangeSet(t).before[declarative.SectionManagedFiles][declarative.ManagedFile{Path: path}.Key().String()], &before); err != nil ||
+		before.ContentEncoding != b64 || !slices.Equal(before.Triggers, triggers) {
+		t.Fatalf("before-state %+v, %v", before, err)
+	}
+	var encoding string
+	var stored []string
+	read := func() {
+		t.Helper()
+		if err := h.super.QueryRow(context.Background(), "SELECT content_encoding, triggers FROM managed_file WHERE organization_id = $1 AND path = $2",
+			h.org, path).Scan(&encoding, &stored); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	if encoding != "text" || len(stored) != 0 {
+		t.Fatalf("after apply %s %v", encoding, stored)
+	}
+	plan, err := revertPlan(ctx, h, original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.config.Revert(ctx, original, plan.SHA256(), app.RevertOptions{}); err != nil {
+		t.Fatalf("revert = %v", err)
+	}
+	read()
+	if encoding != "base64" || !slices.Equal(stored, triggers) {
+		t.Fatalf("after revert %s %v", encoding, stored)
+	}
+}

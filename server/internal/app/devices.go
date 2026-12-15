@@ -679,6 +679,7 @@ func LoadManagedDefinitions(ctx context.Context, q *pgstore.Queries) (ManagedDef
 		out.fileRows[f.ID] = f
 		out.Files = append(out.Files, managedconfig.File{
 			ID: f.ID, GroupID: groupPtr(f.DeviceGroupID), Path: f.Path, Mode: f.Mode, Owner: f.Owner, Group: f.Grp, Content: f.Content,
+			ContentEncoding: f.ContentEncoding, Triggers: f.Triggers,
 		})
 	}
 	units, err := q.ListAllManagedUnits(ctx)

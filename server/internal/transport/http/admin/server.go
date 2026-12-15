@@ -603,6 +603,13 @@ func PrivilegedRoles(pattern string) ([]principal.Role, bool) {
 // maxBodyBytes bounds the body of every admin API request without its own limit (plan M8s decision 32).
 const maxBodyBytes = 256 << 10
 
+// managedFileBodyBytes bounds the body of a managed file's create and update: the base64 of the largest binary file
+// (managedconfig.MaxBase64Bytes, about 683 KiB encoded) with the other fields (plan M22 decision 5).
+const managedFileBodyBytes = 1 << 20
+
+// managedFilesPath is the collection of the managed files.
+const managedFilesPath = "/api/v1/managed-files"
+
 // artifactUploadPrefix is the path prefix of the agent release uploads, whose handlers bound the body to
 // agentrelease.MaxArtifactBytes themselves.
 const artifactUploadPrefix = "/api/platform/v1/agent-releases/"
@@ -614,7 +621,7 @@ const artifactUploadDeadline = 30 * time.Minute
 // limitBody bounds request bodies one byte above their limit, so that a larger body is refused while it is read
 // (400 invalid_request, audited by rejected) and a body of exactly the limit reaches the use case: PUT /api/v1/config
 // at app.MaxDocumentBytes, the artifact uploads not at all, a package upload at maxPackageUploadBytes, every other
-// request at maxBodyBytes.
+// request at maxBodyBytes, a managed file's create and update at managedFileBodyBytes.
 func limitBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -623,11 +630,22 @@ func limitBody(next http.Handler) http.Handler {
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, artifactUploadPrefix):
 		case r.Method == http.MethodPost && r.URL.Path == packageUploadPath:
 			r.Body = http.MaxBytesReader(w, r.Body, maxPackageUploadBytes+1)
+		case managedFileWrite(r):
+			r.Body = http.MaxBytesReader(w, r.Body, managedFileBodyBytes+1)
 		default:
 			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes+1)
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// managedFileWrite reports a managed file's create (POST on the collection) or update (PATCH on one file).
+func managedFileWrite(r *http.Request) bool {
+	if r.Method == http.MethodPost && r.URL.Path == managedFilesPath {
+		return true
+	}
+	id, ok := strings.CutPrefix(r.URL.Path, managedFilesPath+"/")
+	return ok && r.Method == http.MethodPatch && id != "" && !strings.Contains(id, "/")
 }
 
 // strictMiddlewares wrap every operation of the admin API.

@@ -629,7 +629,8 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 			keys.Software = overlay.applySoftware(keys.Software)
 		}
 	}
-	resources, err := managedconfig.Resources(defs.Resolve(groups))
+	effective, fileWarnings := gateFiles(defs.Resolve(groups), t.agent)
+	resources, err := managedconfig.Resources(effective)
 	if err != nil {
 		return rendered{}, false, nil, err
 	}
@@ -684,6 +685,7 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		rebootSection = keys.Reboot.section(groups, t.agent, windows)
 		bundle.SortResources(resources)
 	}
+	warnings = append(fileWarnings, warnings...)
 	b := bundle.Bundle{
 		SchemaVersion: schema, BundleVersion: t.seq + 1, DeviceID: t.id.String(),
 		OrganizationID: org.String(), IssuedAt: c.now().UTC().Truncate(time.Second),

@@ -1641,8 +1641,10 @@ export interface paths {
         get: operations["listManagedFiles"];
         put?: never;
         /**
-         * @description Roles: org_admin, org_operator. A file on a sensitive path needs org_admin (403 forbidden) and a step-up
-         *     (403 step_up_required); a denied path is 422 path_not_allowed (see ManagedFileCreate.path).
+         * @description Roles: org_admin, org_operator. A file on a sensitive path, with triggers or with base64 content needs org_admin
+         *     (403 forbidden) and a step-up (403 step_up_required); a denied path is 422 path_not_allowed (see
+         *     ManagedFileCreate.path); invalid base64 content, triggers or CA certificates are 422 invalid_request; a 33rd
+         *     file with base64 content in the organization is 409 limit_reached. The body may be up to 1 MiB.
          */
         post: operations["createManagedFile"];
         delete?: never;
@@ -1669,9 +1671,10 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * @description Roles: org_admin, org_operator. The scope (device_group_id) cannot be changed. A file on a sensitive path
-         *     afterwards, or any change of a file that was on one, needs org_admin (403 forbidden) and a step-up (403
-         *     step_up_required).
+         * @description Roles: org_admin, org_operator. The scope (device_group_id) cannot be changed. A file that is sensitive
+         *     afterwards (path, triggers or base64 content), or any change of a file that was, needs org_admin (403
+         *     forbidden) and a step-up (403 step_up_required). The rules of ManagedFileCreate apply to content,
+         *     content_encoding and triggers (422 invalid_request, 409 limit_reached). The body may be up to 1 MiB.
          */
         patch: operations["updateManagedFile"];
         trace?: never;
@@ -3097,8 +3100,10 @@ export interface paths {
          *     an available package named more users than a bundle carries; params users, kept) and flatpak_forbidden (an
          *     entry forbids or uninstalls the flatpak package on the device, so its required or available Flatpak
          *     application is left out; params flatpak_ref) and flatpak_users_truncated (a user-scope Flatpak application
-         *     targeted more users on the device than a bundle carries; params users, kept, flatpak_ref). A warning names the
-         *     assignment and catalog entry it concerns.
+         *     targeted more users on the device than a bundle carries; params users, kept, flatpak_ref) and agent_too_old
+         *     (the device's agent is older than a configuration item needs, so the item is left out; params resource, the
+         *     bundle resource ID such as file:<path>, and required_version). A warning names the assignment and catalog
+         *     entry it concerns, or none when it concerns the device only.
          *     The search matches the hostname and the code. A device, assignment or entry of another organization matches
          *     nothing.
          */
@@ -8769,9 +8774,9 @@ export interface components {
              * @description The catalog entry of that assignment.
              */
             catalog_entry_id: string | null;
-            /** @description audience_truncated, flatpak_forbidden or flatpak_users_truncated; the list of codes may grow. */
+            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated or agent_too_old; the list of codes may grow. */
             code: string;
-            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref); never user names. */
+            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version); never user names. */
             params: {
                 [key: string]: unknown;
             };
@@ -10546,7 +10551,11 @@ export interface components {
             mode: string;
             owner: string;
             group: string;
+            /** @description The file itself (content_encoding text) or the standard base64 of its bytes (base64). */
             content: string;
+            content_encoding: components["schemas"]["ManagedFileContentEncoding"];
+            /** @description The reactions the agent runs when the file changes (see ManagedFileCreate.triggers). */
+            triggers: string[];
             tier: components["schemas"]["ManagedFileTier"];
             /**
              * Format: date-time
@@ -10565,12 +10574,16 @@ export interface components {
              */
             device_group_id?: string;
             /**
-             * @description Below /etc/, /usr/local/etc/ or /opt/. The path falls into one of three tiers: denied paths (the protected
-             *     areas, the loader, boot, kernel and identity configuration, the units of Paddock and its components) are
-             *     refused with 422 path_not_allowed; a path below an operator root of the organization (GET
+             * @description Below /etc/, /usr/local/etc/, /opt/ or /usr/local/share/ca-certificates/paddock/. The path falls into one of
+             *     three tiers: denied paths (the protected areas, the loader, boot, kernel and identity configuration, the
+             *     units of Paddock and its components, the files of the desktop policy and the network profiles) are refused
+             *     with 422 path_not_allowed; a path below an operator root of the organization (GET
              *     /api/v1/settings/managed-files) is ordinary unless it has an execute bit, a script or shared-object suffix
              *     or a .d directory component; every other path is sensitive and needs the org_admin role (403 forbidden
-             *     otherwise) and a step-up (403 step_up_required; API tokens cannot satisfy it).
+             *     otherwise) and a step-up (403 step_up_required; API tokens cannot satisfy it). Below
+             *     /usr/local/share/ca-certificates/paddock/ only <name>.crt files (lower-case letters, digits and hyphens, not
+             *     starting with net-) with mode 0644, owner and group root are allowed; they are sensitive and must contain
+             *     one or more PEM CERTIFICATE blocks (422 invalid_request otherwise).
              */
             path: string;
             /** @default 0644 */
@@ -10579,8 +10592,18 @@ export interface components {
             owner: string;
             /** @default root */
             group: string;
-            /** @description UTF-8 text, at most 64 KiB. */
+            /** @description UTF-8 text, at most 64 KiB (content_encoding text), or the standard base64 of at most 512 KiB without line breaks (base64). */
             content: string;
+            content_encoding?: components["schemas"]["ManagedFileContentEncoding"];
+            /**
+             * @description Reactions the agent runs once after the file was created, changed or removed, each at most once per file:
+             *     systemd_daemon_reload, update_ca_certificates, dconf_update, reload_unit:<unit>, restart_unit:<unit>. The
+             *     unit must be a .service, .timer, .socket or .path unit Paddock may control; reload_unit:ssh.service,
+             *     restart_unit:systemd-resolved.service and restart_unit:systemd-timesyncd.service are allowed as well. A
+             *     file with triggers is sensitive. Devices with an agent before 0.1.0-alpha.13 do not get a file with
+             *     triggers, base64 content or below the CA root (compile warning agent_too_old). Default none.
+             */
+            triggers?: string[];
         };
         ManagedFileUpdate: {
             path?: string;
@@ -10588,7 +10611,16 @@ export interface components {
             owner?: string;
             group?: string;
             content?: string;
+            content_encoding?: components["schemas"]["ManagedFileContentEncoding"];
+            /** @description See ManagedFileCreate.triggers; an empty list removes every trigger. */
+            triggers?: string[];
         };
+        /**
+         * @description How content holds the file (plan M22 decision 5); base64 content is sensitive, at most 32 such files per organization.
+         * @default text
+         * @enum {string}
+         */
+        ManagedFileContentEncoding: "text" | "base64";
         ManagedFilePage: {
             items: components["schemas"]["ManagedFile"][];
             page: number;

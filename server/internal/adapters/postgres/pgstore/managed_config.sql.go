@@ -15,7 +15,7 @@ import (
 const confirmManagedFileSensitive = `-- name: ConfirmManagedFileSensitive :one
 UPDATE managed_file SET sensitive_confirmed_at = now(), sensitive_confirmed_by = $1
 WHERE id = $2
-RETURNING id, organization_id, device_group_id, path, mode, owner, grp, content, created_at, updated_at, sensitive_confirmed_at, sensitive_confirmed_by
+RETURNING id, organization_id, device_group_id, path, mode, owner, grp, content, created_at, updated_at, sensitive_confirmed_at, sensitive_confirmed_by, content_encoding, triggers
 `
 
 type ConfirmManagedFileSensitiveParams struct {
@@ -39,8 +39,23 @@ func (q *Queries) ConfirmManagedFileSensitive(ctx context.Context, arg ConfirmMa
 		&i.UpdatedAt,
 		&i.SensitiveConfirmedAt,
 		&i.SensitiveConfirmedBy,
+		&i.ContentEncoding,
+		&i.Triggers,
 	)
 	return i, err
+}
+
+const countBase64ManagedFiles = `-- name: CountBase64ManagedFiles :one
+SELECT count(*) FROM managed_file WHERE content_encoding = 'base64' AND id <> $1
+`
+
+// The organization's managed files with base64 content, but the one with id (the file an update changes), for the
+// limit of plan M22 decision 5.
+func (q *Queries) CountBase64ManagedFiles(ctx context.Context, id uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countBase64ManagedFiles, id)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const countManagedFiles = `-- name: CountManagedFiles :one
@@ -112,7 +127,7 @@ func (q *Queries) DeleteManagedUnit(ctx context.Context, id uuid.UUID) (int64, e
 }
 
 const getManagedFile = `-- name: GetManagedFile :one
-SELECT id, organization_id, device_group_id, path, mode, owner, grp, content, created_at, updated_at, sensitive_confirmed_at, sensitive_confirmed_by FROM managed_file WHERE id = $1
+SELECT id, organization_id, device_group_id, path, mode, owner, grp, content, created_at, updated_at, sensitive_confirmed_at, sensitive_confirmed_by, content_encoding, triggers FROM managed_file WHERE id = $1
 `
 
 func (q *Queries) GetManagedFile(ctx context.Context, id uuid.UUID) (ManagedFile, error) {
@@ -131,6 +146,8 @@ func (q *Queries) GetManagedFile(ctx context.Context, id uuid.UUID) (ManagedFile
 		&i.UpdatedAt,
 		&i.SensitiveConfirmedAt,
 		&i.SensitiveConfirmedBy,
+		&i.ContentEncoding,
+		&i.Triggers,
 	)
 	return i, err
 }
@@ -174,11 +191,11 @@ func (q *Queries) GetManagedUnit(ctx context.Context, id uuid.UUID) (ManagedUnit
 }
 
 const insertManagedFile = `-- name: InsertManagedFile :one
-INSERT INTO managed_file (id, organization_id, device_group_id, path, mode, owner, grp, content, sensitive_confirmed_at,
-  sensitive_confirmed_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-  $9, $10)
-RETURNING id, organization_id, device_group_id, path, mode, owner, grp, content, created_at, updated_at, sensitive_confirmed_at, sensitive_confirmed_by
+INSERT INTO managed_file (id, organization_id, device_group_id, path, mode, owner, grp, content, content_encoding,
+  triggers, sensitive_confirmed_at, sensitive_confirmed_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
+  $10::text[], $11, $12)
+RETURNING id, organization_id, device_group_id, path, mode, owner, grp, content, created_at, updated_at, sensitive_confirmed_at, sensitive_confirmed_by, content_encoding, triggers
 `
 
 type InsertManagedFileParams struct {
@@ -190,6 +207,8 @@ type InsertManagedFileParams struct {
 	Owner                string
 	Grp                  string
 	Content              string
+	ContentEncoding      string
+	Triggers             []string
 	SensitiveConfirmedAt *time.Time
 	SensitiveConfirmedBy uuid.NullUUID
 }
@@ -204,6 +223,8 @@ func (q *Queries) InsertManagedFile(ctx context.Context, arg InsertManagedFilePa
 		arg.Owner,
 		arg.Grp,
 		arg.Content,
+		arg.ContentEncoding,
+		arg.Triggers,
 		arg.SensitiveConfirmedAt,
 		arg.SensitiveConfirmedBy,
 	)
@@ -221,6 +242,8 @@ func (q *Queries) InsertManagedFile(ctx context.Context, arg InsertManagedFilePa
 		&i.UpdatedAt,
 		&i.SensitiveConfirmedAt,
 		&i.SensitiveConfirmedBy,
+		&i.ContentEncoding,
+		&i.Triggers,
 	)
 	return i, err
 }
@@ -264,7 +287,7 @@ func (q *Queries) InsertManagedUnit(ctx context.Context, arg InsertManagedUnitPa
 }
 
 const listAllManagedFiles = `-- name: ListAllManagedFiles :many
-SELECT id, organization_id, device_group_id, path, mode, owner, grp, content, created_at, updated_at, sensitive_confirmed_at, sensitive_confirmed_by FROM managed_file ORDER BY id
+SELECT id, organization_id, device_group_id, path, mode, owner, grp, content, created_at, updated_at, sensitive_confirmed_at, sensitive_confirmed_by, content_encoding, triggers FROM managed_file ORDER BY id
 `
 
 func (q *Queries) ListAllManagedFiles(ctx context.Context) ([]ManagedFile, error) {
@@ -289,6 +312,8 @@ func (q *Queries) ListAllManagedFiles(ctx context.Context) ([]ManagedFile, error
 			&i.UpdatedAt,
 			&i.SensitiveConfirmedAt,
 			&i.SensitiveConfirmedBy,
+			&i.ContentEncoding,
+			&i.Triggers,
 		); err != nil {
 			return nil, err
 		}
@@ -335,7 +360,7 @@ func (q *Queries) ListAllManagedUnits(ctx context.Context) ([]ManagedUnit, error
 
 const listManagedFiles = `-- name: ListManagedFiles :many
 
-SELECT id, organization_id, device_group_id, path, mode, owner, grp, content, created_at, updated_at, sensitive_confirmed_at, sensitive_confirmed_by FROM managed_file
+SELECT id, organization_id, device_group_id, path, mode, owner, grp, content, created_at, updated_at, sensitive_confirmed_at, sensitive_confirmed_by, content_encoding, triggers FROM managed_file
 WHERE ($1::text IS NULL OR path ILIKE $1::text ESCAPE '\')
   AND ($2::uuid IS NULL OR device_group_id = $2::uuid)
 ORDER BY
@@ -386,6 +411,8 @@ func (q *Queries) ListManagedFiles(ctx context.Context, arg ListManagedFilesPara
 			&i.UpdatedAt,
 			&i.SensitiveConfirmedAt,
 			&i.SensitiveConfirmedBy,
+			&i.ContentEncoding,
+			&i.Triggers,
 		); err != nil {
 			return nil, err
 		}
@@ -455,12 +482,24 @@ func (q *Queries) ListManagedUnits(ctx context.Context, arg ListManagedUnitsPara
 	return items, nil
 }
 
+const lockBase64ManagedFiles = `-- name: LockBase64ManagedFiles :exec
+SELECT pg_advisory_xact_lock(hashtextextended('managed_file_base64:' || current_setting('paddock.org_id'), 0))
+`
+
+// Serializes the writes of managed files with base64 content in the transaction's organization, so two concurrent
+// writes cannot both take the last of the MaxBase64Files slots. Released at the end of the transaction.
+func (q *Queries) LockBase64ManagedFiles(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockBase64ManagedFiles)
+	return err
+}
+
 const updateManagedFile = `-- name: UpdateManagedFile :one
-UPDATE managed_file SET path = $1, mode = $2, owner = $3, grp = $4, content = $5, updated_at = now(),
-  sensitive_confirmed_at = CASE WHEN $6::bool THEN $7 ELSE sensitive_confirmed_at END,
-  sensitive_confirmed_by = CASE WHEN $6::bool THEN $8 ELSE sensitive_confirmed_by END
-WHERE id = $9
-RETURNING id, organization_id, device_group_id, path, mode, owner, grp, content, created_at, updated_at, sensitive_confirmed_at, sensitive_confirmed_by
+UPDATE managed_file SET path = $1, mode = $2, owner = $3, grp = $4, content = $5,
+  content_encoding = $6, triggers = $7::text[], updated_at = now(),
+  sensitive_confirmed_at = CASE WHEN $8::bool THEN $9 ELSE sensitive_confirmed_at END,
+  sensitive_confirmed_by = CASE WHEN $8::bool THEN $10 ELSE sensitive_confirmed_by END
+WHERE id = $11
+RETURNING id, organization_id, device_group_id, path, mode, owner, grp, content, created_at, updated_at, sensitive_confirmed_at, sensitive_confirmed_by, content_encoding, triggers
 `
 
 type UpdateManagedFileParams struct {
@@ -469,6 +508,8 @@ type UpdateManagedFileParams struct {
 	Owner                string
 	Grp                  string
 	Content              string
+	ContentEncoding      string
+	Triggers             []string
 	SetSensitive         bool
 	SensitiveConfirmedAt *time.Time
 	SensitiveConfirmedBy uuid.NullUUID
@@ -482,6 +523,8 @@ func (q *Queries) UpdateManagedFile(ctx context.Context, arg UpdateManagedFilePa
 		arg.Owner,
 		arg.Grp,
 		arg.Content,
+		arg.ContentEncoding,
+		arg.Triggers,
 		arg.SetSensitive,
 		arg.SensitiveConfirmedAt,
 		arg.SensitiveConfirmedBy,
@@ -501,6 +544,8 @@ func (q *Queries) UpdateManagedFile(ctx context.Context, arg UpdateManagedFilePa
 		&i.UpdatedAt,
 		&i.SensitiveConfirmedAt,
 		&i.SensitiveConfirmedBy,
+		&i.ContentEncoding,
+		&i.Triggers,
 	)
 	return i, err
 }
