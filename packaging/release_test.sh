@@ -157,8 +157,8 @@ v=0.1.0-alpha.1
 rel="$work/rel/$v" signed="$work/signed" keys="$work/keys"
 mkdir -p "$rel" "$keys"
 (cd "$root/agent" && GOTOOLCHAIN=auto go build -o "$keys/minisign" aead.dev/minisign/cmd/minisign)
-printf 'throwaway passphrase\n' | "$keys/minisign" -G -E -p "$keys/release.pub" -s "$keys/release.key" >/dev/null
-printf 'other passphrase\n' | "$keys/minisign" -G -E -p "$keys/other.pub" -s "$keys/other.key" >/dev/null
+printf 'throwaway passphrase\nthrowaway passphrase\n' | "$keys/minisign" -G -E -p "$keys/release.pub" -s "$keys/release.key" >/dev/null
+printf 'other passphrase\nother passphrase\n' | "$keys/minisign" -G -E -p "$keys/other.pub" -s "$keys/other.key" >/dev/null
 for arch in amd64 arm64; do echo "paddockd $arch" >"$rel/paddockd_${v}_linux_${arch}-unsigned"; done
 for pkg in paddock-agent paddock-supervisor paddock-revoke; do echo "$pkg" >"$rel/${pkg}_${v}_amd64-unsigned.deb"; done
 echo paddock-self-service >"$rel/paddock-self-service_${v}_all-unsigned.deb"
@@ -178,13 +178,13 @@ check "sign-release output" "$(find "$signed" -type f -printf '%f\n' | LC_ALL=C 
   "paddock-agent_${v}_amd64.deb paddock-agent_${v}_amd64.deb.minisig paddock-self-service_${v}_all.deb paddock-self-service_${v}_all.deb.minisig paddock-supervisor_${v}_amd64.deb paddock-supervisor_${v}_amd64.deb.minisig paddockd_${v}_linux_amd64 paddockd_${v}_linux_amd64.minisig paddockd_${v}_linux_arm64 paddockd_${v}_linux_arm64.minisig "
 check "trusted comment of paddockd arm64" \
   "$("$keys/minisign" -V -p "$keys/release.pub" -m "$signed/paddockd_${v}_linux_arm64" -Q)" \
-  "Trusted comment: paddock-agent version=$v arch=arm64"
+  "paddock-agent version=$v arch=arm64"
 check "trusted comment of paddock-supervisor" \
   "$("$keys/minisign" -V -p "$keys/release.pub" -m "$signed/paddock-supervisor_${v}_amd64.deb" -Q)" \
-  "Trusted comment: paddock-agent version=$v arch=amd64"
+  "paddock-agent version=$v arch=amd64"
 check "trusted comment of paddock-self-service" \
   "$("$keys/minisign" -V -p "$keys/release.pub" -m "$signed/paddock-self-service_${v}_all.deb" -Q)" \
-  "Trusted comment: paddock-agent version=$v arch=all"
+  "paddock-agent version=$v arch=all"
 check "sign-release copies the files unchanged" "$(cat "$signed/paddockd_${v}_linux_amd64")" "paddockd amd64"
 if PADDOCK_RELEASE_KEY_PASSPHRASE='wrong' sign_release --out "$work/s-wrong" --public-key "$keys/release.pub"; then
   got=0
