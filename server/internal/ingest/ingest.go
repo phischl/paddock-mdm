@@ -62,6 +62,9 @@ type Heartbeat struct {
 	// FleetEnrollmentResetAt is the agent's announced enrollment reset of fleetd within the accepted window; nil
 	// otherwise (ADR 0057, H14).
 	FleetEnrollmentResetAt *time.Time `json:"fleet_enrollment_reset_at,omitempty"`
+	// SecretsPublicKey is the device's 32-byte X25519 encryption key the agent reported (plan M22 decision 16); nil
+	// when it sent none or a value that is not the base64 of 32 bytes.
+	SecretsPublicKey []byte `json:"secrets_public_key,omitempty"`
 }
 
 // Events is a batch of device events (routing key ingest.event.<org>, message_id random).
