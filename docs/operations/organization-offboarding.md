@@ -219,7 +219,14 @@ The organization is typically in this state after an interrupted create (rarely,
 failed); one that failed normally shows `provisioning_failed` and can be created again or deleted. The original
 `organization.created` event ends with the outcome `unknown` (recorded up to 10 minutes later) or `failure`.
 
-A later release recovers such organizations automatically. Until then, mark the organization as failed by hand:
+**From 0.1.0-alpha.13 on, the manual steps below are no longer needed.** The worker checks every 60 s for
+organizations that have been in `provisioning` for more than 5 minutes and moves each to `provisioning_failed`; the
+audit log records one `organization.provisioning_abandoned` (actor: system, platform audit log) per organization, after
+the create's own `organization.created`, which keeps its outcome. Afterwards the organization can be created again with
+the same slug or deleted, as below. The residual risk at the end of this section applies to the automatic recovery as
+well.
+
+On releases before 0.1.0-alpha.13, mark the organization as failed by hand:
 
 1. Check that no create is running for the slug: the organization's `organization.created` event in the audit log has
    the outcome `unknown` or `failure`, and no platform administrator is creating an organization right now. Wait until

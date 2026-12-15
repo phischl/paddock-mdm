@@ -12,6 +12,57 @@ import (
 	"github.com/google/uuid"
 )
 
+const abandonOrganizationProvisioning = `-- name: AbandonOrganizationProvisioning :one
+UPDATE organization SET status = 'provisioning_failed', idp_ensured_at = NULL, updated_at = now()
+WHERE id = $1 AND status = 'provisioning' AND updated_at < $2
+RETURNING id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor
+`
+
+type AbandonOrganizationProvisioningParams struct {
+	ID          uuid.UUID
+	StaleBefore time.Time
+}
+
+func (q *Queries) AbandonOrganizationProvisioning(ctx context.Context, arg AbandonOrganizationProvisioningParams) (Organization, error) {
+	row := q.db.QueryRow(ctx, abandonOrganizationProvisioning, arg.ID, arg.StaleBefore)
+	var i Organization
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Domains,
+		&i.DeletionRequestedAt,
+		&i.DeletionRequestedBy,
+		&i.DeletionReason,
+		&i.DeleteAfter,
+		&i.OffboardingStep,
+		&i.OffboardingErrorCode,
+		&i.DeletedAt,
+		&i.IdpEnsuredAt,
+		&i.IdpEnsureRevision,
+		&i.DeletionUninstallsIssued,
+		&i.DeletionUninstallsSkipped,
+		&i.DeletingCommittedAt,
+		&i.OffboardingWaitVxids,
+		&i.OffboardingWaitTakenAt,
+		&i.RecoveryExports,
+		&i.RecoveryExportsSince,
+		&i.OffboardingCounts,
+		&i.AuditRetirementRequestedAt,
+		&i.AuditFinalVerifiedAt,
+		&i.AuditFinalOutcome,
+		&i.OffboardingDbOrder,
+		&i.OffboardingCursor,
+		&i.OffboardingFailuresRecorded,
+		&i.DeletionUninstallsIssuedAt,
+		&i.DeletionIssueCursor,
+	)
+	return i, err
+}
+
 const advanceOrganizationOffboardingStep = `-- name: AdvanceOrganizationOffboardingStep :one
 UPDATE organization SET offboarding_step = $1, offboarding_error_code = NULL, updated_at = now()
 WHERE id = $2 AND status = 'deleting' AND offboarding_step = $3
@@ -913,6 +964,35 @@ func (q *Queries) ListOrganizationsClaimingDomains(ctx context.Context, arg List
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStaleProvisioningOrganizations = `-- name: ListStaleProvisioningOrganizations :many
+SELECT id FROM organization
+WHERE status = 'provisioning' AND updated_at < $1
+ORDER BY updated_at, id
+`
+
+// Abandoned provisioning (PDK-1340): a create whose process stopped between its transactions leaves the organization in
+// status provisioning. The worker's sweep lists those older than its bound and moves each to provisioning_failed under
+// the row lock; the status guard makes a second replica's or a late create's transition win only once.
+func (q *Queries) ListStaleProvisioningOrganizations(ctx context.Context, staleBefore time.Time) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listStaleProvisioningOrganizations, staleBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

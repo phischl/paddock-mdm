@@ -117,6 +117,19 @@ RETURNING *;
 -- name: LockOrganization :one
 SELECT * FROM organization WHERE id = @id FOR NO KEY UPDATE;
 
+-- Abandoned provisioning (PDK-1340): a create whose process stopped between its transactions leaves the organization in
+-- status provisioning. The worker's sweep lists those older than its bound and moves each to provisioning_failed under
+-- the row lock; the status guard makes a second replica's or a late create's transition win only once.
+-- name: ListStaleProvisioningOrganizations :many
+SELECT id FROM organization
+WHERE status = 'provisioning' AND updated_at < @stale_before
+ORDER BY updated_at, id;
+
+-- name: AbandonOrganizationProvisioning :one
+UPDATE organization SET status = 'provisioning_failed', idp_ensured_at = NULL, updated_at = now()
+WHERE id = @id AND status = 'provisioning' AND updated_at < @stale_before
+RETURNING *;
+
 -- A request whose uninstalls are still being issued is not due yet: the deletion never starts before every device was
 -- told to leave.
 -- name: ListDueOrganizationDeletions :many
