@@ -1644,7 +1644,8 @@ export interface paths {
          * @description Roles: org_admin, org_operator. A file on a sensitive path, with triggers or with base64 content needs org_admin
          *     (403 forbidden) and a step-up (403 step_up_required); a denied path is 422 path_not_allowed (see
          *     ManagedFileCreate.path); invalid base64 content, triggers or CA certificates are 422 invalid_request; a 33rd
-         *     file with base64 content in the organization is 409 limit_reached. The body may be up to 1 MiB.
+         *     file with base64 content in the organization is 409 limit_reached. The request body may be up to 1 MiB
+         *     (base64 content decodes to at most 512 KiB).
          */
         post: operations["createManagedFile"];
         delete?: never;
@@ -1674,7 +1675,8 @@ export interface paths {
          * @description Roles: org_admin, org_operator. The scope (device_group_id) cannot be changed. A file that is sensitive
          *     afterwards (path, triggers or base64 content), or any change of a file that was, needs org_admin (403
          *     forbidden) and a step-up (403 step_up_required). The rules of ManagedFileCreate apply to content,
-         *     content_encoding and triggers (422 invalid_request, 409 limit_reached). The body may be up to 1 MiB.
+         *     content_encoding and triggers (422 invalid_request, 409 limit_reached). The request body may be up to 1 MiB
+         *     (base64 content decodes to at most 512 KiB).
          */
         patch: operations["updateManagedFile"];
         trace?: never;
