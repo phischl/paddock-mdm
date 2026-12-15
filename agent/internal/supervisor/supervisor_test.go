@@ -71,7 +71,7 @@ func script(version string, selfTest int, run string) []byte {
 func newFake(t *testing.T) *fake {
 	t.Helper()
 	dir := t.TempDir()
-	pub, priv, err := minisign.GenerateKey(rand.Reader)
+	pub, priv, err := minisign.GenerateEdDSAKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +321,7 @@ func TestRollbackWhenOnlyTheOldAgentCheckedIn(t *testing.T) {
 }
 
 func TestUpdateRefused(t *testing.T) {
-	_, other, _ := minisign.GenerateKey(rand.Reader)
+	_, other, _ := minisign.GenerateEdDSAKey(rand.Reader)
 	tests := []struct {
 		name    string
 		bin     func(f *fake) []byte
@@ -1486,7 +1486,7 @@ const quiet = "trap '' HUP; exec sleep 300"
 // agent does not signal again while the request is pending, so the restarted supervisor processes it from the staged
 // files and reports exactly one result: a second restart writes nothing new.
 func TestLeftoverRequestIsProcessedAfterARestart(t *testing.T) {
-	_, other, _ := minisign.GenerateKey(rand.Reader)
+	_, other, _ := minisign.GenerateEdDSAKey(rand.Reader)
 	for _, tc := range []struct {
 		name     string
 		selfTest int
