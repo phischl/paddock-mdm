@@ -259,8 +259,9 @@ the manifest's `generated_at`. The `schema.exact` refusal applies to every resto
 Status: Accepted (architect, 2026-12-15; confirmed by main on the same day, decisions-alpha13 §M3).
 
 The loss of the schema history after a rollback to a release without it (accepted for 0.1.0-alpha.12) cannot occur
-from 0.1.0-alpha.13 on: a host rolls back only to the release directly before, and every such release writes the
-history and keeps the entries of the abandoned period. The history therefore gets no second place to live.
+from 0.1.0-alpha.13 on: a rollback that restores data goes only to the release directly before, and every such
+release writes the history and keeps the entries of the abandoned period. (A rollback that restores nothing, without
+a record and with an unchanged schema, accepts any old directory and is outside the supported path.) The history therefore gets no second place to live.
 `./paddock upgrade-check` fails when the old release predates the history (item `backup schema history`), and the CI
 job `upgrade` proves the round trip upgrade, rollback, upgrade for every pair of releases. A manifest written by one
 release MUST parse and validate with the release before it; the manifest schema stays `paddock.backup-set.v1` and
@@ -268,7 +269,10 @@ changes additively.
 
 The rollback record-and-override of 0.1.0-alpha.10 is kept, with no removal date; this replaces "removed in
 alpha.13" of the amendment of 2026-12-08. A rollback restores the recorded point with the schema the upgrade recorded
-before its first `up`; the history serves every other restore. Reason: when the writer falls back to the previous
+before its first `up`; the history serves every other restore. After an upgrade that moved a PostgreSQL cluster to
+the next major, no pgBackRest restore runs for that cluster (the previous release starts on the kept old cluster,
+plan M23 decision 13, ADR 0047 amendment 2026-12-10); the record then serves the restore of the other components.
+Reason: when the writer falls back to the previous
 manifest's `generated_at`, the new entry starts before the rollback point, and a rollback that read the history would
 be refused exactly when it is needed. A later removal needs a new architect decision.
 
@@ -276,8 +280,9 @@ be refused exactly when it is needed. A later removal needs a new architect deci
 
 Status: Accepted (architect, 2026-12-15; accepted by main on the same day, decisions-alpha13 §M4).
 
-A manifest without `schema_history` has its schema in force from its own `generated_at`, no longer from the oldest
-restorable point of the set; earlier points report `schema.exact=false` and are refused by the restore preflight.
+This replaces the rule of the amendment of 2026-11-14 (plan M19 D2 point 2) that dated the schema of a manifest
+without history from the oldest restorable point of the set. A manifest without `schema_history` has its schema in
+force from its own `generated_at`; earlier points report `schema.exact=false` and are refused by the restore preflight.
 A previous manifest that does not parse makes the backup role start a new history at the new manifest's
 `generated_at`. Both rules fail closed where the earlier ones could report an older schema for a point at which a
 newer one ran.

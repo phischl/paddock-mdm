@@ -430,7 +430,9 @@ the architect decision that PDK-1197 asked for. Point 4 replaces the removal dat
    From 0.1.0-alpha.13 on there is none:
    - a rollback that restores data goes only to the release the host was upgraded from (`rollback.sh` restores only
      with a record `.upgrade-rollback` whose `from` is the old directory's version), and `./paddock upgrade` stops on
-     the FAIL of `versions adjacent`, so that release is the one directly before;
+     the FAIL of `versions adjacent`, so that release is the one directly before. A rollback that restores nothing
+     (no record, `Schema: unchanged`) accepts any old directory; it is outside this argument and outside the
+     supported path, and point 2 stops the next upgrade from a release without D2;
    - 0.1.0-alpha.12 writes the history (`server/internal/backuprole/engine.go`, `Engine.schemaHistory`), and when it
      finds a higher version in the previous manifest it appends an entry that starts at its own `generated_at`
      (`backupset.EntrySince`, the branch `cur < prev`). The entries of the abandoned period stay, so a point in that
@@ -497,7 +499,9 @@ the architect decision that PDK-1197 asked for. Point 4 replaces the removal dat
 Status: Accepted (architect, 2026-12-15; accepted by main on the same day with the conditions of point 5,
 decisions-alpha13 §M4). It replaces the third
 sentence of D2 point 2 ("A manifest without `schema_history` … is migrated by writing one entry with `since` = the
-oldest restorable point of the set") and closes point 5 of amendment 2026-12-15 a.
+oldest restorable point of the set") and closes point 5 of amendment 2026-12-15 a for writers that implement this
+amendment. A rollback target that does not (0.1.0-alpha.12, for a rollback from 0.1.0-alpha.13) keeps the old rule;
+for that pair the round trip in the CI job (amendment 2026-12-15 a point 3) remains the only protection.
 
 1. **A manifest without `schema_history` proves its schema only at its own `generated_at`.** `backupset.HistoryOf`
    returns for such a manifest the single entry `{since: generated_at, versions: schema_versions}`; the parameter

@@ -230,10 +230,12 @@ Wording and one missing reference; no decision changes.
 2. **Rotation on request (decision 7).** Decision 7 describes the hygiene rotation, which keeps the old key in the
    export until the device reported the new one. Plan `docs/plans/M22-extended-configuration.md` decision 54 gives
    the per-peer action a second form: `POST …/peers/{device_id}/rotate-key` takes the body field `immediate`
-   (boolean, default false). With `immediate: true` the stored key is retired and cleared at once, as decision 7
-   prescribes after a reinstatement, a resolved quarantine and a hand-over: the old key leaves the export
-   immediately and the device gets its tunnel back only with a new key. It is the administrator's way to drop a key
-   that is in doubt without revoking the peer. The audit event `network_profile.key_rotation_requested` carries
-   `immediate`. `POST /wireguard-profiles/{id}/rotate-keys` has no such field: a profile-wide rotation is always the
-   hygiene form. Plan M22 decision 55 applies the immediate form to every peer of a device after a hand-over and a
-   resolved quarantine.
+   (boolean, default false). With `immediate: true` the stored key is retired and cleared at once: the old key
+   leaves the export immediately and the device gets its tunnel back only with a new key. It is the administrator's
+   way to drop a key that is in doubt without revoking the peer. The audit event
+   `network_profile.key_rotation_requested` carries `immediate`. `POST /wireguard-profiles/{id}/rotate-keys` has no
+   such field: a profile-wide rotation is always the hygiene form. The three cases of decision 7 reach the same
+   effect in two ways: plan M22 decision 55 applies the immediate form to every peer row of the device that is not
+   revoked, after a resolved quarantine and after a hand-over, there only when `rotate_vpn_keys` is true (the
+   default); a reinstatement does not use `immediate`, the reinstate action of decision 54 itself retires and clears
+   the stored key and raises the epoch.
