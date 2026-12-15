@@ -1378,7 +1378,8 @@ continue after Amendment 2026-12-15 b (decisions 73–83 and 42a); this amendmen
     release.
     PDK-1184c MUST ship in 0.1.0-alpha.13 (PDK-1187's addendum allows the entry to come with PDK-1184c).
 85. **Kind and branch.** (The kind and warning are renamed `secrets_carried` and their meaning changed by decision 91,
-    Amendment d; the branch below applies with that name.) A separate kind `secrets_held`, not a generalization of `bundle_too_large`: the remedy
+    Amendment d; the branch below applies with that name and the index is `compile_warning_secrets_carried … WHERE code =
+    'secrets_carried'`.) A separate kind `secrets_held`, not a generalization of `bundle_too_large`: the remedy
     differs (a device key or OpenBao problem, not content size), so the portal text and the finding differ. The
     device is listed once, however many resources are held:
     `SELECT 'secrets_held', d.id, d.hostname, h.since, h.held::text, 'secrets_held:' || d.id::text
@@ -1414,8 +1415,18 @@ out. Decisions 87–93; decision 86 is replaced and decision 85 renamed.
 
 87. **No whole-bundle hold.** `secretUse.hold` and the `held` branch of `render` are removed. A compile MUST NEVER
     withhold a device's bundle because a secret cannot be sealed. A resource whose secrets cannot be sealed, for a
-    permanent per-device reason (`secrets_unsupported`, `secrets_key_invalid`, `secrets_unavailable` after the
-    transient/permanent rules of PDK-1186 review 2 finding 1, `secrets_truncated`), is handled per resource:
+    permanent per-device reason that may be carried — `secrets_key_invalid`, `secrets_unavailable` (after the
+    transient/permanent rules of PDK-1186 review 2 finding 1), and `secrets_unsupported` **only** when the device has
+    no stored key while its agent is at or above `secretsAgent` — is handled per resource as below. Two reasons are
+    **never** carried and always drop the resource with their warning, even when a copy row exists:
+    `secrets_truncated` (carrying it would exceed `bundle.MaxSecrets`, which the agent's `Verify` refuses, freezing
+    the whole bundle again) and `secrets_unsupported` caused by an agent older than `secretsAgent` (decision 23; an A/B
+    rollback to an older agent must get no `network` resource that names a secret).
+    **Secret budget.** `bundle.MaxSecrets` (256) applies to the union of carried and fresh uses. Uses are taken in
+    this order, each group in resource ID order: carried uses first, then fresh uses whose resource is in the copy
+    rows, then the other fresh uses. A use whose secrets do not fit is dropped with `secrets_truncated`. Carried
+    uses always fit, because they are a subset of the last published bundle, which had at most 256 secrets; the
+    rule still applies to them.
     - (a) **not carried by the device:** when the device's last published bundle does not contain a resource with
       that ID, the resource is left out with the warning of its reason (the existing drop). Nothing is removed from
       the device, because it never had it. An agent older than `secretsAgent` is always in this case: its bundles never
@@ -1425,16 +1436,26 @@ out. Decisions 87–93; decision 86 is replaced and decision 85 renamed.
       published (decision 89). It gets the warning `secrets_carried` `{"resource_id", "reason"}`. Every other
       resource and section of the bundle is rendered and published normally.
     A transient failure still fails the round, and every device keeps its bundle (PDK-1186 review 2, finding 1).
-88. **When carrying applies: unchanged in intent.** A resource is carried only when the current render of the
+88. **When carrying applies: still targeted.** A resource is carried only when the current render of the
     device still contains a resource with the **same resource ID**, that is, the profile still exists and still
     targets the device under the current rules (audience or group resolution; for WireGuard, decision 29: the peer
-    is not revoked and the device is not blocked by a Lock or Destroy). A profile that was deleted, or that no
+    is not revoked and the device is not blocked by a Lock or Destroy). Main §M23 point 1 ("unchanged in intent") is
+    satisfied by this assignment test. **Resolution switch (Wi-Fi and CA, resolved like managed files, decision
+    25):** when a device-group profile with the same name takes over from the profile a device has, the resource ID
+    changes. When the new resource cannot be sealed for a carryable reason while the old resource is in the copy
+    rows, and the old profile still exists and its audience still contains the device, the old resource is carried
+    (warning `secrets_carried` with the old resource ID). The new one is left out with its warning until it can be
+    sealed. In the same compile, the switch then replaces the old resource. Otherwise the device would lose a
+    working network and gain none. A profile that was deleted, or that no
     longer targets the device, is absent from the render and therefore removed, never carried. A changed content
     of a still-targeted profile (SSID, security, EAP settings, endpoint, peer, allowed IPs, DNS, key epoch,
     address) does **not** stop the carry: the device keeps the **old** version until the cause is fixed.
     Reason: removing a network the device may be using to reach the server can cut it off (design contract
     point 8), while an outdated profile at worst fails to connect to a network that moved. The new version arrives
-    with the first compile that can seal it.
+    with the first compile that can seal it. **Accepted:** an edit that tightens security (a new CA, a stricter
+    domain match, narrower allowed IPs) also waits until sealing works for that device; the attention entry of
+    decision 91 shows every device still on an older version. An administrator who must end the old version at
+    once deletes the profile or takes the device out of its audience, which removes it.
 89. **Where the previous version comes from: a stored copy (ticket PDK-1186, fix round 4).** The compiler does not
     read bundles back from the object store (its `Store` has no read, and reading would make object-store
     integrity part of what the compiler signs). New organization table `device_published_secret_use`:
@@ -1448,8 +1469,9 @@ out. Decisions 87–93; decision 86 is replaced and decision 85 renamed.
       PRIMARY KEY (device_id, resource_id),
       FOREIGN KEY (organization_id, device_id) REFERENCES device_org_key (organization_id, id) ON DELETE CASCADE
     );
-    -- ENABLE + FORCE ROW LEVEL SECURITY; policy tenant TO paddock_compiler on current_setting('paddock.org_id')::uuid;
-    -- GRANT SELECT, INSERT, UPDATE, DELETE TO paddock_compiler; offboarding_table delete_order 688 (< 690 device; 686 is network_wireguard_peer, 687 device_sealed_secret).
+    CREATE INDEX device_published_secret_use_org_device_idx ON device_published_secret_use (organization_id, device_id);
+    -- ENABLE + FORCE ROW LEVEL SECURITY; policy tenant TO paddock_compiler, paddock_api on current_setting('paddock.org_id')::uuid;
+    -- GRANT SELECT, INSERT, UPDATE, DELETE TO paddock_compiler; GRANT SELECT TO paddock_api (decision 89a); offboarding_table delete_order 688 (< 690 device; 686 is network_wireguard_peer, 687 device_sealed_secret).
     ```
     In the transaction that commits a bundle (where `recordSealed` runs), the compiler replaces the device's rows
     with one row per resource of that bundle that names a secret, carried ones included (upsert, then delete the
@@ -1465,11 +1487,25 @@ out. Decisions 87–93; decision 86 is replaced and decision 85 renamed.
     primary keys); the first publish that seals the resource freshly overwrites both, and removing the profile
     deletes both in that publish's transaction. No flag column is needed: a carried row is the stored copy of a
     resource the compile did not render freshly.
+    **Referenced CA certificates (Wi-Fi with `wpa_eap`).** The `spec` of a Wi-Fi resource also stores the
+    `NetworkCA` entry its `eap.ca_certificate_id` named in that published bundle (field `ca` in the copy, about
+    2 KiB). When a carried Wi-Fi entry names a CA ID that the fresh render does not contain (the CA was replaced by
+    resolution or no longer targets the device), the stored CA entry is carried with it. If the fresh render
+    contains the CA ID, the fresh entry is used (one entry per ID). This keeps the trust the device already had; it
+    adds none. PDK-1187 additionally refuses to delete a CA certificate while a Wi-Fi profile references it (409
+    `in_use`). Agent defence (PDK-1188): a Wi-Fi entry whose `eap.ca_certificate_id` is missing from the bundle is
+    reported `failed`, and that profile's existing files are kept, never rewritten without the CA.
+89a. **Deleting a carried secret.** Decision 20 is extended: deleting a configuration secret returns 409 `in_use`
+    also while any `device_published_secret_use.secret_ids` of the organization contains it. Otherwise the cascade
+    would remove the sealed row and the carried profile would be dropped, which can cut a device off. The rows
+    follow the devices' published bundles, so the delete succeeds after the last device was compiled without it.
+    Ticket PDK-1186.
 90. **Security boundaries unchanged.** Carrying never adds a resource that the current render excludes. Revocation,
     Lock and Destroy (decision 58), quarantine and the revocation path are untouched. VPN access is decided on the
     server side through the gateway's peer list (ADR 0066), which drops revoked, blocked and retired devices whatever
-    profile the device holds, so a carried WireGuard profile cannot grant access. A carried profile keeps its old key
-    epoch: a rotation requested meanwhile takes effect once the device can be compiled freshly, and the tunnel may be
+    profile the device holds, so a carried WireGuard profile cannot grant access. A key the device reports for a
+    carried profile with an outdated epoch, or a retired key, is refused by decision 50 rules 5 (`wrong_epoch`) and 6
+    (`retired_key`), so a carried key never re-enters the peer list. A carried profile keeps its old key epoch: a rotation requested meanwhile takes effect once the device can be compiled freshly, and the tunnel may be
     down until then. That is acceptable because Paddock's server must be reachable without the tunnel (ADR 0066
     decision 11).
 91. **Warning and attention (amends decisions 84–85; ticket PDK-1184c).** The compile warning and the attention kind
@@ -1489,13 +1525,15 @@ out. Decisions 87–93; decision 86 is replaced and decision 85 renamed.
     the stored copy is always that of the device's latest published bundle. Agent (ticket PDK-1188): when
     `secretbox.Open` fails for a network entry, the reconciler MUST leave that profile's existing keyfile and
     certificate untouched and report the resource `failed`. It MUST NOT remove or rewrite them; this covers a
-    carried secret sealed to a key the device no longer has.
-93. **Ownership.** PDK-1186 fix round 4 implements decisions 87, 89 (migration, read, write, the decision 21
-    exception), the warning code `secrets_carried` and the warning rules of decision 91. It tests them with a
+    carried secret sealed to a key the device no longer has. The same holds for a Wi-Fi entry whose CA is missing
+    from the bundle (decision 89).
+93. **Ownership.** PDK-1186 fix round 4 implements decisions 87 (including the budget and the never-carried
+    reasons), 89 (migration, read, write, the decision 21 exception), 89a, the warning code `secrets_carried` and the warning rules of decision 91. It tests them with a
     test-only `secretUse` that carries, because no section names a secret yet. `secretUse` replaces `hold bool` with
     `carry func(prev json.RawMessage) error`, which puts the stored spec in place of the freshly rendered
     resource. PDK-1187 makes every Wi-Fi and WireGuard secret reference a carrying use. It tests case (a) and case
-    (b) once per reason, and that a deleted or untargeted profile is removed. PDK-1184c ships the attention kind
+    (b) once per reason, that a deleted or untargeted profile is removed, the resolution switch of decision 88, the
+    carried CA entry of decision 89 and the CA delete refusal. PDK-1184c ships the attention kind
     `secrets_carried`. PDK-1188 ships the agent rule of decision 92.
 
 ## Amendment 2026-12-15 e (decision 76 clarification)
