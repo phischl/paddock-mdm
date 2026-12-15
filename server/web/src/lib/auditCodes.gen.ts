@@ -112,6 +112,7 @@ export const auditCodes = [
   'device.revocation_confirmed',
   'device.revocation_refused',
   'device.revocation_trust_pinned_tofu',
+  'device.secrets_key_changed',
   'device.software_apply_failed',
   'device.software_installed',
   'device.software_reinstalled',

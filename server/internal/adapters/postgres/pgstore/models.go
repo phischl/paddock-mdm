@@ -418,6 +418,8 @@ type Device struct {
 	UninstallReason              *string
 	HardwareUuidSharedSince      *time.Time
 	HardwareUuidSharedReportedAt *time.Time
+	SecretsPublicKey             []byte
+	SecretsKeyUpdatedAt          *time.Time
 }
 
 type DeviceAlert struct {

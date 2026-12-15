@@ -252,6 +252,7 @@ const (
 	CodeDeviceClockDrift             Code = "device.clock_drift"
 	CodeDeviceClockDriftCleared      Code = "device.clock_drift_cleared"
 	CodeDeviceOSReleaseChanged       Code = "device.os_release_changed"
+	CodeDeviceSecretsKeyChanged      Code = "device.secrets_key_changed"
 	CodeAuditChainVerified           Code = "audit.chain_verified"
 	CodeAuditChainVerificationFailed Code = "audit.chain_verification_failed"
 	CodeAdminRoleGranted             Code = "admin.role_granted"
@@ -1775,6 +1776,13 @@ var registry = map[Code]Definition{
 		Params:      []string{"old_id", "old_version_id", "new_id", "new_version_id"},
 		Outcomes:    []Outcome{OutcomeSuccess},
 		Note:        "The values are the ID and VERSION_ID of os-release; an old value is empty when the device enrolled without one.",
+	},
+	CodeDeviceSecretsKeyChanged: {
+		Code: CodeDeviceSecretsKeyChanged, Emitted: true,
+		Description: "A device reported another encryption key than the one stored for it, for example after its key file was deleted or replaced (actor: system). The new key replaces the stored one and the device is recompiled, so that its configuration secrets are sealed to the new key.",
+		Params:      []string{"old_fingerprint", "new_fingerprint"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "A fingerprint is the first 8 hex characters of the SHA-256 of the 32-byte public key; no other key material is recorded. The first key a device reports is stored without an event; it recompiles the device too.",
 	},
 	CodeAuditChainVerified: {
 		Code: CodeAuditChainVerified, Emitted: true,
