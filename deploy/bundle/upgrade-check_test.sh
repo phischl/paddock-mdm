@@ -241,6 +241,11 @@ has "an empty value is a FAIL too" '^FAIL +authentik '
 printf 'services:\n  authentik-server:\n    environment:\n      AUTHENTIK_WEB__BASE_URL: https://auth.${PADDOCK_DOMAIN}\n' >>"$work/new/compose.prod.yaml"
 run 0 "Authentik 2026.11 with a base URL" "$work/old2"
 has "authentik PASS" '^PASS +authentik +AUTHENTIK_WEB__BASE_URL is set'
+cp "$work/new/compose.prod.yaml" "$work/compose.prod.saved"
+printf 'services:\n  authentik-server:\n    environment:\n      AUTHENTIK_WEB__BASE_URL: ""\n' >>"$work/new/compose.prod.yaml"
+run 1 "Authentik 2026.11 with a later empty override" "$work/old2"
+has "a later empty override is a FAIL" '^FAIL +authentik '
+cp "$work/compose.prod.saved" "$work/new/compose.prod.yaml"
 sed -i "s#^AUTHENTIK_IMAGE=.*#AUTHENTIK_IMAGE=$ak_ref:2026.8.6@sha256:3333333333333333333333333333333333333333333333333333333333333333#" "$work/new/versions.env"
 sed -i '/AUTHENTIK_WEB__BASE_URL/d' "$work/new/compose.prod.yaml"
 run 0 "Authentik 2026.8 needs no base URL" "$work/old2"

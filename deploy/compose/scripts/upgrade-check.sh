@@ -197,8 +197,9 @@ uc_item_authentik() {
   ((major > 2026 || (major == 2026 && minor >= 11))) || return 0
   grep -qE '^ *authentik-server:' $(for f in $files; do printf '%s ' "$new/$f"; done) 2>/dev/null || return 0
   for f in $files; do
-    value="$(sed -n -E 's/^ *AUTHENTIK_WEB__BASE_URL: *//p' "$new/$f" | tail -n 1 | tr -d "\"'")"
-    [[ -z "$value" ]] || effective="$value"
+    # Compose merges the files in order and a later definition wins, an empty one included.
+    grep -qE '^ *AUTHENTIK_WEB__BASE_URL:' "$new/$f" || continue
+    effective="$(sed -n -E 's/^ *AUTHENTIK_WEB__BASE_URL: *//p' "$new/$f" | tail -n 1 | tr -d "\"'")"
   done
   if [[ -z "$effective" ]]; then
     uc_add authentik FAIL "Authentik ${ver%%@*} needs a base URL and the Compose files of this bundle leave AUTHENTIK_WEB__BASE_URL empty: the server would not start; use the Compose files of the release that sets it"
