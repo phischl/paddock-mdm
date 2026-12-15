@@ -1417,3 +1417,109 @@ in the portal after the next inventory cycle; when ufw is disabled, also while `
 - Only the IPv4 chain is matched (`ufw6-user-input` is ufw's IPv6 chain); ufw loads both together.
 - Open (default chosen): whether `nft` is present on every supported installation was verified on the two test VMs
   only. Default: documented as a requirement of the check; PDK-1336 covers a fallback.
+
+## Amendment 2026-12-15 a (architect, PDK-1291) — a truthful end for a change request whose outcome was not recorded
+
+Changes decisions 28 and 29 and §6.3; closes PDK-1180 review 1 finding L2 and narrows RR-164. Code read at
+`cluster/alpha13-features` 324ff4d1.
+
+### Context
+An approved operation whose use case runs through `ActionRunner.RunExternal` and reaches the gate in the prepare
+transaction (`createUser`, `createUserGroup`, `addUserGroupMember`) commits its change in transaction 1, calls the
+identity provider and ends the request in transaction 2 (`finishDeferredChangeRequest`). Two paths end the request
+with a false statement today, while the change of transaction 1 is in force:
+- the process stops after transaction 1 commits: the round ends the request an hour later as `failed` /
+  `interrupted` and records `change_request.expired`, whose text says the change was not executed;
+- transaction 2 fails (after a successful or a failed identity-provider call): `Approve` ends the request as `failed`
+  with a problem code (`internal`), and the portal says "approved but not carried out".
+
+### Options
+- **(a) Reuse `interrupted` and reword it to "may be in force".** + No migration. − Every interrupted request then
+  reads as possibly in force, also the large majority whose change provably did not commit; the transaction-2 path
+  stays wrong. Rejected.
+- **(b) Mark the request in transaction 1 with the existing column `executed_event_id`.** + No migration. − The
+  column means "the audit event of the executed change" in the API; a request that is still `requested` or ends
+  `failed` would carry it. Rejected.
+- **(c) A marker column written in transaction 1, a result code `outcome_unknown`, an audit code of its own; state
+  stays `failed`.** + The marker commits exactly when the change commits, so both paths are told apart without a
+  guess; no new state, so the state check, the list filters and the API enum stay. − One migration, one audit code.
+  **Chosen.** It follows the pattern decided for organizations stuck in `provisioning` (PDK-1340): a guarded update
+  plus exactly one event through `RecordOnceInScope`, recorded only when the row changed; the original action's
+  event is never rewritten.
+- **(d) A new state `outcome_unknown`.** − Changes the state check, the API enum, the list filter and every client
+  for a rare case. Rejected.
+
+### Decisions (P1 to P6; the numbers are local to this amendment)
+P1. **Marker.** `change_request.attempt_action_id uuid NULL` (migration `00193_change_request_attempt.sql`; the
+    number is provisional and becomes the next free one at merge). `passApproved` MUST set it to the executing
+    action's ID in the deferred branch (context value `externalPrepareKey` present), after the fingerprint check and
+    before `m.deferred = true`, with `MarkChangeRequestAttempt`; a row count other than 1 is an error and rolls
+    transaction 1 back. The column is never cleared and is not part of the API.
+P2. **Result code.** `changerequest.ResultOutcomeUnknown = "outcome_unknown"`; state `failed`, `executed_event_id`
+    NULL. A request ends this way exactly when its marker is set and transaction 2 of `RunExternal` did not commit.
+    A request without a marker keeps decision 28 and `interrupted` unchanged: its change did not commit.
+P3. **Transaction 2 failed (the process lives).** `RunExternal` MUST call `markDeferredOutcomeUnknown(ctx)` as the
+    first statement of its branch for a failed transaction 2, whatever the identity provider answered. `Approve`
+    MUST then end the request through `endOutcomeUnknown` (P5) instead of `FinishChangeRequest` and answer
+    200 with the request. If that recording fails, `Approve` returns the error as today and the round ends the
+    request (P4).
+P4. **Round.** The one-hour rule of the interruption sweep stays. A claimed request older than an hour with a marker
+    MUST end through `endOutcomeUnknown` and MUST NOT record `change_request.expired`; `ExpireChangeRequest` gets the
+    guard `attempt_action_id IS NULL` for claimed rows. No earlier sweep for marked rows: the worker gets no read
+    access to `action`, and one rule is enough for a rare case.
+P5. **End event.** New audit code `change_request.outcome_unknown` (closed registry), actor system, outcome
+    `success` only, target the change request, params `change_request_id`, `operation`, `reason`, `change_ref`,
+    `body_sha256`, `requested_by`, `approved_by` (the stored `decided_by_name`), `attempt_event_id` (the marker).
+    Recorded exactly once per request, in the transaction of the guarded update, on both paths (P3 and P4). The event of the attempted action keeps its own outcome (`unknown` from the reaper, or `failure`).
+    The code is not added to a notification preset.
+P6. **Portal.** A `failed` request with `result_code` `outcome_unknown` MUST show the state chip "Outcome unknown"
+    with status `warn` in the list and the detail, and in the detail a warning alert (not the error alert, not the
+    text "approved but not carried out") that says the change may be in effect and tells the reader to check the
+    target before requesting again. The audit log shows the new code through `audit.change_request.outcome_unknown`.
+
+### Data model and signatures
+```sql
+-- 00193_change_request_attempt.sql (forward-only, no Down)
+ALTER TABLE change_request ADD COLUMN attempt_action_id uuid;
+
+-- name: MarkChangeRequestAttempt :execrows
+UPDATE change_request SET attempt_action_id = @attempt_action_id
+WHERE id = @id AND state = 'requested' AND decided_by IS NOT NULL;
+
+-- name: EndChangeRequestOutcomeUnknown :one
+UPDATE change_request SET state = 'failed', result_code = @result_code
+WHERE id = @id AND state = 'requested' AND decided_by IS NOT NULL AND attempt_action_id IS NOT NULL
+  AND (sqlc.narg(claimed_before)::timestamptz IS NULL OR decided_at < sqlc.narg(claimed_before)::timestamptz)
+RETURNING *;
+
+-- ExpireChangeRequest: the claimed branch of the WHERE clause becomes
+--   (decided_by IS NOT NULL AND attempt_action_id IS NULL AND decided_at < @claimed_before::timestamptz)
+```
+```go
+// server/internal/domain/changerequest
+const ResultOutcomeUnknown = "outcome_unknown"
+
+// server/internal/domain/audit
+CodeChangeRequestOutcomeUnknown Code = "change_request.outcome_unknown"
+
+// server/internal/app/approvals.go
+// changeRequestMarker gains: outcomeUnknown bool
+func markDeferredOutcomeUnknown(ctx context.Context) // sets outcomeUnknown when ctx carries a marker with deferred
+
+// server/internal/app/changerequests.go
+var SpecChangeRequestOutcomeUnknown = ActionSpec{Code: audit.CodeChangeRequestOutcomeUnknown}
+// endOutcomeUnknown needs a system principal of the request's organization in ctx. claimedBefore is nil on the
+// Approve path and now minus one hour in the round. ended is false when the row was not in the guarded state.
+func (c *ChangeRequests) endOutcomeUnknown(ctx context.Context, r pgstore.ChangeRequest, claimedBefore *time.Time) (out pgstore.ChangeRequest, ended bool, err error)
+```
+On the Approve path the system principal is
+`principal.Principal{Kind: principal.KindSystem, Display: "api", OrganizationID: <organization of the caller's principal>}`.
+No new grant: `paddock_api` and `paddock_worker` hold `UPDATE` on `change_request`.
+
+### Accepted residue (RR-164, reworded by the implementing ticket)
+- A request with a marker whose identity-provider call failed and whose compensation committed, followed by a failed
+  bookkeeping in `Approve`, ends `outcome_unknown` although nothing is in force: conservative, never the reverse.
+- An approved operation that no longer reaches the gate at execution commits on its own and is ended by `Approve`
+  afterwards; a process stop in the milliseconds between ends it `interrupted` although the change is in force.
+- Not part of this amendment: `RunExternal` records the action itself as `failure` when transaction 2 failed after a
+  successful external call, for every use case. A separate ticket decides that.
