@@ -228,9 +228,9 @@ func planSeedOrgs(t *testing.T) (super *pgx.Conn, small, large uuid.UUID) {
 
 // planSeedOrg fills one organization with n devices as planOrgs describes. The large organization (marked) also gets
 // the rare rows of the attention branches planMarkedDevices at a time: fleetd_silent, agent_binary_changed,
-// bundle_too_large and, when
-// rare is set, uninstall_pending (a device_command row each) and patch_sla_breached (a vulnerability_finding row each,
-// past the organization's default critical SLA); ADR 0055 amendment 2026-12-09 (8), condition 7.
+// bundle_too_large and, when rare is set, uninstall_pending (a device_command row each) and patch_sla_breached (a
+// vulnerability_finding row each, past the organization's default critical SLA); ADR 0055 amendment 2026-12-09 (8),
+// condition 7.
 func planSeedOrg(t *testing.T, super *pgx.Conn, org uuid.UUID, n int, rare bool) {
 	t.Helper()
 	stmts := []struct {

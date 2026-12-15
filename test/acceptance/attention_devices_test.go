@@ -261,8 +261,8 @@ func TestAttentionFleetdSilent(t *testing.T) {
 }
 
 // TestAttentionBundleTooLarge (PDK-1183b, plan M22 decision 68): a device whose next bundle the compiler refused as
-// too large (its bundle_too_large compile warning) is listed as bundle_too_large for the organization's administrator
-// and auditor; another organization never sees it, and the row is gone once a
+// too large (its bundle_too_large compile warning) is listed as bundle_too_large for the organization's administrator,
+// auditor and operator (an API token); another organization never sees it, and the row is gone once a
 // compile replaced the warning.
 func TestAttentionBundleTooLarge(t *testing.T) {
 	alice := login(t, env.Alice)
@@ -281,9 +281,14 @@ func TestAttentionBundleTooLarge(t *testing.T) {
 		_, _ = db.Exec(context.Background(), "DELETE FROM compile_warning WHERE device_id = $1 AND code = 'bundle_too_large'", d.DeviceID)
 	})
 	q := url.Values{"q": {hostname}, "kind": {"bundle_too_large"}, "page_size": {"10"}}
-	for _, user := range []string{env.Alice, env.Bob} {
-		if n := listCount(t, login(t, user), "/api/v1/attention", q); n != 1 {
-			t.Fatalf("%s: bundle_too_large rows for %s: %d, want 1", user, hostname, n)
+	readers := map[string]*env.Portal{
+		"org_admin":    alice,
+		"org_auditor":  login(t, env.Bob),
+		"org_operator": tokenPortal(t, createAPIToken(t, alice, env.Alice, "org_operator").Secret),
+	}
+	for role, p := range readers {
+		if n := listCount(t, p, "/api/v1/attention", q); n != 1 {
+			t.Fatalf("%s: bundle_too_large rows for %s: %d, want 1", role, hostname, n)
 		}
 	}
 	_, grouped := attentionDevices(t, alice, q)
