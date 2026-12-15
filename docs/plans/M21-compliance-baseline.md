@@ -1425,8 +1425,10 @@ Changes decisions 28 and 29 and §6.3; closes PDK-1180 review 1 finding L2 and n
 
 ### Context
 An approved operation whose use case runs through `ActionRunner.RunExternal` and reaches the gate in the prepare
-transaction (`createUser`, `createUserGroup`, `addUserGroupMember`) commits its change in transaction 1, calls the
-identity provider and ends the request in transaction 2 (`finishDeferredChangeRequest`). Two paths end the request
+transaction commits its change in transaction 1, calls the identity provider and ends the request in transaction 2
+(`finishDeferredChangeRequest`). These are `createUser` (`Users.Create`, `guard.check` in prepare) and
+`addUserGroupMember` (`UserGroups.changeMember`, `recordMembershipChange` in prepare). `createUserGroup` is not one
+of them (correction 2026-12-15 b below). Two paths end the request
 with a false statement today, while the change of transaction 1 is in force:
 - the process stops after transaction 1 commits: the round ends the request an hour later as `failed` /
   `interrupted` and records `change_request.expired`, whose text says the change was not executed;
@@ -1462,7 +1464,11 @@ P3. **Transaction 2 failed (the process lives).** `RunExternal` MUST call `markD
     first statement of its branch for a failed transaction 2, whatever the identity provider answered. `Approve`
     MUST then end the request through `endOutcomeUnknown` (P5) instead of `FinishChangeRequest` and answer
     200 with the request. If that recording fails, `Approve` returns the error as today and the round ends the
-    request (P4).
+    request (P4). When `endOutcomeUnknown` reports `ended == false` (the round ended the row first), `Approve`
+    MUST read the request with `GetChangeRequest` in an `InOrg` transaction and answer 200 with it. A transaction 2
+    that arrives after the round ended the request rolls back as a whole: `FinishChangeRequest` in
+    `finishDeferredChangeRequest` matches no row and returns an error, so `RunExternal` takes the branch above and
+    the request keeps `outcome_unknown`.
 P4. **Round.** The one-hour rule of the interruption sweep stays. A claimed request older than an hour with a marker
     MUST end through `endOutcomeUnknown` and MUST NOT record `change_request.expired`; `ExpireChangeRequest` gets the
     guard `attempt_action_id IS NULL` for claimed rows. No earlier sweep for marked rows: the worker gets no read
@@ -1470,7 +1476,9 @@ P4. **Round.** The one-hour rule of the interruption sweep stays. A claimed requ
 P5. **End event.** New audit code `change_request.outcome_unknown` (closed registry), actor system, outcome
     `success` only, target the change request, params `change_request_id`, `operation`, `reason`, `change_ref`,
     `body_sha256`, `requested_by`, `approved_by` (the stored `decided_by_name`), `attempt_event_id` (the marker).
-    Recorded exactly once per request, in the transaction of the guarded update, on both paths (P3 and P4). The event of the attempted action keeps its own outcome (`unknown` from the reaper, or `failure`).
+    Recorded exactly once per request, in the transaction of the guarded update, on both paths (P3 and P4). The
+    event of the attempted action keeps its own outcome (`unknown` from the reaper, or `failure`). Notification
+    preset: P7 (it replaces the sentence of this amendment's first version that the code joins no preset).
 P6. **Portal.** A `failed` request with `result_code` `outcome_unknown` MUST show the state chip "Outcome unknown"
     with status `warn` in the list and the detail, and in the detail a warning alert (not the error alert, not the
     text "approved but not carried out") that says the change may be in effect and tells the reader to check the
@@ -1519,10 +1527,11 @@ func markDeferredOutcomeUnknown(ctx context.Context) // sets outcomeUnknown when
 var SpecChangeRequestOutcomeUnknown = ActionSpec{Code: audit.CodeChangeRequestOutcomeUnknown}
 // endOutcomeUnknown needs a system principal of the request's organization in ctx. claimedBefore is nil on the
 // Approve path and now minus one hour in the round. ended is false when the row was not in the guarded state.
-func (c *ChangeRequests) endOutcomeUnknown(ctx context.Context, r pgstore.ChangeRequest, claimedBefore *time.Time) (out pgstore.ChangeRequest, ended bool, err error)
+func (c *ChangeRequests) endOutcomeUnknown(ctx context.Context, r pgstore.ChangeRequest,
+	claimedBefore *time.Time) (out pgstore.ChangeRequest, ended bool, err error)
 ```
-On the Approve path the system principal is
-`principal.Principal{Kind: principal.KindSystem, Display: "api", OrganizationID: <organization of the caller's principal>}`.
+On the Approve path the system principal has `Kind: principal.KindSystem`, `Display: "api"` and as
+`OrganizationID` the organization of the caller's principal.
 No new grant: `paddock_api` and `paddock_worker` hold `UPDATE` on `change_request`.
 
 ### Accepted residue (RR-164, reworded by the implementing ticket)
@@ -1532,3 +1541,22 @@ No new grant: `paddock_api` and `paddock_worker` hold `UPDATE` on `change_reques
   afterwards; a process stop in the milliseconds between ends it `interrupted` although the change is in force.
 - Not part of this amendment: `RunExternal` records the action itself as `failure` when transaction 2 failed after a
   successful external call, for every use case. A separate ticket decides that.
+
+### Correction 2026-12-15 b (architect, after the independent review) — `createUserGroup`
+The first version of this amendment listed `createUserGroup` among the operations of P1. That was wrong.
+`UserGroups.Create` has no gate in its prepare transaction; its only gate is `guard.check` in finalize
+(transaction 2, `usergroups.go`), for the members a mirror group imports. There the context has no
+`externalPrepareKey`, so `passApproved` ends the request `executed` in transaction 2, together with the memberships
+and the action's success. Consequences:
+- P1 writes no marker for `createUserGroup`, and none is added. The gated part of this operation (the memberships
+  that give users root) commits in the same transaction as the request's end, or not at all; `executed` is
+  therefore always true, and `failed` / `interrupted` never hides a root grant.
+- **Third accepted residue.** Transaction 1 of `createUserGroup` commits the group row without members, and the
+  identity provider may hold the group. After a failed transaction 2 or a process stop the request ends `failed`
+  with a problem code or `interrupted`, while the empty group exists in Paddock and possibly at the identity
+  provider. It grants nothing; a new request for the same slug answers `slug_taken` until the group is deleted. This
+  is how `UserGroups.Create` behaves without four-eyes as well and is not changed here. RR-164 and
+  `docs/operations/approvals.md` MUST name it: after a `failed` or `interrupted` `createUserGroup` request, look at
+  the user groups and delete the empty group before requesting again.
+- The regression tests of the implementing ticket use `addUserGroupMember`; one more test asserts that an approved
+  `createUserGroup` of a mirror group whose members gain root ends `executed` with `attempt_action_id` NULL.
