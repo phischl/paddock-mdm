@@ -658,6 +658,68 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
         "409": { $ref: "#/components/responses/Problem" }
 
+  /api/v1/device-groups/{id}/desktop-policy:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getDeviceGroupDesktopPolicy
+      tags: [device-groups]
+      description: "Roles: org_admin, org_operator, org_auditor. The group's desktop policy override (ADR 0062). 404 not_found when the group has none, is unknown or is another organization's."
+      responses:
+        "200":
+          description: The device group's desktop policy.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GroupDesktopPolicy" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+    put:
+      operationId: setDeviceGroupDesktopPolicy
+      tags: [device-groups]
+      description: |
+        Roles: org_admin, org_operator. Sets or replaces the group's desktop policy (ADR 0062, plan M22 decision 37). A
+        device takes the strictest value of the organization's row and the rows of its groups: the smallest
+        idle_lock_minutes and every restriction that any enabled row sets. A row that is not enabled counts for nothing.
+        Ranges as in PUT /api/v1/settings/desktop; a group row without idle_lock_minutes leaves the idle lock to the
+        other rows. An unknown group or another organization's is 404 not_found. The group's devices are recompiled.
+      x-paddock-audit: device_group.desktop_policy_changed
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DesktopSettingsInput" }
+      responses:
+        "200":
+          description: The policy as stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GroupDesktopPolicy" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+    delete:
+      operationId: deleteDeviceGroupDesktopPolicy
+      tags: [device-groups]
+      description: "Roles: org_admin, org_operator. Removes the group's desktop policy: its devices follow the organization's settings and their other groups again. 404 not_found when the group has none."
+      x-paddock-audit: device_group.desktop_policy_removed
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      responses:
+        "204":
+          description: Removed.
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+
   /api/v1/audit-events:
     get:
       operationId: listAuditEvents
@@ -3517,6 +3579,51 @@ paths:
         "409": { $ref: "#/components/responses/Problem" }
         "422": { $ref: "#/components/responses/Problem" }
 
+  /api/v1/settings/desktop:
+    get:
+      operationId: getDesktopSettings
+      tags: [settings]
+      description: "Roles: org_admin, org_operator, org_auditor. The organization's GNOME desktop policy (ADR 0062); switched off with every restriction off (and lock_on_suspend on) until changed."
+      responses:
+        "200":
+          description: The desktop settings.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DesktopSettings" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+    put:
+      operationId: updateDesktopSettings
+      tags: [settings]
+      description: |
+        Roles: org_admin, org_operator. Replaces the organization's GNOME desktop policy (ADR 0062): screen lock after
+        idle time, lock on suspend, hidden lock-screen notifications, no automount of removable media, read-only
+        removable media, no location services, no telemetry reports and a hidden user list on the login screen.
+        idle_lock_minutes is 1 to 60; anything else is 422 invalid_request. Switching the policy on (no stored row, or a
+        stored row that was off) without idle_lock_minutes sets the default of 10 minutes; while it stays on, an absent
+        or null value leaves the idle lock unmanaged. A device takes the strictest value of this row and the rows of its
+        device groups. Devices with agents before 0.1.0-alpha.13 and devices without an enabled policy get no desktop
+        section. A setting takes effect at the user's next sign-in. Every device is recompiled.
+      x-paddock-audit: settings.desktop_changed
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DesktopSettingsInput" }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DesktopSettings" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+
   /api/v1/settings/rollout:
     get:
       operationId: getRolloutSettings
@@ -3827,7 +3934,11 @@ paths:
         Roles: org_admin other than the requester (403 self_approval), with a step-up within the last 300 s (403
         step_up_required). 409 invalid_state unless the request is open. Approval executes the stored operation at
         once under the caller's session: the answer is the request with state executed, or failed with result_code
-        stale_request when the target changed since the request, or with the problem code of the operation.
+        stale_request when the target changed since the request, outcome_unknown when the change of an operation with
+        an identity provider step committed but its end could not be recorded (the change may be in effect; recorded as
+        change_request.outcome_unknown), or with the problem code of the operation. A request whose execution was
+        interrupted ends failed an hour after the approval, with interrupted when its change did not commit and with
+        outcome_unknown when it may have.
       x-paddock-audit: change_request.approved
       parameters:
         - $ref: "#/components/parameters/Csrf"
@@ -12016,6 +12127,50 @@ components:
         max_deferrals: { type: integer }
         deferral_hours: { type: integer }
         updated_at: { type: string, format: date-time }
+    DesktopSettingsInput:
+      type: object
+      required: [enabled]
+      additionalProperties: false
+      description: The server checks the ranges and answers a violation with 422 invalid_request. Booleans left out are false, except lock_on_suspend, which is true.
+      properties:
+        enabled: { type: boolean, description: "A row that is not enabled counts for nothing." }
+        idle_lock_minutes: { type: integer, minimum: 1, maximum: 60, nullable: true, description: "Minutes of idle time until the screen locks; absent or null leaves the idle lock to the other rows (see the default of the organization settings)." }
+        lock_on_suspend: { type: boolean, description: "Lock the screen when the device suspends (default true)." }
+        hide_lock_screen_notifications: { type: boolean, description: "No notification content on the lock screen." }
+        disable_automount: { type: boolean, description: "Removable media is not mounted or opened automatically and nothing autoruns." }
+        removable_media_read_only: { type: boolean, description: "Removable storage is mounted read-only." }
+        disable_location: { type: boolean, description: "Location services are off." }
+        disable_telemetry: { type: boolean, description: "GNOME problem and usage reports are off." }
+        hide_user_list: { type: boolean, description: "The login screen shows no list of users." }
+    DesktopSettings:
+      type: object
+      required: [enabled, idle_lock_minutes, lock_on_suspend, hide_lock_screen_notifications, disable_automount, removable_media_read_only, disable_location, disable_telemetry, hide_user_list]
+      properties:
+        enabled: { type: boolean }
+        idle_lock_minutes: { type: integer, nullable: true }
+        lock_on_suspend: { type: boolean, description: "Lock the screen when the device suspends (default true)." }
+        hide_lock_screen_notifications: { type: boolean, description: "No notification content on the lock screen." }
+        disable_automount: { type: boolean, description: "Removable media is not mounted or opened automatically and nothing autoruns." }
+        removable_media_read_only: { type: boolean, description: "Removable storage is mounted read-only." }
+        disable_location: { type: boolean, description: "Location services are off." }
+        disable_telemetry: { type: boolean, description: "GNOME problem and usage reports are off." }
+        hide_user_list: { type: boolean, description: "The login screen shows no list of users." }
+        updated_at: { type: string, format: date-time, description: Absent until the settings were changed. }
+    GroupDesktopPolicy:
+      type: object
+      required: [device_group_id, enabled, idle_lock_minutes, lock_on_suspend, hide_lock_screen_notifications, disable_automount, removable_media_read_only, disable_location, disable_telemetry, hide_user_list, updated_at]
+      properties:
+        device_group_id: { type: string, format: uuid }
+        enabled: { type: boolean }
+        idle_lock_minutes: { type: integer, nullable: true }
+        lock_on_suspend: { type: boolean, description: "Lock the screen when the device suspends (default true)." }
+        hide_lock_screen_notifications: { type: boolean, description: "No notification content on the lock screen." }
+        disable_automount: { type: boolean, description: "Removable media is not mounted or opened automatically and nothing autoruns." }
+        removable_media_read_only: { type: boolean, description: "Removable storage is mounted read-only." }
+        disable_location: { type: boolean, description: "Location services are off." }
+        disable_telemetry: { type: boolean, description: "GNOME problem and usage reports are off." }
+        hide_user_list: { type: boolean, description: "The login screen shows no list of users." }
+        updated_at: { type: string, format: date-time }
     RolloutSettings:
       type: object
       required: [enabled, waves, min_wave_minutes, failure_threshold_percent, failure_threshold_min, canary_device_group_id]
@@ -14197,7 +14352,7 @@ components:
         decided_by_name: { type: string, nullable: true }
         decided_at: { type: string, format: date-time, nullable: true }
         decision_reason: { type: string, nullable: true }
-        result_code: { type: string, nullable: true, description: "Of a failed request: stale_request when the target changed since the request, otherwise the problem code of the executed operation." }
+        result_code: { type: string, nullable: true, description: "Of a failed request: stale_request when the target changed since the request; interrupted when its execution was interrupted before its change committed; outcome_unknown when the change of an operation with an identity provider step committed but its end was not recorded, so the change may be in effect (check the target before requesting it again); otherwise the problem code of the executed operation." }
         executed_event_id: { type: string, format: uuid, nullable: true, description: The audit event of the executed change. }
     ChangeRequestPage:
       type: object

@@ -81,8 +81,8 @@ function setView(value: unknown): void {
       </template>
       <template #[`item.state`]="{ item }: { item: ChangeRequest }">
         <StatusChip
-          :status="changeRequestStatus(item.state).status"
-          :label="t(changeRequestStatus(item.state).label)"
+          :status="changeRequestStatus(item.state, item.result_code).status"
+          :label="t(changeRequestStatus(item.state, item.result_code).label)"
         />
       </template>
       <template #[`item.requested_at`]="{ item }: { item: ChangeRequest }">

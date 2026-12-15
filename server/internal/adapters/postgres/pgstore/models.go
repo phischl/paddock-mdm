@@ -302,6 +302,7 @@ type ChangeRequest struct {
 	DecisionReason  *string
 	ResultCode      *string
 	ExecutedEventID uuid.NullUUID
+	AttemptActionID uuid.NullUUID
 }
 
 type ChangeSet struct {
@@ -553,6 +554,22 @@ type DeviceGroup struct {
 	StalenessCriticalH *int32
 	AgentUpdatePolicy  *string
 	DiskUnlockMode     *string
+}
+
+type DeviceGroupDesktopPolicy struct {
+	DeviceGroupID               uuid.UUID
+	OrganizationID              uuid.UUID
+	Enabled                     bool
+	IdleLockMinutes             *int32
+	LockOnSuspend               bool
+	HideLockScreenNotifications bool
+	DisableAutomount            bool
+	RemovableMediaReadOnly      bool
+	DisableLocation             bool
+	DisableTelemetry            bool
+	HideUserList                bool
+	UpdatedAt                   time.Time
+	UpdatedBy                   uuid.NullUUID
 }
 
 type DeviceGroupMaintenanceWindow struct {
@@ -1067,6 +1084,21 @@ type OrganizationBaselineException struct {
 	Reason         string
 	CreatedAt      time.Time
 	CreatedBy      uuid.NullUUID
+}
+
+type OrganizationDesktopPolicy struct {
+	OrganizationID              uuid.UUID
+	Enabled                     bool
+	IdleLockMinutes             *int32
+	LockOnSuspend               bool
+	HideLockScreenNotifications bool
+	DisableAutomount            bool
+	RemovableMediaReadOnly      bool
+	DisableLocation             bool
+	DisableTelemetry            bool
+	HideUserList                bool
+	UpdatedAt                   time.Time
+	UpdatedBy                   uuid.NullUUID
 }
 
 type OrganizationDmsSetting struct {

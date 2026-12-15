@@ -454,7 +454,7 @@ func newEnvWith(t *testing.T, deps func(*admin.Deps), opts ...app.RunnerOption) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	releasePub, releaseKey, err := minisign.GenerateKey(rand.Reader)
+	releasePub, releaseKey, err := minisign.GenerateEdDSAKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

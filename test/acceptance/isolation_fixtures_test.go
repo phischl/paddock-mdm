@@ -1124,6 +1124,21 @@ var isolationFixtures = map[string]isolationFixture{
 	"DELETE /api/v1/device-groups/{id}/reboot-policy": itemFixture(func(w *isolationWorld) string {
 		return rebootGroupPath(w.globexRequestGroup)
 	}, nil),
+	"GET /api/v1/settings/desktop": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return desktopSettingsPath, nil
+	}},
+	"PUT /api/v1/settings/desktop": {kind: isoOwn, request: func(t *testing.T, w *isolationWorld) (string, any) {
+		return desktopSettingsPath, currentDesktopSettings(t, w.alice)
+	}},
+	"GET /api/v1/device-groups/{id}/desktop-policy": itemFixture(func(w *isolationWorld) string {
+		return desktopGroupPath(w.globexRequestGroup)
+	}, nil),
+	"PUT /api/v1/device-groups/{id}/desktop-policy": itemFixture(func(w *isolationWorld) string {
+		return desktopGroupPath(w.globexRequestGroup)
+	}, desktopBody(5)),
+	"DELETE /api/v1/device-groups/{id}/desktop-policy": itemFixture(func(w *isolationWorld) string {
+		return desktopGroupPath(w.globexRequestGroup)
+	}, nil),
 	"GET /api/v1/settings/rollout": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/settings/rollout", nil
 	}},
