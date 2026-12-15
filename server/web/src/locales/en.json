@@ -2924,7 +2924,9 @@
       "fleetd_silent": "fleetd silent",
       "agent_binary_changed": "Agent binary unknown",
       "reboot_overdue": "Restart overdue",
-      "bundle_too_large": "Configuration too large"
+      "bundle_too_large": "Configuration too large",
+      "trigger_failed": "Change trigger failed",
+      "secrets_carried": "Network profile outdated"
     },
     "action": {
       "stale_warning": "Open device",
@@ -2951,7 +2953,9 @@
       "fleetd_silent": "Open device",
       "agent_binary_changed": "Open device",
       "reboot_overdue": "Open device",
-      "bundle_too_large": "Open device"
+      "bundle_too_large": "Open device",
+      "trigger_failed": "Open device",
+      "secrets_carried": "Open device"
     },
     "more": "+{count}",
     "empty": {
