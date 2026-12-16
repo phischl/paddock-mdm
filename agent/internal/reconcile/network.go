@@ -282,6 +282,17 @@ func (n *Network) currentKey(rec networkRecord, g bundle.NetworkWireGuard) []byt
 	return raw
 }
 
+// currentKeys are the private keys the device holds for the epochs of the section's WireGuard profiles.
+func (n *Network) currentKeys(s networkSpec, rec networkRecord) map[string][]byte {
+	keys := map[string][]byte{}
+	for _, g := range s.Network.WireGuard {
+		if k := n.currentKey(rec, g); k != nil {
+			keys[g.ID] = k
+		}
+	}
+	return keys
+}
+
 // secrets opens the bundle's secrets on demand with the device's key, which is loaded at most once.
 type secrets struct {
 	n      *Network
@@ -308,11 +319,20 @@ func (s *secrets) open(id string) ([]byte, error) {
 
 // desired renders the files of the section. keys holds the private key of every WireGuard profile that has one; a
 // profile without one gets a file with nil data when its keyfile is due.
-func (n *Network) desired(s networkSpec, missingCA []string, keys map[string][]byte) networkWant {
+func (n *Network) desired(s networkSpec, rec networkRecord, missingCA []string, keys map[string][]byte) networkWant {
 	w := networkWant{files: map[string]wantFile{}, held: map[string]bool{}}
 	sec := &secrets{n: n, b: bundle.Bundle{DeviceID: s.DeviceID, Secrets: s.Secrets}}
+	// kept are the certificates that held wpa_eap profiles keep although the bundle no longer carries them (decision
+	// 89); another CA of the same name must not replace one under the keyfile that names it.
+	kept := map[string]bool{}
 	for _, id := range missingCA {
 		w.hold(id, MsgCACertificateMissing)
+		i := slices.IndexFunc(s.Network.WiFi, func(wifi bundle.NetworkWiFi) bool { return wifi.ID == id })
+		for path, f := range rec.Files {
+			if f.Kind == networkKindCA && f.ProfileID == s.Network.WiFi[i].EAP.CACertificateID {
+				kept[path] = true
+			}
+		}
 	}
 	cas := map[string]bundle.NetworkCA{}
 	claims := map[string][]string{}
@@ -326,10 +346,18 @@ func (n *Network) desired(s networkSpec, missingCA []string, keys map[string][]b
 		if !strings.HasSuffix(pem, "\n") {
 			pem += "\n"
 		}
+		if kept[caPath(c.Name)] {
+			w.hold(c.ID, MsgNameConflict)
+			continue
+		}
 		add(caPath(c.Name), wantFile{data: []byte(pem), mode: 0o644, profileID: c.ID, kind: networkKindCA})
 	}
 	for _, wifi := range s.Network.WiFi {
 		if w.held[wifi.ID] {
+			continue
+		}
+		if wifi.EAP != nil && w.held[wifi.EAP.CACertificateID] {
+			w.hold(wifi.ID, MsgNameConflict)
 			continue
 		}
 		var psk []byte
@@ -562,15 +590,13 @@ func (n *Network) Plan(_ context.Context, r bundle.Resource) ([]string, error) {
 		return nil, err
 	}
 	var out []string
-	keys := map[string][]byte{}
+	keys := n.currentKeys(s, rec)
+	w := n.desired(s, rec, missing, keys)
 	for _, g := range s.Network.WireGuard {
-		if k := n.currentKey(rec, g); k != nil {
-			keys[g.ID] = k
-		} else {
+		if keys[g.ID] == nil && !w.held[g.ID] {
 			out = append(out, "network key "+g.ID)
 		}
 	}
-	w := n.desired(s, missing, keys)
 	for _, path := range slices.Sorted(maps.Keys(w.files)) {
 		if !n.fileIsWanted(path, w.files[path]) {
 			out = append(out, "network write "+path)
@@ -605,10 +631,12 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 	}
 	changed := false
 	var errs []error
-	keys := map[string][]byte{}
+	keys := n.currentKeys(s, rec)
+	// A held profile keeps its key as it is, also a missing or replaced one (decision 92): a new key would stop the
+	// keyfile it keeps from working.
+	held := n.desired(s, rec, missing, keys).held
 	for _, g := range s.Network.WireGuard {
-		if k := n.currentKey(rec, g); k != nil {
-			keys[g.ID] = k
+		if keys[g.ID] != nil || held[g.ID] {
 			continue
 		}
 		k, err := n.createKey(rec, g)
@@ -618,7 +646,7 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 		}
 		keys[g.ID], changed = k, true
 	}
-	w := n.desired(s, missing, keys)
+	w := n.desired(s, rec, missing, keys)
 	var writes []string
 	for _, path := range slices.Sorted(maps.Keys(w.files)) {
 		if f := w.files[path]; f.data != nil && !n.fileIsWanted(path, f) {

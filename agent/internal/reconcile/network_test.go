@@ -474,25 +474,123 @@ func TestNetworkDrift(t *testing.T) {
 	}
 }
 
-// TestNetworkKeyfileInjection (PDK-1187 security review): an SSID with a newline, a semicolon or a backslash is
-// written as its bytes, and a passphrase with a control character is refused, so that no server-supplied string can
-// add a line to a keyfile.
+// TestNetworkKeyfileInjection (PDK-1187 security review): an SSID that NetworkManager would read differently as text
+// (a semicolon, a backslash, a space at either end, non-ASCII) is written as its bytes; an SSID with a control
+// character is refused with the section and nothing is written; a passphrase with a control character is refused, so
+// that no server-supplied string can add a line to a keyfile.
 func TestNetworkKeyfileInjection(t *testing.T) {
+	for ssid, line := range map[string]string{
+		"a;b":         "ssid=97;59;98;",
+		`a\b`:         "ssid=97;92;98;",
+		" lead":       "ssid=32;108;101;97;100;",
+		"trail ":      "ssid=116;114;97;105;108;32;",
+		"caf\u00e9":   "ssid=99;97;102;195;169;",
+		"Plain SSID!": "ssid=Plain SSID!",
+	} {
+		f := newNetFixture(t)
+		w := pskWiFi()
+		w.SSID = ssid
+		b := &bundle.Bundle{Network: &bundle.Network{WiFi: []bundle.NetworkWiFi{w}}}
+		b.Secrets = []bundle.Secret{seal(t, f.encPub, netDevice, netPSKID, netPSKValue)}
+		if res := f.apply(t, b); res.Status != reconcile.Changed {
+			t.Fatalf("%q: %+v", ssid, res)
+		}
+		if data := string(f.file(t, netWiFiKeyfile).Data); !strings.Contains(data, "\n"+line+"\n") {
+			t.Fatalf("%q: want line %q in\n%s", ssid, line, data)
+		}
+	}
+
 	f := newNetFixture(t)
 	w := pskWiFi()
 	w.SSID = "a\n[wifi-security]"
 	b := &bundle.Bundle{Network: &bundle.Network{WiFi: []bundle.NetworkWiFi{w}}}
 	b.Secrets = []bundle.Secret{seal(t, f.encPub, netDevice, netPSKID, netPSKValue)}
-	if res := f.apply(t, b); res.Status != reconcile.Changed {
-		t.Fatalf("%+v", res)
+	if res := f.apply(t, b); res.Status != reconcile.Error || res.Message != reconcile.ErrInvalidSpec.Error() {
+		t.Fatalf("newline in the SSID: %+v", res)
 	}
-	data := string(f.file(t, netWiFiKeyfile).Data)
-	if !strings.Contains(data, "\nssid=97;10;91;119;105;102;105;45;115;101;99;117;114;105;116;121;93;\n") || strings.Count(data, "[wifi-security]") != 1 {
-		t.Fatalf("keyfile\n%s", data)
+	if calls := f.sys.TakeCalls(); len(calls) != 0 {
+		t.Fatalf("newline in the SSID: calls %v", calls)
 	}
+
+	b.Network.WiFi = []bundle.NetworkWiFi{pskWiFi()}
 	b.Secrets = []bundle.Secret{seal(t, f.encPub, netDevice, netPSKID, "pass\nphrase")}
 	if res := f.apply(t, b); res.Status != reconcile.Error || !strings.HasPrefix(res.Message, reconcile.MsgSecretInvalid) {
 		t.Fatalf("%+v", res)
+	}
+	if _, ok := f.sys.Files[netWiFiKeyfile]; ok {
+		t.Fatal("keyfile written with a passphrase that has a newline")
+	}
+}
+
+// TestNetworkHeldWireGuardKeepsKey (plan M22 decision 92): a WireGuard profile held because its preshared key does not
+// open keeps its keyfile and gets no new key, even when its key file is missing or was replaced.
+func TestNetworkHeldWireGuardKeepsKey(t *testing.T) {
+	f := newNetFixture(t)
+	_, otherPub, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := wireGuard("10.20.0.7/22", 1)
+	g.Peer.PresharedKeySecretID = netPresharID
+	good := &bundle.Bundle{Network: &bundle.Network{WireGuard: []bundle.NetworkWireGuard{g}}}
+	good.Secrets = []bundle.Secret{seal(t, f.encPub, netDevice, netPresharID, netGateway)}
+	if res := f.apply(t, good); res.Status != reconcile.Changed {
+		t.Fatalf("%+v", res)
+	}
+	keyfile := slices.Clone(f.file(t, netVPNKeyfile).Data)
+	keys := f.n.WireGuardKeys()
+	held := &bundle.Bundle{Network: good.Network, Secrets: []bundle.Secret{seal(t, otherPub, netDevice, netPresharID, netGateway)}}
+	for _, step := range []struct {
+		name   string
+		damage func()
+	}{
+		{"replaced", func() {
+			f.sys.Files[netKeyFile] = &fakesys.File{Data: []byte(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)) + "\n"), Mode: 0o600}
+		}},
+		{"missing", func() { delete(f.sys.Files, netKeyFile) }},
+	} {
+		name := step.name
+		step.damage()
+		f.sys.TakeCalls()
+		res := f.apply(t, held)
+		if res.Status != reconcile.Error || res.Message != reconcile.MsgSecretUnreadable+": "+netWGID {
+			t.Fatalf("%s: %+v", name, res)
+		}
+		for _, c := range f.sys.TakeCalls() {
+			if strings.HasSuffix(c, netKeyFile) || strings.HasSuffix(c, netVPNKeyfile) {
+				t.Fatalf("%s: call %q on the held profile", name, c)
+			}
+		}
+		if !bytes.Equal(f.file(t, netVPNKeyfile).Data, keyfile) || !slices.Equal(f.n.WireGuardKeys(), keys) {
+			t.Fatalf("%s: keyfile or reported key changed", name)
+		}
+		if changes, err := f.n.Plan(context.Background(), f.resource(t, held)); len(changes) != 0 || err == nil {
+			t.Fatalf("%s: plan %v %v", name, changes, err)
+		}
+	}
+}
+
+// TestNetworkHeldCAName (plan M22 decision 89): the certificate a held wpa_eap profile keeps is not replaced by another
+// CA of the same name; that CA and the profiles naming it are held with name_conflict.
+func TestNetworkHeldCAName(t *testing.T) {
+	f := newNetFixture(t)
+	ca := netCA(t)
+	f.apply(t, &bundle.Bundle{Network: &bundle.Network{CACertificates: []bundle.NetworkCA{{ID: netCAID, Name: "corp-ca", PEM: ca}},
+		WiFi: []bundle.NetworkWiFi{eapWiFi(bundle.EAPMethodPEAP)}}})
+	other := "10000000-0000-4000-8000-0000000000ff"
+	otherWiFi := eapWiFi(bundle.EAPMethodTTLS)
+	otherWiFi.ID, otherWiFi.Name, otherWiFi.EAP.CACertificateID = "20000000-0000-4000-8000-0000000000ff", "guest", other
+	res := f.apply(t, &bundle.Bundle{Network: &bundle.Network{CACertificates: []bundle.NetworkCA{{ID: other, Name: "corp-ca", PEM: netCA(t)}},
+		WiFi: []bundle.NetworkWiFi{eapWiFi(bundle.EAPMethodPEAP), otherWiFi}}})
+	if res.Status != reconcile.Error || !strings.Contains(res.Message, reconcile.MsgCACertificateMissing+": "+netWiFi2ID) ||
+		!strings.Contains(res.Message, reconcile.MsgNameConflict+": "+other) || !strings.Contains(res.Message, reconcile.MsgNameConflict+": "+otherWiFi.ID) {
+		t.Fatalf("%+v", res)
+	}
+	if string(f.file(t, netCAFile).Data) != ca {
+		t.Fatal("the kept certificate was replaced")
+	}
+	if _, ok := f.sys.Files["/etc/NetworkManager/system-connections/paddock-guest.nmconnection"]; ok {
+		t.Fatal("keyfile written for a profile whose CA is held")
 	}
 }
 
