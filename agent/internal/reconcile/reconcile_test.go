@@ -377,6 +377,32 @@ func TestUnit(t *testing.T) {
 	}
 }
 
+// TestUnitRefusesSessionCritical (plan M22 decision 72, PDK-1377): the agent never plans or applies a managed unit that
+// is session- or system-critical, also under an alias or another case, and runs no systemctl for it, even when the unit
+// exists on the device.
+func TestUnitRefusesSessionCritical(t *testing.T) {
+	ctx := context.Background()
+	sys := fakesys.New()
+	u := &reconcile.Unit{Sys: sys}
+	for _, name := range []string{"display-manager.service", "dbus-org.freedesktop.login1.service", "dbus.service",
+		"user@1000.service", "getty@tty1.service", "Rescue.service", "-x.service"} {
+		sys.Units[name] = &fakesys.Unit{State: "enabled", Active: true}
+		r := unitRes(t, name, false, false)
+		if _, err := u.Plan(ctx, r); err == nil {
+			t.Errorf("plan of %s succeeded", name)
+		}
+		if res := u.Apply(ctx, r); res.Status != reconcile.Error {
+			t.Errorf("apply of %s: %+v", name, res)
+		}
+		if st := sys.Units[name]; st.State != "enabled" || !st.Active {
+			t.Errorf("%s changed: %+v", name, st)
+		}
+	}
+	if calls := sys.TakeCalls(); len(calls) != 0 {
+		t.Fatalf("calls %v", calls)
+	}
+}
+
 func TestTime(t *testing.T) {
 	ctx := context.Background()
 	r, _ := bundle.TimeResource(bundle.TimeSpec{NTP: true})
