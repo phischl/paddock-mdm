@@ -274,6 +274,8 @@ if grep -q -- '--pull never --network none -v pgtest_postgres-data:/v:ro --entry
 else fail "compose log: $(cat "$work/compose.log")"; fi
 FIXTURE_INSPECT='size=1073741824\navail=1503238553\nfs=/dev/sda1:/var/lib/docker\ntarget=empty' pgrun 1 "less than 1.5 × free"
 has "pg-major-space FAIL" '^FAIL +pg-major-space +1\.4 GiB free on /var/lib/docker, 1\.5 GiB needed'
+FIXTURE_INSPECT='size=1073741824\ndata=1073741824\navail=2147483648\nfs=/dev/sda1:/var/lib/docker\ntarget=empty' pgrun 0 "room for the copy, not for the post-upgrade backup"
+has "pg-major-space WARN beyond the rule" '^WARN +pg-major-space +2\.0 GiB free on /var/lib/docker, 2\.5 GiB with the new images and the post-upgrade full backup: 1\.5 × the old cluster fits'
 FIXTURE_INSPECT='size=1073741824\navail=2147483648\nfs=/dev/sda1:/var/lib/docker\ntarget=nonempty' pgrun 1 "a non-empty target"
 has "pg-major-target-empty FAIL" '^FAIL +pg-major-target-empty +postgres: 19/docker in pgtest_postgres-data is not empty'
 FIXTURE_PROVIDER=i pgrun 1 "an ICU cluster"

@@ -25,7 +25,12 @@ RUN set -eu; \
     [ -n "$tag" ] || { echo "build argument AUTHENTIK_POSTGRES_IMAGE '${AUTHENTIK_POSTGRES_IMAGE:-}' is no postgres:<major>.<minor> reference" >&2; exit 1; }; \
     set -- $tag; \
     if [ "$1" = "$old" ] && [ "$minor" -lt "$2" ]; then \
-      echo "PG_UPGRADE_OLD_PACKAGE $pkg is below AUTHENTIK_POSTGRES_IMAGE's PostgreSQL $1.$2" >&2; exit 1; fi
+      echo "PG_UPGRADE_OLD_PACKAGE $pkg is below AUTHENTIK_POSTGRES_IMAGE's PostgreSQL $1.$2" >&2; exit 1; fi; \
+    # apt trusts every key of the base image's signed-by file for the old major's packages: exactly the PostgreSQL
+    # repository's key, as deploy/compose/pgbackrest/Dockerfile checks its copy.
+    want=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8; \
+    fprs="$(gpg --show-keys --with-colons /usr/local/share/keyrings/postgres.gpg.asc | awk -F: '$1 == "pub" { w = 1; next } w && $1 == "fpr" { print $10; w = 0 }')"; \
+    if [ "$fprs" != "$want" ]; then echo "the base image's PGDG keyring holds '$(echo $fprs)', want exactly $want" >&2; exit 1; fi
 # Server and client of the old major with the same packaging version: the server alone pulls the newest client, which
 # can be a later build than the server (PDK-1130 P3). The packages of the base image stay as they are (apt-mark hold):
 # the new major's binaries must be the ones of the pinned server image. apt-get upgrade: security fixes released after
@@ -36,7 +41,10 @@ RUN set -eu; old=$((PG_MAJOR - 1)); \
     apt-get upgrade -y --no-install-recommends; \
     apt-get install -y --no-install-recommends "postgresql-$old=$PG_UPGRADE_OLD_PACKAGE" "postgresql-client-$old=$PG_UPGRADE_OLD_PACKAGE"; \
     test -x "/usr/lib/postgresql/$old/bin/pg_ctl"; test -x "/usr/lib/postgresql/$PG_MAJOR/bin/pg_upgrade"; \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/*; \
+    # The base image's gosu (a Go binary for its root entry point) is never used here: the image runs as 999 with its
+    # own entry point, and gosu's Go runtime fails the trivy gate.
+    rm -f /usr/local/bin/gosu
 COPY --chmod=0755 deploy/compose/pg-upgrade/run.sh /usr/local/bin/paddock-pg-upgrade
 USER 999:999
 WORKDIR /var/lib/postgresql

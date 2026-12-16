@@ -332,3 +332,35 @@ Two fixes found by the round-trip test:
   - `deploy/bundle/upgrade_test.sh` "a leftover old-major WAL segment is pushed before down" and "a failed push of the
     old cluster's last WAL";
   - `run_test.sh` "the old cluster's last WAL is pushed after its shutdown".
+
+Resulting behaviour after the first review of PDK-1347 (same date):
+
+- **Every `down` of steps 3 and 4 goes through one helper**, including a rerun after a failed step 4. The old release
+  has run again in that case. The helper:
+  - stops each cluster with a 300 s stop timeout (a killed cluster is "in production", which the tool refuses);
+  - on a host with pgBackRest, pushes the spool empty with the old release's pgBackRest;
+  - only then runs `down`.
+
+  A failure in any of these starts the old release again.
+- **The record:** `.pg-upgrade` gets `stanza=<new major>` when step 7's `stanza-upgrade` succeeds, and
+  `stanza-back=<old major>` when the rollback's succeeds. The rollback moves the stanza only for `stanza=` without
+  `stanza-back=`:
+  - an upgrade whose `up` failed before step 7 needs no move and no key;
+  - a rollback run again after a failure past `down` does not move it twice.
+- **The key without a running backup role:** the role's key is tried first. When the role does not run (exit 3), the
+  restore path uses the backup key the operator entered, in a one-off container that holds it in its tmpfs only. The
+  path without a restore stops with "start this release with `./paddock up`, then run `./paddock rollback` again".
+- **A lab without backups** and with a schema change rolls back onto the kept clusters; no backup set is needed.
+- **The rollback without a restore** raises the devices' bundle sequences past the highest before the rollback, then
+  rebuilds the cache and recompiles, as `restore_paddock` does after a restore (decisions-alpha9 item 68).
+- **`./paddock up` and `make up` refuse to start** when a PostgreSQL volume holds a cluster of another major but none of
+  the pinned one (`scripts/pg-major-guard.sh`): the official image would create an empty database beside it. The
+  message names `./paddock upgrade`, the previous release's directory after a rollback, or `make down V=1` on a
+  development stack.
+- **The image:**
+  - removes the base image's unused `gosu` (a Go binary that fails the trivy gate);
+  - checks that the base image's PGDG keyring holds exactly the fingerprint `pgdg.asc` is checked against.
+- **`pg-major-space`:** still FAILs below the 1.5 × rule of ADR 0064. It WARNs when the new images (the disk row, on
+  the same file system) and the post-upgrade full backup (bound: the old cluster's data without WAL) do not fit as
+  well.
+- **The untouched proof** adds `pg_checksums --check` on the old directory after the upgrade.

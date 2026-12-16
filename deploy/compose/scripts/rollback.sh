@@ -169,7 +169,10 @@ rb_restore() {
     rb_restore_stop_writers
   }
   rb_mark_started
-  if [[ -n "$RB_PG" ]]; then pgu_rb_before_down "$new" || rb_die "the stanza could not be moved back; nothing was changed"; fi
+  if [[ -n "$RB_PG" ]]; then
+    pgu_rb_before_down "$new" "$RESTORE_KEY_FILE" "${RESTORE_SET[repo_path]:-}" ||
+      rb_die "the stanza could not be moved back (see above); nothing was changed"
+  fi
   echo down >"$RB_PHASE"
   echo "+ ./paddock down"
   "$new/paddock" down </dev/null
@@ -210,6 +213,24 @@ rb_pg_restore_authentik_only() {
     restore_wait_recovered authentik-postgres authentik authentik
     restore_log "PostgreSQL: Authentik's database recovered"
   }
+}
+
+# rb_pg_raise_bundle_seq <old dir> <H>: the rollback onto a kept cluster without a restore brings the Paddock database
+# back to the moment of the upgrade, so the devices' bundle sequences move back as after a restore (decisions-alpha9
+# item 68): the old release raises every device past H, then rebuilds the cache and recompiles, as restore_paddock does.
+rb_pg_raise_bundle_seq() {
+  local old="$1" hw="$2" raise cmd
+  if [[ -n "$hw" ]]; then
+    raise=(raise-bundle-seq --at-least "$(bundle_seq_at_least "$hw")")
+  else
+    raise=(bump-bundle-seq --by "$BUNDLE_SEQ_STEP")
+  fi
+  for cmd in "${raise[*]}" rebuild-cache "recompile --all"; do
+    echo "+ $old/paddock compose run --rm --no-deps -T paddock-worker admin $cmd"
+    # shellcheck disable=SC2086 # the command's words
+    "$old/paddock" compose run --rm --no-deps -T paddock-worker admin $cmd </dev/null ||
+      rb_die "admin $cmd failed (see above); $(basename "$old") runs on the kept clusters. Run it again with $old/paddock compose run --rm --no-deps -T paddock-worker admin $cmd, then the steps after it (raise, rebuild-cache, recompile --all)"
+  done
 }
 
 # rb_legacy_restore <old dir> <new dir> <record> <with fleet: yes|no>: the rollback to 0.1.0-alpha.8 by that release's
@@ -328,7 +349,8 @@ rollback_main() {
     elif rb_fleet_changed "$new" "$old"; then
       components=(fleet)
     fi
-  elif [[ "$PADDOCK_HOST" == lab && "$schema" != "Schema: unchanged" ]]; then
+  elif [[ "$PADDOCK_HOST" == lab && "$schema" != "Schema: unchanged" ]] && ! pgu_rb_kept "$new"; then
+    # After a PostgreSQL major upgrade the kept clusters hold the pre-upgrade data: no backup set is needed.
     rb_die "this lab host takes no backups and the release changed the schema (${schema:-no Schema line}): there is no pre-upgrade set to restore; nothing was changed"
   fi
   if ((${#components[@]} > 0)); then
@@ -352,6 +374,7 @@ rollback_main() {
   fi
 
   RB_PG=""
+  unset RB_PG_HW
   if pgu_rb_kept "$new"; then
     [[ -z "$legacy" ]] || rb_die "a rollback to $old_version after a PostgreSQL major upgrade is not supported; nothing was changed"
     RB_PG=1
@@ -427,7 +450,11 @@ rollback_main() {
     }
     if [[ -n "$RB_PG" ]] && ! pgu_rb_before_down "$new"; then
       rm -f "$RB_PHASE"
-      rb_die "the stanza could not be moved back; nothing was changed"
+      rb_die "the stanza could not be moved back (see above); nothing was changed"
+    fi
+    if [[ -n "$RB_PG" ]] && pgu_record_clusters "$new" | grep -q '^cluster=postgres '; then
+      RB_PG_HW="$(bundle_seq_high_water "$new" compose)" ||
+        rb_die "the highest bundle sequence is implausible (see above); nothing was changed"
     fi
     echo "+ ./paddock down"
     "$new/paddock" down </dev/null || {
@@ -454,6 +481,7 @@ rollback_main() {
   else
     "$old/paddock" up </dev/null ||
       rb_die "$old/paddock up failed (see above); nothing was restored, the data is the one $new_version left. Fix the cause and run $old/paddock up again."
+    if [[ -n "${RB_PG_HW+set}" ]]; then rb_pg_raise_bundle_seq "$old" "$RB_PG_HW"; fi
   fi
   echo "rollback: $old_version runs again from $old."
   if [[ -n "$RB_PG" ]]; then

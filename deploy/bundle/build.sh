@@ -83,7 +83,7 @@ shipped=(
   prometheus/scrape/auto-unseal.yml prometheus/scrape/backup.yml
   scripts/lib.sh scripts/gen-prod-secrets.sh scripts/openbao-configure.sh scripts/rustfs-bundles-bootstrap.sh
   scripts/rustfs-audit-bootstrap.sh scripts/fleet-bootstrap.sh scripts/wait-healthy.sh scripts/caddy-config-sync.sh scripts/postgres-unsealer-role.sh
-  scripts/upgrade-check.sh scripts/upgrade.sh scripts/rollback.sh scripts/restore.sh scripts/pg-upgrade.sh
+  scripts/upgrade-check.sh scripts/upgrade.sh scripts/rollback.sh scripts/restore.sh scripts/pg-upgrade.sh scripts/pg-major-guard.sh
   scripts/openbao-restore.sh scripts/legacy-alpha8.sh scripts/bundle-seq.sh scripts/offboard-users-check.sh
   scripts/valkey-headroom.sh scripts/object-store-restart.sh scripts/bundles-prune.sh
   scripts/rabbitmq-definitions.sh scripts/authentik-apply-blueprints.sh

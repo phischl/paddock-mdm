@@ -312,6 +312,9 @@ uc_item_images() {
     root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
     avail="$(df -PB1 "${root:-/}" 2>/dev/null | awk 'NR == 2 { print $4 }')"
     need=$((total * 2 + 2 * 1024 * 1024 * 1024))
+    # The PostgreSQL major rows add this need when the volumes share the file system (pg-upgrade.sh).
+    # shellcheck disable=SC2034 # read by pg-upgrade.sh
+    uc_image_need="$need" uc_image_fs="$(df -P "${root:-/}" 2>/dev/null | awk 'NR == 2 { print $1 }')"
     if [[ ! "$avail" =~ ^[0-9]+$ ]]; then
       uc_add disk WARN "the free space of ${root:-/} could not be read"
     elif ((avail < need)); then
@@ -447,6 +450,8 @@ upgrade_check() {
   uc_names=() uc_status=() uc_detail=()
   uc_server_lines=""
   uc_postgres_running=0
+  # shellcheck disable=SC2034 # read by pg-upgrade.sh
+  uc_image_need=0 uc_image_fs=""
   for arg in "$@"; do
     case "$arg" in
       --json) json=1 ;;

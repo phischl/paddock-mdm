@@ -132,6 +132,10 @@ out="$(run_tool "$id-a" upgrade 2>&1)" || rc=$?
 ((rc == 0)) || tail -n 20 <<<"$out" >&2
 check "upgrade exits 0 (exit $rc)" "$(ok test "$rc" = 0)"
 check "upgrade leaves the old directory's file list, system identifier and clean shutdown as they were" "$(same_snapshot "$id-a" "$before")"
+rc=0
+out="$(docker run --rm --network none -u 999:999 -v "$id-a:/var/lib/postgresql" --entrypoint pg_checksums "$old_pg" \
+  --check -D "/var/lib/postgresql/$old/docker" 2>&1)" || rc=$?
+check "the old cluster's data checksums verify after the upgrade (pg_checksums --check, exit $rc)" "$(ok test "$rc" = 0)"
 same="$(docker run --rm --network none -v "$id-a:/v:ro" --entrypoint sh "$old_pg" -c \
   "cmp /v/$old/docker/pg_hba.conf /v/$new/docker/pg_hba.conf && cmp /v/$old/docker/postgresql.auto.conf /v/$new/docker/postgresql.auto.conf && echo same" || true)"
 check "pg_hba.conf and postgresql.auto.conf are identical in the new directory" "$(ok test "$same" = same)"

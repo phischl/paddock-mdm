@@ -304,6 +304,7 @@ test: ## Unit and integration tests (requires Docker)
 	bash $(COMPOSE_DIR)/scripts/rabbitmq-definitions_test.sh
 	bash $(COMPOSE_DIR)/scripts/dev-instance_test.sh
 	bash $(COMPOSE_DIR)/scripts/pg-major_test.sh
+	bash $(COMPOSE_DIR)/scripts/pg-major-guard_test.sh
 	bash test/vms/virtualbox/lib_test.sh
 	bash packaging/release_test.sh
 	bash packaging/maintainer-scripts_test.sh
@@ -480,6 +481,7 @@ agent-release: ## Build paddockd, the Debian packages VERSION (TAGS), the self-s
 # OpenBao is bootstrapped (and so unsealed) before the first wait: a recreated OpenBao starts sealed, and role
 # containers still running from an earlier `make up` cannot get healthy until it is unsealed.
 up: dev-secrets ## Start the full stack (infrastructure, OpenBao/bucket bootstrap, Paddock roles) and wait until healthy (BACKUP=1: with backups)
+	$(COMPOSE_DIR)/scripts/pg-major-guard.sh
 	$(COMPOSE) up -d $(if $(BACKUP),--build,)
 	$(COMPOSE_DIR)/scripts/postgres-unsealer-role.sh
 	$(COMPOSE_DIR)/scripts/openbao-bootstrap.sh

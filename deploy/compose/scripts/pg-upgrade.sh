@@ -78,11 +78,13 @@ pgu_volume_exists() { docker volume inspect "$1" >/dev/null 2>&1; }
 # --- upgrade-check (decision 11) --------------------------------------------------------------------------------------
 
 # PGU_INSPECT: the shell of the read-only inspection, in the old release's postgres image (present on the host, so
-# nothing is pulled); arguments <old major> <new major>. Prints size=, avail=, fs=, target=empty|nonempty and one
+# nothing is pulled); arguments <old major> <new major>. Prints size= (with the WAL), data= (without), avail=, fs=,
+# target=empty|nonempty and one
 # leftover=<path> <bytes> per directory below /var/lib/postgresql that is neither cluster.
 # shellcheck disable=SC2016 # expanded by the container's shell
 PGU_INSPECT='old="$1" new="$2"
 echo "size=$(du -sb "/v/$old/docker" | cut -f1)"
+echo "data=$(du -sb --exclude=pg_wal "/v/$old/docker" | cut -f1)"
 df -PB1 /v | awk "NR == 2 { print \"avail=\" \$4; print \"fs=\" \$1 \":\" \$6 }"
 if [ -d "/v/$new/docker" ] && [ -n "$(ls -A "/v/$new/docker")" ]; then echo target=nonempty; else echo target=empty; fi
 for d in /v/*; do
@@ -104,8 +106,9 @@ pgu_human() { LC_ALL=C awk -v b="$1" 'BEGIN { if (b >= 1073741824) printf "%.1f 
 # pgu_check_items <new dir> <old dir>: the rows pg-major-* of upgrade-check (uc_add) when the major changes.
 pgu_check_items() {
   local new="$1" old="$2" majors om nm host project image svc vol db out size avail fs target provider total=0
-  local space_fail=() space_ok=() target_bad=() locale_bad=() locale_warn=() leftovers=() unreadable=() line
-  declare -A fs_need=() fs_avail=()
+  local space_fail=() space_ok=() space_tight=() target_bad=() locale_bad=() locale_warn=() leftovers=() unreadable=() line
+  local data
+  declare -A fs_need=() fs_avail=() fs_more=()
   majors="$(pgu_majors "$new" "$old")" || return 0
   om="${majors% *}" nm="${majors#* }"
   if ((nm == om + 1)); then
@@ -135,6 +138,12 @@ pgu_check_items() {
     fi
     total=$((total + size))
     fs_need["$fs"]=$((${fs_need["$fs"]:-0} + size * 3 / 2))
+    # Beyond the rule of ADR 0064 (a WARN, not a FAIL): the post-upgrade full backup lands in the volume backup-repo,
+    # on the same file system unless Docker's volumes are spread; its uncompressed data is the bound.
+    data="$(sed -n 's/^data=//p' <<<"$out")"
+    if [[ "$svc" == postgres && "$data" =~ ^[0-9]+$ ]] && pgu_stanza_host "$old"; then
+      fs_more["$fs"]=$((${fs_more["$fs"]:-0} + data))
+    fi
     fs_avail["$fs"]="$avail"
     space_ok+=("$svc $(pgu_human "$size")")
     [[ "$target" != nonempty ]] || target_bad+=("$svc: $nm/docker in ${project}_$vol is not empty")
@@ -150,14 +159,22 @@ pgu_check_items() {
     esac
   done < <(pgu_clusters "$host")
   for fs in "${!fs_need[@]}"; do
+    # The new images of the disk row, when Docker keeps them on the volumes' file system.
+    if [[ -n "${uc_image_fs:-}" && "${fs%%:*}" == "$uc_image_fs" ]]; then
+      fs_more["$fs"]=$((${fs_more["$fs"]:-0} + ${uc_image_need:-0}))
+    fi
     if ((fs_avail["$fs"] < fs_need["$fs"])); then
       space_fail+=("$(pgu_human "${fs_avail[$fs]}") free on ${fs#*:}, $(pgu_human "${fs_need[$fs]}") needed")
+    elif ((fs_avail["$fs"] < fs_need["$fs"] + ${fs_more["$fs"]:-0})); then
+      space_tight+=("$(pgu_human "${fs_avail[$fs]}") free on ${fs#*:}, $(pgu_human "$((fs_need["$fs"] + ${fs_more["$fs"]:-0}))") with the new images and the post-upgrade full backup")
     fi
   done
   if ((${#unreadable[@]} > 0)); then
     uc_add pg-major-space WARN "not measured: ${unreadable[*]}"
   elif ((${#space_fail[@]} > 0)); then
     uc_add pg-major-space FAIL "${space_fail[*]} (1.5 × the old cluster with its write-ahead log: ${space_ok[*]})"
+  elif ((${#space_tight[@]} > 0)); then
+    uc_add pg-major-space WARN "${space_tight[*]}: 1.5 × the old cluster fits (${space_ok[*]}), the rest may not"
   else
     uc_add pg-major-space PASS "free space ≥ 1.5 × the old cluster with its write-ahead log (${space_ok[*]})"
   fi
@@ -248,24 +265,41 @@ pgu_settings_step() {
   mv -T "$tmp" "$UG_NEW/.pg-upgrade"
 }
 
-# pgu_check_step (step 3): the stack goes down and pg_upgrade --check runs for every cluster; a failure starts the old
-# release again, nothing changed. On a host with pgBackRest the old cluster stops first, which archives its last
-# segments into the spool, and the old release's pgBackRest pushes the spool empty while the backup role still holds
-# the key: a segment of the old cluster left there would reach the new release's pgBackRest after stanza-upgrade, which
-# refuses it and then pushes no segment behind it. A failed push stops here.
-pgu_check_step() {
+# PGU_STOP_S: how long a cluster may take to shut down before Docker kills it. A killed cluster is "in production",
+# which paddock-pg-upgrade refuses: the default 10 s is short for the shutdown checkpoint of a busy database.
+PGU_STOP_S=300
+
+# pgu_down_old: the old release goes down, its clusters cleanly. Every cluster stops first with PGU_STOP_S. On a host
+# with pgBackRest, stopping archives the last segments into the spool, and the old release's pgBackRest then pushes the
+# spool empty while its backup role still holds the key: a segment of the old cluster left there would reach the new
+# release's pgBackRest after stanza-upgrade, which refuses it and then pushes no segment behind it (plan M23 amendment
+# 2026-12-16 b, fix b). Every `down` of steps 3 and 4 goes through here, a rerun's as well: the old release may have run
+# again in between. A failure starts the old release again.
+pgu_down_old() {
   local line
+  while IFS= read -r line; do
+    ug_show "$UG_OLD/paddock" compose stop -t "$PGU_STOP_S" "$(pgu_field "$line" cluster)" </dev/null || {
+      pgu_old_up "stopping $(pgu_field "$line" cluster)"
+      return 1
+    }
+  done < <(pgu_record_clusters "$UG_NEW")
   if pgu_stanza_host "$UG_NEW"; then
-    if ! ug_show "$UG_OLD/paddock" compose stop postgres </dev/null ||
-      ! ug_show "$UG_OLD/paddock" compose run --rm --no-deps -T pgbackrest flush </dev/null; then
+    ug_show "$UG_OLD/paddock" compose run --rm --no-deps -T pgbackrest flush </dev/null || {
       pgu_old_up "pushing the old cluster's last WAL"
       return 1
-    fi
+    }
   fi
   ug_show "$UG_OLD/paddock" down </dev/null || {
     pgu_old_up "./paddock down"
     return 1
   }
+}
+
+# pgu_check_step (step 3): the old release goes down (pgu_down_old) and pg_upgrade --check runs for every cluster; a
+# failure starts the old release again, nothing changed.
+pgu_check_step() {
+  local line
+  pgu_down_old || return 1
   while IFS= read -r line; do
     pgu_tool check "$line" || {
       pgu_old_up "pg_upgrade --check of $(pgu_field "$line" cluster)"
@@ -275,14 +309,12 @@ pgu_check_step() {
   pgu_record_step 3
 }
 
-# pgu_upgrade_step (step 4): pg_upgrade for every cluster. A failure removes the new directories of the clusters
-# already upgraded (the failing run removes its own) and starts the old release again.
+# pgu_upgrade_step (step 4): the old release goes down again (a rerun finds it running), then pg_upgrade for every
+# cluster. A failure removes the new directories of the clusters already upgraded (the failing run removes its own) and
+# starts the old release again.
 pgu_upgrade_step() {
   local line done=() d
-  ug_show "$UG_OLD/paddock" down </dev/null || {
-    pgu_old_up "./paddock down"
-    return 1
-  }
+  pgu_down_old || return 1
   while IFS= read -r line; do
     if ! pgu_tool upgrade "$line"; then
       for d in "${done[@]}"; do
@@ -327,6 +359,9 @@ pgu_stanza_step() {
     sleep 5
   done
   ((rc == 0)) || return 1
+  # The rollback moves the stanza back only when this line says it moved (decision 13).
+  grep -q '^stanza=' "$UG_NEW/.pg-upgrade" ||
+    printf 'stanza=%s at=%s\n' "$UG_PG_NEW" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$UG_NEW/.pg-upgrade"
   ug_show "$UG_NEW/paddock" backup now --label "post-upgrade-$UG_NEW_VERSION" --wait </dev/null || return 1
   pgu_record_step 7
 }
@@ -365,22 +400,58 @@ pgu_rb_preflight() {
   done < <(pgu_record_clusters "$1")
 }
 
-# pgu_rb_before_down <new dir>: on a host with pgBackRest, the new major's server and pgBackRest stop, and this
-# release's pgBackRest points the stanza paddock at the kept cluster (stanza-upgrade without a server: the kept cluster
-# must not start before the new release is down). The key comes from the backup role, which still runs. A failure
-# starts both again: nothing changed.
+# PGU_RB_KEY_SCRIPT: stanza-upgrade in a one-off pgBackRest container with the key on stdin, for a rollback whose
+# backup role does not run: the key lives in the container's tmpfs only, as in a restore's one-off; $1 is the
+# repository path of the stanza.
+# shellcheck disable=SC2016 # expanded by the container's shell
+PGU_RB_KEY_SCRIPT='set -euo pipefail
+umask 077
+mkdir -p "$PADDOCK_BACKUP_RUNTIME_DIR"
+cat >"$PADDOCK_BACKUP_RUNTIME_DIR/key"
+printf "PADDOCK_BACKUP_REPO_PATH=%s\nPADDOCK_BACKUP_RETENTION_FULL=1\nPADDOCK_BACKUP_FULL_INTERVAL_S=86400\n" "$1" \
+  >"$PADDOCK_BACKUP_RUNTIME_DIR/schedule.env"
+exec /usr/local/bin/paddock-pgbackrest stanza-upgrade'
+
+# pgu_rb_stanza_needed <new dir>: the upgrade moved the stanza paddock to the new major (stanza= in .pg-upgrade, written
+# when step 7's stanza-upgrade succeeded) and no rollback has moved it back yet (stanza-back=). An upgrade that failed
+# before step 7 left the stanza on the old major.
+pgu_rb_stanza_needed() {
+  grep -q '^stanza=' "$1/.pg-upgrade" 2>/dev/null && ! grep -q '^stanza-back=' "$1/.pg-upgrade"
+}
+
+# pgu_rb_before_down <new dir> [<key file> <repository path>]: when the stanza moved, the new major's server and
+# pgBackRest stop and this release's pgBackRest points the stanza paddock at the kept cluster (stanza-upgrade without a
+# server: the kept cluster must not start before the new release is down; plan M23 amendment 2026-12-16 b, item 2).
+# The key comes from the running backup role; without it (exit 3: the role does not run) from the key file the
+# operator entered for the restore, if any. stanza-back= records the move, so a rollback run again skips it. A failure
+# starts both services again: nothing changed.
 pgu_rb_before_down() {
-  local old
-  pgu_stanza_host "$1" || return 0
-  old="$(pgu_field "$(pgu_record_clusters "$1" | grep '^cluster=postgres ')" old)"
-  echo "+ ./paddock compose stop postgres pgbackrest"
-  "$1/paddock" compose stop postgres pgbackrest </dev/null || return 1
+  local new="$1" key="${2:-}" repo="${3:-}" old rc=0
+  pgu_rb_stanza_needed "$new" || return 0
+  old="$(pgu_field "$(pgu_record_clusters "$new" | grep '^cluster=postgres ')" old)"
+  echo "+ ./paddock compose stop -t $PGU_STOP_S postgres pgbackrest"
+  "$new/paddock" compose stop -t "$PGU_STOP_S" postgres pgbackrest </dev/null || return 1
   echo "+ ./paddock compose run --rm --no-deps -T -e PADDOCK_PG_MAJOR=$old -e PGBACKREST_ONLINE=n pgbackrest stanza-upgrade"
-  if ! "$1/paddock" compose run --rm --no-deps -T -e "PADDOCK_PG_MAJOR=$old" -e PGBACKREST_ONLINE=n pgbackrest stanza-upgrade </dev/null; then
-    echo "rollback: stanza-upgrade of paddock to the kept PostgreSQL $old cluster failed (see above); starting postgres and pgbackrest again" >&2
-    "$1/paddock" compose start postgres pgbackrest </dev/null || true
+  "$new/paddock" compose run --rm --no-deps -T -e "PADDOCK_PG_MAJOR=$old" -e PGBACKREST_ONLINE=n pgbackrest stanza-upgrade \
+    </dev/null || rc=$?
+  if ((rc == 3)) && [[ -n "$key" && -f "$key" ]]; then
+    echo "rollback: the backup role holds no key (it does not run); stanza-upgrade with the backup key entered above"
+    echo "+ ./paddock compose run --rm --no-deps -T --entrypoint bash -e PADDOCK_PG_MAJOR=$old -e PGBACKREST_ONLINE=n pgbackrest (key on stdin)"
+    rc=0
+    "$new/paddock" compose run --rm --no-deps -T --entrypoint bash -e "PADDOCK_PG_MAJOR=$old" -e PGBACKREST_ONLINE=n \
+      -e PADDOCK_BACKUP_RUNTIME_DIR=/tmp/rollback-runtime pgbackrest -c "$PGU_RB_KEY_SCRIPT" stanza-upgrade "$repo" <"$key" || rc=$?
+  fi
+  if ((rc != 0)); then
+    if ((rc == 3)); then
+      echo "rollback: pgBackRest has no backup key: the backup role does not run. Start this release with ./paddock up (its backup role hands pgBackRest the key), then run ./paddock rollback again" >&2
+    else
+      echo "rollback: stanza-upgrade of paddock to the kept PostgreSQL $old cluster failed (see above)" >&2
+    fi
+    echo "rollback: starting postgres and pgbackrest again" >&2
+    "$new/paddock" compose start postgres pgbackrest </dev/null || true
     return 1
   fi
+  printf 'stanza-back=%s at=%s\n' "$old" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$new/.pg-upgrade"
 }
 
 # pgu_rb_after_down <new dir>: with the stack down, each new cluster's directory is renamed to rolled-back-<UTC time>

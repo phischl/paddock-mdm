@@ -570,6 +570,8 @@ case "$cmd" in
         die "a local backup target no longer resolves below PADDOCK_BACKUP_LOCAL_ROOT (see above); fix the directory or the target, then ./paddock backup-target apply"
     fi
     backup_host && remove_seq_leftovers "$BUNDLE_DIR"
+    # A cluster of another major in a PostgreSQL volume: up would start an empty database beside it (plan M23).
+    "$BUNDLE_DIR/scripts/pg-major-guard.sh" || exit 1
     run_redacted compose "${profiles[@]}" up -d
     "$BUNDLE_DIR/scripts/caddy-config-sync.sh"
     # The blueprints in order before the wait: paddock-api becomes ready only once the portal's providers exist (plan

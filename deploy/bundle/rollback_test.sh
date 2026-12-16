@@ -147,7 +147,7 @@ setup() {
   mkdir -p "$work/t/new/scripts" "$work/t/old/scripts" "$work/t/old/.secrets"
   cp -a "$fixtures/new/." "$work/t/new/"
   cp "$here/paddock" "$work/t/new/paddock"
-  for s in lib.sh upgrade-check.sh upgrade.sh rollback.sh pg-upgrade.sh legacy-alpha8.sh openbao-restore.sh bundle-seq.sh valkey-headroom.sh object-store-restart.sh; do cp "$scripts/$s" "$work/t/new/scripts/$s"; done
+  for s in lib.sh upgrade-check.sh upgrade.sh rollback.sh pg-upgrade.sh pg-major-guard.sh legacy-alpha8.sh openbao-restore.sh bundle-seq.sh valkey-headroom.sh object-store-restart.sh; do cp "$scripts/$s" "$work/t/new/scripts/$s"; done
   sed -i 's/^version=.*/version=0.1.0-alpha.10/' "$work/t/new/VERSION"
   printf '%s\n' "$schema" >"$work/t/new/RELEASE-NOTES"
   echo "FLEET_IMAGE=fleetdm/fleet:v4.94.0" >>"$work/t/new/versions.env"
@@ -805,12 +805,17 @@ pg_record() { # pg_record <cluster line>…
     printf 'step=1 at=2026-11-06T09:59:00Z\n'
     printf '%s\n' "$@"
     printf 'step=2 at=2026-11-06T10:00:30Z\nstep=3 at=2026-11-06T10:01:00Z\nstep=4 at=2026-11-06T10:02:00Z\nstep=5 at=2026-11-06T10:03:00Z\n'
+    # The upgrade's step 7 moved the stanza (only on a host with pgBackRest).
+    if [[ "${1:-}" == cluster=postgres* ]]; then printf 'stanza=19 at=2026-11-06T10:04:00Z\n'; fi
   } >"$work/t/new/.pg-upgrade"
 }
 PGLINE='cluster=postgres volume=postgres-data database=paddock old=18 new=19 superuser=postgres locale=en_US.utf8 encoding=UTF8 checksums=on'
 AUDITLINE='cluster=audit-postgres volume=audit-postgres-data database=paddock_audit old=18 new=19 superuser=postgres locale=en_US.utf8 encoding=UTF8 checksums=on'
 KEPT='^docker run .*_postgres-data:/var/lib/postgresql --entrypoint sh paddock-pg-upgrade:dev -c .*PG_VERSION.* _ 18$'
-PGSTOP='^docker compose .*/t/new/.* stop postgres pgbackrest$'
+PGSTOP='^docker compose .*/t/new/.* stop -t 300 postgres pgbackrest$'
+# The one-off's script spans lines in the log: its first line, and its last with the arguments.
+PGKEYSTANZA='^docker compose .*/t/new/.* run --rm --no-deps -T --entrypoint bash -e PADDOCK_PG_MAJOR=18 -e PGBACKREST_ONLINE=n -e PADDOCK_BACKUP_RUNTIME_DIR=/tmp/rollback-runtime pgbackrest -c set -euo pipefail$'
+PGKEYARGS='^exec /usr/local/bin/paddock-pgbackrest stanza-upgrade stanza-upgrade pgbackrest/bk-20261101-0a0b0c0d$'
 PGSTANZA='^docker compose .*/t/new/.* run --rm --no-deps -T -e PADDOCK_PG_MAJOR=18 -e PGBACKREST_ONLINE=n pgbackrest stanza-upgrade$'
 PGMV='^docker run .*_postgres-data:/var/lib/postgresql --entrypoint sh paddock-pg-upgrade:dev -c .*mv docker .* _ 19 [0-9]{8}T[0-9]{6}Z$'
 PGSPOOL='^docker run .*_pgbackrest-spool-paddock:/spool --entrypoint find paddock-pg-upgrade:dev /spool -maxdepth 1 -type f -delete$'
@@ -833,9 +838,64 @@ has "the plan states the loss" 'Everything written on PostgreSQL 19 since the up
 has "the kept directory is named" 'rollback: kept 19/rolled-back-[0-9]{8}T[0-9]{6}Z in [a-z0-9-]*_postgres-data'
 has "the end says what runs" 'it runs on the PostgreSQL clusters the major upgrade kept'
 if [[ ! -e "$work/t/new/.pg-upgrade" ]] && compgen -G "$work/t/new/.pg-upgrade.rolled-back-*" >/dev/null &&
-  grep -qE '^rolled-back-at=[0-9]{8}T[0-9]{6}Z$' "$work/t/new"/.pg-upgrade.rolled-back-*; then
+  grep -qE '^rolled-back-at=[0-9]{8}T[0-9]{6}Z$' "$work/t/new"/.pg-upgrade.rolled-back-* &&
+  grep -qE '^stanza-back=18 at=' "$work/t/new"/.pg-upgrade.rolled-back-*; then
   pass "the record is retired with the time of the rolled-back directories"
 else fail "record: $(cd "$work/t/new" && echo .pg-upgrade*)"; fi
+
+# Review 1, finding 3 (a): an upgrade whose up failed before step 7 left the stanza on the old major; the rollback moves
+# nothing and needs no key.
+setup controlplane "Schema: migrations 00105–00106 (control-plane database); audit unchanged"
+pg_record "$PGLINE"
+sed -i '/^stanza=/d' "$work/t/new/.pg-upgrade"
+run 0 "rollback after an up that failed before stanza-upgrade" "$work/t/old" --yes
+not_called "no stanza-upgrade when the stanza never moved" 'stanza-upgrade'
+not_called "postgres and pgbackrest are not stopped for it" "$PGSTOP"
+before "the new directory is still set aside" "$DOWN" "$PGMV"
+
+# Review 1, finding 3 (b): a rollback run again after a failure past down finds stanza-back= and does not ask the
+# stopped backup role for a key.
+setup controlplane "Schema: migrations 00105–00106 (control-plane database); audit unchanged"
+pg_record "$PGLINE"
+printf 'stanza-back=18 at=2026-11-06T11:00:00Z\nrolled-back-at=20261106T110000Z\n' >>"$work/t/new/.pg-upgrade"
+FIXTURE_STANZA_EXIT=3 run 0 "a rollback run again after the stanza moved back" "$work/t/old" --yes
+not_called "the stanza is not moved twice" 'stanza-upgrade'
+hasnt "nothing claims that nothing was changed" 'nothing was changed'
+called "the directory keeps the first run's name" '_ 19 20261106T110000Z$'
+
+# Review 1, finding 3: the backup role does not run (no key in its tmpfs, exit 3): the restore path moves the stanza with
+# the backup key the operator entered, through a one-off container.
+setup controlplane "Schema: migrations 00105–00106 (control-plane database); audit unchanged"
+pg_record "$PGLINE"
+FIXTURE_STANZA_EXIT=3 run 0 "rollback while the backup role does not run" "$work/t/old" --yes
+before "the role's key is tried first" "$PGSTANZA" "$PGKEYSTANZA"
+before "the entered key moves the stanza before down" "$PGKEYSTANZA" "$DOWN"
+called "with the pre-upgrade set's repository path" "$PGKEYARGS"
+has "the output says which key it takes" 'the backup role holds no key .* stanza-upgrade with the backup key entered above'
+
+# Without a restore (Schema: unchanged) there is no entered key: the rollback stops and says how to get one.
+setup controlplane "Schema: unchanged"
+pg_record "$PGLINE"
+FIXTURE_STANZA_EXIT=3 run 1 "rollback without a restore while the backup role does not run" "$work/t/old" --yes
+has "the failure says to start the backup role" 'Start this release with \./paddock up .* then run \./paddock rollback again'
+not_called "no down" "$DOWN"
+
+# A rollback without a restore onto the kept cluster raises the bundle sequences as a restore does (review 1, medium).
+setup controlplane "Schema: unchanged"
+pg_record "$PGLINE"
+run 0 "rollback without a restore after a PostgreSQL major upgrade" "$work/t/old" --yes
+before "the old release starts first" "$OLDUP" '^old compose run --rm --no-deps -T paddock-worker admin (raise-bundle-seq --at-least|bump-bundle-seq --by) '
+before "then the sequences are raised before the cache is rebuilt" '^old compose run --rm --no-deps -T paddock-worker admin (raise|bump)-bundle-seq' '^old compose run --rm --no-deps -T paddock-worker admin rebuild-cache$'
+called "and everything is recompiled" '^old compose run --rm --no-deps -T paddock-worker admin recompile --all$'
+
+# A lab without backups and with a schema change rolls back onto the kept clusters: no backup set is needed.
+setup lab "Schema: migrations 00105–00106 (control-plane database); audit unchanged"
+pg_record "$PGLINE" "$AUDITLINE"
+sed -i '/^stanza=/d' "$work/t/new/.pg-upgrade"
+run 0 "rollback of a lab without backups after a PostgreSQL major upgrade" "$work/t/old" --yes
+hasnt "no refusal for the missing backup set" 'there is no pre-upgrade set to restore'
+called "the audit index's new directory is set aside too" '_audit-postgres-data:/var/lib/postgresql --entrypoint sh paddock-pg-upgrade:dev -c .*mv docker '
+called "the bundle sequences are raised" '^old compose run --rm --no-deps -T paddock-worker admin (raise|bump)-bundle-seq'
 
 # The stanza cannot be moved back: postgres and pgbackrest start again, nothing else happens.
 setup controlplane "Schema: migrations 00105–00106 (control-plane database); audit unchanged"
@@ -844,7 +904,7 @@ FIXTURE_STANZA_EXIT=1 run 1 "a failed stanza-upgrade in the rollback" "$work/t/o
 called "postgres and pgbackrest start again" '^docker compose .*/t/new/.* start postgres pgbackrest$'
 not_called "no down" "$DOWN"
 not_called "no directory is set aside" "$PGMV"
-has "the failure says nothing changed" 'the stanza could not be moved back; nothing was changed'
+has "the failure says nothing changed" 'the stanza could not be moved back \(see above\); nothing was changed'
 if [[ -f "$work/t/new/.pg-upgrade" ]]; then pass "the record stays"; else fail "the record is gone"; fi
 
 # A kept cluster that is missing or was not shut down cleanly: nothing starts.
