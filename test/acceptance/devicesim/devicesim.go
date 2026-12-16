@@ -60,6 +60,9 @@ type Device struct {
 	FleetDeviceToken string
 	// HardwareUUIDOverride replaces the hardware UUID the device enrolls with (devices sharing one UUID).
 	HardwareUUIDOverride string
+	// SecretsPublicKey is the standard base64 of the device's X25519 encryption key, reported in check-ins when set,
+	// as the agent reports it (plan M22 decision 18); the matching private key opens the bundle's secrets.
+	SecretsPublicKey string
 }
 
 func (d *Device) schemaVersions() []int {
@@ -222,6 +225,7 @@ func (d *Device) Checkin(ctx context.Context) (protocol.CheckinResponse, Respons
 	res, err := d.Do(ctx, Request{Method: http.MethodPost, Path: "/v1/checkin", Body: protocol.CheckinRequest{
 		AppliedBundleVersion: d.Applied, AgentVersion: d.agentVersion(), SchemaVersions: d.schemaVersions(),
 		Health: health, Arch: d.Arch, EventSeqHigh: d.EventSeqHigh, OSRelease: d.OSRelease, FleetDeviceToken: d.FleetDeviceToken,
+		SecretsPublicKey: d.SecretsPublicKey,
 	}})
 	if err != nil || res.Status != http.StatusOK {
 		return protocol.CheckinResponse{}, res, err

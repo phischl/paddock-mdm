@@ -21,9 +21,21 @@ var MetricPruned = metricPruned
 var MetricBundles = metricBundles
 
 // PublishPayload signs and publishes payload as the next bundle of device at bundle seq, bypassing render and its size
-// guard, so a test reaches the defensive check in publish.
+// guard, so a test reaches the defensive check in publish. It publishes against the device's current judgement stamp,
+// as a compile whose snapshot is the latest.
 func (c *Compiler) PublishPayload(ctx context.Context, org, device uuid.UUID, seq int64, payload []byte) (committed []uuid.UUID, err error) {
-	committed, _, err = c.publish(systemContext(ctx, org), org, []rendered{{device: device, oldSeq: seq, schema: 2, payload: payload}})
+	ctx = systemContext(ctx, org)
+	var seen *time.Time
+	if err := c.pool.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+		rows, err := q.ListCompileTargets(ctx, []uuid.UUID{device})
+		if err == nil && len(rows) == 1 {
+			seen = rows[0].CompileWarningsReadAt
+		}
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	committed, _, err = c.publish(ctx, org, []rendered{{device: device, oldSeq: seq, seenReadAt: seen, schema: 2, payload: payload}})
 	return committed, err
 }
 
@@ -43,7 +55,8 @@ func (c *Compiler) RecordWarningsAt(ctx context.Context, org, device uuid.UUID, 
 	}); err != nil {
 		return err
 	}
-	return c.recordWarnings(ctx, org, map[uuid.UUID]deviceWarnings{device: {seq: seq, warnings: ws, readAt: readAt}})
+	_, err := c.recordWarnings(ctx, org, map[uuid.UUID]deviceWarnings{device: {seq: seq, warnings: ws, readAt: readAt}})
+	return err
 }
 
 // ApprovalAgent is approvalAgent for the tests of the approval gate (A10-17).
@@ -119,7 +132,7 @@ const SecretsAgent = secretsAgent
 func (c *Compiler) SetSecretUses(uses func(device uuid.UUID) map[string][]uuid.UUID, dropped func(device uuid.UUID, resource string),
 	carried func(device uuid.UUID, resource string, prev json.RawMessage),
 ) {
-	c.secretUses = func(device uuid.UUID, _ *bundle.Bundle) []secretUse {
+	c.secretUses = func(device uuid.UUID, _ *bundle.Bundle, _ map[string][]string) []secretUse {
 		var out []secretUse
 		for resource, ids := range uses(device) {
 			spec, err := json.Marshal(map[string]any{"resource": resource, "secrets": ids})

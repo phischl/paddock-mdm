@@ -27,6 +27,7 @@ import (
 	"github.com/phischl/paddock-mdm/pkg/escrow"
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
 	"github.com/phischl/paddock-mdm/server/internal/app"
+	"github.com/phischl/paddock-mdm/server/internal/buildinfo"
 	"github.com/phischl/paddock-mdm/server/internal/bundlesign"
 	"github.com/phischl/paddock-mdm/server/internal/commandsign"
 	"github.com/phischl/paddock-mdm/server/internal/devicecache"
@@ -168,7 +169,7 @@ type Compiler struct {
 	ladderRecheck func(ctx context.Context, org uuid.UUID) (laddered bool, err error)
 	// secretUses names the configuration secrets of a rendered bundle (bundleSecretUses); tests replace it to reference
 	// secrets before a section does.
-	secretUses func(device uuid.UUID, b *bundle.Bundle) []secretUse
+	secretUses func(device uuid.UUID, b *bundle.Bundle, shadowedWiFi map[string][]string) []secretUse
 }
 
 // New creates a compiler.
@@ -251,6 +252,9 @@ type rendered struct {
 	content [32]byte
 	payload []byte
 	omitted []omittedEntry
+	// seenReadAt is the device's compile_warnings_read_at in the snapshot; the publish commits only while it is
+	// unchanged, so a compile that judged the device since makes it a conflict (PDK-923a).
+	seenReadAt *time.Time
 	// forced: the content equals the latest bundle and a forced state change publishes it anyway (plan M6c
 	// decision 19).
 	forced bool
@@ -285,6 +289,8 @@ type compileTarget struct {
 	osID, versionID, arch string
 	// secretsKey is the device's reported X25519 public key (nil without one), to which its secrets are sealed.
 	secretsKey []byte
+	// seenReadAt is the device's compile_warnings_read_at in the snapshot (PDK-923a).
+	seenReadAt *time.Time
 }
 
 // identityLoader loads the organization's identity data at most once per snapshot.
@@ -367,6 +373,9 @@ func (c *Compiler) readInputs(ctx context.Context, org uuid.UUID, events []state
 			return err
 		}
 		in.keys.Software.approvalGate = c.approvalAgent
+		if in.keys.Network, err = loadNetwork(ctx, q, ids); err != nil {
+			return err
+		}
 		rows, err := q.ListCompileTargets(ctx, ids)
 		if err != nil {
 			return err
@@ -403,7 +412,7 @@ func (c *Compiler) readInputs(ctx context.Context, org uuid.UUID, events []state
 				request: updateRequest{version: row.AgentUpdateRequestedVersion, at: row.AgentUpdateRequestedAt}}
 			t.name, t.reportOnly = row.Name, row.ConfigMode == device.ConfigModeReportOnly
 			t.osID, t.versionID, t.arch = row.OsID, row.OsVersionID, row.Arch
-			t.secretsKey = row.SecretsPublicKey
+			t.secretsKey, t.seenReadAt = row.SecretsPublicKey, row.CompileWarningsReadAt
 			v2 = v2 || (t.v2 && device.Compiled(t.state))
 			in.targets = append(in.targets, t)
 		}
@@ -489,6 +498,9 @@ func (c *Compiler) compileOrgOnce(ctx context.Context, org uuid.UUID, events []s
 		}
 		if failure != nil {
 			failures = append(failures, *failure)
+			// A blocked render judges the device too: it keeps its bundle, so an outdated compile holding a changed
+			// bundle must not publish over it (PDK-923a). Its warning rows stay those of the bundle it keeps.
+			warnings[t.id] = deviceWarnings{seq: t.seq, readAt: in.readAt, keepRows: true}
 		} else {
 			warnings[t.id] = deviceWarnings{seq: t.seq, warnings: r.warnings, tooLarge: r.tooLarge, readAt: in.readAt}
 		}
@@ -527,14 +539,18 @@ func (c *Compiler) compileOrgOnce(ctx context.Context, org uuid.UUID, events []s
 		}
 		for _, r := range todo {
 			if slices.Contains(committed, r.device) {
-				warnings[r.device] = deviceWarnings{seq: r.oldSeq + 1, warnings: r.warnings, readAt: in.readAt}
+				warnings[r.device] = deviceWarnings{seq: r.oldSeq + 1, warnings: r.warnings, readAt: in.readAt, published: true}
 			} else {
 				delete(warnings, r.device)
 			}
 		}
 	}
-	return conflicts, errors.Join(publishErr, c.recordPlatform(ctx, seen), c.recordDenialLocks(ctx, checked),
-		c.recordWarnings(ctx, org, warnings))
+	moved, warnErr := c.recordWarnings(ctx, org, warnings)
+	for range moved {
+		metricBundles.WithLabelValues("conflict").Inc()
+	}
+	conflicts = append(conflicts, moved...)
+	return conflicts, errors.Join(publishErr, c.recordPlatform(ctx, seen), c.recordDenialLocks(ctx, checked), warnErr)
 }
 
 // recordDenialLocks records the render time for each device whose bundle_seq is still the one this compile left:
@@ -701,6 +717,8 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		}
 	}
 	effective, fileWarnings := gateFiles(defs.Resolve(groups), t.agent)
+	effective, unitWarnings := refuseUnits(effective)
+	fileWarnings = append(fileWarnings, unitWarnings...)
 	resources, err := managedconfig.Resources(effective)
 	if err != nil {
 		return rendered{}, false, nil, err
@@ -713,6 +731,8 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 	var rebootSection *bundle.Reboot
 	var desktopSection *bundle.Desktop
 	var softwareSection *bundle.SoftwareSpec
+	var networkSection *bundle.Network
+	var shadowedWiFi map[string][]string
 	var warnings []compileWarning
 	agent := bundle.AgentCfg{CheckinIntervalS: CheckinIntervalS}
 	if t.v2 {
@@ -756,6 +776,22 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		}
 		rebootSection = keys.Reboot.section(groups, t.agent, windows)
 		desktopSection = keys.Desktop.section(groups, t.agent)
+		var networkWarnings []compileWarning
+		networkSection, shadowedWiFi, networkWarnings, err = keys.Network.section(t.id, groups)
+		switch {
+		case buildinfo.OlderRelease(t.agent, secretsAgent):
+			// The section names configuration secrets, so only an agent that reads them gets it (plan M22 decision 29).
+			// Its uses still reach sealSecrets, which drops each with secrets_unsupported and never carries it, so the
+			// device shows why it has none (decisions 23 and 87); the section itself is removed after sealing.
+			if err != nil {
+				networkSection, shadowedWiFi = nil, nil
+			}
+		case err != nil:
+			return rendered{}, false, &renderFailure{device: t.id, reason: err.Error() +
+				"; the device keeps its previous bundle until the network profiles are fixed"}, nil
+		default:
+			warnings = append(warnings, networkWarnings...)
+		}
 		bundle.SortResources(resources)
 	}
 	warnings = append(fileWarnings, warnings...)
@@ -774,10 +810,14 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		b.Software = softwareSection
 		b.Reboot = rebootSection
 		b.Desktop = desktopSection
+		b.Network = networkSection
 	}
-	sealed, err := c.sealSecrets(ctx, org, t, c.secretUses(t.id, &b), secrets)
+	sealed, err := c.sealSecrets(ctx, org, t, c.secretUses(t.id, &b, shadowedWiFi), secrets)
 	if err != nil {
 		return rendered{}, false, nil, err
+	}
+	if buildinfo.OlderRelease(t.agent, secretsAgent) {
+		b.Network = nil
 	}
 	warnings = append(warnings, sealed.warnings...)
 	b.Secrets = sealed.list
@@ -803,7 +843,7 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		return rendered{device: t.id, tooLarge: true, warnings: []compileWarning{{code: WarningBundleTooLarge,
 			params: map[string]any{"bytes": bound, "limit": c.cfg.MaxEnvelopeBytes}}}}, false, nil, nil
 	}
-	return rendered{device: t.id, oldSeq: t.seq, schema: schema, content: content, payload: payload, omitted: omitted,
+	return rendered{device: t.id, oldSeq: t.seq, seenReadAt: t.seenReadAt, schema: schema, content: content, payload: payload, omitted: omitted,
 		forced: unchanged, rollout: rollout, warnings: warnings, icons: keys.Software.bundleIcons(b.Software), sealed: sealed}, true, nil, nil
 }
 
@@ -832,6 +872,9 @@ type v2Trust struct {
 	Watch *bundle.WatchSpec `json:"-"`
 	// Software is the organization's software catalog and assignments (plan M13a decision 14), not part of the digest.
 	Software *orgSoftware `json:"-"`
+	// Network are the organization's network profiles and the WireGuard entries of the compiled devices (plan M22
+	// decision 29), not part of the digest.
+	Network *orgNetwork `json:"-"`
 }
 
 // keys returns the keys object of v2 bundles — every version of command-signing and the latest of escrow-wrap
@@ -968,7 +1011,8 @@ func (c *Compiler) commit(ctx context.Context, org uuid.UUID, r rendered, envelo
 		return err
 	}
 	err = c.pool.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
-		n, err := q.SetDeviceBundleSeq(ctx, pgstore.SetDeviceBundleSeqParams{ID: r.device, OldSeq: r.oldSeq, NewSeq: version})
+		n, err := q.SetDeviceBundleSeq(ctx, pgstore.SetDeviceBundleSeqParams{ID: r.device, OldSeq: r.oldSeq, NewSeq: version,
+			SeenReadAt: r.seenReadAt})
 		if err != nil {
 			return err
 		}

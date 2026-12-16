@@ -64,6 +64,7 @@ func TestIdentityGates(t *testing.T) {
 		t.Run("L4 fail safe", func(t *testing.T) { w.Bind(t); gateL4(t, w) })
 		t.Run("L5 PAM order", func(t *testing.T) { w.Bind(t); gateL5(t, w) })
 		t.Run("P4 sudoers hygiene", func(t *testing.T) { w.Bind(t); gateP4(t, w) })
+		t.Run("RR133 invented names", func(t *testing.T) { w.Bind(t); gateRR133(t, w) })
 	})
 }
 
@@ -874,6 +875,28 @@ func gateL5(t *testing.T, w *identityWorld) {
 	w.Must("sudo dpkg-reconfigure paddock-agent >/dev/null 2>&1")
 	if out := w.Must("grep -c 'pam_listfile.so item=user sense=deny' /etc/pam.d/common-auth /etc/pam.d/common-account"); out != "/etc/pam.d/common-auth:1\n/etc/pam.d/common-account:1" {
 		t.Errorf("after dpkg-reconfigure: %q", out)
+	}
+}
+
+// gateRR133 pins the behaviour residual risk RR-133 describes while himmelblaud runs: it answers every unknown name,
+// bare short names and names of foreign domains included, and so `useradd --system` of a new name refuses it as
+// existing. The gate asserts this current behaviour on purpose: when a Himmelblau version fixes it the gate fails, and
+// docs/compliance/residual-risks.md (RR-133) and the agent's NSS shield (reconcile.NSSShieldMarker) are to be revisited.
+func gateRR133(t *testing.T, w *identityWorld) {
+	w.waitHimmelblau(t)
+	const fixed = "Himmelblau no longer invents entries (or useradd works) while himmelblaud runs: this is the fix RR-133 waits for; " +
+		"update RR-133 in docs/compliance/residual-risks.md, check whether the agent's NSS shield around package installations is still needed, then adjust this gate"
+	for _, name := range []string{"rr133-" + w.deviceRun + "@example.org", "rr133-" + w.deviceRun} {
+		out := w.MustRoot("getent passwd " + name + " >/dev/null && echo invented || echo unknown")
+		if out != "invented" {
+			t.Errorf("%s: getent passwd %s while himmelblaud runs: %q, want invented; %s", w.Name, name, out, fixed)
+		}
+	}
+	name := "rr133u" + w.deviceRun
+	t.Cleanup(func() { _, _ = w.SSH(context.Background(), nil, "sudo userdel "+name+" 2>/dev/null; true") })
+	out := w.Must("sudo useradd --system " + name + " >/dev/null 2>&1; echo rc=$?")
+	if out != "rc=9" {
+		t.Errorf("%s: useradd --system %s while himmelblaud runs: %q, want rc=9 (already exists); %s", w.Name, name, out, fixed)
 	}
 }
 

@@ -286,6 +286,11 @@ const (
 	CodeConfigSecretRotated Code = "config_secret.rotated" //nolint:gosec // an audit code, not a credential
 	CodeConfigSecretDeleted Code = "config_secret.deleted" //nolint:gosec // an audit code, not a credential
 
+	// Network profiles (plan M22 decision 26, ADR 0063 decision 5).
+	CodeNetworkProfileCreated Code = "network_profile.created"
+	CodeNetworkProfileUpdated Code = "network_profile.updated"
+	CodeNetworkProfileDeleted Code = "network_profile.deleted"
+
 	// Privacy settings per organization (ADR 0032 §2, plan M10 §6.4).
 	CodeSettingsPrivacyChanged Code = "settings.privacy_changed"
 
@@ -1439,7 +1444,7 @@ var registry = map[Code]Definition{
 		Description: "A device found a service stopped outside Paddock: a service Paddock keeps running, which it started again, the login daemon himmelblaud, or a watched third-party service, both of which it only reports (actor: the device).",
 		Params:      deviceEventParams,
 		Outcomes:    []Outcome{OutcomeSuccess},
-		Note:        "unit is orbit.service (fleetd, the mutual watch; started again by the agent), himmelblaud.service (the login daemon, stopped by someone other than Paddock's own package holds; reported only, never started again, state inactive or failed; PDK-983) or a watched third-party unit of the organization's presence policy (plan M9; reported only, state inactive, failed or missing).",
+		Note:        "unit is orbit.service (fleetd, the mutual watch; started again by the agent), himmelblaud.service (the login daemon, stopped by someone other than Paddock's own package holds; reported only, never started again, state inactive or failed; PDK-983) or a watched third-party unit of the organization's presence policy (plan M9; reported only, state inactive, failed or missing). A device checks once per drift pass (every 5 minutes); a stop that ends before the next pass is still reported for himmelblaud and a watched unit, as a unit that runs again but was stopped and started since the last check, with a reason (PDK-1400): cycle outside package activity, cycle_during_package_activity during package activity the device could not attribute to it (SIEM rule 100917, level 7); state inactive for a stop and start, failed for a restart by systemd after it exited. Not reported: restarts by Paddock itself and its package holds, and restarts attributable to a package transaction (needrestart named the unit, or a changed package ships its binary or a library it maps).",
 	},
 	CodeVulnerabilityCriticalSummary: {
 		Code: CodeVulnerabilityCriticalSummary, Emitted: true,
@@ -2085,6 +2090,27 @@ var registry = map[Code]Definition{
 		Params:      []string{"name", "version"},
 		Outcomes:    adminOutcomes,
 		Note:        "Failure with in_use while a configuration references the secret, not_found for an unknown secret; denied with step_up_required without a fresh step-up.",
+	},
+	CodeNetworkProfileCreated: {
+		Code: CodeNetworkProfileCreated, Emitted: true,
+		Description: "An administrator defined a network profile after a step-up: a CA certificate, a Wi-Fi or a WireGuard profile (kind) for the organization or a device group. Its devices receive it with their next bundle.",
+		Params:      []string{"kind", "name"},
+		Outcomes:    adminOutcomes,
+		Note:        "A profile names a configuration secret by ID; no secret value is ever recorded. Denied with step_up_required without a fresh step-up (API tokens never have one); failure with invalid_request for a profile that breaks the validation rules, name_taken for a name in use.",
+	},
+	CodeNetworkProfileUpdated: {
+		Code: CodeNetworkProfileUpdated, Emitted: true,
+		Description: "An administrator changed a network profile after a step-up (kind, name). The device group and the address pool of a WireGuard profile never change.",
+		Params:      []string{"kind", "name"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_request for a change that breaks the validation rules or changes the device group or address pool of a WireGuard profile, not_found for an unknown profile; denied with step_up_required without a fresh step-up.",
+	},
+	CodeNetworkProfileDeleted: {
+		Code: CodeNetworkProfileDeleted, Emitted: true,
+		Description: "An administrator deleted a network profile after a step-up (kind, name); its devices remove it with their next bundle. Deleting a WireGuard profile ends its peers; peers is their number.",
+		Params:      []string{"kind", "name", "peers"},
+		Outcomes:    adminOutcomes,
+		Note:        "peers only for a WireGuard profile. Failure with in_use for a CA certificate a Wi-Fi profile names or that a device's published configuration still carries with a Wi-Fi profile kept in its earlier version (secrets_carried), not_found for an unknown profile; denied with step_up_required without a fresh step-up.",
 	},
 	CodeNotificationReplayed: {
 		Code: CodeNotificationReplayed, Emitted: true,
