@@ -3237,8 +3237,10 @@ export interface paths {
          *     resource_id and reason: secrets_unsupported for a missing key, secrets_key_invalid, secrets_unavailable, or
          *     key_changed when the carried value was sealed to a key the device has since replaced and cannot be opened),
          *     while the rest of the bundle stays current; it is never carried for secrets_truncated or an agent before
-         *     0.1.0-alpha.13 (plan M22 decisions 87 and 91). A warning names the assignment and catalog entry it concerns,
-         *     or none when it concerns the device only.
+         *     0.1.0-alpha.13 (plan M22 decisions 87 and 91). A stored managed unit that Paddock no longer manages (a
+         *     session- or system-critical unit or one of its aliases) is left out with unit_refused (params unit; plan M22
+         *     decision 72). A warning names the assignment and catalog entry it concerns, or none when it concerns the device
+         *     only.
          *     The search matches the hostname and the code. A device, assignment or entry of another organization matches
          *     nothing.
          */
@@ -8975,9 +8977,9 @@ export interface components {
              * @description The catalog entry of that assignment.
              */
             catalog_entry_id: string | null;
-            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated, agent_too_old, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated, secrets_carried or bundle_too_large; the list of codes may grow. */
+            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated, agent_too_old, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated, secrets_carried, bundle_too_large or unit_refused; the list of codes may grow. */
             code: string;
-            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version, the secrets_ codes resource_id, secrets_carried also reason, bundle_too_large bytes and limit); never user names or secret values. */
+            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version, the secrets_ codes resource_id, secrets_carried also reason, bundle_too_large bytes and limit, unit_refused unit); never user names or secret values. */
             params: {
                 [key: string]: unknown;
             };
