@@ -55,8 +55,8 @@ check "an empty volume passes (exit $rc)" "$([[ $rc == 0 ]] && echo 0 || echo 1)
 rc=0
 guard production FIXTURE_postgres_data='18/docker\n19/docker\n' FIXTURE_authentik_postgres_data='18/docker\n' || rc=$?
 check "the pinned major beside the kept old one, Authentik on its own pin, passes (exit $rc)" "$([[ $rc == 0 ]] && echo 0 || echo 1)"
-check "the volume is read read-only, without a network, with the pinned image" \
-  "$(grep -q -- '--network none --cap-drop ALL --security-opt no-new-privileges -v t_postgres-data:/v:ro --entrypoint sh postgres:19.0@sha256:aa' "$work/calls" && echo 0 || echo 1)"
+check "the volume is read read-only, without a network or a pull, with the pinned image" \
+  "$(grep -q -- '--pull never --network none --cap-drop ALL --security-opt no-new-privileges -v t_postgres-data:/v:ro --entrypoint sh postgres:19.0@sha256:aa' "$work/calls" && echo 0 || echo 1)"
 
 rc=0
 guard production FIXTURE_postgres_data='18/docker\n' || rc=$?

@@ -36,6 +36,7 @@ case "$1 $2" in
   "compose "*)
     case " $* " in
       *" pgbackrest flush "*) exit "${FIXTURE_FLUSH_EXIT:-0}" ;;
+      *" ps -q --status running postgres "*) [[ -n "${FIXTURE_STOPPED:-}" ]] || echo c ;;
       *" pgbackrest stanza-upgrade "*) exit "${FIXTURE_STANZA_EXIT:-0}" ;;
     esac
     ;;
@@ -53,7 +54,7 @@ up() {
   shift
   while (($#)) && [[ "$1" != -- ]]; do args+=("$1"); shift; done
   [[ "${1:-}" != -- ]] || shift
-  printf 'PADDOCK_ENV=%s\nPADDOCK_PROJECT=t\n' "$env" >"$work/c/.env"
+  printf 'PADDOCK_ENV=%s\nPADDOCK_PROJECT=t\n%b' "$env" "${DOTENV_EXTRA:-}" >"$work/c/.env"
   : >"$calls"
   rc=0
   out="$(env -u PADDOCK_INSTANCE -u POSTGRES_IMAGE -u AUTHENTIK_POSTGRES_IMAGE -u PADDOCK_PROJECT -u BACKUP "${args[@]}" \
@@ -108,6 +109,18 @@ up development BACKUP=1 FIXTURE_postgres_data='18/docker\n' FIXTURE_FLUSH_EXIT=3
 check "a spool that cannot be pushed stops before the stack stops (exit $rc)" \
   "$([[ $rc == 1 ]] && grep -q 'nothing was changed' <<<"$out" && echo 0 || echo 1)$(never "--profile \\* stop|check --old")"
 check "... and postgres starts again" "$(grep -q 'compose .* start postgres$' "$calls" && echo 0 || echo 1)"
+
+# Review 2: a stack that is already stopped has no backup role, so no key: nothing to push, no flush.
+up development BACKUP=1 FIXTURE_STOPPED=1 FIXTURE_postgres_data='18/docker\n'
+check "a stopped stack with backups is upgraded without a push (exit $rc)" "$([[ $rc == 0 ]] && echo 0 || echo 1)$(never 'pgbackrest flush')"
+
+DOTENV_EXTRA='PADDOCK_PG_UPGRADE_IMAGE=paddock-pg-upgrade:dev-3\n' \
+  up development PADDOCK_PG_UPGRADE_IMAGE=paddock-pg-upgrade:explicit FIXTURE_postgres_data='18/docker\n'
+check "an explicit image wins over .env (make pg-upgrade PG_UPGRADE_IMAGE=…, exit $rc)" \
+  "$([[ $rc == 0 ]] && grep -q 'paddock-pg-upgrade:explicit upgrade --old 18' "$calls" && echo 0 || echo 1)$(never 'paddock-pg-upgrade:dev')"
+DOTENV_EXTRA='PADDOCK_PG_UPGRADE_IMAGE=paddock-pg-upgrade:dev-3\n' up development FIXTURE_postgres_data='18/docker\n'
+check "without one, .env's instance image is taken (exit $rc)" \
+  "$([[ $rc == 0 ]] && grep -q 'paddock-pg-upgrade:dev-3 upgrade --old 18' "$calls" && echo 0 || echo 1)"
 
 up development BACKUP=1 FIXTURE_postgres_data='19/docker\n' FIXTURE_audit_postgres_data='19/docker\n' -- --after-up
 check "--after-up runs vacuumdb in both clusters and stanza-upgrade with backups (exit $rc)" \

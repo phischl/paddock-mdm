@@ -55,10 +55,11 @@ pgu_project() {
   echo "${p:-paddock}"
 }
 
-# pgu_tool_image <bundle dir>: the reference of paddock-pg-upgrade; .env overrides versions.env (a mirrored registry).
+# pgu_tool_image <bundle dir>: the reference of paddock-pg-upgrade: PADDOCK_PG_UPGRADE_IMAGE of the environment (make
+# pg-upgrade PG_UPGRADE_IMAGE=…), else .env, which overrides versions.env (a mirrored registry).
 pgu_tool_image() {
-  local ref
-  ref="$(pgu_value "$1/.env" PADDOCK_PG_UPGRADE_IMAGE)"
+  local ref="${PADDOCK_PG_UPGRADE_IMAGE:-}"
+  [[ -n "$ref" ]] || ref="$(pgu_value "$1/.env" PADDOCK_PG_UPGRADE_IMAGE)"
   [[ -n "$ref" ]] || ref="$(pgu_value "$1/versions.env" PADDOCK_PG_UPGRADE_IMAGE)"
   echo "${ref:-paddock-pg-upgrade:dev}"
 }
@@ -274,16 +275,21 @@ PGU_STOP_S=300
 # spool empty while its backup role still holds the key: a segment of the old cluster left there would reach the new
 # release's pgBackRest after stanza-upgrade, which refuses it and then pushes no segment behind it (plan M23 amendment
 # 2026-12-16 b, fix b). Every `down` of steps 3 and 4 goes through here, a rerun's as well: the old release may have run
-# again in between. A failure starts the old release again.
+# again in between. The push needs the running backup role's key: when the old Paddock cluster does not run (step 4
+# right after step 3 took the stack down) it wrote nothing since the last push, and the push is skipped. A failure
+# starts the old release again.
 pgu_down_old() {
-  local line
+  local line running=""
+  if pgu_stanza_host "$UG_NEW" && [[ -n "$("$UG_OLD/paddock" compose ps -q --status running postgres </dev/null 2>/dev/null)" ]]; then
+    running=1
+  fi
   while IFS= read -r line; do
     ug_show "$UG_OLD/paddock" compose stop -t "$PGU_STOP_S" "$(pgu_field "$line" cluster)" </dev/null || {
       pgu_old_up "stopping $(pgu_field "$line" cluster)"
       return 1
     }
   done < <(pgu_record_clusters "$UG_NEW")
-  if pgu_stanza_host "$UG_NEW"; then
+  if [[ -n "$running" ]]; then
     ug_show "$UG_OLD/paddock" compose run --rm --no-deps -T pgbackrest flush </dev/null || {
       pgu_old_up "pushing the old cluster's last WAL"
       return 1

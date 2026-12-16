@@ -15,7 +15,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # clusters <volume> <image>: the <major>/docker directories with a PG_VERSION in the volume, one per line.
 # shellcheck disable=SC2016 # expanded by the container's shell
 clusters() {
-  docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges -v "$1:/v:ro" --entrypoint sh "$2" \
+  # Pulled explicitly, never by the run: a guard that cannot read the volume must not be skipped.
+  docker image inspect "$2" >/dev/null 2>&1 || docker pull "$2" >/dev/null </dev/null || return 1
+  docker run --rm --pull never --network none --cap-drop ALL --security-opt no-new-privileges -v "$1:/v:ro" --entrypoint sh "$2" \
     -c 'for d in /v/*/docker; do [ -f "$d/PG_VERSION" ] && echo "${d#/v/}"; done; true' </dev/null
 }
 

@@ -12,6 +12,8 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# An explicit image (make pg-upgrade PG_UPGRADE_IMAGE=…) wins over .env, which lib.sh exports over the environment.
+explicit_image="${PADDOCK_PG_UPGRADE_IMAGE:-}"
 # shellcheck source=lib.sh
 . "$here/lib.sh"
 # shellcheck source=pg-upgrade.sh
@@ -20,7 +22,8 @@ require_development
 
 NEW="$PADDOCK_PG_MAJOR"
 OLD=$((NEW - 1))
-IMAGE="${PADDOCK_PG_UPGRADE_IMAGE:-paddock-pg-upgrade:dev}"
+IMAGE="${explicit_image:-${PADDOCK_PG_UPGRADE_IMAGE:-paddock-pg-upgrade:dev}}"
+export PADDOCK_PG_UPGRADE_IMAGE="$IMAGE"
 # pg-upgrade.sh's helpers read these.
 UG_PROJECT="$PADDOCK_PROJECT"
 UG_NEW="$COMPOSE_DIR"
@@ -98,8 +101,9 @@ done
 
 # With backups, the old cluster stops first (archiving its last segments) and the running backup role's pgBackRest
 # pushes the spool empty: a segment of the old cluster left there would block the new major's archive after
-# stanza-upgrade (plan M23 amendment 2026-12-16 b, fix b).
-if backups; then
+# stanza-upgrade (plan M23 amendment 2026-12-16 b, fix b). The push needs the running backup role's key; a cluster that
+# does not run has written nothing since the role last pushed.
+if backups && [[ -n "$(compose ps -q --status running postgres </dev/null 2>/dev/null)" ]]; then
   echo "+ compose stop -t $PGU_STOP_S postgres; pgbackrest flush (major $OLD)"
   compose stop -t "$PGU_STOP_S" postgres </dev/null || die "cannot stop postgres; nothing was changed"
   compose run --rm --no-deps -T -e "PADDOCK_PG_MAJOR=$OLD" pgbackrest flush </dev/null || {

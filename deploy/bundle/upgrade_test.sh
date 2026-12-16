@@ -34,7 +34,9 @@ case "$1" in
       *" upgrade --old "*) [[ -z "${FIXTURE_PG_UPGRADE_FAIL:-}" || " $* " != *"${FIXTURE_PG_UPGRADE_FAIL}:"* ]] || exit 1; exit 0 ;;
     esac
     cat >/dev/null; exit "${FIXTURE_CHECK_EXIT:-0}" ;;
-  image) exit 1 ;;
+  # The stack's postgres images are present once ./paddock pull ran (the up guard reads volumes with them); every other
+  # image is missing, so pull fetches it.
+  image) [[ "$*" == *" postgres:"* ]] || exit 1 ;;
   compose)
     case " $* " in
       *" config --images "*) printf '%s\n' ghcr.io/x/a:1@sha256:0000 docker.io/x/b:2@sha256:1111 ;;
@@ -90,9 +92,12 @@ case "${1:-}" in
       *" stop pgbackrest pgbackrest-authentik") exit "${FIXTURE_STOP_EXIT:-0}" ;;
       *" pgbackrest-authentik flush") exit "${FIXTURE_FLUSH_EXIT:-0}" ;;
       *" -T pgbackrest flush")
+        # As the real one: after `down` the backup role's tmpfs and its key are gone until `up` (exit 3).
+        [[ ! -e "$(dirname "$0")/.fake-down" ]] || exit 3
         [[ "${FIXTURE_PG_FLUSH_EXIT:-0}" != 0 ]] || rm -f "${FIXTURE_SPOOL:-/nonexistent}"/*
         exit "${FIXTURE_PG_FLUSH_EXIT:-0}"
         ;;
+      *" ps -q --status running postgres") [[ -e "$(dirname "$0")/.fake-down" ]] || echo c ;;
       *" psql "*"datlocprovider"*) echo c ;;
       *" psql "*) echo "postgres en_US.utf8 UTF8 on" ;;
       *" paddock-backup backup manifest /backup-repo")
@@ -103,8 +108,8 @@ case "${1:-}" in
     esac
     ;;
   backup) exit "${FIXTURE_BACKUP_EXIT:-0}" ;;
-  up) ;;
-  down) ;;
+  up) rm -f "$(dirname "$0")/.fake-down" ;;
+  down) touch "$(dirname "$0")/.fake-down" ;;
   *)
     echo "usage: ./paddock <command> [arguments]" >&2
     [[ -n "${FIXTURE_OLD_NO_BACKUP:-}" ]] || echo "  backup now [--kind k]... [--label l] [--wait]" >&2
@@ -915,6 +920,11 @@ before "the tool is pulled while the old release runs" '^docker pull paddock-pg-
 before "the old release goes down after the settings" '^old compose exec -T postgres psql ' "$OLDDOWN"
 before "the old cluster stops before the last WAL is pushed" '^old compose stop -t 300 postgres$' '^old compose run --rm --no-deps -T pgbackrest flush$'
 before "the spool is pushed empty before down" '^old compose run --rm --no-deps -T pgbackrest flush$' "$OLDDOWN"
+# Review 2: step 4 follows step 3's down; the old cluster does not run and the backup role's key is gone, so step 4
+# pushes nothing (its flush would exit 3) and goes straight to its down.
+if [[ "$(grep -c '^old compose run --rm --no-deps -T pgbackrest flush$' "$calls")" == 1 ]]; then
+  pass "the first run pushes the spool once, in step 3 only"
+else fail "flush calls: $(grep -c 'pgbackrest flush' "$calls")"; fi
 before "the check runs on the stopped stack" "$OLDDOWN" "$PGCHECK"
 before "the upgrade follows the check" "$PGCHECK" "$PGUP"
 called "the tool runs without network or capabilities, as uid 999, on the cluster's volume" \
