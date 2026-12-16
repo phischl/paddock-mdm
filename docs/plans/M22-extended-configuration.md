@@ -1832,6 +1832,6 @@ bug fix that MUST merge before PDK-1346 starts. PDK-1187a MUST merge before the 
   `autoconnect` on the API answers 422 with the default-route detail.
 - **§11 (stop conditions).** `current_setting('paddock.org_id')` is not set in the transaction that runs the
   network use cases; a test vector of this amendment does not reproduce.
-- **§12 (open points).** None from this amendment. An IPv6 tunnel address (option b of decision 96), which would
+- **§12 (open points).** None from this amendment. An IPv6 tunnel address (option c of decision 96), which would
   lift decisions 96 and 97, is not part of M22: ticket PDK-1406 (alpha.14) prepares the amendment of ADR 0066 and the
   plan and needs a maintainer decision.
