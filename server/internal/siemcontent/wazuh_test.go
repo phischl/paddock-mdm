@@ -622,6 +622,27 @@ func TestRuleLevels(t *testing.T) {
 	}
 }
 
+// TestServiceCycleDuringPackageActivity (PDK-1400): a service stop/start cycle the device could not attribute to
+// package activity fires the lower rule 100917; the same code with reason cycle, or without a reason, stays tamper at 12.
+func TestServiceCycleDuringPackageActivity(t *testing.T) {
+	rules := loadRules(t)
+	decs := loadDecoders(t)
+	for reason, want := range map[string][2]int{
+		"cycle_during_package_activity": {100917, 7}, "cycle": {100910, 12}, "": {100910, 12},
+	} {
+		ev := sampleEvent(audit.CodeDeviceTamperServiceStopped, audit.OutcomeSuccess)
+		ev.Event.Params = map[string]any{"unit": "himmelblaud.service", "state": "inactive"}
+		if reason != "" {
+			ev.Event.Params["reason"] = reason
+		}
+		dec, f := decodeLog(t, decs, frameOf(ev))
+		r := classify(t, rules, dec, f)
+		must.Equal(t, want[0], r.ID, "reason %q", reason)
+		must.Equal(t, want[1], r.Level, "reason %q", reason)
+		must.Contains(t, r.Groups, "paddock_tamper")
+	}
+}
+
 // TestFrequencyRulesAreReachable: a frequency rule counts the events of its if_matched_sid rule, so that rule must be
 // the one some registered code and outcome actually fires.
 func TestFrequencyRulesAreReachable(t *testing.T) {

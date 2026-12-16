@@ -490,7 +490,7 @@ func TestUnitAbsent(t *testing.T) {
 			tr.sys.Shows["foo.service"] = "LoadState=loaded\nActiveState=inactive\nSubState=dead\n"
 		},
 		"query failed": func(tr *trig) {
-			tr.sys.FailCmd = "systemctl show --timestamp=unix -p LoadState -p ActiveState -p SubState -p InvocationID -p NRestarts -p InactiveEnterTimestamp -p ActiveEnterTimestamp -- foo.service"
+			tr.sys.FailCmd = "systemctl show --timestamp=unix -p LoadState -p ActiveState -p SubState -p InvocationID -p NRestarts -p InactiveEnterTimestamp -p ActiveEnterTimestamp -p MainPID -p ExecStart -- foo.service"
 		},
 	} {
 		tr := start(t)

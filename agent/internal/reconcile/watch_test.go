@@ -171,7 +171,7 @@ func TestWatchQueryFailure(t *testing.T) {
 	ctx := context.Background()
 	sys, w, events := watchFixture(t)
 	r := watchResource(t, "wazuh-agent.service")
-	sys.FailCmd = "systemctl show --timestamp=unix -p LoadState -p ActiveState -p SubState -p InvocationID -p NRestarts -p InactiveEnterTimestamp -p ActiveEnterTimestamp -- wazuh-agent.service"
+	sys.FailCmd = "systemctl show --timestamp=unix -p LoadState -p ActiveState -p SubState -p InvocationID -p NRestarts -p InactiveEnterTimestamp -p ActiveEnterTimestamp -p MainPID -p ExecStart -- wazuh-agent.service"
 	if _, err := w.Plan(ctx, r); err == nil {
 		t.Fatal("plan succeeded while systemd fails")
 	}
@@ -185,7 +185,7 @@ func TestWatchQueryFailure(t *testing.T) {
 	sys.FailCmd = ""
 	sys.Units["wazuh-agent.service"].Active = false
 	applyWatch(t, w, r)
-	sys.FailCmd = "systemctl show --timestamp=unix -p LoadState -p ActiveState -p SubState -p InvocationID -p NRestarts -p InactiveEnterTimestamp -p ActiveEnterTimestamp -- wazuh-agent.service"
+	sys.FailCmd = "systemctl show --timestamp=unix -p LoadState -p ActiveState -p SubState -p InvocationID -p NRestarts -p InactiveEnterTimestamp -p ActiveEnterTimestamp -p MainPID -p ExecStart -- wazuh-agent.service"
 	w.Apply(ctx, r)
 	sys.FailCmd = ""
 	applyWatch(t, w, r)
@@ -290,7 +290,7 @@ func TestWatchPlanSkipsFailingUnit(t *testing.T) {
 	ctx := context.Background()
 	sys, w, events := watchFixture(t)
 	r := watchResource(t, "falcon-sensor.service", "wazuh-agent.service")
-	sys.FailCmd = "systemctl show --timestamp=unix -p LoadState -p ActiveState -p SubState -p InvocationID -p NRestarts -p InactiveEnterTimestamp -p ActiveEnterTimestamp -- falcon-sensor.service"
+	sys.FailCmd = "systemctl show --timestamp=unix -p LoadState -p ActiveState -p SubState -p InvocationID -p NRestarts -p InactiveEnterTimestamp -p ActiveEnterTimestamp -p MainPID -p ExecStart -- falcon-sensor.service"
 	sys.Units["wazuh-agent.service"].Active = false
 	if plan, err := w.Plan(ctx, r); err != nil || !slices.Equal(plan, []string{"report wazuh-agent.service inactive"}) {
 		t.Fatalf("plan %v (%v)", plan, err)

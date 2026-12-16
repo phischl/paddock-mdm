@@ -114,6 +114,12 @@ func (a *Applier) WithUnitActions(u *reconcile.UnitActions) *Applier {
 	return a
 }
 
+// WithLoginRuns keeps the login reconciler's reference run of himmelblaud in r across agent restarts (PDK-1400).
+func (a *Applier) WithLoginRuns(r *reconcile.UnitRuns) *Applier {
+	a.login.Runs = r
+	return a
+}
+
 // WithFileGuard lets the integrity check see the login reconciler's writes of its identity files (plan M5a amendment
 // 2026-11-17 f).
 func (a *Applier) WithFileGuard(g reconcile.FileGuard) *Applier {

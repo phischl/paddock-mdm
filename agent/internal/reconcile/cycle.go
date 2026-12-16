@@ -12,17 +12,37 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/phischl/paddock-mdm/pkg/protocol"
 )
 
 // A protected unit that was stopped and started again between two passes is running at both passes, so its state
 // alone does not show the stop (PDK-1399). systemd gives every start of a unit a new InvocationID and counts its
 // automatic restarts in NRestarts; the agent compares both with the last pass (PDK-1400) and reports a change that
-// none of these explains: Paddock's own stop or start of the unit (UnitActions), a package transaction (the dpkg log)
-// or a hold of the shield in progress (NSSShield.Holds, checked by the login reconciler before it reads the unit).
+// none of these explains: Paddock's own stop or start of the unit (UnitActions), a package transaction it can be
+// attributed to (needrestart's log, or a changed package shipping the unit's binary or a library it maps), or a hold
+// of the shield in progress (NSSShield.Holds, checked by the login reconciler before it reads the unit). A cycle during
+// package activity that is not attributable is still reported, with a reason of its own.
 
 // UnitActionsRecord keeps Paddock's own stops and starts of protected units, so that the agent does not report them
 // as a stop/start cycle. `paddockd updates run` writes it too, so it is a file and not memory.
 const UnitActionsRecord = "/var/lib/paddock/state/unit-actions.json"
+
+// UnitActionsLock serializes the writers of UnitActionsRecord across processes: the agent and `paddockd updates run`.
+const UnitActionsLock = "/var/lib/paddock/state/unit-actions.lock"
+
+// unitActionsLockWait bounds the wait for UnitActionsLock; a record written without it may lose another's.
+const unitActionsLockWait = 10 * time.Second
+
+// LoginRunsRecord and WatchRunsRecord keep the runs the login and the watch reconciler saw last, with the boot they
+// belong to, so that the first pass after an agent restart compares the runs of the same boot (PDK-1400).
+const (
+	LoginRunsRecord = "/var/lib/paddock/state/login-runs.json"
+	WatchRunsRecord = "/var/lib/paddock/state/watch-runs.json"
+)
+
+// BootID is the kernel's identifier of the running boot; a run of another boot is never compared.
+const BootID = "/proc/sys/kernel/random/boot_id"
 
 // DpkgLog is dpkg's log of package transactions; its rotated predecessor ends in ".1" (logrotate's delaycompress).
 const DpkgLog = "/var/log/dpkg.log"
@@ -34,8 +54,8 @@ const (
 	unitActionsMax = 64
 	// ownActionSlack widens an own action for the delay between the agent's clock reading and systemd's timestamp.
 	ownActionSlack = 30 * time.Second
-	// dpkgSlack is the distance from a dpkg log entry within which a cycle counts as the package transaction's:
-	// needrestart restarts services after dpkg has finished, also those whose own package did not change.
+	// dpkgSlack is the distance from a dpkg log entry within which a cycle counts as during package activity:
+	// needrestart restarts services after dpkg has finished.
 	dpkgSlack = 2 * time.Minute
 	// dpkgLogTime is the layout of the timestamp that starts every dpkg log line, in local time.
 	dpkgLogTime = "2006-01-02 15:04:05"
@@ -55,12 +75,15 @@ func (r unitRun) same(o unitRun) bool {
 	return r.invocation == o.invocation && r.restarts == o.restarts
 }
 
-// unitStatus is what one `systemctl show` tells about a unit: its observed state (see watchState), its run, and when
-// it last entered the inactive and the active state (zero: never or unknown).
+// unitStatus is what one `systemctl show` tells about a unit: its observed state (see watchState), its run, when it
+// last entered the inactive and the active state (zero: never or unknown), and its process.
 type unitStatus struct {
 	state                string
 	run                  unitRun
 	stoppedAt, startedAt time.Time
+	// mainPID and binaries are the main process and the ExecStart binaries, which tie a cycle to a package.
+	mainPID  int
+	binaries []string
 }
 
 // showTime parses a timestamp of `systemctl show --timestamp=unix` ("@<seconds>"); anything else is zero.
@@ -76,13 +99,15 @@ func showTime(v string) time.Time {
 	return time.Unix(sec, 0)
 }
 
-// cycle returns the state to report for cur, a running unit, against prev, its run on the last pass: "" when either
-// run is unknown, the run is the same, or an own action or a package transaction explains the change;
-// WatchFailed when systemd restarted the unit after it exited (NRestarts grew), WatchInactive for a stop and start by
-// someone else.
-func cycle(ctx context.Context, sys fileReader, actions *UnitActions, unit string, prev unitRun, cur unitStatus, now time.Time) string {
+// cycle returns the state and reason to report for cur, a running unit, against prev, its run on the last pass. Nothing
+// ("") when either run is unknown, the run is the same, an own action of Paddock overlaps the cycle, or the cycle is
+// attributable to a package transaction in its window (packageCause). A cycle during package activity that is not
+// attributable is reported with protocol.TamperServiceCyclePackageActivity, every other one with
+// protocol.TamperServiceCycle. The state is WatchFailed when systemd restarted the unit after it exited (NRestarts
+// grew), WatchInactive for a stop and start.
+func cycle(ctx context.Context, sys fileReader, actions *UnitActions, unit string, prev unitRun, cur unitStatus, now time.Time) (state, reason string) {
 	if !prev.known() || !cur.run.known() || prev.same(cur.run) {
-		return ""
+		return "", ""
 	}
 	from, to := prev.seen, now
 	if cur.startedAt.After(prev.seen) {
@@ -91,20 +116,25 @@ func cycle(ctx context.Context, sys fileReader, actions *UnitActions, unit strin
 	if cur.stoppedAt.After(prev.seen) && !cur.stoppedAt.After(to) {
 		from = cur.stoppedAt
 	}
-	switch {
-	case actions.covers(unit, from, to):
+	if actions.covers(unit, from, to) {
 		slog.InfoContext(ctx, "protected unit restarted by Paddock", "unit", unit)
-		return ""
-	case dpkgActive(sys, from.Add(-dpkgSlack), to.Add(dpkgSlack)):
-		slog.InfoContext(ctx, "protected unit restarted during a package transaction", "unit", unit)
-		return ""
+		return "", ""
 	}
+	reason = protocol.TamperServiceCycle
+	if active, packages := dpkgChanges(sys, from.Add(-dpkgSlack), to.Add(dpkgSlack)); active {
+		if cause := packageCause(sys, unit, cur, packages, from.Add(-dpkgSlack), to.Add(dpkgSlack)); cause != "" {
+			slog.InfoContext(ctx, "protected unit restarted by a package transaction", "unit", unit, "cause", cause)
+			return "", ""
+		}
+		reason = protocol.TamperServiceCyclePackageActivity
+	}
+	state = WatchInactive
 	if p, err := strconv.ParseUint(prev.restarts, 10, 64); err == nil {
 		if c, err := strconv.ParseUint(cur.run.restarts, 10, 64); err == nil && c > p {
-			return WatchFailed
+			state = WatchFailed
 		}
 	}
-	return WatchInactive
+	return state, reason
 }
 
 // fileReader reads a file like System.ReadFile.
@@ -112,45 +142,174 @@ type fileReader interface {
 	ReadFile(path string) ([]byte, fs.FileInfo, error)
 }
 
-// dpkgActive reports whether the dpkg log, or its rotated predecessor, has an entry between from and to. A log that
-// cannot be read has none.
-func dpkgActive(sys fileReader, from, to time.Time) bool {
+// dpkgChanges reports whether the dpkg log, or its rotated predecessor, has an entry between from and to, and the
+// packages (with architecture where dpkg names one) its entries in that time install, upgrade, configure, remove or
+// trigger. A log that cannot be read has none.
+func dpkgChanges(sys fileReader, from, to time.Time) (active bool, packages []string) {
 	for _, path := range []string{DpkgLog, DpkgLog + ".1"} {
 		data, _, err := sys.ReadFile(path)
 		if err != nil || data == nil {
 			continue
 		}
-		if found, before := dpkgEntryWithin(data, from, to); found {
-			return true
-		} else if before {
+		found, pkgs, before := dpkgEntriesWithin(data, from, to)
+		active = active || found
+		for _, p := range pkgs {
+			if !slices.Contains(packages, p) {
+				packages = append(packages, p)
+			}
+		}
+		if before {
 			// The current log already reaches back past from: its predecessor is older still.
-			return false
+			break
+		}
+	}
+	return active, packages
+}
+
+// dpkgEntriesWithin scans a dpkg log from its end: found is an entry between from and to, packages are the packages of
+// those entries, before that the log has an entry older than from.
+func dpkgEntriesWithin(data []byte, from, to time.Time) (found bool, packages []string, before bool) {
+	for len(data) > 0 {
+		i := bytes.LastIndexByte(bytes.TrimRight(data, "\n"), '\n')
+		line := string(bytes.TrimRight(data[i+1:], "\n"))
+		data = data[:max(i, 0)]
+		if len(line) < len(dpkgLogTime) {
+			continue
+		}
+		t, err := time.ParseInLocation(dpkgLogTime, line[:len(dpkgLogTime)], time.Local)
+		switch {
+		case err != nil:
+			continue
+		case t.Before(from):
+			return found, packages, true
+		case t.After(to):
+			continue
+		}
+		found = true
+		// "<date> <time> <action> <package> …", or "<date> <time> status <state> <package> <version>".
+		f := strings.Fields(line)
+		var pkg string
+		switch {
+		case len(f) >= 5 && f[2] == "status":
+			pkg = f[4]
+		case len(f) >= 4 && slices.Contains([]string{"install", "upgrade", "configure", "remove", "purge", "trigproc"}, f[2]):
+			pkg = f[3]
+		}
+		if pkg != "" && !slices.Contains(packages, pkg) {
+			packages = append(packages, pkg)
+		}
+	}
+	return found, packages, false
+}
+
+// needrestartLogs are the logs that keep the output of an apt run's hooks, needrestart's "systemctl restart <unit>"
+// among it: apt's terminal log and that of unattended-upgrades. Both are sections from "Log started: <time>" to
+// "Log ended: <time>".
+var needrestartLogs = []string{"/var/log/apt/term.log", "/var/log/unattended-upgrades/unattended-upgrades-dpkg.log"}
+
+// dpkgInfo is dpkg's database directory; <package>.list lists the files of an installed package.
+const dpkgInfo = "/var/lib/dpkg/info/"
+
+// packageCause names what attributes a cycle of unit between from and to to a package transaction that changed
+// packages: needrestart's log naming the unit, or a package among packages that ships the unit's ExecStart binary or a
+// file the new process maps (its libraries, read from /proc/<MainPID>/maps). "" is not attributable. The files are read
+// when a cycle is classified, which is rare, so nothing is cached.
+func packageCause(sys fileReader, unit string, cur unitStatus, packages []string, from, to time.Time) string {
+	for _, path := range needrestartLogs {
+		if data, _, err := sys.ReadFile(path); err == nil && data != nil && needrestartNames(data, unit, from, to) {
+			return "needrestart"
+		}
+	}
+	files := unitFiles(sys, cur)
+	if len(files) == 0 {
+		return ""
+	}
+	for _, pkg := range packages {
+		name, _, _ := strings.Cut(pkg, ":")
+		for _, list := range []string{dpkgInfo + pkg + ".list", dpkgInfo + name + ".list"} {
+			data, _, err := sys.ReadFile(list)
+			if err != nil || data == nil {
+				continue
+			}
+			for _, line := range strings.Split(string(data), "\n") {
+				if files[usrMerged(line)] {
+					return "package " + name
+				}
+			}
+			break
+		}
+	}
+	return ""
+}
+
+// needrestartNames reports whether a section of an apt log that overlaps from to has a line "systemctl restart …"
+// naming unit.
+func needrestartNames(data []byte, unit string, from, to time.Time) bool {
+	const started, ended, layout = "Log started: ", "Log ended: ", "2006-01-02  15:04:05"
+	var begin time.Time
+	named := false
+	for _, line := range strings.Split(string(data), "\n") {
+		switch {
+		case strings.HasPrefix(line, started):
+			begin, _ = time.ParseInLocation(layout, strings.TrimPrefix(line, started), time.Local)
+			named = false
+		case strings.HasPrefix(line, ended):
+			end, err := time.ParseInLocation(layout, strings.TrimPrefix(line, ended), time.Local)
+			if err == nil && named && !begin.IsZero() && !begin.After(to) && !end.Before(from) {
+				return true
+			}
+			named = false
+		case strings.Contains(line, "systemctl restart ") && slices.Contains(strings.Fields(line), unit):
+			named = true
 		}
 	}
 	return false
 }
 
-// dpkgEntryWithin scans a dpkg log from its end: found is an entry between from and to, before that the log has an
-// entry older than from.
-func dpkgEntryWithin(data []byte, from, to time.Time) (found, before bool) {
-	for len(data) > 0 {
-		i := bytes.LastIndexByte(bytes.TrimRight(data, "\n"), '\n')
-		line := data[i+1:]
-		data = data[:max(i, 0)]
-		if len(line) < len(dpkgLogTime) {
-			continue
-		}
-		t, err := time.ParseInLocation(dpkgLogTime, string(line[:len(dpkgLogTime)]), time.Local)
-		switch {
-		case err != nil:
-			continue
-		case t.Before(from):
-			return false, true
-		case !t.After(to):
-			return true, false
+// unitFiles are the files of a running unit's process: the ExecStart binaries and the files /proc/<MainPID>/maps
+// names, in usrMerged form.
+func unitFiles(sys fileReader, cur unitStatus) map[string]bool {
+	files := map[string]bool{}
+	for _, p := range cur.binaries {
+		files[usrMerged(p)] = true
+	}
+	if cur.mainPID > 0 {
+		if data, _, err := sys.ReadFile("/proc/" + strconv.Itoa(cur.mainPID) + "/maps"); err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				// address perms offset dev inode path; the path may contain spaces and end in " (deleted)".
+				f := strings.SplitN(line, " ", 6)
+				if len(f) < 6 {
+					continue
+				}
+				if p := strings.TrimSuffix(strings.TrimSpace(f[5]), " (deleted)"); strings.HasPrefix(p, "/") {
+					files[usrMerged(p)] = true
+				}
+			}
 		}
 	}
-	return false, false
+	return files
+}
+
+// usrMerged maps a path below /usr/bin, /usr/sbin and /usr/lib* to the path below / it equals on a merged-/usr system,
+// because dpkg lists a file under the path its package ships while the process sees the other one.
+func usrMerged(p string) string {
+	for _, dir := range []string{"/usr/bin/", "/usr/sbin/", "/usr/lib/", "/usr/lib32/", "/usr/lib64/", "/usr/libx32/"} {
+		if rest, ok := strings.CutPrefix(p, dir); ok {
+			return dir[len("/usr"):] + rest
+		}
+	}
+	return p
+}
+
+// execPaths are the path= values of a systemd ExecStart property.
+func execPaths(v string) []string {
+	var out []string
+	for _, part := range strings.Split(v, ";") {
+		if p, ok := strings.CutPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(part), "{")), "path="); ok && strings.HasPrefix(p, "/") {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // unitActionsSys is the part of System the record of own actions uses.
@@ -160,12 +319,14 @@ type unitActionsSys interface {
 }
 
 // UnitActions records Paddock's own stops and starts of protected units in UnitActionsRecord. A nil UnitActions
-// records nothing and covers nothing. Writes are serialized within the process; the agent's and `paddockd updates
-// run`'s writes for himmelblaud happen under the shield lock.
+// records nothing and covers nothing. Writes are serialized within the process and, with LockFile, across processes.
 type UnitActions struct {
 	Sys unitActionsSys
 	// Now is the clock (nil: time.Now).
 	Now func() time.Time
+	// LockFile is the device path of UnitActionsLock (root included); "" serializes within the process only, which
+	// only unit tests do.
+	LockFile string
 
 	mu sync.Mutex
 }
@@ -209,6 +370,14 @@ func (u *UnitActions) Record(units []string, from, until time.Time) {
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if u.LockFile != "" {
+		f, err := lockFile(context.Background(), u.LockFile, time.After(unitActionsLockWait))
+		if err != nil {
+			slog.Warn("recording an own unit action without the lock", "error", err)
+		} else {
+			defer func() { _ = f.Close() }()
+		}
+	}
 	cutoff := u.now().Add(-unitActionsKeep)
 	list := slices.DeleteFunc(u.read(), func(a unitAction) bool {
 		return a.Until.Before(cutoff) || (slices.Contains(units, a.Unit) && a.From.Equal(from))
@@ -236,4 +405,122 @@ func (u *UnitActions) covers(unit string, from, to time.Time) bool {
 	return slices.ContainsFunc(u.read(), func(a unitAction) bool {
 		return a.Unit == unit && !a.From.Add(-ownActionSlack).After(to) && !a.Until.Add(ownActionSlack).Before(from)
 	})
+}
+
+// UnitRuns keeps the run of each unit a reconciler saw last in a file, with the boot it belongs to. A nil UnitRuns
+// keeps nothing. A run is written only when it changes; a failed write or read is logged and leaves the reconciler
+// with its memory, which after an agent restart compares nothing (the safe side for a false report, not for a missed
+// one).
+type UnitRuns struct {
+	Sys  unitActionsSys
+	Path string
+
+	mu     sync.Mutex
+	loaded bool
+	boot   string
+	runs   map[string]storedRun
+}
+
+// storedRun is a unitRun as UnitRuns writes it.
+type storedRun struct {
+	Invocation string    `json:"invocation"`
+	Restarts   string    `json:"restarts"`
+	Seen       time.Time `json:"seen"`
+}
+
+type storedRuns struct {
+	Boot string               `json:"boot"`
+	Runs map[string]storedRun `json:"runs"`
+}
+
+// load reads the record once; a record of another boot, or no boot ID, keeps no run.
+func (u *UnitRuns) load() {
+	if u.loaded {
+		return
+	}
+	u.loaded = true
+	u.runs = map[string]storedRun{}
+	boot, _, err := u.Sys.ReadFile(BootID)
+	if err != nil || boot == nil {
+		slog.Warn("boot ID unknown; runs before an agent restart are not compared", "error", err)
+		return
+	}
+	u.boot = strings.TrimSpace(string(boot))
+	data, _, err := u.Sys.ReadFile(u.Path)
+	if err != nil || data == nil {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("reading the record of unit runs failed", "path", u.Path, "error", err)
+		}
+		return
+	}
+	var rec storedRuns
+	if err := json.Unmarshal(data, &rec); err != nil {
+		slog.Warn("ignoring an unreadable record of unit runs", "path", u.Path, "error", err)
+		return
+	}
+	if rec.Boot == u.boot && rec.Runs != nil {
+		u.runs = rec.Runs
+	}
+}
+
+// get returns the run of unit kept for this boot; unknown when none is.
+func (u *UnitRuns) get(unit string) unitRun {
+	if u == nil {
+		return unitRun{}
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.load()
+	r := u.runs[unit]
+	return unitRun{invocation: r.Invocation, restarts: r.Restarts, seen: r.Seen}
+}
+
+// set keeps r as the run of unit; an unknown r drops it.
+func (u *UnitRuns) set(unit string, r unitRun) {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.load()
+	old, had := u.runs[unit]
+	switch {
+	case !r.known() && !had:
+		return
+	case !r.known():
+		delete(u.runs, unit)
+	case had && old.Invocation == r.invocation && old.Restarts == r.restarts:
+		return
+	default:
+		u.runs[unit] = storedRun{Invocation: r.invocation, Restarts: r.restarts, Seen: r.seen.UTC()}
+	}
+	u.write()
+}
+
+// clear drops every run.
+func (u *UnitRuns) clear() {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.load()
+	if len(u.runs) == 0 {
+		return
+	}
+	u.runs = map[string]storedRun{}
+	u.write()
+}
+
+func (u *UnitRuns) write() {
+	if u.boot == "" {
+		return
+	}
+	data, err := json.Marshal(storedRuns{Boot: u.boot, Runs: u.runs})
+	if err == nil {
+		err = u.Sys.WriteFileAtomic(u.Path, data, 0o600, 0, 0)
+	}
+	if err != nil {
+		slog.Error("recording the unit runs failed", "path", u.Path, "error", err)
+	}
 }

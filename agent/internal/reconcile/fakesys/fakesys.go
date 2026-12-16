@@ -43,6 +43,9 @@ type Unit struct {
 	Invocation                 string
 	NRestarts                  int
 	InactiveEnter, ActiveEnter time.Time
+	// MainPID and ExecStart (a binary path) are the process systemctl show reports with a run.
+	MainPID   int
+	ExecStart string
 }
 
 // Cycle stops and starts u as systemd would: a new invocation that entered inactive at stopped and active at started.
@@ -299,6 +302,10 @@ func unitShow(u *Unit) string {
 	if u != nil && u.Invocation != "" {
 		out += fmt.Sprintf("InvocationID=%s\nNRestarts=%d\nInactiveEnterTimestamp=%s\nActiveEnterTimestamp=%s\n",
 			u.Invocation, u.NRestarts, showTime(u.InactiveEnter), showTime(u.ActiveEnter))
+		out += fmt.Sprintf("MainPID=%d\n", u.MainPID)
+		if u.ExecStart != "" {
+			out += "ExecStart={ path=" + u.ExecStart + " ; argv[]=" + u.ExecStart + " ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n"
+		}
 	}
 	return out
 }

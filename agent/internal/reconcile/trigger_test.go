@@ -362,7 +362,7 @@ func TestUnitAbsent(t *testing.T) {
 	if absent, _ := reconcile.UnitAbsent(ctx, sys, "masked.service"); absent {
 		t.Fatal("masked is not absent")
 	}
-	sys.FailCmd = "systemctl show --timestamp=unix -p LoadState -p ActiveState -p SubState -p InvocationID -p NRestarts -p InactiveEnterTimestamp -p ActiveEnterTimestamp -- gone.service"
+	sys.FailCmd = "systemctl show --timestamp=unix -p LoadState -p ActiveState -p SubState -p InvocationID -p NRestarts -p InactiveEnterTimestamp -p ActiveEnterTimestamp -p MainPID -p ExecStart -- gone.service"
 	if absent, err := reconcile.UnitAbsent(ctx, sys, "gone.service"); err == nil || absent {
 		t.Fatalf("failed query: %v, %v", absent, err)
 	}

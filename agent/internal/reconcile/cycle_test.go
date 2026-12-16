@@ -2,8 +2,11 @@ package reconcile_test
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,7 +16,11 @@ import (
 )
 
 func cycled(unit, state string) event {
-	return event{protocol.EventTamperServiceStopped, `{"unit":"` + unit + `","state":"` + state + `","reason":"cycle"}`}
+	return cycledFor(unit, state, protocol.TamperServiceCycle)
+}
+
+func cycledFor(unit, state, reason string) event {
+	return event{protocol.EventTamperServiceStopped, `{"unit":"` + unit + `","state":"` + state + `","reason":"` + reason + `"}`}
 }
 
 // dpkgLine is a line of the dpkg log at t, in the local time dpkg writes.
@@ -97,34 +104,82 @@ func TestCycleNeedsABaseline(t *testing.T) {
 	}
 }
 
-// TestCycleDuringAPackageTransaction (PDK-1400): a cycle near an entry of the dpkg log, also of the rotated log, is a
-// package upgrade (the package's own restart or needrestart's) and not reported; a log entry far from the cycle does
-// not explain it.
+// aptTermLog is a section of apt's terminal log from start to end with lines.
+func aptTermLog(start, end time.Time, lines ...string) string {
+	const layout = "2006-01-02  15:04:05"
+	return "\nLog started: " + start.Local().Format(layout) + "\n" + strings.Join(lines, "\n") + "\nLog ended: " +
+		end.Local().Format(layout) + "\n"
+}
+
+// TestCycleDuringAPackageTransaction (PDK-1400): a cycle near package activity is excused only when it is attributable
+// to the transaction: needrestart's log names the unit, or a changed package ships the unit's binary or a library its
+// process maps (also from the rotated dpkg log, and across the merged /usr). Package activity that does not explain
+// it is reported once with the reason cycle_during_package_activity; a cycle away from package activity, or with an
+// unreadable log, is a plain cycle.
 func TestCycleDuringAPackageTransaction(t *testing.T) {
 	base := time.Now()
+	libssl := dpkgLine(base.Add(-time.Hour), "startup archives unpack") +
+		dpkgLine(base.Add(-30*time.Second), "upgrade libssl3t64:amd64 3.0.13-0ubuntu3.4 3.0.13-0ubuntu3.5") +
+		dpkgLine(base.Add(-20*time.Second), "status installed libssl3t64:amd64 3.0.13-0ubuntu3.5")
+	agentPkg := dpkgLine(base.Add(8*time.Second), "status installed wazuh-agent:amd64 4.9.1-1")
 	for _, tc := range []struct {
-		name      string
-		log, old  string
-		wantEvent bool
+		name   string
+		files  map[string]string
+		reason string
 	}{
-		{name: "during the transaction", log: dpkgLine(base.Add(-time.Hour), "startup archives unpack") +
-			dpkgLine(base.Add(8*time.Second), "status installed wazuh-agent:amd64 4.9.1-1")},
-		{name: "needrestart after the transaction", log: dpkgLine(base.Add(-90*time.Second), "status installed libssl3t64:amd64 3.0.13-0ubuntu3.5")},
-		{name: "rotated log", log: dpkgLine(base.Add(time.Hour), "garbled future entry"),
-			old: dpkgLine(base.Add(-time.Hour), "startup") + dpkgLine(base.Add(10*time.Second), "configure wazuh-agent:amd64")},
-		{name: "unrelated transaction", log: dpkgLine(base.Add(-time.Hour), "status installed vim:amd64 2:9.1"), wantEvent: true},
-		{name: "unreadable log", log: "not a dpkg log\n", wantEvent: true},
+		{name: "needrestart names the unit", files: map[string]string{
+			reconcile.DpkgLog:       libssl,
+			"/var/log/apt/term.log": aptTermLog(base.Add(-time.Minute), base.Add(20*time.Second), "Restarting services...", " systemctl restart cron.service wazuh-agent.service"),
+		}},
+		{name: "the package of the binary", files: map[string]string{
+			reconcile.DpkgLog:                     agentPkg,
+			"/var/lib/dpkg/info/wazuh-agent.list": "/.\n/var/ossec\n/var/ossec/bin/wazuh-agentd\n",
+		}},
+		{name: "the package of a mapped library", files: map[string]string{
+			reconcile.DpkgLog:                          libssl,
+			"/var/lib/dpkg/info/libssl3t64:amd64.list": "/.\n/lib/x86_64-linux-gnu/libssl.so.3\n",
+		}},
+		{name: "the rotated log", files: map[string]string{
+			reconcile.DpkgLog:                     dpkgLine(base.Add(time.Hour), "startup archives unpack"),
+			reconcile.DpkgLog + ".1":              dpkgLine(base.Add(-2*time.Hour), "startup") + agentPkg,
+			"/var/lib/dpkg/info/wazuh-agent.list": "/var/ossec/bin/wazuh-agentd\n",
+		}},
+		{name: "needrestart names another unit", reason: protocol.TamperServiceCyclePackageActivity, files: map[string]string{
+			reconcile.DpkgLog:                          libssl,
+			"/var/log/apt/term.log":                    aptTermLog(base.Add(-time.Minute), base.Add(20*time.Second), " systemctl restart cron.service"),
+			"/var/lib/dpkg/info/libssl3t64:amd64.list": "/lib/x86_64-linux-gnu/libcrypto.so.3\n",
+		}},
+		{name: "an unrelated package during the cycle", reason: protocol.TamperServiceCyclePackageActivity, files: map[string]string{
+			reconcile.DpkgLog:             dpkgLine(base.Add(10*time.Second), "status installed vim:amd64 2:9.1"),
+			"/var/lib/dpkg/info/vim.list": "/usr/bin/vim.basic\n",
+		}},
+		{name: "package activity long before", reason: protocol.TamperServiceCycle, files: map[string]string{
+			reconcile.DpkgLog:                     dpkgLine(base.Add(-time.Hour), "status installed wazuh-agent:amd64 4.9.1-1"),
+			"/var/lib/dpkg/info/wazuh-agent.list": "/var/ossec/bin/wazuh-agentd\n",
+		}},
+		{name: "unreadable log", reason: protocol.TamperServiceCycle, files: map[string]string{reconcile.DpkgLog: "not a dpkg log\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sys, _, _, pass := cycleWatch(t)
-			sys.Files[reconcile.DpkgLog] = &fakesys.File{Data: []byte(tc.log), Mode: 0o644}
-			if tc.old != "" {
-				sys.Files[reconcile.DpkgLog+".1"] = &fakesys.File{Data: []byte(tc.old), Mode: 0o644}
+			u := sys.Units["wazuh-agent.service"]
+			u.MainPID, u.ExecStart = 4242, "/var/ossec/bin/wazuh-agentd"
+			sys.Files["/proc/4242/maps"] = &fakesys.File{Data: []byte(
+				"55d0c0a00000-55d0c0a20000 r--p 00000000 fd:01 131 /var/ossec/bin/wazuh-agentd\n" +
+					"7f1c2a000000-7f1c2a0a0000 r--p 00000000 fd:01 262 /usr/lib/x86_64-linux-gnu/libssl.so.3\n" +
+					"7ffd5e5d2000-7ffd5e5f3000 rw-p 00000000 00:00 0                          [stack]\n"), Mode: 0o444}
+			for path, data := range tc.files {
+				sys.Files[path] = &fakesys.File{Data: []byte(data), Mode: 0o644}
 			}
-			sys.Units["wazuh-agent.service"].Cycle(base.Add(5*time.Second), base.Add(15*time.Second))
-			got := pass()
-			if tc.wantEvent != (len(got) == 1) || len(got) > 1 {
-				t.Fatalf("events %v, want an event: %v", got, tc.wantEvent)
+			u.Cycle(base.Add(5*time.Second), base.Add(15*time.Second))
+			var want []event
+			if tc.reason != "" {
+				want = []event{cycledFor("wazuh-agent.service", reconcile.WatchInactive, tc.reason)}
+			}
+			if got := pass(); !slices.Equal(got, want) {
+				t.Fatalf("events %v, want %v", got, want)
+			}
+			if got := pass(); len(got) != 0 {
+				t.Fatalf("the cycle reported again: %v", got)
 			}
 		})
 	}
@@ -285,5 +340,74 @@ func TestLoginReportedStopIsNoCycle(t *testing.T) {
 	l.Apply(ctx, r)
 	if got := tamperEvents(takeEvents(events)); !slices.Equal(got, []event{{protocol.EventTamperServiceStopped, `{"unit":"himmelblaud.service","state":"inactive"}`}}) {
 		t.Fatalf("events %v, want the stop only", got)
+	}
+}
+
+// TestCycleAcrossAnAgentRestart (PDK-1400): the reference runs are kept with the boot ID, so a cycle while the agent
+// was stopped (`systemctl stop paddockd; systemctl restart himmelblaud; systemctl start paddockd`) is reported by the
+// first pass of the new agent; a reference of another boot is not compared.
+func TestCycleAcrossAnAgentRestart(t *testing.T) {
+	for _, sameBoot := range []bool{true, false} {
+		sys, l, events := loginCycleFixture(t)
+		sys.Files[reconcile.BootID] = &fakesys.File{Data: []byte("boot-a\n"), Mode: 0o444}
+		ctx := context.Background()
+		r := loginResource(t, loginSpec())
+		l.Runs = &reconcile.UnitRuns{Sys: sys, Path: reconcile.LoginRunsRecord}
+		sys.Units["himmelblaud.service"].Cycle(time.Now(), time.Now())
+		l.Apply(ctx, r) // the reference of this process, now also kept
+		takeEvents(events)
+
+		sys.Units["himmelblaud.service"].Cycle(time.Now().Add(5*time.Second), time.Now().Add(6*time.Second))
+		if !sameBoot {
+			sys.Files[reconcile.BootID] = &fakesys.File{Data: []byte("boot-b\n"), Mode: 0o444}
+		}
+		next := agentRestart(l)
+		next.Actions, next.Shield = l.Actions, l.Shield
+		next.Runs = &reconcile.UnitRuns{Sys: sys, Path: reconcile.LoginRunsRecord}
+		next.Apply(ctx, r)
+		var want []event
+		if sameBoot {
+			want = []event{cycled("himmelblaud.service", reconcile.WatchInactive)}
+		}
+		if got := tamperEvents(takeEvents(events)); !slices.Equal(got, want) {
+			t.Fatalf("same boot %v: events %v, want %v", sameBoot, got, want)
+		}
+	}
+
+	sys, w, events := watchFixture(t)
+	sys.Files[reconcile.BootID] = &fakesys.File{Data: []byte("boot-a\n"), Mode: 0o444}
+	sys.Units["wazuh-agent.service"].Invocation = "run1"
+	r := watchResource(t, "wazuh-agent.service")
+	w.Runs = &reconcile.UnitRuns{Sys: sys, Path: reconcile.WatchRunsRecord}
+	applyWatch(t, w, r)
+	sys.Units["wazuh-agent.service"].Cycle(time.Now().Add(5*time.Second), time.Now().Add(6*time.Second))
+	restarted := &reconcile.Watch{Sys: sys, Events: w.Events, Runs: &reconcile.UnitRuns{Sys: sys, Path: reconcile.WatchRunsRecord}}
+	if plan, err := restarted.Plan(context.Background(), r); err != nil || !slices.Equal(plan, []string{"observe wazuh-agent.service run"}) {
+		t.Fatalf("plan of the restarted agent %v (%v)", plan, err)
+	}
+	applyWatch(t, restarted, r)
+	if got := takeEvents(events); !slices.Equal(got, []event{cycled("wazuh-agent.service", reconcile.WatchInactive)}) {
+		t.Fatalf("watch after an agent restart: %v", got)
+	}
+}
+
+// TestUnitActionsLockAcrossProcesses (PDK-1400 review): writers with their own UnitActions, as the agent and
+// `paddockd updates run` are, keep every record when they share the lock file.
+func TestUnitActionsLockAcrossProcesses(t *testing.T) {
+	sys := fakesys.New()
+	lock := filepath.Join(t.TempDir(), "unit-actions.lock")
+	now := time.Now()
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Go(func() {
+			a := &reconcile.UnitActions{Sys: sys, LockFile: lock}
+			a.Record([]string{fmt.Sprintf("u%d.service", i)}, now, now)
+		})
+	}
+	wg.Wait()
+	for i := range 16 {
+		if !strings.Contains(string(sys.Files[reconcile.UnitActionsRecord].Data), fmt.Sprintf(`"u%d.service"`, i)) {
+			t.Fatalf("record of u%d.service lost: %s", i, sys.Files[reconcile.UnitActionsRecord].Data)
+		}
 	}
 }

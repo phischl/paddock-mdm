@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,8 +41,10 @@ const (
 type Watch struct {
 	Sys    System
 	Events *Events
-	// Actions are Paddock's own restarts of units (restart_unit triggers); nil: none are known.
+	// Actions are Paddock's own restarts of units (restart_unit triggers); nil: none are known. Runs keeps the
+	// reference runs across agent restarts within a boot; nil: memory only.
 	Actions *UnitActions
+	Runs    *UnitRuns
 
 	// mu guards marks: the drift loop applies while the agent socket may plan.
 	mu sync.Mutex
@@ -120,7 +123,8 @@ func watchState(ctx context.Context, sys System, unit string) (string, error) {
 // showUnit reads the state (see watchState) and the run of unit with one `systemctl show`.
 func showUnit(ctx context.Context, sys System, unit string) (unitStatus, error) {
 	out, exit, err := sys.Systemctl(ctx, "show", "--timestamp=unix", "-p", "LoadState", "-p", "ActiveState", "-p", "SubState",
-		"-p", "InvocationID", "-p", "NRestarts", "-p", "InactiveEnterTimestamp", "-p", "ActiveEnterTimestamp", "--", unit)
+		"-p", "InvocationID", "-p", "NRestarts", "-p", "InactiveEnterTimestamp", "-p", "ActiveEnterTimestamp",
+		"-p", "MainPID", "-p", "ExecStart", "--", unit)
 	if err != nil {
 		return unitStatus{}, fmt.Errorf("systemctl show %s: %w", unit, err)
 	}
@@ -136,7 +140,9 @@ func showUnit(ctx context.Context, sys System, unit string) (unitStatus, error) 
 	st := unitStatus{
 		run:       unitRun{invocation: props["InvocationID"], restarts: props["NRestarts"]},
 		stoppedAt: showTime(props["InactiveEnterTimestamp"]), startedAt: showTime(props["ActiveEnterTimestamp"]),
+		binaries: execPaths(props["ExecStart"]),
 	}
+	st.mainPID, _ = strconv.Atoi(props["MainPID"])
 	load, active, sub := props["LoadState"], props["ActiveState"], props["SubState"]
 	switch {
 	case load == "" || active == "":
@@ -176,7 +182,7 @@ func (w *Watch) Plan(ctx context.Context, r bundle.Resource) ([]string, error) {
 			errs = append(errs, err)
 			continue
 		}
-		prev := w.marks[u]
+		prev := w.mark(u)
 		next, report := prev.next(st.state)
 		switch {
 		case report != "":
@@ -210,7 +216,7 @@ func (w *Watch) Apply(ctx context.Context, r bundle.Resource) Result {
 	marks := map[string]watchMark{}
 	var errs []error
 	for _, u := range s.Units {
-		prev := w.marks[u]
+		prev := w.mark(u)
 		st, err := showUnit(ctx, w.Sys, u)
 		if err != nil {
 			slog.WarnContext(ctx, "watched unit state unknown", "unit", u, "error", err)
@@ -227,10 +233,9 @@ func (w *Watch) Apply(ctx context.Context, r bundle.Resource) Result {
 		case prev.stopped && !next.stopped:
 			slog.InfoContext(ctx, "watched unit running again", "unit", u)
 		case st.state == watchRunning:
-			if state := cycle(ctx, w.Sys, w.Actions, u, prev.run, st, now); state != "" {
-				slog.WarnContext(ctx, "watched unit stopped and started again", "unit", u, "state", state)
-				w.Events.emit(protocol.EventTamperServiceStopped, protocol.TamperServiceStopped{Unit: u, State: state,
-					Reason: protocol.TamperServiceCycle})
+			if state, reason := cycle(ctx, w.Sys, w.Actions, u, prev.run, st, now); state != "" {
+				slog.WarnContext(ctx, "watched unit stopped and started again", "unit", u, "state", state, "reason", reason)
+				w.Events.emit(protocol.EventTamperServiceStopped, protocol.TamperServiceStopped{Unit: u, State: state, Reason: reason})
 			}
 		}
 		switch st.state {
@@ -242,6 +247,7 @@ func (w *Watch) Apply(ctx context.Context, r bundle.Resource) Result {
 			next.run = prev.run
 		}
 		marks[u] = next
+		w.Runs.set(u, next.run)
 	}
 	w.marks = marks
 	if err := errors.Join(errs...); err != nil {
@@ -255,4 +261,14 @@ func (w *Watch) Forget() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.marks = nil
+	w.Runs.clear()
+}
+
+// mark is what the watch remembers of unit; before it saw the unit, the run kept for this boot.
+func (w *Watch) mark(unit string) watchMark {
+	m, ok := w.marks[unit]
+	if !ok {
+		m.run = w.Runs.get(unit)
+	}
+	return m
 }

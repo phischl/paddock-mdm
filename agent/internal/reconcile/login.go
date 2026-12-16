@@ -153,7 +153,9 @@ type Login struct {
 	// Actions records the agent's own restarts of himmelblaud and holds the shield's; nil: none are known. daemonRun
 	// is himmelblaud's run on the last pass that saw it running, the reference of a stop/start cycle (PDK-1400);
 	// runMu guards it, because Plan reads it from the agent socket.
+	// Runs keeps daemonRun across agent restarts within a boot; nil: memory only.
 	Actions   *UnitActions
+	Runs      *UnitRuns
 	runMu     sync.Mutex
 	daemonRun unitRun
 	// suspensionPending marks a suspension whose himmelblau.conf is written but not yet in effect in a restarted
@@ -313,9 +315,14 @@ func (l *Login) daemonState(ctx context.Context) (state string, st unitStatus) {
 	return "", st
 }
 
+// lastRun is the reference run of himmelblaud: the one this process saw last or, before it saw one, the one kept for
+// this boot, so that a cycle while the agent was restarting is not lost.
 func (l *Login) lastRun() unitRun {
 	l.runMu.Lock()
 	defer l.runMu.Unlock()
+	if !l.daemonRun.known() {
+		return l.Runs.get(himmelblauUnits[0])
+	}
 	return l.daemonRun
 }
 
@@ -323,13 +330,14 @@ func (l *Login) setRun(r unitRun) {
 	l.runMu.Lock()
 	defer l.runMu.Unlock()
 	l.daemonRun = r
+	l.Runs.set(himmelblauUnits[0], r)
 }
 
 // reportDaemon reports a foreign stop of himmelblaud once per stop as tamper.service_stopped (protected area 4). It
 // never starts the daemon: a local administrator may stop it on purpose around an apt run of their own (PDK-983), and
 // the agent does not act on its own initiative (agent design contract 8). A daemon that runs but was stopped and
 // started since the last pass is reported once per cycle (PDK-1400), unless the agent's own restart, a hold of the
-// shield or a package transaction explains it.
+// shield or a package transaction it is attributable to explains it.
 func (l *Login) reportDaemon(ctx context.Context) {
 	switch state, st := l.daemonState(ctx); state {
 	case WatchInactive, WatchFailed:
@@ -341,10 +349,10 @@ func (l *Login) reportDaemon(ctx context.Context) {
 	case daemonRunning:
 		now := l.now()
 		if !l.daemonStopped.Swap(false) {
-			if c := cycle(ctx, l.Sys, l.Actions, himmelblauUnits[0], l.lastRun(), st, now); c != "" {
-				slog.WarnContext(ctx, "himmelblaud stopped and started again outside Paddock", "state", c)
+			if c, reason := cycle(ctx, l.Sys, l.Actions, himmelblauUnits[0], l.lastRun(), st, now); c != "" {
+				slog.WarnContext(ctx, "himmelblaud stopped and started again outside Paddock", "state", c, "reason", reason)
 				l.Events.emit(protocol.EventTamperServiceStopped, protocol.TamperServiceStopped{Unit: himmelblauUnits[0],
-					State: c, Reason: protocol.TamperServiceCycle})
+					State: c, Reason: reason})
 			}
 		}
 		st.run.seen = now

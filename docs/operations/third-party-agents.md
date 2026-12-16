@@ -38,12 +38,18 @@ Rules of the report:
   again. The agent holds the reported state in memory, so a unit that is still stopped is reported once more after the
   Paddock agent restarts. A unit that changes from stopped to missing produces no second event.
 - **Stop and start between two passes.** A unit that runs at both passes but was stopped and started in between
-  (systemd gave it a new invocation ID or counted an automatic restart) is reported once, with the parameter
-  `reason` = `cycle` and `state` `inactive` (stopped and started) or `failed` (restarted by systemd after it exited).
-  The first pass after the agent starts compares nothing. Not reported: restarts by Paddock itself (a `restart_unit`
-  trigger) and restarts within two minutes of an entry in the dpkg log (`/var/log/dpkg.log`), that is package
-  upgrades, including the restarts `needrestart` makes after a library upgrade. A stop and start by someone else
-  within two minutes of a package transaction is therefore not reported.
+  (systemd gave it a new invocation ID or counted an automatic restart) is reported once, with `state` `inactive`
+  (stopped and started) or `failed` (restarted by systemd after it exited) and the parameter `reason`:
+  `cycle_during_package_activity` when the dpkg log (`/var/log/dpkg.log`) has an entry within two minutes of the cycle
+  that does not explain it (SIEM level 7), `cycle` otherwise (tamper level 12). Not reported: restarts by Paddock
+  itself (a `restart_unit` trigger), and restarts attributable to a package transaction in that window: `needrestart`
+  named the unit in apt's log (`/var/log/apt/term.log`, `/var/log/unattended-upgrades/unattended-upgrades-dpkg.log`), or
+  a package the transaction changed ships the unit's `ExecStart` binary or a file its new process maps (a library).
+  The agent keeps the last run of each unit with the boot ID in `/var/lib/paddock/state/watch-runs.json`, so a cycle
+  while the agent itself restarted is reported too; after a reboot the first pass compares nothing.
+- **Root can edit the records.** The records of runs and of Paddock's own restarts
+  (`/var/lib/paddock/state/watch-runs.json`, `login-runs.json`, `unit-actions.json`) are files a local administrator can
+  write: an administrator who edits them before the next pass can hide a cycle, as one who stops the agent could.
 - **Transitions are not stops.** A plain start or stop in progress (`activating`, `deactivating`) keeps the previous
   state and reports nothing. A failing query for one unit is logged on the device, keeps the previous state and does not
   stop the other units.
