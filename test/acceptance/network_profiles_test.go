@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -169,6 +170,27 @@ func newEAP(t *testing.T, s stepper) string {
 	return createNetwork(t, s, networkWiFi, eapBody("a3-wifi", ca))
 }
 
+// deleteSecretOnCleanup deletes a configuration secret when the test ends. The profiles that name it are deleted
+// before it (cleanups run in reverse order), but the devices' published configuration keeps naming it until they are
+// compiled without it, and until then the delete is refused with 409 in_use (plan M22 decision 89a). So a refusal
+// is retried until that recompile, and any other answer, or an in_use that outlasts it, fails the test.
+func deleteSecretOnCleanup(t *testing.T, s stepper, path string) {
+	t.Helper()
+	t.Cleanup(func() {
+		var res env.Response
+		for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(2 * time.Second) {
+			s.stepUp(t)
+			res = call(t, s.Portal, http.MethodDelete, path, nil)
+			if res.Status != http.StatusConflict || res.ProblemCode() != "in_use" || time.Now().After(deadline) {
+				break
+			}
+		}
+		if res.Status != http.StatusNoContent && res.Status != http.StatusNotFound {
+			t.Errorf("cleanup: DELETE %s: HTTP %d %s", path, res.Status, res.Body)
+		}
+	})
+}
+
 // gateCAID creates a CA certificate with a fresh administrator and returns its ID; it is deleted when the test ends.
 func gateCAID(t *testing.T) string {
 	return strings.TrimPrefix(newCA(t, adminStepper(adminUser(t, "a3-net"))), networkCAs+"/")
@@ -184,7 +206,7 @@ func gateSecretID(t *testing.T) string {
 		map[string]any{"name": networkName("a3-psk"), "value": base64.StdEncoding.EncodeToString([]byte("a3-gate-value"))})
 	expectStatus(t, res, http.StatusCreated, "")
 	id := responseID(t, res).String()
-	deleteSourceOnCleanup(t, s.Portal, s.stepUp, "/api/v1/config-secrets/"+id)
+	deleteSecretOnCleanup(t, s, "/api/v1/config-secrets/"+id)
 	return id
 }
 
@@ -245,7 +267,7 @@ func TestNetworkProfiles(t *testing.T) {
 		map[string]any{"name": networkName("net-psk"), "value": base64.StdEncoding.EncodeToString([]byte("net-gate-passphrase"))})
 	expectStatus(t, res, http.StatusCreated, "")
 	secret := responseID(t, res).String()
-	deleteSourceOnCleanup(t, admin.Portal, admin.stepUp, "/api/v1/config-secrets/"+secret)
+	deleteSecretOnCleanup(t, admin, "/api/v1/config-secrets/"+secret)
 
 	t.Run("validation", func(t *testing.T) {
 		refused := map[string]struct {
@@ -392,6 +414,12 @@ func TestNetworkProfiles(t *testing.T) {
 		moved["ssid"] = "Moved"
 		admin.stepUp(t)
 		expectStatus(t, call(t, admin.Portal, http.MethodPut, wifi, moved), http.StatusOK, "")
+		// A concurrent change elsewhere in the configuration: without one, the carried bundle equals the published one
+		// and nothing is republished (plan M22 decision 92).
+		withDNS := maps.Clone(scoped)
+		withDNS["dns"] = []string{"10.77.0.53"}
+		admin.stepUp(t)
+		expectStatus(t, call(t, admin.Portal, http.MethodPut, wg, withDNS), http.StatusOK, "")
 		wifiID := wifi[strings.LastIndex(wifi, "/")+1:]
 		query := url.Values{"device_id": {member.DeviceID}, "code": {"secrets_carried"}, "page_size": {"100"}}.Encode()
 		var carried []struct {
@@ -413,8 +441,10 @@ func TestNetworkProfiles(t *testing.T) {
 		if len(carried) != 1 || carried[0].Params["resource_id"] != "network:wifi:"+wifiID || carried[0].Params["reason"] != "key_changed" {
 			t.Fatalf("secrets_carried warnings %+v", carried)
 		}
-		if b := latestBundle(t, member, time.Minute, func(*bundle.Bundle) bool { return true }); b.Network == nil ||
-			len(b.Network.WiFi) != 1 || b.Network.WiFi[0].SSID != "Office" {
+		// The rest of the configuration is current (the WireGuard DNS), the Wi-Fi profile is the published one.
+		if b := latestBundle(t, member, 2*time.Minute, func(b *bundle.Bundle) bool {
+			return b.Network != nil && len(b.Network.WireGuard) == 1 && slices.Equal(b.Network.WireGuard[0].DNS, []string{"10.77.0.53"})
+		}); len(b.Network.WiFi) != 1 || b.Network.WiFi[0].SSID != "Office" {
 			t.Fatalf("the carried profile: %+v", b.Network)
 		}
 		admin.stepUp(t)
