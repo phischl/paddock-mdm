@@ -1062,6 +1062,7 @@ case "$*" in
     printf '%s\n' "authentik-server|running|healthy" "authentik-worker|running|${FAKE_WORKER_HEALTH:-healthy}"
     ;;
   *" ps -a --format "*) echo 'paddock-api|paddock-paddock-api-1|running|healthy|0' ;;
+  "inspect --format {{.Name}}|{{.RestartCount}}|{{.State.StartedAt}} paddock-paddock-api-1") echo '/paddock-paddock-api-1|0|2026-12-15T13:55:00Z' ;;
   *" exec -T authentik-worker /bin/sh /paddock/entrypoint.sh apply_blueprint /blueprints/"*)
     file="${*: -1}"
     file="${file#/blueprints/}"
@@ -1112,11 +1113,12 @@ FAKE
 chmod +x "$work/fakebin-bp/docker"
 prev_docker_log="$FAKE_DOCKER_LOG"
 export FAKE_DOCKER_LOG="$work/docker-bp.log"
-# bp_run <command…>: the command in $work/bp with the stand-in and no retry delay; output in $out, exit code in $rc.
+# bp_run <command…>: the command in $work/bp with the stand-in, no retry delay and no stability window (PDK-1385);
+# output in $out, exit code in $rc.
 bp_run() {
   : >"$FAKE_DOCKER_LOG"
   set +e
-  out="$(cd "$work/bp" && env -u SECRETS_DIR PATH="$work/fakebin-bp:$PATH" PADDOCK_BLUEPRINT_RETRY_DELAY=0 "$@" 2>&1 </dev/null)"
+  out="$(cd "$work/bp" && env -u SECRETS_DIR PATH="$work/fakebin-bp:$PATH" PADDOCK_BLUEPRINT_RETRY_DELAY=0 WAIT_STABLE=0 "$@" 2>&1 </dev/null)"
   rc=$?
   set -e
 }

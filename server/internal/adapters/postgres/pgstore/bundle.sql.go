@@ -155,7 +155,8 @@ SELECT d.id, d.state, d.bundle_seq, d.logins_suspended, coalesce(s.schema_versio
        coalesce(s.agent_version, '')::text AS agent_version,
        coalesce(d.agent_update_requested_version, '')::text AS agent_update_requested_version, d.agent_update_requested_at,
        d.name, d.config_mode, coalesce(s.arch, '')::text AS arch,
-       coalesce(d.os_release ->> 'id', '')::text AS os_id, coalesce(d.os_release ->> 'version_id', '')::text AS os_version_id
+       coalesce(d.os_release ->> 'id', '')::text AS os_id, coalesce(d.os_release ->> 'version_id', '')::text AS os_version_id,
+       d.secrets_public_key
 FROM device d LEFT JOIN device_status s ON s.device_id = d.id
 WHERE d.id = ANY($1::uuid[]) ORDER BY d.id
 `
@@ -174,6 +175,7 @@ type ListCompileTargetsRow struct {
 	Arch                        string
 	OsID                        string
 	OsVersionID                 string
+	SecretsPublicKey            []byte
 }
 
 func (q *Queries) ListCompileTargets(ctx context.Context, ids []uuid.UUID) ([]ListCompileTargetsRow, error) {
@@ -199,6 +201,7 @@ func (q *Queries) ListCompileTargets(ctx context.Context, ids []uuid.UUID) ([]Li
 			&i.Arch,
 			&i.OsID,
 			&i.OsVersionID,
+			&i.SecretsPublicKey,
 		); err != nil {
 			return nil, err
 		}
@@ -433,7 +436,7 @@ func (q *Queries) MarkBundleObjectSuperseded(ctx context.Context, arg MarkBundle
 }
 
 const setDeviceBundleSeq = `-- name: SetDeviceBundleSeq :execrows
-UPDATE device SET bundle_seq = $1 WHERE id = $2 AND bundle_seq = $3
+UPDATE device SET bundle_seq = $1, compile_warnings_read_at = NULL WHERE id = $2 AND bundle_seq = $3
 `
 
 type SetDeviceBundleSeqParams struct {
@@ -442,7 +445,8 @@ type SetDeviceBundleSeqParams struct {
 	OldSeq int64
 }
 
-// Optimistic: a concurrent compile of the same device makes this update no row.
+// Optimistic: a concurrent compile of the same device makes this update no row. A new bundle_seq clears the warning
+// write stamp, which orders writes of one bundle_seq only (PDK-923).
 func (q *Queries) SetDeviceBundleSeq(ctx context.Context, arg SetDeviceBundleSeqParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setDeviceBundleSeq, arg.NewSeq, arg.ID, arg.OldSeq)
 	if err != nil {

@@ -235,6 +235,12 @@ To verify after the step `up`, open **System > Settings** in Authentik's admin i
 `https://auth.<PADDOCK_DOMAIN>`. A rollback to 0.1.0-alpha.12 returns to Authentik 2026.8, which does not need the
 setting and keeps it.
 
+**Configuration secrets (PDK-1186, ADR 0063).** The release adds the Transit key `config-secrets` and changes the
+policies `paddock-api` (encrypt) and `paddock-compiler` (decrypt). Run `./paddock upgrade` with `BAO_TOKEN` set: its
+step `openbao` creates both through `./paddock bootstrap openbao`. Without `BAO_TOKEN`, run `./paddock bootstrap
+openbao` with the root token afterwards; until then storing a configuration secret fails. `BAO_TOKEN=… ./paddock check
+--online` reports the key and both policies.
+
 ### 0.1.0-alpha.12, from 0.1.0-alpha.11
 
 The release notes of this release carry these lines (the lines of `CHANGELOG.md` are authoritative):

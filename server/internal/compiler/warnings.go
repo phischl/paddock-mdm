@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -31,6 +32,10 @@ const (
 	// WarningAgentTooOld: the device's agent is older than a configuration item needs, so the item is left out
 	// (plan M22 decision 7); params resource (the bundle resource ID) and required_version.
 	WarningAgentTooOld = "agent_too_old"
+	// WarningBundleTooLarge: the device's next bundle exceeded MaxEnvelopeBytes and was not published, so the device
+	// keeps its previous bundle (plan M22 decisions 66 and 67); params bytes (the envelope bound) and limit. It is kept
+	// next to the warnings of the current bundle, outside maxDeviceWarnings, with the created_at of the first refusal.
+	WarningBundleTooLarge = "bundle_too_large"
 )
 
 // maxDeviceWarnings bounds the warnings one compile stores for a device, so a catalog with many assignments cannot
@@ -61,13 +66,19 @@ func assignmentWarnings(assignments []pgstore.SoftwareAssignment, code string, p
 type deviceWarnings struct {
 	seq      int64
 	warnings []compileWarning
+	// tooLarge: the compile refused the device's bundle; warnings is only its bundle_too_large, which joins the rows
+	// of the current bundle instead of replacing them.
+	tooLarge bool
+	// readAt is the stamp of the compile's snapshot read (CompileReadAt), which orders writes at the same seq.
+	readAt time.Time
 }
 
 // recordWarnings replaces the stored warnings of every device in warnings with those of its latest compile, so the
 // table holds the current state only. A device missing from warnings keeps its rows: its bundle was blocked or not
 // published, and the device keeps its previous bundle with its warnings. A device whose bundle_seq moved on since the
 // compile keeps its rows too: a concurrent compile published a newer bundle and owns its warnings, which an outdated
-// compile must neither overwrite nor delete.
+// compile must neither overwrite nor delete. So does a device whose rows a compile with a newer snapshot wrote at the
+// same bundle_seq (PDK-923).
 func (c *Compiler) recordWarnings(ctx context.Context, org uuid.UUID, warnings map[uuid.UUID]deviceWarnings) error {
 	// Row locks in id order, the order of ListCompileTargets that recordPlatform and recordDenialLocks follow, so two
 	// compiles cannot deadlock.
@@ -88,31 +99,93 @@ func (c *Compiler) recordWarnings(ctx context.Context, org uuid.UUID, warnings m
 	return nil
 }
 
-// recordDeviceWarnings replaces the stored warnings of device with dw unless its bundle_seq moved on.
+// recordDeviceWarnings replaces the stored warnings of device with dw unless its bundle_seq moved on or a compile with
+// a newer snapshot already wrote them at this bundle_seq. A refused bundle (dw.tooLarge) keeps the rows of the current
+// bundle and only updates or inserts its bundle_too_large row.
 func recordDeviceWarnings(ctx context.Context, q *pgstore.Queries, org, device uuid.UUID, dw deviceWarnings) error {
-	seq, err := q.LockDeviceBundleSeq(ctx, device)
-	if db.IsNoRows(err) || (err == nil && seq != dw.seq) {
+	locked, err := q.LockDeviceBundleSeq(ctx, device)
+	if db.IsNoRows(err) || (err == nil && locked.BundleSeq != dw.seq) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("lock device bundle seq: %w", err)
 	}
+	// An unchanged bundle keeps its seq while its warnings change (an audience shrinks, a configuration outgrows
+	// MaxEnvelopeBytes), so the seq alone cannot tell an outdated compile from a current one; the snapshot stamp can.
+	// Skipping here covers the bundle_too_large row and the created_at carry of secrets_carried alike (plan M22
+	// decision 91).
+	if locked.CompileWarningsReadAt != nil && locked.CompileWarningsReadAt.After(dw.readAt) {
+		return nil
+	}
+	if err := q.SetCompileWarningsReadAt(ctx, pgstore.SetCompileWarningsReadAtParams{ID: device, ReadAt: &dw.readAt}); err != nil {
+		return fmt.Errorf("set compile warnings read at: %w", err)
+	}
+	if dw.tooLarge {
+		return recordTooLarge(ctx, q, org, device, dw.warnings)
+	}
+	carriedSince, err := q.ListCarriedWarningsSince(ctx, device)
+	if err != nil {
+		return fmt.Errorf("list carried warnings: %w", err)
+	}
+	since := make(map[string]time.Time, len(carriedSince))
+	for _, r := range carriedSince {
+		since[r.ResourceID] = r.CreatedAt
+	}
 	if err := q.DeleteCompileWarnings(ctx, device); err != nil {
 		return fmt.Errorf("delete compile warnings: %w", err)
 	}
-	ws := dw.warnings
+	// secrets_carried rows are outside the cap: each names a resource the device runs in an older version, which the
+	// attention list must never lose (plan M22 decision 91).
+	var ws, carried []compileWarning
+	for _, w := range dw.warnings {
+		if w.code == WarningSecretsCarried {
+			carried = append(carried, w)
+		} else {
+			ws = append(ws, w)
+		}
+	}
 	if len(ws) > maxDeviceWarnings {
 		slog.WarnContext(ctx, "compile warnings of a device beyond the stored limit are logged only", "device_id", device,
 			"warnings", len(ws), "stored", maxDeviceWarnings)
 		ws = ws[:maxDeviceWarnings]
 	}
+	for _, w := range append(ws, carried...) {
+		params, err := json.Marshal(w.params)
+		if err != nil {
+			return fmt.Errorf("encode compile warning params: %w", err)
+		}
+		row := pgstore.InsertCompileWarningParams{OrganizationID: org, DeviceID: device,
+			AssignmentID: w.assignment, CatalogEntryID: w.entry, Code: w.code, Params: params}
+		if w.code == WarningSecretsCarried {
+			if at, ok := since[fmt.Sprint(w.params["resource_id"])]; ok {
+				row.CreatedAt = &at
+			}
+		}
+		if err := q.InsertCompileWarning(ctx, row); err != nil {
+			return fmt.Errorf("insert compile warning: %w", err)
+		}
+	}
+	return nil
+}
+
+// recordTooLarge stores the bundle_too_large warning of a refused bundle. An existing row keeps its created_at, so the
+// attention since is the first refusal of the current series (plan M22 decision 67); the device's row lock from
+// LockDeviceBundleSeq serializes the update-or-insert.
+func recordTooLarge(ctx context.Context, q *pgstore.Queries, org, device uuid.UUID, ws []compileWarning) error {
 	for _, w := range ws {
 		params, err := json.Marshal(w.params)
 		if err != nil {
 			return fmt.Errorf("encode compile warning params: %w", err)
 		}
+		n, err := q.UpdateCompileWarningParams(ctx, pgstore.UpdateCompileWarningParamsParams{DeviceID: device, Code: w.code, Params: params})
+		if err != nil {
+			return fmt.Errorf("update compile warning: %w", err)
+		}
+		if n > 0 {
+			continue
+		}
 		if err := q.InsertCompileWarning(ctx, pgstore.InsertCompileWarningParams{OrganizationID: org, DeviceID: device,
-			AssignmentID: w.assignment, CatalogEntryID: w.entry, Code: w.code, Params: params}); err != nil {
+			Code: w.code, Params: params}); err != nil {
 			return fmt.Errorf("insert compile warning: %w", err)
 		}
 	}

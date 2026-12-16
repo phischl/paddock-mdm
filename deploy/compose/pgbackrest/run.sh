@@ -213,6 +213,8 @@ full_due() {
   if ((failed > last && now - failed < RETRY_S && req <= failed)); then
     return 1
   fi
+  REQUESTED=false
+  if ((req > start)); then REQUESTED=true; fi
   ((now - last >= FULL_INTERVAL_S || req > start))
 }
 
@@ -245,11 +247,12 @@ case "${1:-serve}" in
       if ensure_stanza; then
         if full_due; then
           # The operator's verify holds the lock for as long as it runs: the full waits for it instead of failing.
-          # The first full in a new path (a key rotation, switch_repo_path drops last-full) forces the checkpoint:
-          # the rotation must not wait up to checkpoint_timeout. Scheduled fulls keep the default (decisions-alpha9
-          # item 87).
+          # The first full in a new path (a key rotation, switch_repo_path drops last-full) and a full somebody
+          # requested (`backup now`, the pre-upgrade backup) force the checkpoint: an operator waiting for the result
+          # must not wait up to checkpoint_timeout. Scheduled fulls keep the default (decisions-alpha9 item 87,
+          # extended to requests by decisions-alpha13 M25).
           fast=()
-          [[ -e "$STATE/last-full" ]] || fast=(--start-fast)
+          if [[ ! -e "$STATE/last-full" ]] || $REQUESTED; then fast=(--start-fast); fi
           if [[ -e "$STANZA_LOCK" ]] && ! flock -n "$STANZA_LOCK" true; then
             :
           elif ! full_backup "${fast[@]}"; then

@@ -29,6 +29,18 @@ Himmelblau default is not matched by a `customManagers` pattern of `renovate.jso
 JSON with comments and trailing commas (quoted keys), because the check parses it that way. The `GITLEAKS_DEFAULT_CONFIG_*`
 lines are intentionally unmanaged: they follow `GITLEAKS_IMAGE` through `make scan-secrets-check`.
 
+Renovate matches every `matchStrings` entry against the whole file content, with the flags exactly as written, so an
+anchored pattern (`^…$`) needs `(?m)` to match a line. The check does the same and additionally fails when a custom
+manager extracts no dependency from any of its files (PDK-1130c). To see what Renovate itself extracts, run the pinned
+image from the repository root (image reference as in `.github/workflows/renovate.yml`):
+
+```
+docker run --rm -v "$PWD:/repo" -w /repo -e LOG_LEVEL=debug ghcr.io/renovatebot/renovate:44@sha256:<digest> \
+  renovate --platform=local --dry-run=extract
+```
+
+A line `No dependencies found in file for custom regex manager` in the output is a manager that extracts nothing.
+
 ## Package sources of the images
 
 The images install Debian packages from the pinned Debian base only, with one exception: the pgBackRest image

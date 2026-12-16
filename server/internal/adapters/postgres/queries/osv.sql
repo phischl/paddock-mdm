@@ -46,21 +46,32 @@ UPDATE osv_sync_state SET last_attempt_at = now(), last_error = @last_error WHER
 -- name: MarkOSVStaleAlerted :exec
 UPDATE osv_sync_state SET stale_alerted_at = now() WHERE source = 'ubuntu';
 
--- Enrichment (plan M5c decision 2): every finding of the organization, or of one device, gets Ubuntu's severity, fixed
--- version and CVSS vector for the release of the device's OS. A finding Ubuntu has no priority or no entry for (any
--- more) shows the inventory system's own severity and fixed version. Only changed rows are written.
+-- Enrichment (plan M5c decision 2): every finding of the given devices gets Ubuntu's severity, fixed version and CVSS
+-- vector for the release of the device's OS. A finding Ubuntu has no priority or no entry for (any more) shows the
+-- inventory system's own severity and fixed version. Only changed rows are written. The worker enriches an organization
+-- in batches of devices (ListEnrichmentDevices), each in its own transaction (PDK-1392).
+-- The materialized CTE keeps the device join and the per-finding match out of the UPDATE's self-join: its four-column
+-- estimate collapses to one row, and the planner then scanned device_inventory_ref once per finding (about 20 minutes
+-- for 232 000 findings, PDK-1392).
 -- name: EnrichFindings :execrows
-UPDATE vulnerability_finding f
-SET severity = m.severity, fixed_version = m.fixed_version, cvss_vector = m.cvss_vector
-FROM (
+WITH m AS MATERIALIZED (
   SELECT g.device_id, g.cve, g.software_name, g.software_version, coalesce(x.osv_severity, g.fleet_severity) AS severity,
          coalesce(x.osv_fixed, g.fleet_fixed_version) AS fixed_version, x.osv_vector AS cvss_vector
   FROM vulnerability_finding g
   JOIN device_inventory_ref r ON r.device_id = g.device_id
   LEFT JOIN LATERAL paddock_osv_match(substring(r.os_version from '[0-9]{2}\.[0-9]{2}'), g.cve, g.software_name)
     AS x(osv_severity, osv_fixed, osv_vector) ON true
-  WHERE sqlc.narg(device_id)::uuid IS NULL OR g.device_id = sqlc.narg(device_id)::uuid
-) m
-WHERE f.device_id = m.device_id AND f.cve = m.cve AND f.software_name = m.software_name
-  AND f.software_version = m.software_version
+  WHERE g.device_id = ANY(@device_ids::uuid[]) AND r.device_id = ANY(@device_ids::uuid[])
+    AND (g.severity, g.fixed_version, g.cvss_vector) IS DISTINCT FROM
+        (coalesce(x.osv_severity, g.fleet_severity), coalesce(x.osv_fixed, g.fleet_fixed_version), x.osv_vector)
+)
+UPDATE vulnerability_finding f
+SET severity = m.severity, fixed_version = m.fixed_version, cvss_vector = m.cvss_vector
+FROM m
+WHERE f.device_id = ANY(@device_ids::uuid[]) AND f.device_id = m.device_id AND f.cve = m.cve
+  AND f.software_name = m.software_name AND f.software_version = m.software_version
   AND (f.severity, f.fixed_version, f.cvss_vector) IS DISTINCT FROM (m.severity, m.fixed_version, m.cvss_vector);
+
+-- One batch of the organization's devices with inventory data after the given one, in device order (PDK-1392).
+-- name: ListEnrichmentDevices :many
+SELECT device_id FROM device_inventory_ref WHERE device_id > @after::uuid ORDER BY device_id LIMIT @max_rows;

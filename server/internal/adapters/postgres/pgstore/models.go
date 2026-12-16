@@ -386,6 +386,17 @@ type ConfigRolloutOrgKey struct {
 	ID             uuid.UUID
 }
 
+type ConfigSecret struct {
+	ID             uuid.UUID
+	OrganizationID uuid.UUID
+	Name           string
+	Version        int64
+	Ciphertext     string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	CreatedBy      uuid.NullUUID
+}
+
 type Device struct {
 	ID                           uuid.UUID
 	OrganizationID               uuid.UUID
@@ -420,6 +431,7 @@ type Device struct {
 	HardwareUuidSharedReportedAt *time.Time
 	SecretsPublicKey             []byte
 	SecretsKeyUpdatedAt          *time.Time
+	CompileWarningsReadAt        *time.Time
 }
 
 type DeviceAlert struct {
@@ -696,6 +708,14 @@ type DeviceOwner struct {
 	AssignedBy     uuid.NullUUID
 }
 
+type DevicePublishedSecretUse struct {
+	OrganizationID uuid.UUID
+	DeviceID       uuid.UUID
+	ResourceID     string
+	Spec           json.RawMessage
+	SecretIds      []uuid.UUID
+}
+
 type DeviceReleaseFile struct {
 	CommandID        uuid.UUID
 	OrganizationID   uuid.UUID
@@ -715,6 +735,16 @@ type DeviceResourceStatus struct {
 	Changes        []string
 	BundleVersion  int64
 	OccurredAt     time.Time
+}
+
+type DeviceSealedSecret struct {
+	DeviceID        uuid.UUID
+	SecretID        uuid.UUID
+	OrganizationID  uuid.UUID
+	SecretVersion   int64
+	DeviceKeySha256 string
+	Enc             []byte
+	Ciphertext      []byte
 }
 
 type DeviceSoftwareStatus struct {

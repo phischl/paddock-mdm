@@ -171,7 +171,7 @@
 <group name="paddock,">
   <rule id="100950" level="5">
     <if_sid>100900,100901</if_sid>
-    <field name="event.code" type="pcre2">^(?:config\.|settings\.|managed_file\.|managed_unit\.|permission_profile\.|profile_assignment\.|enrollment_token\.|api_token\.|organization\.|device_group\.|software_|package_hold\.|notification\.destination_)</field>
+    <field name="event.code" type="pcre2">^(?:config\.|config_secret\.|settings\.|managed_file\.|managed_unit\.|permission_profile\.|profile_assignment\.|enrollment_token\.|api_token\.|organization\.|device_group\.|software_|package_hold\.|notification\.destination_)</field>
     <description>Paddock: configuration event $(event.code)</description>
   </rule>
 </group>

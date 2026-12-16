@@ -299,7 +299,7 @@ full_end="$(state_epoch last-full)"
 check "a full records its start and end ($full_start, $full_end)" \
   "$([[ $full_start =~ ^[0-9]+$ && $full_end =~ ^[0-9]+$ ]] && ((full_start > 0 && full_start <= full_end)) && echo 0 || echo 1)"
 docker run --rm -u 999 --entrypoint sh -v "$id-runtime:/rt" -e R="$((full_start + 1))" "$image" -c 'printf %s "$R" >/rt/request-test'
-docker run -d --name "$id-serve" "${run_sh_args[@]}" serve >/dev/null
+docker run -d --name "$id-serve" "${rec_args[@]}" serve >/dev/null
 answered=1
 for _ in $(seq 1 240); do
   if [[ "$(state_epoch last-full-start)" -gt "$full_end" ]]; then
@@ -311,6 +311,9 @@ done
 docker rm -f "$id-serve" >/dev/null
 docker run --rm -u 999 --entrypoint rm -v "$id-runtime:/rt" "$image" -f /rt/request-test
 check "a request made while a full ran gets a full that starts after it" "$answered"
+backups="$(docker run --rm --entrypoint cat -v "$id-rec:/rec" "$image" /rec/backup-args 2>/dev/null || true)"
+check "a requested full passes --start-fast (decisions-alpha13 M25)" \
+  "$(tail -n 1 <<<"$backups" | grep -q -- '--type=full --start-fast' && echo 0 || echo 1)"
 
 # restore --at and --repo-path: a pgbackrest earlier in PATH records what run.sh passes and plays an archive without
 # further segments.

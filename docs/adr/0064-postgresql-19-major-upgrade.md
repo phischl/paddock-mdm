@@ -176,3 +176,14 @@ upgrade to PostgreSQL 19 in 0.1.0-alpha.13 (decisions-alpha13 §1), with the con
 official images and pinned by digest in `versions.env`. The maintainer's own decision in this ADR is the pgBackRest
 source (the PGDG apt repository, signed, version 2.59.2 or later, updated through the normal dependency process).
 The image stays approved as a dependency.
+
+## Amendment 2026-12-16 a — the PGDG signing key has no expiry date
+
+Wording only; no decision changes. Point 1 of the amendment of 2026-12-10 says "The key has an expiry date; the
+expiry check of PDK-1321a covers this file too." The first half is wrong: the PGDG repository signing key
+(fingerprint `B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8`, the file `deploy/compose/pgbackrest/pgdg.asc`) has
+no expiry date, as found when PDK-1130b verified the key (decisions-alpha13 §M7). The sentence reads: "The key has no
+expiry date; the expiry check of PDK-1321a covers this file too and passes a key without an expiry date." A later
+version of the key that carries an expiry date is checked like every other key. The fingerprint check in the image
+build is unchanged and stays the control that detects a replaced key. The same correction applies to the risk line of
+plan `docs/plans/M23-postgresql-19-upgrade.md` §12 ("The PGDG signing key expires like every key").

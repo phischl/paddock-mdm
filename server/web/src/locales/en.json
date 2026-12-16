@@ -690,6 +690,11 @@
       "completed": "The configuration rollout was completed",
       "stalled": "The current wave of the configuration rollout made no progress for {stall_warning_hours, number} hours: {waiting, number} devices wait for their maintenance window, {awaiting_retry, number} await a successful retry"
     },
+    "config_secret": {
+      "created": "{actor} stored the configuration secret {name}",
+      "rotated": "{actor} replaced the value of the configuration secret {name} (version {version})",
+      "deleted": "{actor} deleted the configuration secret {name}"
+    },
     "managed_file": {
       "created": "{actor} defined the managed file {path}",
       "updated": "{actor} changed the managed file {path}",
@@ -998,6 +1003,7 @@
       "imported": "Agent {version} is published. Start its rollout from the release page.",
       "openRelease": "Open agent {version}",
       "problems": {
+        "invalid_request": "The release was refused. If the cause is a signature file, note that only Ed25519 minisign keys are supported and signature files are at most 4 KiB: create a key with `minisign -G -E` (Go tool v0.4+) or the reference minisign `-G`, and sign the release again.",
         "upstream_unavailable": "The artifact store did not answer. Nothing was rolled out; try the import again."
       }
     }
@@ -2923,7 +2929,8 @@
       "baseline_failed": "Baseline check failing",
       "fleetd_silent": "fleetd silent",
       "agent_binary_changed": "Agent binary unknown",
-      "reboot_overdue": "Restart overdue"
+      "reboot_overdue": "Restart overdue",
+      "bundle_too_large": "Configuration too large"
     },
     "action": {
       "stale_warning": "Open device",
@@ -2949,7 +2956,8 @@
       "baseline_failed": "Open device",
       "fleetd_silent": "Open device",
       "agent_binary_changed": "Open device",
-      "reboot_overdue": "Open device"
+      "reboot_overdue": "Open device",
+      "bundle_too_large": "Open device"
     },
     "more": "+{count}",
     "empty": {
@@ -4161,12 +4169,14 @@
       "codes": {
         "audience_truncated": "Too many users offered",
         "flatpak_forbidden": "Flatpak forbidden",
-        "flatpak_users_truncated": "Too many users targeted"
+        "flatpak_users_truncated": "Too many users targeted",
+        "bundle_too_large": "Configuration too large"
       },
       "text": {
         "audience_truncated": "The application is offered to {users} users on this device; the configuration carries the first {kept} by user name, so the others are not offered it.",
         "flatpak_forbidden": "{flatpak_ref} is left out on this device because an assignment forbids or uninstalls Flatpak there.",
         "flatpak_users_truncated": "{flatpak_ref} targets {users} users on this device; the configuration carries the first {kept} by user name.",
+        "bundle_too_large": "The next configuration of this device would be {bytes, number} bytes, more than the {limit, number} bytes the server publishes. It was not published: the device keeps its previous configuration until the managed files of the device are reduced.",
         "unknown": "The server shortened the configuration of this device ({code})."
       },
       "empty": {

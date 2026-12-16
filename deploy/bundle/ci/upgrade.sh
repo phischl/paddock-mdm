@@ -230,6 +230,17 @@ ladder_key_generated() {
   echo "time-ticket ladder key generated"
 }
 
+# config_secrets_key_present: the upgrade's step openbao created the Transit key config-secrets and its policies (plan
+# M22 decision 19, PDK-1186), as ./paddock check --online reports them with the root token. Only that item decides:
+# the other items of the check are the job's other probes'. The token reaches the check by the environment only.
+config_secrets_key_present() {
+  local out
+  out="$(BAO_TOKEN="$(sed -n 's/.*"root_token": *"\([^"]*\)".*/\1/p' "$W/init.json")" cp_paddock check --online 2>&1 </dev/null)" || true
+  grep -q '^PASS  openbao: transit key config-secrets and its policies' <<<"$out" ||
+    fail "./paddock check --online does not report the Transit key config-secrets and its policies: $(grep -A3 'openbao: transit key config-secrets' <<<"$out" || echo 'item missing')"
+  echo "config-secrets key and policies present"
+}
+
 # compiler_acl_current: the candidate's Valkey enforces its own ACL (PDK-1328a). The entrypoint renders the ACL only at
 # container start, so a container that was not recreated keeps the previous release's rules and the new time-ticket
 # commands fail with NOPERM. The probes touch keys that do not exist: an absent key answers nil, empty or 0, anything
@@ -426,6 +437,7 @@ upgraded_probes() {
   step "$1.1 $2: hosts"
   hosts_healthy
   ladder_key_generated
+  config_secrets_key_present
   compiler_acl_current
   smoke_hardening
   # The candidate's trust zones after the upgrade recreated every container (ADR 0051 decision 1).
