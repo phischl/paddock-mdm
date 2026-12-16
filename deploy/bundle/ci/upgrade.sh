@@ -304,10 +304,11 @@ device_checks_in() { probe_env "$1" checkin --state "$W/seed/device.json" --want
 # local_target: the directory the local backup target mirrors to (step 10).
 local_target=/srv/paddock-backup/ci
 # backup_and_mirror <label> <want|"">: a backup run, then target_identity for it; the time is taken before the run.
+# The run's own output goes to stderr (the log): callers capture stdout, which is the installation_id alone.
 backup_and_mirror() {
   local since
   since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  cp_paddock backup now --label "$1" --wait </dev/null
+  cp_paddock backup now --label "$1" --wait </dev/null >&2
   target_identity "$since" "$2"
 }
 

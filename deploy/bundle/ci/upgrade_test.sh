@@ -442,14 +442,22 @@ mkdir -p "$work/tgt/ci/paddock-backup"
 printf '{\n  "installation_id": "6f1c2d3e-4a5b-5c6d-8e7f-0a1b2c3d4e5f"\n}\n' >"$work/tgt/ci/paddock-backup/manifest.json"
 # run_ident runs in the shell that sourced upgrade.sh: its stubs replace the library's sudo, sleep and cp_paddock.
 # shellcheck disable=SC2317 # the stubs are called by target_identity
-run_ident() {
+ci_stubs() {
   sudo() { "$@"; }
   sleep() { :; }
   cp_paddock() {
+    if [[ "$*" == "backup now "* ]]; then
+      # As the real one: a line per requested run and its outcome on stdout.
+      printf 'requested postgres 01a27b3c-0000-7000-8000-000000000001\nrequested authentik 01a27b3c-0000-7000-8000-000000000002\npostgres succeeded\nauthentik succeeded\n'
+      return 0
+    fi
     printf 'TARGET    TYPE   ENABLED  HOST STATE  KIND      LAST SUCCESS          ERROR  ERROR AT\n'
     printf 'ci-local  local  true     mounted     postgres  %s  %s  -\n' "$STUB_LAST" "$STUB_ERR"
   }
   local_target="$STUB_TGT"
+}
+run_ident() {
+  ci_stubs
   target_identity "$@"
 }
 ident() { # ident <last success of ci-local's postgres row> <error> <arguments of target_identity…>
@@ -472,6 +480,22 @@ else pass "another installation_id fails"; fi
 if out="$(ident 2026-12-16T11:00:05Z foreign_set 2026-12-16T11:00:00Z "$ci_id" 2>&1)"; then
   failed "a target error passed: $out"
 elif [[ "$out" == *"error foreign_set"* ]]; then pass "a target error fails and is named"; else failed "target error: $out"; fi
+
+# Fix round 8: backup_and_mirror's stdout is the installation_id alone, which step 2.1 captures and 4.4, 7.4 and 8.5
+# compare; backup now's own lines (the stub prints them as the real one does) go to stderr.
+# shellcheck disable=SC2317 # date is called by backup_and_mirror
+run_bam() {
+  ci_stubs
+  date() { echo 2026-12-16T11:00:00Z; }
+  backup_and_mirror "$@"
+}
+bam() { STUB_LAST=2026-12-16T11:00:05Z STUB_ERR=- STUB_TGT="$work/tgt" lib run_bam "$@" 2>/dev/null; }
+if got="$(bam ci-previous "")" && [[ "$got" == "$ci_id" ]]; then pass "backup_and_mirror prints the installation_id alone"; else
+  failed "backup_and_mirror printed: $got"
+fi
+if got="$(bam ci-upgraded "$ci_id")" && [[ "$got" == "$ci_id" ]]; then pass "its id compares with the captured one"; else
+  failed "backup_and_mirror with want: $got"
+fi
 
 ((failures == 0)) || { echo "upgrade-ci: $failures check(s) failed" >&2; exit 1; }
 echo "upgrade-ci: all checks passed"
