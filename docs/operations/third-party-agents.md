@@ -29,7 +29,7 @@ parameters `unit` and `state`:
 | `state` | Meaning |
 | --- | --- |
 | `inactive` | the unit is loaded and not running |
-| `failed` | the unit failed (for a crash loop systemd shows `auto-restart`; the agent reports it as `failed` once it still sees it on the next pass, so a single restart is not reported) |
+| `failed` | the unit failed (for a crash loop systemd shows `auto-restart`; the agent reports it as `failed` once it still sees it on the next pass); with the reason `cycle`, systemd restarted the unit after it exited since the last pass |
 | `missing` | systemd does not know the unit (the package is not installed or was removed) |
 
 Rules of the report:
@@ -37,6 +37,13 @@ Rules of the report:
 - **Once per stop.** A unit that stays stopped is reported once; a unit that runs again and stops later is reported
   again. The agent holds the reported state in memory, so a unit that is still stopped is reported once more after the
   Paddock agent restarts. A unit that changes from stopped to missing produces no second event.
+- **Stop and start between two passes.** A unit that runs at both passes but was stopped and started in between
+  (systemd gave it a new invocation ID or counted an automatic restart) is reported once, with the parameter
+  `reason` = `cycle` and `state` `inactive` (stopped and started) or `failed` (restarted by systemd after it exited).
+  The first pass after the agent starts compares nothing. Not reported: restarts by Paddock itself (a `restart_unit`
+  trigger) and restarts within two minutes of an entry in the dpkg log (`/var/log/dpkg.log`), that is package
+  upgrades, including the restarts `needrestart` makes after a library upgrade. A stop and start by someone else
+  within two minutes of a package transaction is therefore not reported.
 - **Transitions are not stops.** A plain start or stop in progress (`activating`, `deactivating`) keeps the previous
   state and reports nothing. A failing query for one unit is logged on the device, keeps the previous state and does not
   stop the other units.

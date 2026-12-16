@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/phischl/paddock-mdm/pkg/bundle"
 	"github.com/phischl/paddock-mdm/pkg/policy"
@@ -34,10 +35,13 @@ const (
 // Watch is the organization's presence policy (plan M9 decision 40): it reports a watched third-party unit that is not
 // running as tamper.service_stopped, once per stop, with its state. It only reads the units: starting, stopping,
 // enabling, masking or installing them would make the agent act on its own initiative (agent design contract 8); a
-// unit Paddock keeps running is a systemd_unit resource.
+// unit Paddock keeps running is a systemd_unit resource. A unit that was stopped and started again between two passes
+// is reported too (PDK-1400), unless Paddock's own restart (Actions) or a package transaction explains it.
 type Watch struct {
 	Sys    System
 	Events *Events
+	// Actions are Paddock's own restarts of units (restart_unit triggers); nil: none are known.
+	Actions *UnitActions
 
 	// mu guards marks: the drift loop applies while the agent socket may plan.
 	mu sync.Mutex
@@ -50,6 +54,9 @@ type Watch struct {
 type watchMark struct {
 	stopped    bool // reported, not seen running since
 	restarting bool // seen in auto-restart on the last pass
+	// run is the unit's run on the last pass that saw it running or in a transition, the reference of a stop/start
+	// cycle; unknown after a stop and before the first pass.
+	run unitRun
 }
 
 // next is the mark after a pass that observed state, and the state to report ("" for none). A transition keeps the
@@ -106,12 +113,19 @@ func watchSpec(r bundle.Resource) (bundle.WatchSpec, error) {
 // (bus error, timeout) or an answer without LoadState and ActiveState is an error, so that a busy or restarting
 // systemd is never reported as tampering.
 func watchState(ctx context.Context, sys System, unit string) (string, error) {
-	out, exit, err := sys.Systemctl(ctx, "show", "-p", "LoadState", "-p", "ActiveState", "-p", "SubState", "--", unit)
+	st, err := showUnit(ctx, sys, unit)
+	return st.state, err
+}
+
+// showUnit reads the state (see watchState) and the run of unit with one `systemctl show`.
+func showUnit(ctx context.Context, sys System, unit string) (unitStatus, error) {
+	out, exit, err := sys.Systemctl(ctx, "show", "--timestamp=unix", "-p", "LoadState", "-p", "ActiveState", "-p", "SubState",
+		"-p", "InvocationID", "-p", "NRestarts", "-p", "InactiveEnterTimestamp", "-p", "ActiveEnterTimestamp", "--", unit)
 	if err != nil {
-		return "", fmt.Errorf("systemctl show %s: %w", unit, err)
+		return unitStatus{}, fmt.Errorf("systemctl show %s: %w", unit, err)
 	}
 	if exit != 0 {
-		return "", fmt.Errorf("systemctl show %s: exit %d: %s", unit, exit, firstLine(out))
+		return unitStatus{}, fmt.Errorf("systemctl show %s: exit %d: %s", unit, exit, firstLine(out))
 	}
 	props := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
@@ -119,23 +133,28 @@ func watchState(ctx context.Context, sys System, unit string) (string, error) {
 			props[k] = v
 		}
 	}
+	st := unitStatus{
+		run:       unitRun{invocation: props["InvocationID"], restarts: props["NRestarts"]},
+		stoppedAt: showTime(props["InactiveEnterTimestamp"]), startedAt: showTime(props["ActiveEnterTimestamp"]),
+	}
 	load, active, sub := props["LoadState"], props["ActiveState"], props["SubState"]
 	switch {
 	case load == "" || active == "":
-		return "", fmt.Errorf("systemctl show %s: unexpected answer %q", unit, firstLine(out))
+		return unitStatus{}, fmt.Errorf("systemctl show %s: unexpected answer %q", unit, firstLine(out))
 	case load == "not-found":
-		return WatchMissing, nil
+		st.state = WatchMissing
 	case strings.HasPrefix(sub, "auto-restart"):
-		return watchRestarting, nil
+		st.state = watchRestarting
 	case active == "failed":
-		return WatchFailed, nil
+		st.state = WatchFailed
 	case active == "active" || active == "reloading" || active == "refreshing":
-		return watchRunning, nil
+		st.state = watchRunning
 	case active == "activating" || active == "deactivating":
-		return watchTransition, nil
+		st.state = watchTransition
 	default:
-		return WatchInactive, nil
+		st.state = WatchInactive
 	}
+	return st, nil
 }
 
 // Plan implements Reconciler: a stop to report, a reported unit that runs again and a change of the restart mark are
@@ -151,14 +170,14 @@ func (w *Watch) Plan(ctx context.Context, r bundle.Resource) ([]string, error) {
 	var changes []string
 	var errs []error
 	for _, u := range s.Units {
-		state, err := watchState(ctx, w.Sys, u)
+		st, err := showUnit(ctx, w.Sys, u)
 		if err != nil {
 			slog.WarnContext(ctx, "watched unit state unknown", "unit", u, "error", err)
 			errs = append(errs, err)
 			continue
 		}
 		prev := w.marks[u]
-		next, report := prev.next(state)
+		next, report := prev.next(st.state)
 		switch {
 		case report != "":
 			changes = append(changes, "report "+u+" "+report)
@@ -168,6 +187,9 @@ func (w *Watch) Plan(ctx context.Context, r bundle.Resource) ([]string, error) {
 			changes = append(changes, "observe "+u+" restarting")
 		case prev.restarting && !next.restarting:
 			changes = append(changes, "clear "+u)
+		case st.state == watchRunning && !st.run.same(prev.run):
+			// Apply compares the run with the last one and keeps it.
+			changes = append(changes, "observe "+u+" run")
 		}
 	}
 	if len(changes) == 0 {
@@ -189,20 +211,35 @@ func (w *Watch) Apply(ctx context.Context, r bundle.Resource) Result {
 	var errs []error
 	for _, u := range s.Units {
 		prev := w.marks[u]
-		state, err := watchState(ctx, w.Sys, u)
+		st, err := showUnit(ctx, w.Sys, u)
 		if err != nil {
 			slog.WarnContext(ctx, "watched unit state unknown", "unit", u, "error", err)
 			errs = append(errs, err)
 			marks[u] = prev
 			continue
 		}
-		next, report := prev.next(state)
+		now := time.Now()
+		next, report := prev.next(st.state)
 		switch {
 		case report != "":
 			slog.WarnContext(ctx, "watched unit not running", "unit", u, "state", report)
 			w.Events.emit(protocol.EventTamperServiceStopped, protocol.TamperServiceStopped{Unit: u, State: report})
 		case prev.stopped && !next.stopped:
 			slog.InfoContext(ctx, "watched unit running again", "unit", u)
+		case st.state == watchRunning:
+			if state := cycle(ctx, w.Sys, w.Actions, u, prev.run, st, now); state != "" {
+				slog.WarnContext(ctx, "watched unit stopped and started again", "unit", u, "state", state)
+				w.Events.emit(protocol.EventTamperServiceStopped, protocol.TamperServiceStopped{Unit: u, State: state,
+					Reason: protocol.TamperServiceCycle})
+			}
+		}
+		switch st.state {
+		case watchRunning:
+			next.run = st.run
+			next.run.seen = now
+		case watchTransition, watchRestarting:
+			// A start or restart in progress keeps the reference: the next pass compares the new run with it.
+			next.run = prev.run
 		}
 		marks[u] = next
 	}

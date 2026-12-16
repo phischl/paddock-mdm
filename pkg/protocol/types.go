@@ -464,7 +464,13 @@ type TamperServiceStopped struct {
 	// State is inactive, failed or missing for a watched third-party unit (plan M9 decision 40); empty for
 	// orbit.service, which the agent starts again.
 	State string `json:"state,omitempty"`
+	// Reason is TamperServiceCycle for a unit that runs again but was stopped and started since the last check
+	// (PDK-1400): State is inactive for a stop and start, failed for an automatic restart after it exited.
+	Reason string `json:"reason,omitempty"`
 }
+
+// TamperServiceCycle is the reason of a tamper.service_stopped for a stop/start cycle between two checks.
+const TamperServiceCycle = "cycle"
 
 // EventTypes is the closed set of event types.
 var EventTypes = []string{

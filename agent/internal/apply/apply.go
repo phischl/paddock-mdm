@@ -76,6 +76,7 @@ type Applier struct {
 	inventory *reconcile.Inventory
 	watch     *reconcile.Watch
 	hostname  reconcile.HostnameState
+	actions   *reconcile.UnitActions
 	now       func() time.Time
 }
 
@@ -102,6 +103,14 @@ func (a *Applier) WithWatch(w *reconcile.Watch) *Applier {
 // stop by someone else.
 func (a *Applier) WithNSSShield(s *reconcile.NSSShield) *Applier {
 	a.login.Shield = s
+	return a
+}
+
+// WithUnitActions records the applier's own unit restarts (restart_unit triggers) and the login reconciler's in u, and
+// lets the login reconciler tell them from a stop/start cycle of himmelblaud (PDK-1400).
+func (a *Applier) WithUnitActions(u *reconcile.UnitActions) *Applier {
+	a.actions = u
+	a.login.Actions = u
 	return a
 }
 

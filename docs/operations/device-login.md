@@ -323,9 +323,12 @@ is every package operation a user or another tool starts.
   `restore_failed` (the timer and the agent retry) or `hold_failed` (the transaction ran with `himmelblaud` running and
   may have failed). The agent reports the holds of the regular updates in its next pass after the run.
 - **Tampering.** A stop of `himmelblaud` by anyone other than these holds is reported once per stop as
-  `device.tamper_service_stopped` (unit `himmelblaud.service`). The agent does not start it again. A stop counts as a
-  hold only for 12 minutes after the hold began (5 minutes in a development build); holding the lock file alone never
-  counts. If another process keeps the lock file, the agent's transactions stay deferred (`pending`, `dpkg_locked`)
+  `device.tamper_service_stopped` (unit `himmelblaud.service`). The agent does not start it again. A stop and start
+  between two passes, after which the daemon runs again, is reported once with the reason `cycle` (state `inactive`,
+  or `failed` when systemd restarted the daemon after it exited); the agent's own restarts and holds are recorded in
+  `/var/lib/paddock/state/unit-actions.json` and not reported, nor are restarts within two minutes of an entry in the
+  dpkg log (package upgrades, `needrestart`). A stop counts as a hold only for 12 minutes after the hold began
+  (5 minutes in a development build); holding the lock file alone never counts. If another process keeps the lock file, the agent's transactions stay deferred (`pending`, `dpkg_locked`)
   and the agent logs a warning at most once an hour. If the lock file cannot be opened at all, a transaction runs
   without a hold and is reported as `hold_failed`, and the agent leaves an unfinished hold alone.
 
