@@ -5705,8 +5705,9 @@ paths:
         params profile_id), network_profile_conflict (several of the device's groups define a CA certificate or Wi-Fi
         profile of one name; the smallest ID applies; params kind, resource_id, losers) and network_ca_missing (a
         Wi-Fi profile names a CA certificate that does not apply to the device and is left out; params resource_id,
-        ca_certificate_id). A warning names the assignment and catalog entry it concerns, or none when it concerns
-        the device only.
+        ca_certificate_id). A stored managed unit that Paddock no longer manages (a session- or system-critical unit
+        or one of its aliases) is left out with unit_refused (params unit; plan M22 decision 72). A warning names the
+        assignment and catalog entry it concerns, or none when it concerns the device only.
         The search matches the hostname and the code. A device, assignment or entry of another organization matches
         nothing.
       x-paddock-list:
@@ -13590,11 +13591,11 @@ components:
         hostname: { type: string }
         assignment_id: { type: string, format: uuid, nullable: true, description: "The software assignment the warning concerns; null when it concerns the device only." }
         catalog_entry_id: { type: string, format: uuid, nullable: true, description: "The catalog entry of that assignment." }
-        code: { type: string, description: "audience_truncated, flatpak_forbidden, flatpak_users_truncated, agent_too_old, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated, secrets_carried, bundle_too_large, address_pool_exhausted, network_profile_conflict or network_ca_missing; the list of codes may grow." }
+        code: { type: string, description: "audience_truncated, flatpak_forbidden, flatpak_users_truncated, agent_too_old, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated, secrets_carried, bundle_too_large, unit_refused, address_pool_exhausted, network_profile_conflict or network_ca_missing; the list of codes may grow." }
         params:
           type: object
           additionalProperties: true
-          description: The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version, the secrets_ codes resource_id, secrets_carried also reason, bundle_too_large bytes and limit, address_pool_exhausted profile_id, network_profile_conflict kind, resource_id and losers, network_ca_missing resource_id and ca_certificate_id); never user names or secret values.
+          description: The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version, the secrets_ codes resource_id, secrets_carried also reason, bundle_too_large bytes and limit, unit_refused unit, address_pool_exhausted profile_id, network_profile_conflict kind, resource_id and losers, network_ca_missing resource_id and ca_certificate_id); never user names or secret values.
         created_at: { type: string, format: date-time, description: The compile that recorded the warning. }
     ConfigSecret:
       type: object

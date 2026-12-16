@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/phischl/paddock-mdm/pkg/bundle"
 	"github.com/phischl/paddock-mdm/server/internal/compiler"
@@ -238,11 +239,82 @@ func TestCompileWarningsOutdatedCompile(t *testing.T) {
 	}
 }
 
-// TestCompileWarningsOfPublishedBundleAfterNewerUnchangedCompile (PDK-923): compile A reads a forbid of flatpak, the
-// forbid is lifted, and compile B, reading after that, finds the bundle unchanged and writes first. A then publishes
-// its bundle with flatpak_forbidden at the next bundle_seq; the newer snapshot stamp B left at the old bundle_seq does
-// not hold back the warnings of the bundle the device now has.
-func TestCompileWarningsOfPublishedBundleAfterNewerUnchangedCompile(t *testing.T) {
+// forbidsFlatpak reports whether s carries the flatpak package with intent forbid.
+func forbidsFlatpak(s *bundle.SoftwareSpec) bool {
+	p := pkgOf(s, "flatpak")
+	return p != nil && p.Intent == "forbid"
+}
+
+func conflictMetric() float64 {
+	return testutil.ToFloat64(compiler.MetricBundles.WithLabelValues("conflict"))
+}
+
+// judgedRace runs order 1 of PDK-923a: compile A of the organization reads its snapshot, then change runs, compile B
+// compiles completely, and A renders and publishes after it. Both run on separate compilers with the world's
+// configuration.
+func (w *world) judgedRace(change func()) {
+	w.t.Helper()
+	ctx := context.Background()
+	compA := w.comp
+	w.restart(func(*compiler.Config) {})
+	compB := w.comp
+	events := []statechange.Event{{OrganizationID: w.org, Scope: statechange.ScopeOrg, ID: w.org}}
+	aRead, aRelease := pauseOnce(compA)
+	aDone := make(chan error, 1)
+	go func() { aDone <- compA.Compile(ctx, events) }()
+	<-aRead
+	change()
+	bErr := compB.Compile(ctx, events)
+	aRelease()
+	if err := <-aDone; err != nil {
+		w.t.Fatalf("compile A: %v", err)
+	}
+	if bErr != nil {
+		w.t.Fatalf("compile B: %v", bErr)
+	}
+}
+
+// TestOutdatedPublishAfterNewerUnchangedCompileIsRecompiled (PDK-923a, order 1; replaces the PDK-923 expectation that
+// A's bundle stays published): compile A reads a forbid of flatpak, the forbid is lifted, and compile B, reading after
+// that, finds the bundle unchanged and records its judgement first. A's publish then finds the judgement stamp changed,
+// commits nothing and recompiles the device, which ends with the bundle of the latest configuration.
+func TestOutdatedPublishAfterNewerUnchangedCompileIsRecompiled(t *testing.T) {
+	w := newWorld(t)
+	flathub := w.flathub(loadSoftwareKey(t, "ed25519.asc"))
+	w.assign(w.flatpakEntry("GIMP", flathub, "org.gimp.GIMP"), nil, "required", "latest", nil)
+	flatpak := w.entry("Flatpak", nil, [4]string{"ubuntu", "*", "*", "flatpak"})
+	d := w.v2Device("{1,2}", w.g1)
+	w.ubuntu(d, "amd64")
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	seq := w.bundleSeq(d)
+
+	w.assign(flatpak, nil, "forbid", "latest", nil)
+	conflicts := conflictMetric()
+	w.judgedRace(func() { w.exec("DELETE FROM software_assignment WHERE catalog_entry_id = $1", flatpak) })
+	if got := w.bundleSeq(d); got != seq {
+		t.Fatalf("seq %d, want the unchanged %d: the outdated compile published", got, seq)
+	}
+	if got := w.bundleVersions(d); got[len(got)-1] != seq {
+		t.Fatalf("bundle versions %v, want none after %d", got, seq)
+	}
+	if s := w.fetch(d).Software; pkgOf(s, "org.gimp.GIMP") == nil || forbidsFlatpak(s) {
+		t.Fatalf("the device's bundle %+v does not reflect the lifted forbid", s)
+	}
+	for _, got := range w.warnings(d) {
+		if got.code == compiler.WarningFlatpakForbidden {
+			t.Fatalf("warnings %+v name the lifted forbid", w.warnings(d))
+		}
+	}
+	if got := conflictMetric() - conflicts; got != 1 {
+		t.Fatalf("conflict counted %v times, want 1", got)
+	}
+}
+
+// TestNewerUnchangedCompileRecompilesAfterOutdatedPublish (PDK-923a, order 2): compile A reads a forbid of flatpak, the
+// forbid is lifted, compile B reads after that, A publishes its bundle with the forbid, and only then does B record
+// that it found the old bundle unchanged. The bundle_seq moved under B's judgement, so B recompiles the device, whose
+// next bundle has no forbid.
+func TestNewerUnchangedCompileRecompilesAfterOutdatedPublish(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
 	flathub := w.flathub(loadSoftwareKey(t, "ed25519.asc"))
@@ -263,19 +335,105 @@ func TestCompileWarningsOfPublishedBundleAfterNewerUnchangedCompile(t *testing.T
 	go func() { aDone <- compA.Compile(ctx, events) }()
 	<-aRead
 	w.exec("DELETE FROM software_assignment WHERE catalog_entry_id = $1", flatpak)
-	bErr := compB.Compile(ctx, events)
+	bRead, bRelease := pauseOnce(compB)
+	bDone := make(chan error, 1)
+	go func() { bDone <- compB.Compile(ctx, events) }()
+	<-bRead
+	conflicts := conflictMetric()
 	aRelease()
 	if err := <-aDone; err != nil {
+		bRelease()
+		if err := <-bDone; err != nil {
+			t.Logf("compile B, ended after the failure: %v", err)
+		}
 		t.Fatalf("compile A: %v", err)
 	}
-	if bErr != nil {
-		t.Fatalf("compile B: %v", bErr)
+	if got := w.bundleSeq(d); got != seq+1 || !forbidsFlatpak(w.fetch(d).Software) {
+		bRelease()
+		if err := <-bDone; err != nil {
+			t.Logf("compile B, ended after the failure: %v", err)
+		}
+		t.Fatalf("seq %d, want A's bundle with the forbid at %d", got, seq+1)
 	}
+	bRelease()
+	if err := <-bDone; err != nil {
+		t.Fatalf("compile B: %v", err)
+	}
+	if got := w.bundleSeq(d); got != seq+2 {
+		t.Fatalf("seq %d, want the recompiled bundle at %d", got, seq+2)
+	}
+	if s := w.fetch(d).Software; pkgOf(s, "org.gimp.GIMP") == nil || forbidsFlatpak(s) {
+		t.Fatalf("the device's latest bundle %+v still carries the lifted forbid", s)
+	}
+	for _, got := range w.warnings(d) {
+		if got.code == compiler.WarningFlatpakForbidden {
+			t.Fatalf("warnings %+v name the lifted forbid", w.warnings(d))
+		}
+	}
+	if got := conflictMetric() - conflicts; got != 1 {
+		t.Fatalf("conflict counted %v times, want 1", got)
+	}
+}
+
+// TestOutdatedPublishAfterNewerBlockedRender (PDK-923a, order 1): compile A reads the configuration with the flatpak
+// forbid lifted, then a broken catalog entry is assigned and compile B's render of the device is blocked, so the device
+// keeps its bundle. A's publish finds B's judgement stamp, commits nothing and recompiles; the device keeps its bundle
+// and the warning rows it had before the race.
+func TestOutdatedPublishAfterNewerBlockedRender(t *testing.T) {
+	w := newWorld(t)
+	flathub := w.flathub(loadSoftwareKey(t, "ed25519.asc"))
+	w.assign(w.flatpakEntry("GIMP", flathub, "org.gimp.GIMP"), nil, "required", "latest", nil)
+	flatpak := w.entry("Flatpak", nil, [4]string{"ubuntu", "*", "*", "flatpak"})
+	w.assign(flatpak, nil, "forbid", "latest", nil)
+	d := w.v2Device("{1,2}", w.g1)
+	w.ubuntu(d, "amd64")
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	seq := w.bundleSeq(d)
+	before := w.warnings(d)
+	if len(before) != 1 || before[0].code != compiler.WarningFlatpakForbidden {
+		t.Fatalf("warnings before the race %+v", before)
+	}
+
+	w.exec("DELETE FROM software_assignment WHERE catalog_entry_id = $1", flatpak)
+	broken := w.entry("Broken", nil, [4]string{"ubuntu", "*", "*", "nano"})
+	conflicts := conflictMetric()
+	w.judgedRace(func() {
+		w.assign(broken, nil, "required", "latest", nil)
+		w.exec(`UPDATE software_catalog_entry SET packages = '[{"distribution":"Debian!","release":"*","architecture":"*","package":"nano"}]' WHERE id = $1`, broken)
+	})
+	if w.renderFailures(d, broken.String()) == 0 {
+		t.Fatal("the newer compile's render was not blocked")
+	}
+	if got := w.bundleSeq(d); got != seq {
+		t.Fatalf("seq %d, want the kept %d: the outdated compile published", got, seq)
+	}
+	if got := w.warnings(d); fmt.Sprint(got) != fmt.Sprint(before) {
+		t.Fatalf("warnings %+v, want the ones before the race %+v", got, before)
+	}
+	if got := conflictMetric() - conflicts; got != 1 {
+		t.Fatalf("conflict counted %v times, want 1", got)
+	}
+}
+
+// TestPublishClearsWarningStamp (PDK-923): a publish resets the judgement stamp, so the warnings of the new bundle are
+// recorded even when the stamp of the previous bundle_seq lies after the publishing compile's snapshot.
+func TestPublishClearsWarningStamp(t *testing.T) {
+	w := newWorld(t)
+	flathub := w.flathub(loadSoftwareKey(t, "ed25519.asc"))
+	w.assign(w.flatpakEntry("GIMP", flathub, "org.gimp.GIMP"), nil, "required", "latest", nil)
+	d := w.v2Device("{1,2}", w.g1)
+	w.ubuntu(d, "amd64")
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	seq := w.bundleSeq(d)
+	w.exec("UPDATE device SET compile_warnings_read_at = now() + interval '1 hour' WHERE id = $1", d)
+
+	w.assign(w.entry("Flatpak", nil, [4]string{"ubuntu", "*", "*", "flatpak"}), nil, "forbid", "latest", nil)
+	w.mustCompile(statechange.ScopeOrg, w.org)
 	if got := w.bundleSeq(d); got != seq+1 {
-		t.Fatalf("seq %d, want A's bundle at %d", got, seq+1)
+		t.Fatalf("seq %d, want %d", got, seq+1)
 	}
 	if got := w.warnings(d); len(got) != 1 || got[0].code != compiler.WarningFlatpakForbidden {
-		t.Fatalf("warnings %+v of the published bundle, want flatpak_forbidden", got)
+		t.Fatalf("warnings %+v of the new bundle, want flatpak_forbidden", got)
 	}
 }
 

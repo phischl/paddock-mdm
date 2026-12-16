@@ -156,7 +156,7 @@ SELECT d.id, d.state, d.bundle_seq, d.logins_suspended, coalesce(s.schema_versio
        coalesce(d.agent_update_requested_version, '')::text AS agent_update_requested_version, d.agent_update_requested_at,
        d.name, d.config_mode, coalesce(s.arch, '')::text AS arch,
        coalesce(d.os_release ->> 'id', '')::text AS os_id, coalesce(d.os_release ->> 'version_id', '')::text AS os_version_id,
-       d.secrets_public_key
+       d.secrets_public_key, d.compile_warnings_read_at
 FROM device d LEFT JOIN device_status s ON s.device_id = d.id
 WHERE d.id = ANY($1::uuid[]) ORDER BY d.id
 `
@@ -176,6 +176,7 @@ type ListCompileTargetsRow struct {
 	OsID                        string
 	OsVersionID                 string
 	SecretsPublicKey            []byte
+	CompileWarningsReadAt       *time.Time
 }
 
 func (q *Queries) ListCompileTargets(ctx context.Context, ids []uuid.UUID) ([]ListCompileTargetsRow, error) {
@@ -202,6 +203,7 @@ func (q *Queries) ListCompileTargets(ctx context.Context, ids []uuid.UUID) ([]Li
 			&i.OsID,
 			&i.OsVersionID,
 			&i.SecretsPublicKey,
+			&i.CompileWarningsReadAt,
 		); err != nil {
 			return nil, err
 		}
@@ -436,19 +438,29 @@ func (q *Queries) MarkBundleObjectSuperseded(ctx context.Context, arg MarkBundle
 }
 
 const setDeviceBundleSeq = `-- name: SetDeviceBundleSeq :execrows
-UPDATE device SET bundle_seq = $1, compile_warnings_read_at = NULL WHERE id = $2 AND bundle_seq = $3
+UPDATE device SET bundle_seq = $1, compile_warnings_read_at = NULL
+WHERE id = $2 AND bundle_seq = $3
+  AND compile_warnings_read_at IS NOT DISTINCT FROM $4::timestamptz
 `
 
 type SetDeviceBundleSeqParams struct {
-	NewSeq int64
-	ID     uuid.UUID
-	OldSeq int64
+	NewSeq     int64
+	ID         uuid.UUID
+	OldSeq     int64
+	SeenReadAt *time.Time
 }
 
 // Optimistic: a concurrent compile of the same device makes this update no row. A new bundle_seq clears the warning
-// write stamp, which orders writes of one bundle_seq only (PDK-923).
+// write stamp, which orders writes of one bundle_seq only (PDK-923). The stamp must still be the one the compile's
+// snapshot read: a compile that judged the device since (kept its bundle) wrote another, and an outdated publish
+// must recompile instead of committing (PDK-923a). Equality, never order.
 func (q *Queries) SetDeviceBundleSeq(ctx context.Context, arg SetDeviceBundleSeqParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setDeviceBundleSeq, arg.NewSeq, arg.ID, arg.OldSeq)
+	result, err := q.db.Exec(ctx, setDeviceBundleSeq,
+		arg.NewSeq,
+		arg.ID,
+		arg.OldSeq,
+		arg.SeenReadAt,
+	)
 	if err != nil {
 		return 0, err
 	}

@@ -95,6 +95,11 @@ func TestWatchedUnits(t *testing.T) {
 	if err != nil || !slices.Equal(s.Units, []string{"falcon-sensor.service"}) {
 		t.Fatalf("auditor get = %+v, %v", s, err)
 	}
+	// Watching a session-critical unit stays valid; only managed units refuse them (plan M22 decision 72).
+	critical := []string{"dbus.service", "display-manager.service"}
+	if s, err = units.Set(ctx(steppedUp), critical); err != nil || !slices.Equal(s.Units, critical) {
+		t.Fatalf("critical units = %+v, %v", s, err)
+	}
 	if s, err = units.Set(ctx(steppedUp), []string{}); err != nil || len(s.Units) != 0 || s.UpdatedAt != nil {
 		t.Fatalf("clear = %+v, %v", s, err)
 	}

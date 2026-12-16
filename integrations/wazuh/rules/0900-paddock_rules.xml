@@ -9,7 +9,7 @@
   refused API token, 100940, whose only outcome is denied) come before the denied rule 100960, which in turn comes
   before the generic identity, platform and configuration rules, so a denied action is never below level 7. Levels:
   tamper and revocation 12, reveals, root grants, the start of a restore and an event after retirement 10, denied 7,
-  login and configuration 5.
+  a service stop/start cycle during package activity (100917) 7, login and configuration 5.
 
   The query "which day's event count differs from the checkpoint" is not a rule (Wazuh cannot count a day); it is in
   docs/operations/siem.md.
@@ -50,6 +50,15 @@
 </group>
 
 <group name="paddock,paddock_tamper,">
+  <!-- Before 100910: a service stopped and started during package activity the device could not attribute to the
+       transaction (PDK-1400) is still tamper, but at a lower level than an unexplained stop. -->
+  <rule id="100917" level="7">
+    <if_sid>100900,100901</if_sid>
+    <field name="event.code" type="pcre2">^device\.tamper_service_stopped$</field>
+    <field name="event.params.reason" type="pcre2">^cycle_during_package_activity$</field>
+    <description>Paddock: service $(event.params.unit) stopped and started during package activity on a managed device</description>
+  </rule>
+
   <rule id="100910" level="12">
     <if_sid>100900,100901</if_sid>
     <field name="event.code" type="pcre2">^device\.tamper_</field>
