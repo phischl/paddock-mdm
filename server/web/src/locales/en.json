@@ -2929,7 +2929,8 @@
       "baseline_failed": "Baseline check failing",
       "fleetd_silent": "fleetd silent",
       "agent_binary_changed": "Agent binary unknown",
-      "reboot_overdue": "Restart overdue"
+      "reboot_overdue": "Restart overdue",
+      "bundle_too_large": "Configuration too large"
     },
     "action": {
       "stale_warning": "Open device",
@@ -2955,7 +2956,8 @@
       "baseline_failed": "Open device",
       "fleetd_silent": "Open device",
       "agent_binary_changed": "Open device",
-      "reboot_overdue": "Open device"
+      "reboot_overdue": "Open device",
+      "bundle_too_large": "Open device"
     },
     "more": "+{count}",
     "empty": {
@@ -4167,12 +4169,14 @@
       "codes": {
         "audience_truncated": "Too many users offered",
         "flatpak_forbidden": "Flatpak forbidden",
-        "flatpak_users_truncated": "Too many users targeted"
+        "flatpak_users_truncated": "Too many users targeted",
+        "bundle_too_large": "Configuration too large"
       },
       "text": {
         "audience_truncated": "The application is offered to {users} users on this device; the configuration carries the first {kept} by user name, so the others are not offered it.",
         "flatpak_forbidden": "{flatpak_ref} is left out on this device because an assignment forbids or uninstalls Flatpak there.",
         "flatpak_users_truncated": "{flatpak_ref} targets {users} users on this device; the configuration carries the first {kept} by user name.",
+        "bundle_too_large": "The next configuration of this device would be {bytes, number} bytes, more than the {limit, number} bytes the server publishes. It was not published: the device keeps its previous configuration until the managed files of the device are reduced.",
         "unknown": "The server shortened the configuration of this device ({code})."
       },
       "empty": {

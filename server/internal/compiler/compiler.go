@@ -44,7 +44,7 @@ import (
 
 var (
 	metricBundles = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "paddock_compiler_bundles_total", Help: "Compiled devices by result (new, unchanged, forced, failed, conflict).",
+		Name: "paddock_compiler_bundles_total", Help: "Compiled devices by result (new, unchanged, forced, failed, conflict, too_large).",
 	}, []string{"result"})
 	metricLatency = promauto.NewHistogram(prometheus.HistogramOpts{
 		Name: "paddock_compiler_latency_seconds", Help: "Time from the oldest state change of a batch to its published bundles.",
@@ -54,6 +54,14 @@ var (
 
 // CheckinIntervalS is the check-in interval written into every bundle.
 const CheckinIntervalS = 300
+
+// MaxEnvelopeBytes is the largest bundle envelope the compiler publishes (plan M22 decision 66): 4 MiB below the
+// agent's 16 MiB maxBundle, for what a rendered payload does not show (a second signature in a key rotation, future
+// envelope fields, the agent's memory peak).
+const MaxEnvelopeBytes = 12 << 20
+
+// envelopeOverhead bounds what dsse.Envelope.Encode adds to the base64 payload: payloadType, key ID and one signature.
+const envelopeOverhead = 1024
 
 // Signer signs with a Transit key (bao.Client).
 type Signer interface {
@@ -96,6 +104,9 @@ type Config struct {
 	// TicketLadder is the grid and keyring of pre-signed time tickets (ADR 0065); zero grid means production, nil
 	// keyring means no ladder is written.
 	TicketLadder devicecache.TicketLadder
+	// MaxEnvelopeBytes replaces MaxEnvelopeBytes when positive; only tests set it (plan M22 decision 66: never an
+	// environment variable).
+	MaxEnvelopeBytes int
 	// Secrets decrypts configuration secrets (Transit key config-secrets, plan M22 decision 19) to seal them to each
 	// device's key; nil fails every compile of a device whose resources name a secret not in its sealing cache.
 	Secrets CredentialDecrypter
@@ -165,6 +176,9 @@ func New(pool *db.OrgPool, signer Signer, store Store, cache *devicecache.Cache,
 	cfg.AuthentikURL = strings.TrimRight(cfg.AuthentikURL, "/")
 	if cfg.TicketLadder.Grid <= 0 {
 		cfg.TicketLadder = devicecache.LadderFor(false, cfg.TicketLadder.Keyring)
+	}
+	if cfg.MaxEnvelopeBytes <= 0 {
+		cfg.MaxEnvelopeBytes = MaxEnvelopeBytes
 	}
 	c := &Compiler{pool: pool, signer: signer, store: store, cache: cache, cfg: cfg, now: time.Now, iconsStored: map[string]bool{},
 		approvalAgent: approvalAgent, writeBatch: writeBatchSize,
@@ -246,6 +260,9 @@ type rendered struct {
 	warnings []compileWarning
 	// icons are the catalog icons the bundle names, by entry ID (architect decision A10-14).
 	icons map[string]catalogIcon
+	// tooLarge: the bundle exceeded MaxEnvelopeBytes and is not published; warnings holds only bundle_too_large
+	// (plan M22 decisions 66 and 67).
+	tooLarge bool
 	// sealed are the bundle's configuration secrets with the sealing cache rows to write when it is committed.
 	sealed sealedSecrets
 }
@@ -466,7 +483,7 @@ func (c *Compiler) compileOrgOnce(ctx context.Context, org uuid.UUID, events []s
 		if failure != nil {
 			failures = append(failures, *failure)
 		} else {
-			warnings[t.id] = deviceWarnings{seq: t.seq, warnings: r.warnings}
+			warnings[t.id] = deviceWarnings{seq: t.seq, warnings: r.warnings, tooLarge: r.tooLarge}
 		}
 		// A blocked device is recorded too: its compile was attempted with these values, and the failure is
 		// recorded once, not on every reconcile round.
@@ -770,6 +787,15 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 	if err != nil {
 		return rendered{}, false, nil, err
 	}
+	// The guard runs only here, after the unchanged-hash skip: a bundle the device already holds passed it when it was
+	// published (plan M22 decision 67). The other warnings are dropped: they describe a bundle no device holds.
+	if bound := base64.StdEncoding.EncodedLen(len(payload)) + envelopeOverhead; bound > c.cfg.MaxEnvelopeBytes {
+		metricBundles.WithLabelValues("too_large").Inc()
+		slog.WarnContext(ctx, "bundle exceeds the publishable size; the device keeps its previous bundle", "organization_id", org,
+			"device_id", t.id, "bytes", bound, "limit", c.cfg.MaxEnvelopeBytes)
+		return rendered{device: t.id, tooLarge: true, warnings: []compileWarning{{code: WarningBundleTooLarge,
+			params: map[string]any{"bytes": bound, "limit": c.cfg.MaxEnvelopeBytes}}}}, false, nil, nil
+	}
 	return rendered{device: t.id, oldSeq: t.seq, schema: schema, content: content, payload: payload, omitted: omitted,
 		forced: unchanged, rollout: rollout, warnings: warnings, icons: keys.Software.bundleIcons(b.Software), sealed: sealed}, true, nil, nil
 }
@@ -851,6 +877,9 @@ func (c *Compiler) publish(ctx context.Context, org uuid.UUID, todo []rendered) 
 		env, err := dsse.New(bundle.PayloadType, r.payload, dsse.Signature{
 			KeyID: bundlesign.KeyID(sigs[i].KeyVersion), Sig: base64.StdEncoding.EncodeToString(sigs[i].Value),
 		}).Encode()
+		if err == nil && len(env) > c.cfg.MaxEnvelopeBytes {
+			err = fmt.Errorf("envelope of %d bytes exceeds the limit of %d", len(env), c.cfg.MaxEnvelopeBytes)
+		}
 		for _, ic := range r.icons {
 			if err == nil {
 				err = iconErrs[ic.sha256]

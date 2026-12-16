@@ -3224,9 +3224,12 @@ export interface paths {
          *     application is left out; params flatpak_ref) and flatpak_users_truncated (a user-scope Flatpak application
          *     targeted more users on the device than a bundle carries; params users, kept, flatpak_ref) and agent_too_old
          *     (the device's agent is older than a configuration item needs, so the item is left out; params resource, the
-         *     bundle resource ID such as file:<path>, and required_version). A resource that
-         *     names a configuration secret is left out with secrets_unsupported when the device has reported no encryption
-         *     key or runs an agent before 0.1.0-alpha.13, with secrets_key_invalid when the secret cannot be sealed to the
+         *     bundle resource ID such as file:<path>, and required_version) and bundle_too_large (the device's next bundle
+         *     would exceed the size the compiler publishes, so it was not published and the device keeps its previous
+         *     bundle; params bytes, the bound of the refused envelope, and limit; it is kept next to the warnings of the
+         *     current bundle and its created_at is when the first refused compile of the current series happened). A
+         *     resource that names a configuration secret is left out with secrets_unsupported when the device has reported
+         *     no encryption key or runs an agent before 0.1.0-alpha.13, with secrets_key_invalid when the secret cannot be sealed to the
          *     key the device reported, with secrets_unavailable when the secret could not be read for sealing, and with
          *     secrets_truncated when the device's resources name more secrets than a bundle carries (params resource_id;
          *     plan M22 decision 23). A resource the device must not lose that way (a network profile) that its published
@@ -8972,9 +8975,9 @@ export interface components {
              * @description The catalog entry of that assignment.
              */
             catalog_entry_id: string | null;
-            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated, agent_too_old, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated or secrets_carried; the list of codes may grow. */
+            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated, agent_too_old, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated, secrets_carried or bundle_too_large; the list of codes may grow. */
             code: string;
-            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version, the secrets_ codes resource_id, secrets_carried also reason); never user names or secret values. */
+            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version, the secrets_ codes resource_id, secrets_carried also reason, bundle_too_large bytes and limit); never user names or secret values. */
             params: {
                 [key: string]: unknown;
             };
@@ -9156,7 +9159,7 @@ export interface components {
             conflicts: components["schemas"]["DeviceUpdateConflict"][];
         };
         /** @enum {string} */
-        AttentionKind: "stale_warning" | "stale_critical" | "presumed_lost" | "quarantined" | "disk_not_compliant" | "agent_outdated" | "login_apply_failed" | "sudo_apply_failed" | "revocation_pending" | "revocation_expired" | "agent_rollback_pending" | "agent_not_running" | "uninstall_pending" | "config_behind" | "disk_conversion_failed" | "clock_drift" | "event_gap" | "report_only" | "software_requests_open" | "patch_sla_breached" | "baseline_failed" | "fleetd_silent" | "agent_binary_changed" | "reboot_overdue";
+        AttentionKind: "stale_warning" | "stale_critical" | "presumed_lost" | "quarantined" | "disk_not_compliant" | "agent_outdated" | "login_apply_failed" | "sudo_apply_failed" | "revocation_pending" | "revocation_expired" | "agent_rollback_pending" | "agent_not_running" | "uninstall_pending" | "config_behind" | "disk_conversion_failed" | "clock_drift" | "event_gap" | "report_only" | "software_requests_open" | "patch_sla_breached" | "baseline_failed" | "fleetd_silent" | "agent_binary_changed" | "reboot_overdue" | "bundle_too_large";
         Attention: {
             /** @description The live finding of the condition (plan M9 decision 34); null until the findings round created it. */
             finding: components["schemas"]["AttentionFinding"] | null;
@@ -9168,10 +9171,10 @@ export interface components {
             hostname: string;
             /**
              * Format: date-time
-             * @description When the condition began (for disk and agent the last contact; for a pending rollback the first rollback_failed report; for agent_not_running when the stopped agent was reported; for config_behind when the newest bundle was compiled; for clock_drift when the drift was first measured; for event_gap when the gap was reported; for report_only when the device enrolled; for software_requests_open when the oldest open request was made; for patch_sla_breached when the first of the device's findings exceeded its severity's SLA; for baseline_failed when the first of the device's baseline results had failed for 24 hours; for fleetd_silent when the silence of fleetd was reported; for agent_binary_changed when the unknown agent binary was reported).
+             * @description When the condition began (for disk and agent the last contact; for a pending rollback the first rollback_failed report; for agent_not_running when the stopped agent was reported; for config_behind when the newest bundle was compiled; for clock_drift when the drift was first measured; for event_gap when the gap was reported; for report_only when the device enrolled; for software_requests_open when the oldest open request was made; for patch_sla_breached when the first of the device's findings exceeded its severity's SLA; for baseline_failed when the first of the device's baseline results had failed for 24 hours; for fleetd_silent when the silence of fleetd was reported; for agent_binary_changed when the unknown agent binary was reported; for bundle_too_large when the compiler first refused the device's next bundle as too large).
              */
             since: string;
-            /** @description disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as "<applied> < <newest>"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as "<seconds> s" (server time minus device time); event_gap: the missing event sequence numbers as "<from>-<to>"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; baseline_failed: the number of the device's baseline checks failing for more than 24 hours; reboot_overdue: the whole days the restart has been pending (since: when it crossed the device's resolved deadline_days); otherwise empty. */
+            /** @description disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as "<applied> < <newest>"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as "<seconds> s" (server time minus device time); event_gap: the missing event sequence numbers as "<from>-<to>"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; baseline_failed: the number of the device's baseline checks failing for more than 24 hours; reboot_overdue: the whole days the restart has been pending (since: when it crossed the device's resolved deadline_days); bundle_too_large: the size bound in bytes of the refused bundle envelope; otherwise empty. */
             detail: string;
         };
         /** @enum {string} */
