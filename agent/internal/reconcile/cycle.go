@@ -56,6 +56,10 @@ const (
 	// dpkgSlack is the distance from a dpkg log entry within which a cycle counts as during package activity:
 	// needrestart restarts services after dpkg has finished.
 	dpkgSlack = 2 * time.Minute
+	// dpkgChangeSpan bounds how far before the cycle window a change in a contiguous run counts: no-op dpkg actions
+	// chained by a local administrator could otherwise keep a run open and let an old upgrade excuse any later cycle.
+	// An hour covers the long runs of a regular upgrade.
+	dpkgChangeSpan = time.Hour
 	// dpkgLogTime is the layout of the timestamp that starts every dpkg log line, in local time.
 	dpkgLogTime = "2006-01-02 15:04:05"
 )
@@ -144,7 +148,8 @@ type fileReader interface {
 // dpkgChanges reports whether a contiguous dpkg run (entries of the dpkg log and its rotated predecessor no more than
 // dpkgSlack apart) overlaps from to, and the packages (with architecture where dpkg names one) those runs changed:
 // installed, upgraded to another version, removed or purged. A whole run counts, because needrestart restarts services
-// after the last entry of a long run whose library upgrades lie far before. A reinstall (the same version) or a line
+// after the last entry of a long run whose library upgrades lie far before, but only changes within dpkgChangeSpan
+// before from. A reinstall (the same version) or a line
 // that only configures or triggers changes nothing: it must not excuse a cycle. A log that cannot be read has none.
 func dpkgChanges(sys fileReader, from, to time.Time) (active bool, packages []string) {
 	var entries []dpkgEntry
@@ -161,7 +166,7 @@ func dpkgChanges(sys fileReader, from, to time.Time) (active bool, packages []st
 		if run := entries[i:j]; !run[0].at.After(to) && !run[len(run)-1].at.Before(from) {
 			active = true
 			for _, e := range run {
-				if e.changed != "" && !slices.Contains(packages, e.changed) {
+				if e.changed != "" && !e.at.Before(from.Add(-dpkgChangeSpan)) && !slices.Contains(packages, e.changed) {
 					packages = append(packages, e.changed)
 				}
 			}

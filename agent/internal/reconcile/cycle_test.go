@@ -130,6 +130,11 @@ func TestCycleDuringAPackageTransaction(t *testing.T) {
 	for m := 19; m >= 0; m-- {
 		longRun += dpkgLine(base.Add(-time.Duration(m)*time.Minute), "status unpacked texlive-base:all 2023.20240207-1")
 	}
+	// The same upgrade 90 minutes before, the run kept open since by a no-op action every minute.
+	stretchedRun := dpkgLine(base.Add(-90*time.Minute), "upgrade libssl3t64:amd64 3.0.13-0ubuntu3.4 3.0.13-0ubuntu3.5")
+	for m := 89; m >= 0; m-- {
+		stretchedRun += dpkgLine(base.Add(-time.Duration(m)*time.Minute), "startup packages configure")
+	}
 	for _, tc := range []struct {
 		name   string
 		files  map[string]string
@@ -167,6 +172,10 @@ func TestCycleDuringAPackageTransaction(t *testing.T) {
 		}},
 		{name: "a library upgraded early in a long run", files: map[string]string{
 			reconcile.DpkgLog:                          longRun,
+			"/var/lib/dpkg/info/libssl3t64:amd64.list": "/lib/x86_64-linux-gnu/libssl.so.3\n",
+		}},
+		{name: "a run kept open past the change span", reason: protocol.TamperServiceCyclePackageActivity, files: map[string]string{
+			reconcile.DpkgLog:                          stretchedRun,
 			"/var/lib/dpkg/info/libssl3t64:amd64.list": "/lib/x86_64-linux-gnu/libssl.so.3\n",
 		}},
 		{name: "a reinstall of the library", reason: protocol.TamperServiceCyclePackageActivity, files: map[string]string{
