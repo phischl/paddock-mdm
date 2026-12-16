@@ -2935,7 +2935,9 @@
       "fleetd_silent": "fleetd schweigt",
       "agent_binary_changed": "Agent-Binärdatei unbekannt",
       "reboot_overdue": "Neustart überfällig",
-      "bundle_too_large": "Konfiguration zu groß"
+      "bundle_too_large": "Konfiguration zu groß",
+      "trigger_failed": "Änderungsauslöser fehlgeschlagen",
+      "secrets_carried": "Älteres Netzwerkprofil"
     },
     "action": {
       "stale_warning": "Gerät öffnen",
@@ -2962,7 +2964,9 @@
       "fleetd_silent": "Gerät öffnen",
       "agent_binary_changed": "Gerät öffnen",
       "reboot_overdue": "Gerät öffnen",
-      "bundle_too_large": "Gerät öffnen"
+      "bundle_too_large": "Gerät öffnen",
+      "trigger_failed": "Gerät öffnen",
+      "secrets_carried": "Gerät öffnen"
     },
     "more": "+{count}",
     "empty": {
