@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -108,22 +109,45 @@ func recordDeviceWarnings(ctx context.Context, q *pgstore.Queries, org, device u
 	if dw.tooLarge {
 		return recordTooLarge(ctx, q, org, device, dw.warnings)
 	}
+	carriedSince, err := q.ListCarriedWarningsSince(ctx, device)
+	if err != nil {
+		return fmt.Errorf("list carried warnings: %w", err)
+	}
+	since := make(map[string]time.Time, len(carriedSince))
+	for _, r := range carriedSince {
+		since[r.ResourceID] = r.CreatedAt
+	}
 	if err := q.DeleteCompileWarnings(ctx, device); err != nil {
 		return fmt.Errorf("delete compile warnings: %w", err)
 	}
-	ws := dw.warnings
+	// secrets_carried rows are outside the cap: each names a resource the device runs in an older version, which the
+	// attention list must never lose (plan M22 decision 91).
+	var ws, carried []compileWarning
+	for _, w := range dw.warnings {
+		if w.code == WarningSecretsCarried {
+			carried = append(carried, w)
+		} else {
+			ws = append(ws, w)
+		}
+	}
 	if len(ws) > maxDeviceWarnings {
 		slog.WarnContext(ctx, "compile warnings of a device beyond the stored limit are logged only", "device_id", device,
 			"warnings", len(ws), "stored", maxDeviceWarnings)
 		ws = ws[:maxDeviceWarnings]
 	}
-	for _, w := range ws {
+	for _, w := range append(ws, carried...) {
 		params, err := json.Marshal(w.params)
 		if err != nil {
 			return fmt.Errorf("encode compile warning params: %w", err)
 		}
-		if err := q.InsertCompileWarning(ctx, pgstore.InsertCompileWarningParams{OrganizationID: org, DeviceID: device,
-			AssignmentID: w.assignment, CatalogEntryID: w.entry, Code: w.code, Params: params}); err != nil {
+		row := pgstore.InsertCompileWarningParams{OrganizationID: org, DeviceID: device,
+			AssignmentID: w.assignment, CatalogEntryID: w.entry, Code: w.code, Params: params}
+		if w.code == WarningSecretsCarried {
+			if at, ok := since[fmt.Sprint(w.params["resource_id"])]; ok {
+				row.CreatedAt = &at
+			}
+		}
+		if err := q.InsertCompileWarning(ctx, row); err != nil {
 			return fmt.Errorf("insert compile warning: %w", err)
 		}
 	}

@@ -12,6 +12,7 @@ services:
       dockerfile: deploy/compose/pgbackrest/Dockerfile
       args:
         COMPILER_RUNTIME_IMAGE: ${COMPILER_RUNTIME_IMAGE}
+        PGBACKREST_VERSION: ${PGBACKREST_VERSION}
 
   pgbackrest-authentik: *pgbackrest-dev
 

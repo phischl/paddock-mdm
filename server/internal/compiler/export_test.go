@@ -2,10 +2,14 @@ package compiler
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	amqp "github.com/rabbitmq/amqp091-go"
 
+	"github.com/phischl/paddock-mdm/pkg/bundle"
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
 	"github.com/phischl/paddock-mdm/server/internal/domain/statechange"
 )
@@ -95,3 +99,57 @@ func (c *Compiler) SetLadderBudget(n int) { c.ladderBudget = n }
 func (c *Compiler) SetLadderRecheck(fn func(ctx context.Context, org uuid.UUID) (bool, error)) {
 	c.ladderRecheck = fn
 }
+
+// SecretsAgent is secretsAgent for the tests of the secrets gate.
+const SecretsAgent = secretsAgent
+
+// SetSecretUses makes every rendered bundle name the secrets uses returns for its device, as resource IDs with the
+// secret IDs each names, so a test exercises sealing before a section references a secret. The spec of each use is
+// {"resource": <ID>, "secrets": [<IDs>]}. A resource ID starting with "carry:" carries: carried receives the stored copy
+// it is carried with. dropped receives the resource IDs the compiler left out.
+func (c *Compiler) SetSecretUses(uses func(device uuid.UUID) map[string][]uuid.UUID, dropped func(device uuid.UUID, resource string),
+	carried func(device uuid.UUID, resource string, prev json.RawMessage),
+) {
+	c.secretUses = func(device uuid.UUID, _ *bundle.Bundle) []secretUse {
+		var out []secretUse
+		for resource, ids := range uses(device) {
+			spec, err := json.Marshal(map[string]any{"resource": resource, "secrets": ids})
+			if err != nil {
+				panic(err)
+			}
+			u := secretUse{resource: resource, secrets: ids, spec: spec, drop: func() { dropped(device, resource) }}
+			if strings.HasPrefix(resource, "carry:") {
+				u.carry = func(prev json.RawMessage) error {
+					carried(device, resource, prev)
+					return nil
+				}
+			}
+			out = append(out, u)
+		}
+		return out
+	}
+}
+
+// ConsumerState is a queue consumer's state between batches, on a clock a test controls.
+type ConsumerState struct{ s *consumerState }
+
+// NewConsumerState creates the state of one queue's consumer with the clock now.
+func NewConsumerState(now func() time.Time) *ConsumerState {
+	return &ConsumerState{s: newConsumerState(now)}
+}
+
+// Process runs one batch through the consumer's processing with the state st.
+func (c *Compiler) Process(ctx context.Context, st *ConsumerState, batch []amqp.Delivery) error {
+	return c.process(ctx, batch, st.s)
+}
+
+// ProcessDue recompiles the dirty organizations whose pause ended, as the consumer's loop does, and returns how many
+// there were.
+func (c *Compiler) ProcessDue(ctx context.Context, st *ConsumerState) int {
+	due := st.s.due()
+	c.compileDirty(ctx, due, st.s)
+	return len(due)
+}
+
+// Dirty is the number of dirty organizations the consumer keeps.
+func (st *ConsumerState) Dirty() int { return len(st.s.dirty) }

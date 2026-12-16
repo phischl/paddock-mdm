@@ -976,10 +976,17 @@ func (o *Offboarding) fail(ctx context.Context, row pgstore.Organization, step s
 	}
 	sys := offboardingSystem(ctx)
 	if slices.Contains(row.OffboardingFailuresRecorded, code) {
-		if count == 0 && row.OffboardingErrorCode != nil && *row.OffboardingErrorCode == code {
-			return stepErr
+		// The stored code is compared at failure time: a page or batch saved in this attempt cleared it, so the value
+		// read at the attempt's start would hide a repeated failure until the next attempt.
+		store := write
+		if count == 0 {
+			store = func(ctx context.Context, q *pgstore.Queries) error {
+				_, err := q.StoreOrganizationOffboardingErrorCode(ctx, pgstore.StoreOrganizationOffboardingErrorCodeParams{
+					ID: row.ID, Step: &step, ErrorCode: &code})
+				return err
+			}
 		}
-		if err := o.deps.Platform.InPlatform(sys, write); err != nil {
+		if err := o.deps.Platform.InPlatform(sys, store); err != nil {
 			slog.WarnContext(ctx, "storing the progress of a failed organization deletion step failed", "organization", row.ID,
 				"step", step, "error", err)
 			return errors.Join(stepErr, fmt.Errorf("store the step's progress: %w", err))

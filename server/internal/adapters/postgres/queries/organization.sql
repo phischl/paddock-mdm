@@ -188,6 +188,14 @@ SET offboarding_error_code = @error_code, updated_at = now(),
 WHERE id = @id AND status = 'deleting' AND offboarding_step = @step
 RETURNING *;
 
+-- A failed attempt that removed nothing: stores the error code only when the stored one differs, read at failure time
+-- (a saved page or batch of this attempt may have cleared it), so a repeated failure stays visible and an unchanged
+-- one writes nothing.
+-- name: StoreOrganizationOffboardingErrorCode :execrows
+UPDATE organization SET offboarding_error_code = @error_code, updated_at = now()
+WHERE id = @id AND status = 'deleting' AND offboarding_step = @step
+  AND offboarding_error_code IS DISTINCT FROM @error_code::text;
+
 -- Progress of the database step, stored per batch with the delete_order it reached (plan M17 amendment 2026-11-16 q
 -- point 6), so neither a crash nor a yield at the round budget loses the count of what is gone or where the step
 -- continues; a NULL position starts at the first registered table. A stored batch is progress, so it clears the error

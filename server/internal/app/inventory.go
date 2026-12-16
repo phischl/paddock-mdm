@@ -107,7 +107,7 @@ func (s *InventorySync) StoreHost(ctx context.Context, device uuid.UUID, ref por
 			return err
 		}
 		// Ubuntu's data replaces what the inventory system reports in the same transaction (plan M5c decision 2).
-		if _, err := q.EnrichFindings(ctx, uuid.NullUUID{UUID: device, Valid: true}); err != nil {
+		if _, err := q.EnrichFindings(ctx, []uuid.UUID{device}); err != nil {
 			return err
 		}
 		selection, err := loadBaselineSelection(ctx, q)

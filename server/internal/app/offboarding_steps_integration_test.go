@@ -568,6 +568,40 @@ func TestOffboardingFleetStepPageRetried(t *testing.T) {
 	w.expectCompleted(t, job, offboarding.StepFleet, 251)
 }
 
+// TestOffboardingFleetStepRepeatedFailureAfterSavedPage (PDK-1387): an attempt that starts with the stored code, saves
+// a page, which clears it, and then fails with the same code stores the code in that attempt; the deletion records
+// no second organization.deletion_step_failed for it.
+func TestOffboardingFleetStepRepeatedFailureAfterSavedPage(t *testing.T) {
+	w := newOffboardWorld(t)
+	job := w.job()
+	refs := make([]string, 450)
+	for i := range refs {
+		refs[i] = fmt.Sprintf("sp-%03d", i+1)
+	}
+	w.addFleetRefs(t, refs...)
+	unavailable := fmt.Errorf("%w: fleet: HTTP 503", problem.UpstreamUnavailable)
+	w.fleet.errs = map[string]error{"sp-220": unavailable}
+	w.requestDue(t, job)
+	w.advanceTo(t, job, offboarding.StepFleet)
+
+	if code := w.fleetAttempt(t, job); code != offboarding.ErrorFleetUnavailable {
+		t.Fatalf("code %q, want fleet_unavailable", code)
+	}
+	w.fleet.errs = map[string]error{"sp-420": unavailable}
+	if code := w.fleetAttempt(t, job); code != offboarding.ErrorFleetUnavailable {
+		t.Fatalf("code %q, want fleet_unavailable", code)
+	}
+	if n := w.stored(t, offboarding.StepFleet); n != 400 {
+		t.Fatalf("%d hosts stored after the failure on page 3, want 400", n)
+	}
+	if _, _, code := w.state(t); code != offboarding.ErrorFleetUnavailable {
+		t.Fatalf("stored code %q in the attempt that failed after a saved page, want fleet_unavailable", code)
+	}
+	if codes := w.failedCodes(t); len(codes) != 1 {
+		t.Fatalf("failure events %v, want one", codes)
+	}
+}
+
 // TestOffboardingObjectsStepYields (PDK-1087 AC3, amendment 2026-11-16 s point 1.4): a purge that stops at the slice
 // makes the step store its count and yield; the next call lists again from the first prefix and the completion event
 // reports every object once.

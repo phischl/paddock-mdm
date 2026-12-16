@@ -7,9 +7,16 @@ SELECT bundle_seq FROM device WHERE id = @id FOR NO KEY UPDATE;
 -- The compiler replaces the warnings of the devices it compiled (PDK-918).
 DELETE FROM compile_warning WHERE device_id = @device_id;
 
+-- name: ListCarriedWarningsSince :many
+-- When each resource a device carries forward started to be carried (plan M22 decision 91), kept across its compiles.
+SELECT (params ->> 'resource_id')::text AS resource_id, created_at FROM compile_warning
+WHERE device_id = @device_id AND code = 'secrets_carried';
+
 -- name: InsertCompileWarning :exec
-INSERT INTO compile_warning (organization_id, device_id, assignment_id, catalog_entry_id, code, params)
-VALUES (@organization_id, @device_id, sqlc.narg(assignment_id), sqlc.narg(catalog_entry_id), @code, @params);
+-- created_at defaults to now(); a carried resource keeps the time its carry started (plan M22 decision 91).
+INSERT INTO compile_warning (organization_id, device_id, assignment_id, catalog_entry_id, code, params, created_at)
+VALUES (@organization_id, @device_id, sqlc.narg(assignment_id), sqlc.narg(catalog_entry_id), @code, @params,
+        coalesce(sqlc.narg(created_at)::timestamptz, now()));
 
 -- name: UpdateCompileWarningParams :execrows
 -- The compiler updates the bundle_too_large row of a device whose bundle it refused again; created_at stays the first

@@ -29,11 +29,45 @@ Himmelblau default is not matched by a `customManagers` pattern of `renovate.jso
 JSON with comments and trailing commas (quoted keys), because the check parses it that way. The `GITLEAKS_DEFAULT_CONFIG_*`
 lines are intentionally unmanaged: they follow `GITLEAKS_IMAGE` through `make scan-secrets-check`.
 
+Renovate matches every `matchStrings` entry against the whole file content, with the flags exactly as written, so an
+anchored pattern (`^…$`) needs `(?m)` to match a line. The check does the same and additionally fails when a custom
+manager extracts no dependency from any of its files (PDK-1130c). To see what Renovate itself extracts, run the pinned
+image from the repository root (image reference as in `.github/workflows/renovate.yml`):
+
+```
+docker run --rm -v "$PWD:/repo" -w /repo -e LOG_LEVEL=debug ghcr.io/renovatebot/renovate:44@sha256:<digest> \
+  renovate --platform=local --dry-run=extract
+```
+
+A line `No dependencies found in file for custom regex manager` in the output is a manager that extracts nothing.
+
+## Package sources of the images
+
+The images install Debian packages from the pinned Debian base only, with one exception: the pgBackRest image
+(`deploy/compose/pgbackrest/Dockerfile`) installs `pgbackrest` from the PostgreSQL project's apt repository (PGDG,
+`https://apt.postgresql.org/pub/repos/apt`, suite `trixie-pgdg`, component `main`), because Debian's pgBackRest does not
+support PostgreSQL 19 (ADR 0064, amendment 2026-12-10 point 1).
+
+- **Version:** `PGBACKREST_VERSION` in `deploy/compose/versions.env`, the exact package version. Renovate updates it
+  (datasource `deb` on the same suite); the build installs exactly that version and checks `pgbackrest version`.
+- **Pin:** `deploy/compose/pgbackrest/pgdg.pref` gives PGDG priority 1 for every package and 990 for `pgbackrest` and
+  `libpq5` only, so everything else stays Debian's. The build prints `apt-cache policy` and fails when the priorities
+  differ.
+- **Key:** `deploy/compose/pgbackrest/pgdg.asc`, referenced with `signed-by`. It is the file the pinned official
+  `postgres` image trusts (`/usr/local/share/keyrings/postgres.gpg.asc`), checked against
+  `https://www.postgresql.org/media/keys/ACCC4CF8.asc`: the same key, fingerprint
+  `B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8` (the postgresql.org file carries two further third-party
+  certifications, which apt does not use). The build fails unless the file holds exactly this one key; the newest
+  self-signature sets no expiry date. A new key is a change of this file and of the fingerprint in the Dockerfile,
+  taken and compared the same way.
+- **SBOM, scan, signing:** unchanged; the image's SBOM lists the PGDG packages with their versions.
+
 ## Embedded repository keys
 
 | File | What it is | Where it comes from |
 | ---- | ---------- | ------------------- |
 | `agent/internal/reconcile/himmelblau.gpg` | Himmelblau apt repository signing key "Himmelblau Build (2025)", fingerprint `E87F D8D4 63A5 E481 4B9C DBA9 0CC0 D400 2C42 5E03`, expires 2027-10-22 | `https://packages.himmelblau-idm.org/himmelblau.asc`, dearmored; embedded in the agent, which writes it to `/etc/apt/keyrings/himmelblau.gpg` |
+| `deploy/compose/pgbackrest/pgdg.asc` | PostgreSQL apt repository (PGDG) signing key "PostgreSQL Debian Repository", fingerprint `B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8`; no expiry | the pinned official `postgres` image, compared with postgresql.org (see "Package sources of the images") |
 
 After the expiry apt refuses the repository on every device, so identity package installs and updates fail fleet-wide
 until a device runs an agent with a new keyring.

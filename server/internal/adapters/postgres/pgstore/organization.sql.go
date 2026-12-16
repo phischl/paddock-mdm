@@ -1435,6 +1435,29 @@ func (q *Queries) StartOrganizationDeletion(ctx context.Context, arg StartOrgani
 	return i, err
 }
 
+const storeOrganizationOffboardingErrorCode = `-- name: StoreOrganizationOffboardingErrorCode :execrows
+UPDATE organization SET offboarding_error_code = $1, updated_at = now()
+WHERE id = $2 AND status = 'deleting' AND offboarding_step = $3
+  AND offboarding_error_code IS DISTINCT FROM $1::text
+`
+
+type StoreOrganizationOffboardingErrorCodeParams struct {
+	ErrorCode *string
+	ID        uuid.UUID
+	Step      *string
+}
+
+// A failed attempt that removed nothing: stores the error code only when the stored one differs, read at failure time
+// (a saved page or batch of this attempt may have cleared it), so a repeated failure stays visible and an unchanged
+// one writes nothing.
+func (q *Queries) StoreOrganizationOffboardingErrorCode(ctx context.Context, arg StoreOrganizationOffboardingErrorCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, storeOrganizationOffboardingErrorCode, arg.ErrorCode, arg.ID, arg.Step)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const tombstoneOrganization = `-- name: TombstoneOrganization :one
 UPDATE organization
 SET status = 'deleted', deleted_at = now(), domains = '{}', offboarding_error_code = NULL, idp_ensured_at = NULL,

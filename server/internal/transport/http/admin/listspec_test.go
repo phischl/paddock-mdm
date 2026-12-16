@@ -51,6 +51,7 @@ var lists = map[string]struct {
 	"listPlatformNotificationDestinations": {notificationDestinationList, "postgres/queries/notifications.sql",
 		"ListNotificationDestinations", `d\.id`},
 	"listCompileWarnings":  {compileWarningList, "postgres/queries/compile_warning.sql", "ListCompileWarnings", `w\.id`},
+	"listConfigSecrets":    {configSecretList, "postgres/queries/config_secret.sql", "ListConfigSecrets", "id"},
 	"listPackageHolds":     {packageHoldList, "postgres/queries/updates.sql", "ListPackageHolds", "id"},
 	"listSoftwareSources":  {softwareSourceList, "postgres/queries/software.sql", "ListSoftwareSources", "id"},
 	"listSoftwarePackages": {softwarePackageList, "postgres/queries/software_repository.sql", "ListSoftwarePackages", "id"},

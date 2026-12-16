@@ -333,7 +333,8 @@ services:
 
   authentik-postgres:
     logging: *paddock-logging
-    image: ${POSTGRES_IMAGE}
+    # A pin of its own (ADR 0064 amendment 2026-12-10 point 5): Authentik's cluster moves major separately.
+    image: ${AUTHENTIK_POSTGRES_IMAGE}
     restart: unless-stopped
     # The image's entrypoint starts as root, owns the data directory (chown/chmod of a volume an older release or a
     # restore left behind) and drops to postgres via gosu (plan M12h §3.4, ADR 0051 decision 4).
