@@ -239,3 +239,17 @@ Wording and one missing reference; no decision changes.
    revoked, after a resolved quarantine and after a hand-over, there only when `rotate_vpn_keys` is true (the
    default); a reinstatement does not use `immediate`, the reinstate action of decision 54 itself retires and clears
    the stored key and raises the epoch.
+
+## Amendment 2026-12-16 a — decision 12 is evaluated by request identity
+
+Decision 12 blocks a peer while the device has a Lock or Destroy request "that was requested after the peer's last
+reinstatement". Plan M22 first built this as a comparison of two timestamps, the request's (clock of the API host)
+and the reinstatement's (clock of the database); the reviews of PDK-1345 showed that clock skew and a concurrent
+request can then let a new Lock count as already cleared. The decision is unchanged in what it means and is now
+defined without a clock: a reinstatement records the IDs of the finished Lock and Destroy requests it clears, under
+the device lock that recording a request takes, and **every Lock or Destroy request that is not cancelled and not in
+that record blocks the peer** — including any request recorded later and any request of a device that has no peer
+row. Options: one clock for both timestamps (smaller change, still wrong with several API hosts or a stepped clock);
+request identity (chosen on 2026-12-16). Consequences: the peer row stores an array of request IDs instead
+of a timestamp; the compiler's column grant on `revocation_request` exchanges `requested_at` for `id` (still five
+columns, read-only); no revocation code changes. Details: plan M22, Amendment 2026-12-16 c, decision 98.
