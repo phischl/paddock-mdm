@@ -240,16 +240,29 @@ Wording and one missing reference; no decision changes.
    default); a reinstatement does not use `immediate`, the reinstate action of decision 54 itself retires and clears
    the stored key and raises the epoch.
 
-## Amendment 2026-12-16 a — decision 12 is evaluated by request identity
+## Amendment 2026-12-16 a — decision 12 is evaluated by request identity, and cleared per device
 
 Decision 12 blocks a peer while the device has a Lock or Destroy request "that was requested after the peer's last
 reinstatement". Plan M22 first built this as a comparison of two timestamps, the request's (clock of the API host)
-and the reinstatement's (clock of the database); the reviews of PDK-1345 showed that clock skew and a concurrent
-request can then let a new Lock count as already cleared. The decision is unchanged in what it means and is now
-defined without a clock: a reinstatement records the IDs of the finished Lock and Destroy requests it clears, under
-the device lock that recording a request takes, and **every Lock or Destroy request that is not cancelled and not in
-that record blocks the peer** — including any request recorded later and any request of a device that has no peer
-row. Options: one clock for both timestamps (smaller change, still wrong with several API hosts or a stepped clock);
-request identity (chosen on 2026-12-16). Consequences: the peer row stores an array of request IDs instead
-of a timestamp; the compiler's column grant on `revocation_request` exchanges `requested_at` for `id` (still five
-columns, read-only); no revocation code changes. Details: plan M22, Amendment 2026-12-16 c, decision 98.
+and the reinstatement's (clock of the database), stored per peer. The reviews of PDK-1345 showed two defects: clock
+skew and a concurrent request can let a new Lock count as already cleared; and a device without a peer row in a
+profile (no key reported yet, or a profile created later) could never be reinstated there.
+
+The decision is unchanged in what blocks a device and in who may end it (the maintainer's table of 2026-12-10). It
+is now defined without a clock and per device:
+
+- An administrator clears the finished Lock and Destroy requests of a **device** in one audited action (device
+  action *Reinstate VPN access*). The action records the IDs of the requests it clears, under the device lock that
+  recording a request takes, and gives every peer of the device a new key (decision 7).
+- **Every Lock or Destroy request that is not cancelled and not in that record blocks the device in every
+  WireGuard profile** — including any request recorded later, and whether or not the device has a peer row.
+- A request that is still open cannot be cleared, and a confirmed Destroy never.
+- The peer action *Reinstate* (decision 7) only ends an administrator's revocation of that peer.
+
+Options for the clock: one clock for both timestamps (smaller change, still wrong with several API hosts or a
+stepped clock); request identity (chosen on 2026-12-16). Options for the scope: a record per device (chosen on
+2026-12-16); peer rows without a key for every profile, plus a rule for later profiles (each takes a pool address;
+a second writer). Consequences: a new organization table with one row per cleared device; the peer row loses its
+clear timestamp; the compiler's column grant on `revocation_request` exchanges `requested_at` for `id` (still five
+columns, read-only); a new admin operation and audit code; no revocation code changes. Details: plan M22,
+Amendment 2026-12-16 c, decision 98.

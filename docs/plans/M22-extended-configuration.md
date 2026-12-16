@@ -1841,176 +1841,252 @@ bug fix that MUST merge before PDK-1346 starts. PDK-1187a MUST merge before the 
   lift decisions 96 and 97, is not part of M22: ticket PDK-1406 (alpha.14) prepares the amendment of ADR 0066 and the
   plan and needs a maintainer decision.
 
-## Amendment 2026-12-16 c (decision 58: a Lock or Destroy is cleared by request identity, not by time)
+## Amendment 2026-12-16 c (decision 58: a Lock or Destroy is cleared by request identity, once per device)
 
-Source: PDK-1345 external review 1 and security review 1 (both "not approved", one medium finding each), main §M37.
-Decision 98. It amends decisions 49, 52, 54 and 58 and §6.3; ADR 0066 gets the matching "Amendment 2026-12-16 a".
-Ticket: PDK-1345 (open fix round; its migration `00202` is not merged).
+Source: PDK-1345 external review 1 and security review 1 (both "not approved", one medium finding each), main §M37
+and §M38. Decision 98. It amends decisions 49, 52, 54 and 58 and §6.3 and §6.4; ADR 0066 gets the matching
+"Amendment 2026-12-16 a". Decision 58's table (which request blocks, which one only an administrator can end) is
+the maintainer's decision and is unchanged. Ticket: PDK-1345 (open fix round; its migration `00202` is not merged);
+one addition each for PDK-1191 and PDK-1192.
 
-**Defect.** Decision 58 blocks a peer while a request has `requested_at` later than the row's `lock_cleared_at`.
-`lock_cleared_at` is the database clock (`now()` in the reinstate statement, decision 54); `requested_at` is the API
-host's clock (`Revocations.Request`). The comparison crosses two clocks: when the API clock is behind the database, a
-Lock recorded after a reinstate counts as cleared and the device stays in the gateway list; when it is ahead, a
-finished Lock can stay blocking after a reinstate. A request recorded concurrently with a reinstate has the same
-effect. Options: (a) one clock — set `lock_cleared_at` to the newest `requested_at` the reinstate saw: no skew
-between rows written by the same host, but several API hosts and a stepped clock still order requests wrongly;
-(b) identity — store which requests a reinstate cleared (chosen by main): no clock in the rule.
+**Defect 1, two clocks.** Decision 58 blocks a peer while a request has `requested_at` later than the row's
+`lock_cleared_at`. `lock_cleared_at` is the database clock (`now()` in the reinstate statement, decision 54);
+`requested_at` is the API host's clock (`Revocations.Request`). When the API clock is behind the database, a Lock
+recorded after a reinstate counts as cleared and the device stays in the gateway list; when it is ahead, a finished
+Lock can stay blocking after a reinstate. A request recorded concurrently with a reinstate has the same effect.
+Options: (a) one clock — set `lock_cleared_at` to the newest `requested_at` the reinstate saw: still wrong with
+several API hosts or a stepped clock; (b) identity — store which requests were cleared (chosen, main §M37).
 
-98. **Cleared requests are stored by ID (replaces `lock_cleared_at`).**
-    1. **Column.** `network_wireguard_peer.lock_cleared_request_ids uuid[] NOT NULL DEFAULT '{}'`: the IDs of the
-       Lock and Destroy requests of the row's device that a reinstate of this row cleared. `lock_cleared_at` is
-       dropped; no predicate, status or response uses a time to decide a block.
-    2. **Predicate (binding, the only form).** A peer row `p` of device `d` is blocked exactly when
+**Defect 2, a block nobody can end.** The clear was stored on the peer row. A device without a peer row in a
+profile — it never reported a key there, or the profile was created later — is blocked by a rejected Destroy or an
+expired Lock for good, because a reinstate needs a row (404), and a device with rows in several profiles had to be
+reinstated in each. Options: (a) a clear record per device (chosen, main §M38): one table row per device, read by
+the one predicate; a profile created later needs no rule of its own; (b) peer rows without a key for every profile
+of the audience, plus a rule that creates them for later profiles: each row takes an address of the pool
+(`address NOT NULL`, decision 50), a profile for every device would reserve an address per blocked device, and the
+"later profile" rule is a second writer that can be forgotten. Rejected.
+
+98. **A Lock or Destroy block is cleared per device, by request ID.**
+    1. **Record.** New table `device_vpn_clearance` (§6.3 below): at most one row per device, with
+       `cleared_request_ids uuid[]` — the IDs of the device's Lock and Destroy requests that an administrator
+       cleared. `network_wireguard_peer.lock_cleared_at` is dropped; the peer row holds nothing about Lock or
+       Destroy. No predicate, status or response uses a time to decide a block.
+    2. **Predicate (binding, the only form).** Device `d` is blocked, for every WireGuard profile, exactly when
        ```sql
        EXISTS (SELECT 1 FROM revocation_request r
          WHERE r.device_id = d.id AND r.action IN ('lock','destroy') AND r.status <> 'cancelled'
-           AND r.id <> ALL (COALESCE(p.lock_cleared_request_ids, '{}'::uuid[])))
+           AND r.id <> ALL (COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c
+                                      WHERE c.device_id = d.id), '{}'::uuid[])))
        ```
        It replaces the `requested_at > COALESCE(p.lock_cleared_at, '-infinity')` conjunct in
        `ListEffectiveWireGuardPeers`, `ListWireGuardProfilesForDevice`, both places of `ListWireGuardPeers`
-       (status and `blocking_revocation_id`) and its count query. The `COALESCE` MUST NOT be left out: in
-       `ListWireGuardProfilesForDevice` the row comes from a `LEFT JOIN` and is NULL for a device without a peer
-       row; `r.id <> ALL (NULL)` is NULL, which would make `EXISTS` false and the device unblocked. **Fail
+       (status and `blocking_revocation_id`) and its count query. The `COALESCE` MUST NOT be left out: a device
+       without a clearance row yields NULL, `r.id <> ALL (NULL)` is NULL, and `EXISTS` would be false. **Fail
        closed:** every Lock or Destroy request that is not `cancelled` and whose ID is not in the array blocks —
-       a request of any status, including a status this plan does not know, and every request of a device
-       without a peer row.
-    3. **Reinstate (amends decision 54).** In its transaction `ReinstatePeer` MUST first take the device row lock
-       (`LockDevice`, the lock `Revocations.Request` holds while it records a request) and only then run **one**
-       statement, `GetWireGuardLockState`, that returns for the device's requests with action `lock` or
-       `destroy`: `open` — one exists whose status is not in (`cancelled`, `rejected`, `failed`, `expired`,
-       `confirmed`); `destroyed` — a `destroy` with status `confirmed` exists; `blocking_ids` — the IDs of all
-       whose status is not `cancelled`, sorted. `open` → 409 `invalid_state`; `destroyed` → 409 `invalid_state`
-       (both as today; an unknown status counts as open, so it can never be cleared). Otherwise
-       `ReinstateWireGuardPeer` sets `lock_cleared_request_ids = blocking_ids` (the whole array is replaced, not
-       appended to), with the other effects of decision 54 unchanged (revocation columns cleared, `key_epoch +
-       1`, key retired). `blocking_ids` is then exactly the set of finished requests: `rejected`, `failed`,
-       `expired` and a `confirmed` Lock. The array is bounded by the number of Lock and Destroy requests the
-       device ever had. The reinstate clears for **this peer row only**; the device's rows in other profiles stay
-       blocked until each is reinstated (as before).
+       a request of any status, including a status this plan does not know, for a device with or without peer
+       rows, in every profile that exists or is created later.
+    3. **Clearing: one action per device (new).** `POST /api/v1/devices/{id}/reinstate-vpn` (no body;
+       `org_admin`, step-up, `ActionRunner`, audit `device.vpn_reinstated` with params `cleared` = number of
+       request IDs newly cleared and `peers` = number of peer rows that got a new epoch; not in the change-request
+       registry, decision 57). Use case `NetworkPeers.ReinstateDevice(ctx, deviceID)`. In its transaction it MUST
+       first take the device row lock (`LockDevice`, the lock `Revocations.Request` holds while it records a
+       request; no row → 404 `not_found`) and only then run **one** statement, `GetDeviceVPNLockState`, that
+       returns for the device's requests with action `lock` or `destroy`: `open` — one exists whose status is not
+       in (`cancelled`, `rejected`, `failed`, `expired`, `confirmed`); `destroyed` — a `destroy` with status
+       `confirmed` exists; `blocking_ids` — the IDs of all whose status is not `cancelled`, sorted; `cleared_ids`
+       — the stored array, `{}` without a row. Then, the first rule that matches:
+       - `open` → 409 `invalid_state`, detail `a Lock or Destroy of the device is under way` (an unknown status
+         counts as open, so it can never be cleared);
+       - `destroyed` → 409 `invalid_state`, detail `the device was destroyed; it returns only by a new
+         enrollment` — a confirmed Destroy can never be cleared;
+       - every ID of `blocking_ids` is in `cleared_ids` → 409 `invalid_state`, detail `no Lock or Destroy blocks
+         the device`;
+       - otherwise `UpsertDeviceVPNClearance` stores `cleared_request_ids = blocking_ids` (the whole array is
+         replaced), then `NetworkPeers.RenewForDevice` (decision 55: the immediate rotation of every non-revoked
+         peer row of the device — a new key wherever a key exists), then `StateChanged` for the device. → 200
+         `{"cleared": <n>, "peers": <n>}`, the two audit params.
+       `blocking_ids` is then exactly the set of finished requests: `rejected`, `failed`, `expired` and a
+       `confirmed` Lock. The array is bounded by the number of Lock and Destroy requests the device ever had.
+       One action admits the device again in every profile of whose audience it is, also in a profile created
+       afterwards: there it reports its first key and gets a row by decision 50 rule 3.
     4. **Why this is free of races.** A request is recorded under the device lock, so it is either committed
-       before `GetWireGuardLockState` runs (then it is `requested`, `open` is true, 409) or recorded after the
-       reinstate committed (then its ID is not in the array and it blocks). A status change by the issuer or the
+       before `GetDeviceVPNLockState` runs (then it is `requested`, `open` is true, 409) or recorded after the
+       clear committed (then its ID is not in the array and it blocks). A status change by the issuer or the
        worker takes no device lock, and needs none: a request that the statement saw finished stays finished, and
-       one it saw under way gave 409. The two checks and the ID list MUST come from the same statement.
-       **Isolation level.** The reinstate MUST run in a READ COMMITTED transaction (`ActionRunner.RunTx` over
+       one it saw under way gave 409. The checks and the ID lists MUST come from the same statement.
+       **Isolation level.** `ReinstateDevice` MUST run in a READ COMMITTED transaction (`ActionRunner.RunTx` over
        `OrgPool.InOrg`), never in REPEATABLE READ or a snapshot transaction (`InOrgSnapshot`): only under READ
        COMMITTED does the statement after `LockDevice` take a new snapshot and see a request that committed
-       while the reinstate waited for the lock. With a transaction snapshot it would not see that request: the reinstate would
-       answer 200 instead of 409 and raise the key epoch, while the unseen request keeps blocking the peer (its
-       ID is not in the array) — fail closed, but a result the administrator cannot understand.
-    5. **Only reinstate writes the column.** `ReinstateWireGuardPeer` is the only statement that names
-       `lock_cleared_request_ids` in a `SET` or `INSERT` list; a new row has `'{}'`. Revoke, both rotations,
-       `RenewForDevice` (decision 55) and `RecordKeys` (decision 50) leave it unchanged. Not enforced by column
-       grants, weighed: the worker may update `revocation_request.status` itself (migration `00020`), so taking
-       the column from the worker would not stop a worker that wants to lift a block.
-    6. **Decision 58, row by row (unchanged in effect).**
+       while the action waited for the lock. With a transaction snapshot it would not see that request: the
+       action would answer 200 instead of 409 and raise the key epochs, while the unseen request keeps blocking
+       the device (its ID is not in the array) — fail closed, but a result the administrator cannot understand.
+    5. **Peer `reinstate` (replaces that bullet of decision 54).** `POST
+       /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/reinstate` only ends an administrator's
+       revocation of that peer: it clears the three revocation columns and sets `key_epoch = key_epoch + 1`; a
+       stored key is appended to `retired_public_keys` and cleared. Not revoked → 409 `invalid_state`. It does
+       not read `revocation_request` and has no Lock or Destroy condition: a peer that is un-revoked while the
+       device is blocked has the status `lock_requested` and stays out of the list. The audit param `after` is
+       removed (`network_profile.peer_reinstated` keeps the profile name and the device). An administrator's
+       revocation stays a decision per profile; `reinstate-vpn` never ends one.
+    6. **Only `UpsertDeviceVPNClearance` writes the table**, and only `ReinstateDevice` calls it. Nothing deletes
+       a row except the device's cascade and the organization offboarding. Not enforced beyond the grants of
+       point 10, weighed: the worker may update `revocation_request.status` itself (migration `00020`), so no
+       grant would stop a worker that wants to lift a block; the worker gets `SELECT` only all the same.
+    7. **Decision 58, row by row (unchanged in effect).**
 
        | Request | Effect with decision 98 |
        | --- | --- |
-       | `requested`, `approved`, `issued`, `delivered` | blocks (its ID cannot be in the array: a reinstate is refused while it is under way) |
+       | `requested`, `approved`, `issued`, `delivered` | blocks (its ID cannot be in the array: the clear is refused while it is under way) |
        | `cancelled` | never blocks, whatever the array holds; the peer is back by itself with the key it had |
-       | `rejected`, `failed`, `expired`, `confirmed` Lock | blocks until a reinstate puts its ID into the array |
-       | `confirmed` Destroy | blocks for good: a reinstate is refused, so its ID never enters the array |
+       | `rejected`, `failed`, `expired`, `confirmed` Lock | blocks, in every profile, until `reinstate-vpn` puts its ID into the array |
+       | `confirmed` Destroy | blocks for good: `reinstate-vpn` is refused, so its ID never enters the array |
        | action `self_lock`, any status | never read by the predicate, never in the array |
-       | a request recorded after a reinstate | blocks: a new ID, whatever its `requested_at` says |
+       | a request recorded after a clear | blocks: a new ID, whatever its `requested_at` says |
        | a status this plan does not know | blocks and cannot be cleared |
 
-    7. **`blocking_revocation_id` (decision 52).** The newest request that satisfies the predicate, ordered by
-       `requested_at DESC, id DESC`. Here `requested_at` only picks which blocking request is shown; it decides
-       no block.
-    8. **`reinstate` audit param `after`** is `lock` whenever a blocking request existed for the row
-       (`blocking_ids` minus the row's previous array is not empty), also when the peer was revoked by an
-       administrator as well; else `revocation` (security review 1, low finding 3).
-    9. **Grants (security review to confirm).** Read-only on `revocation_request`, as before; no write, no new
-       policy, no new role.
-       - `paddock_compiler` runs the predicate in `ListWireGuardProfilesForDevice`. Its column grant changes from
-         (`organization_id`, `device_id`, `action`, `status`, `requested_at`) to (`organization_id`, `device_id`,
-         `action`, `status`, `id`): `id` is added because the predicate compares it, `requested_at` is revoked
-         because no compiler query reads it any more. Still five columns, still never the envelope, the reason,
-         the requester or the step-up data. The policy `network_compiler` (`FOR SELECT`, on
-         `current_setting('paddock.org_id')::uuid`) is unchanged. The compiler has `SELECT` on
-         `network_wireguard_peer` (table level, `00200`), which covers the new column.
-       - `paddock_worker` runs the same query for rule 1 of decision 50 and has `SELECT` on `revocation_request`
-         and on `network_wireguard_peer` since `00020` and `00200`: no change.
-       - `paddock_api` runs the export, the peer list and the reinstate and has `SELECT` on `revocation_request`
-         and `SELECT, UPDATE` on `network_wireguard_peer`: no change.
-    10. **No revocation code changes.** `server/internal/app/revocations.go`, `server/internal/domain/revocation/`,
-        `server/internal/revocationissuer/`, `pkg/revocation/`, `agent/internal/revoke/` and
-        `agent/cmd/paddock-revoke/` MUST NOT be changed. The rule relies on one property of that code as it is:
-        `Revocations.Request` records a Lock or Destroy while it holds the device row lock, and `InsertSelfLock`
-        is the only other insert and writes `self_lock` only.
+    8. **What people see (amends decision 52).** The peer status `lock_requested` and `blocking_revocation_id`
+       stay, computed with the predicate; `blocking_revocation_id` is the newest request that satisfies it,
+       ordered by `requested_at DESC, id DESC` (here `requested_at` only picks which request is shown). The
+       device's detail representation (`DeviceDetail`, not the list) gains the read-only, nullable
+       `vpn_blocking_revocation_id` with the same value, so that a device without any peer row shows its block.
+    9. **Portal (PDK-1191).** The device detail page shows, while `vpn_blocking_revocation_id` is set, an inline
+       alert that VPN access is blocked by that request (linked), and for `org_admin` the action *Reinstate VPN
+       access* (`ConfirmDialog`, typing the hostname; ADR 0018). The peer list's action on a `lock_requested`
+       row links to that device action; *Reinstate* in the peer list is offered only on `revoked` rows.
+    10. **Grants (security review to confirm).** Read-only on `revocation_request`, as before; no write, no new
+        policy on it, no new role.
+        - `paddock_compiler` runs the predicate in `ListWireGuardProfilesForDevice`. Its column grant on
+          `revocation_request` changes from (`organization_id`, `device_id`, `action`, `status`, `requested_at`)
+          to (`organization_id`, `device_id`, `action`, `status`, `id`): `id` is added because the predicate
+          compares it, `requested_at` is revoked because no compiler query reads it any more. Still five columns,
+          never the envelope, the reason, the requester or the step-up data. The policy `network_compiler` is
+          unchanged. It gets `SELECT` on `device_vpn_clearance`.
+        - `paddock_worker` runs the same query for rule 1 of decision 50; it reads `revocation_request` with its
+          grant of `00020` and gets `SELECT` on `device_vpn_clearance`.
+        - `paddock_api` runs the export, the peer list, the device detail and the clear; it reads
+          `revocation_request` with its grant of `00020` and gets `SELECT, INSERT, UPDATE` on
+          `device_vpn_clearance` (no `DELETE`).
+    11. **No revocation code changes.** `server/internal/app/revocations.go`,
+        `server/internal/domain/revocation/`, `server/internal/revocationissuer/`, `pkg/revocation/`,
+        `agent/internal/revoke/` and `agent/cmd/paddock-revoke/` MUST NOT be changed. The rule relies on one
+        property of that code as it is: `Revocations.Request` records a Lock or Destroy while it holds the device
+        row lock, and `InsertSelfLock` is the only other insert and writes `self_lock` only.
 
-### §6.3 as amended (migration `00202`, PDK-1345; `00200` is not edited)
+### §6.3 and §6.4 as amended (migration `00202`, PDK-1345; `00200` is not edited)
 
 ```sql
-ALTER TABLE network_wireguard_peer
-  ADD COLUMN lock_cleared_request_ids uuid[] NOT NULL DEFAULT '{}'  -- written by reinstate only (decision 98)
-    CHECK (array_position(lock_cleared_request_ids, NULL) IS NULL),  -- a NULL element makes `<> ALL` NULL for
-                                                                     -- every request and would unblock them all
-  DROP COLUMN lock_cleared_at;
+ALTER TABLE network_wireguard_peer DROP COLUMN lock_cleared_at;
+
+CREATE TABLE device_vpn_clearance (
+  device_id uuid PRIMARY KEY,
+  organization_id uuid NOT NULL,
+  cleared_request_ids uuid[] NOT NULL
+    CHECK (array_position(cleared_request_ids, NULL) IS NULL),  -- a NULL element makes `<> ALL` NULL for every
+                                                                -- request and would unblock them all
+  updated_at timestamptz NOT NULL DEFAULT now(),                -- for people; MUST NOT appear in a predicate
+  updated_by uuid,
+  FOREIGN KEY (organization_id, device_id) REFERENCES device_org_key (organization_id, id) ON DELETE CASCADE
+);
+ALTER TABLE device_vpn_clearance ENABLE ROW LEVEL SECURITY;
+ALTER TABLE device_vpn_clearance FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant ON device_vpn_clearance TO paddock_api, paddock_compiler, paddock_worker
+  USING (organization_id = current_setting('paddock.org_id')::uuid)
+  WITH CHECK (organization_id = current_setting('paddock.org_id')::uuid);
+GRANT SELECT, INSERT, UPDATE ON device_vpn_clearance TO paddock_api;
+GRANT SELECT ON device_vpn_clearance TO paddock_compiler, paddock_worker;
+INSERT INTO offboarding_table (table_name, delete_order) VALUES ('device_vpn_clearance', 689);  -- below device (690)
+
 REVOKE SELECT (requested_at) ON revocation_request FROM paddock_compiler;
 GRANT SELECT (id) ON revocation_request TO paddock_compiler;
 ```
 
 ```sql
--- name: GetWireGuardLockState :one   (run after LockDevice, in the reinstate transaction)
+-- name: GetDeviceVPNLockState :one   (run after LockDevice, in the transaction of ReinstateDevice)
 SELECT
   COALESCE(bool_or(r.status NOT IN ('cancelled','rejected','failed','expired','confirmed')), false)::bool AS open,
   COALESCE(bool_or(r.action = 'destroy' AND r.status = 'confirmed'), false)::bool AS destroyed,
-  COALESCE(array_agg(r.id ORDER BY r.id) FILTER (WHERE r.status <> 'cancelled'), '{}')::uuid[] AS blocking_ids
+  COALESCE(array_agg(r.id ORDER BY r.id) FILTER (WHERE r.status <> 'cancelled'), '{}')::uuid[] AS blocking_ids,
+  COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c WHERE c.device_id = @device_id),
+           '{}')::uuid[] AS cleared_ids
 FROM revocation_request r
 WHERE r.device_id = @device_id AND r.action IN ('lock','destroy');
 
--- name: ReinstateWireGuardPeer :exec   (as today, with)
---   lock_cleared_request_ids = @cleared_request_ids::uuid[]      in place of      lock_cleared_at = now()
+-- name: UpsertDeviceVPNClearance :exec
+INSERT INTO device_vpn_clearance (device_id, organization_id, cleared_request_ids, updated_by)
+VALUES (@device_id, @organization_id, @cleared_request_ids::uuid[], sqlc.narg(updated_by))
+ON CONFLICT (device_id) DO UPDATE SET cleared_request_ids = EXCLUDED.cleared_request_ids,
+  updated_at = now(), updated_by = EXCLUDED.updated_by;
+
+-- ReinstateWireGuardPeer: as today without `lock_cleared_at = now()`. GetWireGuardLockState is removed.
 ```
 
-No change to the admin API, the bundle, the export format or an audit code. Where decisions 49, 54 and 58 and §6.3
-name `lock_cleared_at`, read this amendment.
+```
+POST /api/v1/devices/{id}/reinstate-vpn                → 200 {cleared, peers} | 409 invalid_state | 404 not_found
+POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/reinstate   → 200 peer | 409 invalid_state (not revoked)
+DeviceDetail gains read-only vpn_blocking_revocation_id (uuid, nullable)
+Audit code (new): device.vpn_reinstated {cleared, peers}; network_profile.peer_reinstated loses the param `after`
+```
+
+No change to the bundle or the export format. Where decisions 49, 54 and 58 and §6.3 name `lock_cleared_at` or a
+reinstate that ends a Lock block, read this amendment.
 
 ### Additions to §8, §9, §11 and §12
 
 - **§8 integration (PDK-1345).** The fixtures MUST set `requested_at` explicitly, not from the database clock.
-  1. *API clock behind:* a finished Lock, reinstate, then a new Lock whose `requested_at` is one hour **before**
-     the database's `now()` and before the first request's → the peer is out of the export and out of
-     `ListWireGuardProfilesForDevice`, status `lock_requested`.
+  1. *API clock behind:* a finished Lock, `reinstate-vpn`, then a new Lock whose `requested_at` is one hour
+     **before** the database's `now()` and before the first request's → the peer is out of the export and out of
+     `ListWireGuardProfilesForDevice`, status `lock_requested`, `vpn_blocking_revocation_id` = the new request.
   2. *API clock ahead:* a `confirmed` Lock whose `requested_at` is one hour **after** the database's `now()`,
-     reinstate → 200, the peer is not blocked, and it is in the export once its new key was reported.
-  3. *Concurrent, request first:* a transaction holds the device lock and inserts a `requested` Lock; a reinstate
-     started meanwhile waits, and after the commit answers 409 `invalid_state`; the array is unchanged.
-  4. *Concurrent, reinstate first:* the reinstate holds the device lock; `Revocations.Request` (the real use
-     case) started meanwhile waits; after both committed the peer is blocked by the new request.
-  5. Every row of the table in decision 98 point 6, for the export, the compiler query (as `paddock_compiler`)
-     and the peer-list status; `self_lock` in every status.
-  6. A device **without** a peer row and with a `confirmed` Lock gets no WireGuard entry (the `COALESCE` case);
-     its reported key is ignored (decision 50 rule 1).
-  7. Two finished requests, reinstate → the array holds both IDs; a third request, finished, blocks again; the
-     next reinstate → three IDs.
-  8. `GetWireGuardLockState` for a device without any request → `open` false, `destroyed` false, `blocking_ids`
-     `{}`; with only `cancelled` and `self_lock` requests → the same. (That an unknown status counts as open is
-     not testable, because the table's status check admits no other value; it follows from the binding `NOT IN`
-     form of the statement and is checked in review.)
-  9. After revoke, `rotate-key`, `rotate-keys`, a hand-over with `rotate_vpn_keys`, a resolved quarantine and a
-     reported key, `lock_cleared_request_ids` is what it was; a row inserted by `RecordKeys` has `'{}'`.
-  10. `paddock_compiler` can select `id` and cannot select `requested_at`, `envelope`, `reason` or `requested_by`
-      of `revocation_request` (permission denied), and sees no row of another organization
-      (`TestCompilerRevocationColumns` of PDK-1187 is changed to these columns, not weakened).
-  11. Reinstate of a peer that is revoked by an administrator and blocked by a finished Lock → audit param
-      `after: "lock"`.
-  12. An `UPDATE` that sets `lock_cleared_request_ids = ARRAY[NULL]::uuid[]`, and one that appends NULL to a
-      filled array, fail with a check violation (as superuser).
-  13. Inside the reinstate's transaction `SHOW transaction_isolation` is `read committed` (asserted in the
-      concurrent test 3, where the waiting reinstate must see the request that committed meanwhile).
-- **§9, F-12-10 (org_admin, the gateway's operator; decision 98).** Given a device whose peer was reinstated after
-  a finished Lock, when an `org_admin` requests a new Lock for the device — whatever the clocks of the API host and
-  the database say — then the next fetch of the peer list by the gateway does not contain the device, the portal's
-  peer list shows it as `lock_requested` with the new request, and `reinstate` answers 409 until that request is
-  finished.
+     `reinstate-vpn` → 200, the device is not blocked, and it is in the export once its new key was reported.
+  3. *Concurrent, request first:* a transaction holds the device lock and inserts a `requested` Lock; a
+     `reinstate-vpn` started meanwhile waits, and after the commit answers 409 `invalid_state`; no clearance row
+     was written. Inside the action `SHOW transaction_isolation` is `read committed`.
+  4. *Concurrent, clear first:* `reinstate-vpn` holds the device lock; `Revocations.Request` (the real use case)
+     started meanwhile waits; after both committed the device is blocked by the new request.
+  5. Every row of the table in point 7, for the export, the compiler query (as `paddock_compiler`), the
+     peer-list status and `vpn_blocking_revocation_id`; `self_lock` in every status.
+  6. *No peer row, later profile:* a device without any peer row and with a `rejected` Destroy gets no WireGuard
+     entry and its reported key is ignored; `reinstate-vpn` → 200 with `peers: 0`; a WireGuard profile created
+     **afterwards** for every device renders an entry for it, its reported key gets a row and an address, and it
+     is in that profile's export.
+  7. *Several profiles:* a device with peer rows in two profiles and an `expired` Lock is out of both exports;
+     one `reinstate-vpn` → both rows have a higher epoch and no key, the previous keys are in
+     `retired_public_keys`, audit `device.vpn_reinstated` with `peers: 2`; after the new keys were reported the
+     device is in both exports.
+  8. A `confirmed` Destroy → `reinstate-vpn` 409 `invalid_state`, no clearance row; a device without a blocking
+     request, and a second `reinstate-vpn` directly after a successful one → 409 `invalid_state`.
+  9. Two finished requests, clear → the array holds both IDs; a third request, finished, blocks again; the next
+     clear → three IDs.
+  10. Peer `reinstate` on a revoked peer of a device with an `expired` Lock → 200, status `lock_requested`, not
+      in the export, the clearance unchanged; on a peer that is not revoked → 409 `invalid_state`.
+  11. No clearance row is written or changed by revoke, peer `reinstate`, `rotate-key`, `rotate-keys`, a
+      hand-over, a resolved quarantine or a reported key.
+  12. An `INSERT` with `ARRAY[NULL]::uuid[]` and an `UPDATE` that appends NULL fail with a check violation (as
+      superuser).
+  13. Grants: `paddock_compiler` can select `id` and cannot select `requested_at`, `envelope`, `reason` or
+      `requested_by` of `revocation_request` (`TestCompilerRevocationColumns` of PDK-1187 is changed to these
+      columns, not weakened); `paddock_compiler` and `paddock_worker` can select and cannot insert, update or
+      delete `device_vpn_clearance`; no role reads a row of another organization, and a read without
+      `paddock.org_id` fails.
+  14. `reinstate-vpn`: `org_operator`, `org_auditor` and an API token → 403; without step-up → 403
+      `step_up_required`; a device of another organization → 404 `not_found`; each attempt one audit event.
+  15. Organization offboarding deletes the rows of `device_vpn_clearance` (the offboarding completeness test).
+- **§8 gates.** `wireguard_peers_test.go` (PDK-1192): the Lock cases use `reinstate-vpn`; the role-matrix and
+  step-up gates cover the new operation.
+- **§9, F-12-10 (org_admin, the gateway's operator; decision 98).** Given a device whose VPN access was reinstated
+  after a finished Lock, when an `org_admin` requests a new Lock for the device — whatever the clocks of the API
+  host and the database say — then the next fetch of the peer list by the gateway does not contain the device, the
+  portal shows the block on the device page and in the peer list with the new request, and *Reinstate VPN access*
+  answers 409 until that request is finished.
+- **§9, F-12-11 (org_admin; decision 98).** Given a device that is blocked by a rejected Destroy, when an
+  `org_admin` uses *Reinstate VPN access* on the device page once, then the device gets every WireGuard profile of
+  its audience again, with a new key where it had one, including a profile created later, and no further action
+  per profile is needed; the audit trail shows `device.vpn_reinstated`.
 - **§11 (stop conditions).** A code path other than `Revocations.Request` inserts a request with action `lock` or
   `destroy`, or `Revocations.Request` does not hold the device row lock when it inserts; the criteria cannot be met
-  without changing a path named in decision 98 point 10; `REVOKE SELECT (requested_at)` leaves a compiler query
-  that still needs the column; the reinstate's transaction is not READ COMMITTED, or `RunTx` cannot give one.
-- **§12 (open point, not new).** A device that has a finished Lock and **no** peer row in a profile is blocked for
-  that profile and cannot be reinstated there (decision 54: 404 without a peer row); this holds since decision 58
-  and is unchanged. Default: unchanged in alpha.13; such a device gets VPN access again by a new enrollment. Whether
-  an administrator should be able to clear it needs a maintainer decision.
+  without changing a path named in point 11; `REVOKE SELECT (requested_at)` leaves a compiler query that still
+  needs the column; the transaction of `ReinstateDevice` is not READ COMMITTED, or `RunTx` cannot give one;
+  `device_org_key` does not have the device at the time a clearance is written.
+- **§12.** The open point of the first form of this amendment (a device without a peer row could not be
+  reinstated) is closed by point 3. Accepted: a clear is all-or-nothing for a device; an administrator who wants
+  the device back in one profile only revokes its peers in the others.
