@@ -461,6 +461,16 @@ func TestNetworkProfileOneNameSpace(t *testing.T) {
 		t.Fatalf("stored name %q, %v", got.Name, err)
 	}
 
+	if got := w.failedEvents(t, w.org, audit.CodeNetworkProfileCreated, "name_taken"); got != 3 {
+		t.Fatalf("%d refused create events, want 3", got)
+	}
+	if got := w.failedEvents(t, w.org, audit.CodeNetworkProfileUpdated, "name_taken"); got != 2 {
+		t.Fatalf("%d refused update events, want 2", got)
+	}
+	if err := w.super.QueryRow(context.Background(), `SELECT count(*) FROM network_wireguard_profile WHERE organization_id = $1 AND name = 'home'`, w.org).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("%d WireGuard rows named home, %v", rows, err)
+	}
+
 	// A device-group Wi-Fi profile alone blocks the name for WireGuard as well.
 	if _, err := w.n.CreateWiFiProfile(w.admin, w.wifiInput(t, "lab", &group)); err != nil {
 		t.Fatal(err)
@@ -591,6 +601,13 @@ func TestNetworkProfileInterfaceNamePerOrganization(t *testing.T) {
 	other := stepped(w.otherOrg(t), principal.RoleOrgAdmin)
 	if _, err := w.n.CreateWireGuardProfile(other, wireGuardInput("beta")); err != nil {
 		t.Fatalf("same interface name in another organization: %v", err)
+	}
+	// The IDs are global primary keys; release them for the next test.
+	if err := w.n.DeleteWireGuardProfile(w.admin, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.n.DeleteWireGuardProfile(other, second); err != nil {
+		t.Fatal(err)
 	}
 }
 

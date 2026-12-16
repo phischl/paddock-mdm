@@ -2403,7 +2403,7 @@ export interface paths {
         /**
          * @description Roles: org_admin. Defines the profile; its devices receive it with their next bundle. A body that breaks the
          *     validation rules, carries an unknown field, or names a device group, configuration secret or CA certificate the
-         *     organization does not have is 422 invalid_request; a name in use by a Wi-Fi profile of the organization (Wi-Fi and WireGuard profiles share their names) is 409 name_taken; when the interface name derived from the new profile's ID equals that of another WireGuard profile of the organization, nothing is stored and the answer is 409 conflict ("send the request again"). Needs a
+         *     organization does not have is 422 invalid_request; a name in use by another WireGuard profile or by a Wi-Fi profile of the organization (Wi-Fi and WireGuard profiles share their names) is 409 name_taken; when the interface name derived from the new profile's ID equals that of another WireGuard profile of the organization, nothing is stored and the answer is 409 conflict ("send the request again"). Needs a
          *     step-up within the last 5 minutes (403 step_up_required); API tokens never have one. Not available through a
          *     change request.
          */
