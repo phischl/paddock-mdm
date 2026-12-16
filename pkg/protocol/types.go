@@ -871,3 +871,18 @@ type SoftwareItem struct {
 	Error          string `json:"error,omitempty"`
 	Scope          string `json:"scope,omitempty"`
 }
+
+// NetworkHealth is the network state of the device in the check-in health (health.network, plan M22 §6.1): the
+// public key the device holds for each of its WireGuard profiles. The server stores the keys (ADR 0066 decision 3,
+// PDK-1345); the private keys never leave the device.
+type NetworkHealth struct {
+	WireGuard []WireGuardKey `json:"wireguard"`
+}
+
+// WireGuardKey is the device's public key of one WireGuard profile, standard base64 of 32 bytes, with the key epoch of
+// the bundle it was created for (ADR 0066 decision 2).
+type WireGuardKey struct {
+	ProfileID string `json:"profile_id"`
+	PublicKey string `json:"public_key"`
+	KeyEpoch  int64  `json:"key_epoch"`
+}

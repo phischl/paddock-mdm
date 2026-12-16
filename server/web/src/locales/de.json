@@ -690,6 +690,11 @@
       "completed": "Das Konfigurations-Rollout wurde abgeschlossen",
       "stalled": "Die aktuelle Welle des Konfigurations-Rollouts kommt seit {stall_warning_hours, number} Stunden nicht voran: {waiting, number} Geräte warten auf ihr Wartungsfenster, {awaiting_retry, number} auf eine erfolgreiche Wiederholung"
     },
+    "network_profile": {
+      "created": "{actor} hat das Netzwerkprofil {name} ({kind}) angelegt",
+      "updated": "{actor} hat das Netzwerkprofil {name} ({kind}) geändert",
+      "deleted": "{actor} hat das Netzwerkprofil {name} ({kind}) gelöscht"
+    },
     "config_secret": {
       "created": "{actor} hat das Konfigurationsgeheimnis {name} gespeichert",
       "rotated": "{actor} hat den Wert des Konfigurationsgeheimnisses {name} ersetzt (Version {version})",
@@ -2930,7 +2935,9 @@
       "fleetd_silent": "fleetd schweigt",
       "agent_binary_changed": "Agent-Binärdatei unbekannt",
       "reboot_overdue": "Neustart überfällig",
-      "bundle_too_large": "Konfiguration zu groß"
+      "bundle_too_large": "Konfiguration zu groß",
+      "trigger_failed": "Änderungsauslöser fehlgeschlagen",
+      "secrets_carried": "Älteres Netzwerkprofil"
     },
     "action": {
       "stale_warning": "Gerät öffnen",
@@ -2957,7 +2964,9 @@
       "fleetd_silent": "Gerät öffnen",
       "agent_binary_changed": "Gerät öffnen",
       "reboot_overdue": "Gerät öffnen",
-      "bundle_too_large": "Gerät öffnen"
+      "bundle_too_large": "Gerät öffnen",
+      "trigger_failed": "Gerät öffnen",
+      "secrets_carried": "Gerät öffnen"
     },
     "more": "+{count}",
     "empty": {
