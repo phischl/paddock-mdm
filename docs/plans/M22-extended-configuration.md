@@ -1571,7 +1571,7 @@ its warnings belong to the new bundle and must not be skipped.
 
 ## Amendment 2026-12-16 b (WireGuard interface name, one name space for Wi-Fi and WireGuard, IPv4-only tunnel DNS)
 
-Source: PDK-1188 review 1 (PDK-1403; finding 4 on `dns=`), main §M35. Decisions 94–96 and the note 89b. They amend
+Source: PDK-1188 review 1 (PDK-1403; finding 4 on `dns=`), main §M35 and main's answers on pull request #901. Decisions 94–97 and the note 89b. They amend
 §6.5, decision 25, decision 27 and decision 31; nothing else changes. Tickets: PDK-1188 (agent part, in its open fix
 round), PDK-1187a (server part, new), PDK-1191 and PDK-1192 (one addition each), PDK-1403 (closed by PDK-1188).
 ADR 0063 and ADR 0066 are unchanged: ADR 0066 decision 5 already makes a WireGuard profile's name unique in the
@@ -1652,7 +1652,32 @@ organization, and neither ADR fixes the interface name or the DNS form.
       that carries such an entry as `invalid_spec` (nothing is written, existing files stay).
     - The agent writes every entry of `dns`, in the bundle's order, to `[ipv4] dns=`; the IPv4 filter in
       `renderWireGuard` is removed. The line is omitted when `dns` is empty. There is no `ipv6.dns` key.
-    - `peer.allowed_ips` is unchanged by this decision (open point below).
+    - Confirmed by main on 2026-12-16 (pull request #901).
+97. **Allowed IPs of a WireGuard profile are IPv4 CIDRs (amends decision 27; main on pull request #901).** For
+    the reason of decision 96 an IPv6 CIDR in `peer.allowed_ips` installs no route: with `[ipv6] method=disabled`
+    NetworkManager adds no IPv6 route for the tunnel, so the entry promises traffic through the VPN that leaves
+    the device outside it. It is refused instead of explained in a runbook.
+    - `bundle.ValidateAllowedIPs` (`pkg/bundle/network.go`) accepts an entry only when `netip.ParsePrefix`
+      succeeds, the prefix is in network form and `Prefix.Addr().Is4()` is true; every other entry gets the one
+      error `allowed_ips: "<value>" is not an IPv4 CIDR in network form` (it replaces the present text). An
+      IPv4-mapped IPv6 prefix is refused. The bounds (1 to 32 entries) are unchanged. Through the shared function
+      the admin API returns 422 `invalid_request` with the detail `peer.allowed_ips: "<value>" is not an IPv4 CIDR
+      in network form`, whatever `autoconnect` is, and an agent refuses a section with such an entry as
+      `invalid_spec`.
+    - **Relation to the default-route rule (decision 27; PDK-1187 fix round 1).** `ValidateWireGuardPeer` keeps
+      its order: `ValidateAllowedIPs` runs before the `autoconnect` check. `::/0` and every IPv6 split
+      (`::/1` with `8000::/1`) are therefore refused by decision 97 before the default-route rule is reached,
+      with or without `autoconnect`. The default-route rule stays in force for IPv4 exactly as built: `0.0.0.0/0`
+      and every set that covers all IPv4 addresses require `autoconnect: false`. `bundle.DefaultRoute` is not
+      changed: it is an exported pure function, its IPv6 half stays correct for any caller that passes an
+      unvalidated list, and its unit tests (IPv6 splits included) stay as they are. Only the error text of the
+      `autoconnect` check changes, to `autoconnect must be false when peer.allowed_ips cover every IPv4 address
+      (such as 0.0.0.0/0)`. Tests that sent `::/0` or an IPv6 split through `ValidateWireGuardPeer` or the admin
+      API to prove the default-route rule are changed to expect the refusal of decision 97; they MUST NOT be
+      deleted.
+    - **Accepted:** the pair `0.0.0.0/0, ::/0` that administrators copy from `wg-quick` files is refused; the
+      detail names the entry, and the portal's hint says that only IPv4 networks go through the tunnel.
+    - Existing rows: none (decision 95). An IPv6 tunnel is ticket PDK-1406 (alpha.14; ADR 0066 amendment).
 89b. **Note on decision 89 (carried CA certificates).** A resource is carried only when sealing one of its secrets
     fails (decision 87). A `wpa_eap` profile names no secret (decision 27), so it is never carried and the `ca`
     field of a copy row is never written for it: the carried-CA branch of decision 89 is unreachable by design in
@@ -1709,24 +1734,28 @@ func wireGuardInterface(profileID string) string
 
 Admin API (`api/openapi/admin.yaml`): the descriptions of the create and update operations of Wi-Fi and WireGuard
 profiles name the 409 `name_taken` for a name the other kind uses; `NetworkWireGuardProfileWrite.dns` is described as
-"IPv4 addresses of DNS servers for the tunnel; the tunnel is IPv4 only". No schema, path or status code is added.
+"IPv4 addresses of DNS servers for the tunnel; the tunnel is IPv4 only", and `NetworkWireGuardPeer.allowed_ips` as
+"1 to 32 IPv4 CIDRs in network form; IPv6 CIDRs are refused because the tunnel is IPv4 only". No schema, path or status code is added.
 
 Portal (PDK-1191): on 409 `name_taken` the Wi-Fi form shows the message key `network.wifi.nameTaken` ("This name is
 already used by a Wi-Fi profile of the same scope or by a VPN profile.") and the WireGuard form
 `network.wireguard.nameTaken` ("This name is already used by another VPN profile or by a Wi-Fi profile.") as an
-inline alert at the name field, in both locales; the portal MUST NOT parse the problem detail.
+inline alert at the name field, in both locales; the portal MUST NOT parse the problem detail. The WireGuard form
+has the field hints `network.wireguard.dnsHint` ("IPv4 addresses only. The VPN tunnel carries IPv4.") and
+`network.wireguard.allowedIpsHint` ("IPv4 networks in CIDR form, for example 10.20.0.0/16. IPv6 networks are not
+supported: the VPN tunnel carries IPv4 only."); a 422 `invalid_request` is shown as an inline alert at the form.
 
 ### Ownership and order
 
 | Ticket | Part |
 | --- | --- |
-| PDK-1188 (open fix round) | Decision 94 (interface name, both claim rules), decision 96 in `pkg/bundle` and in the renderer, the golden files. Closes PDK-1403 |
-| PDK-1187a (new; after PDK-1187 and PDK-1188) | Decision 95 on the server; the OpenAPI texts; the server test of decision 96 |
-| PDK-1191 | The two message keys |
-| PDK-1192 | Acceptance cases for decisions 95 and 96; the interface name read from NetworkManager; the runbook sentences |
+| PDK-1188 (open fix round) | Decision 94 (interface name, both claim rules), decisions 96 and 97 in `pkg/bundle`, decision 96 in the renderer, the golden files. Closes PDK-1403 |
+| PDK-1187a (new; after PDK-1187 and PDK-1188) | Decision 95 on the server; the OpenAPI texts; the server tests of decisions 96 and 97 |
+| PDK-1191 | The four message keys |
+| PDK-1192 | Acceptance cases for decisions 95, 96 and 97; the interface name read from NetworkManager; the runbook sentences |
 | PDK-1346 | No change |
 
-PDK-1188 MUST contain decisions 94 and 96 when it merges. If it merged without them, PDK-1403 implements them as a
+PDK-1188 MUST contain decisions 94, 96 and 97 when it merges. If it merged without them, PDK-1403 implements them as a
 bug fix that MUST merge before PDK-1346 starts. PDK-1187a MUST merge before the release regression of alpha.13.
 
 ### Additions to §8, §9, §11 and §12
@@ -1736,14 +1765,18 @@ bug fix that MUST merge before PDK-1346 starts. PDK-1187a MUST merge before the 
   `0193c1a2-7b3c-7d4e-8f90-000000012156` and `0193c1a2-7b3c-7d4e-8f90-0000000192d3`, both `wg-81f15e0f`) → both
   `name_conflict`, no write and no `nmcli` call for them, a third entry applies; a held WireGuard profile with
   an existing keyfile and a Wi-Fi entry of the same name → both held, the keyfile unchanged byte for byte;
-  `ValidateWireGuardPeer` with `fd00::53`, `::ffff:10.0.0.1` and `10.0.0.1` (refused, refused, accepted).
+  `ValidateWireGuardPeer` with `fd00::53`, `::ffff:10.0.0.1` and `10.0.0.1` (refused, refused, accepted);
+  `ValidateAllowedIPs` with `fd00::/8`, `::/0`, `::ffff:10.0.0.0/104`, `10.0.0.1/8` and `10.0.0.0/8` (refused four
+  times with the text of decision 97, accepted); `ValidateWireGuardPeer` with `autoconnect: false` and `::/0` →
+  the error of decision 97; with `autoconnect: true` and `0.0.0.0/1, 128.0.0.0/1` → the default-route error.
 - **§8 integration (PDK-1187a):** Wi-Fi then WireGuard of one name, and the reverse, on create and on rename → 409
   `name_taken` with the detail of decision 95 and one audit event with error code `name_taken`; an organization-wide
   and a device-group Wi-Fi profile of one name → both 201; a CA certificate named like a Wi-Fi and like a WireGuard
   profile → 201; two concurrent creates of one name, one per kind → exactly one 201; a second organization may use
-  the same name for the other kind; `dns: ["fd00::53"]` → 422 `invalid_request`.
+  the same name for the other kind; `dns: ["fd00::53"]` → 422 `invalid_request`; `peer.allowed_ips: ["10.0.0.0/8",
+  "fd00::/8"]` → 422 `invalid_request`.
 - **§8 gates (PDK-1192):** `network_profiles_test.go` gains the cross-kind 409 in both directions and the 422 for
-  an IPv6 DNS server.
+  an IPv6 DNS server and for an IPv6 CIDR in `peer.allowed_ips`.
 - **§9, F-12-5 (org_admin; decision 95).** Given a WireGuard profile `office`, when an `org_admin` creates or
   renames a Wi-Fi profile to `office` through the API or the portal, then the API answers 409 `name_taken` with the
   detail naming the WireGuard profile, the portal shows `network.wifi.nameTaken` at the name field, nothing is
@@ -1759,10 +1792,13 @@ bug fix that MUST merge before PDK-1346 starts. PDK-1187a MUST merge before the 
 - **§9, F-12-8 (org_admin; decision 96).** Given a WireGuard profile form, when an `org_admin` saves it with the
   DNS server `fd00::53`, then the API answers 422 `invalid_request` with `dns: "fd00::53" is not an IPv4 address`
   and the portal shows the refusal at the form; with `10.0.0.1` the device's keyfile has `dns=10.0.0.1;`.
+- **§9, F-12-9 (org_admin; decision 97).** Given a WireGuard profile form, when an `org_admin` saves it with the
+  allowed IPs `0.0.0.0/0` and `::/0` and `autoconnect` off, then the API answers 422 `invalid_request` with
+  `peer.allowed_ips: "::/0" is not an IPv4 CIDR in network form`, the portal shows the refusal at the form, and
+  nothing is stored; with `0.0.0.0/0` alone and `autoconnect` off the profile is saved; with `0.0.0.0/0` alone and
+  `autoconnect` on the API answers 422 with the default-route detail.
 - **§11 (stop conditions).** `current_setting('paddock.org_id')` is not set in the transaction that runs the
   network use cases; a test vector of this amendment does not reproduce.
-- **§12 (open points).** (1) `peer.allowed_ips` still accepts IPv6 CIDRs, and the `autoconnect` rule of decision 27
-  names `::/0`, although the tunnel is IPv4 only and installs no IPv6 route. Default: unchanged in alpha.13, because
-  a refusal would also reject the common `0.0.0.0/0, ::/0` pair that administrators copy from `wg-quick` files; the
-  runbook `network-profiles.md` states that IPv6 destinations do not go through the tunnel. (2) An IPv6 tunnel
-  address (option b of decision 96) is not planned; it needs a maintainer decision and an amendment of ADR 0066.
+- **§12 (open points).** None from this amendment. An IPv6 tunnel address (option b of decision 96), which would
+  lift decisions 96 and 97, is not part of M22: ticket PDK-1406 (alpha.14) prepares the amendment of ADR 0066 and the
+  plan and needs a maintainer decision.
