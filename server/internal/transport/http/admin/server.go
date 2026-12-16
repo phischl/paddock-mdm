@@ -451,7 +451,7 @@ func NewHandler(d Deps) http.Handler {
 		})
 	adminapi.HandlerWithOptions(strict, adminapi.StdHTTPServerOptions{
 		BaseRouter:       api,
-		Middlewares:      []adminapi.MiddlewareFunc{refuseUnknownNetworkFields, s.refuseHead, s.csrf, s.mcpGuard, limitBody},
+		Middlewares:      []adminapi.MiddlewareFunc{s.refuseUnknownNetworkFields, s.refuseHead, s.csrf, s.mcpGuard, limitBody},
 		ErrorHandlerFunc: s.rejected,
 	})
 	api.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { httpx.WriteProblem(w, r, problem.NotFound) })

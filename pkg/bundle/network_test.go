@@ -157,3 +157,55 @@ func TestNetworkSecretReferences(t *testing.T) {
 		t.Fatal("a bundle without a network section names secrets")
 	}
 }
+
+// TestDefaultRoute is the default-route rule of plan M22 decision 27 with PDK-1187 review 1: allowed IPs that together
+// cover every IPv4 or every IPv6 address count as a default route, however they are split.
+func TestDefaultRoute(t *testing.T) {
+	for _, tc := range []struct {
+		ips  []string
+		want bool
+	}{
+		{[]string{"0.0.0.0/0"}, true},
+		{[]string{"::/0"}, true},
+		{[]string{"0.0.0.0/1", "128.0.0.0/1"}, true},
+		{[]string{"::/1", "8000::/1"}, true},
+		{[]string{"128.0.0.0/1", "10.0.0.0/8", "0.0.0.0/2", "64.0.0.0/2"}, true},
+		{[]string{"0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/2"}, true},
+		{[]string{"0.0.0.0/1", "128.0.0.0/2"}, false},
+		{[]string{"0.0.0.0/1", "8000::/1"}, false},
+		{[]string{"::/1", "128.0.0.0/1"}, false},
+		{[]string{"10.0.0.0/8", "192.168.0.0/16"}, false},
+		{[]string{"0.0.0.0/1", "128.0.0.0/1"}[:1], false},
+		{nil, false},
+	} {
+		if got := DefaultRoute(tc.ips); got != tc.want {
+			t.Errorf("DefaultRoute(%v) = %v, want %v", tc.ips, got, tc.want)
+		}
+	}
+	peer := NetworkWireGuardPeer{PublicKey: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", Endpoint: "vpn.example.org:51820",
+		AllowedIPs: []string{"0.0.0.0/1", "128.0.0.0/1"}}
+	if err := ValidateWireGuardPeer(peer, nil, true); err == nil || !strings.Contains(err.Error(), "autoconnect must be false") {
+		t.Errorf("split IPv4 default route with autoconnect: %v", err)
+	}
+	peer.AllowedIPs = []string{"::/1", "8000::/1"}
+	if err := ValidateWireGuardPeer(peer, nil, true); err == nil {
+		t.Error("split IPv6 default route with autoconnect accepted")
+	}
+	if err := ValidateWireGuardPeer(peer, nil, false); err != nil {
+		t.Errorf("split IPv6 default route without autoconnect: %v", err)
+	}
+}
+
+// TestValidateSSIDControlCharacters: an SSID with a byte below 0x20 or 0x7f is refused; other bytes pass.
+func TestValidateSSIDControlCharacters(t *testing.T) {
+	for _, ssid := range []string{"Office\n", "Off\x00ice", "\tOffice", "Office\x7f", "Office\x1f"} {
+		if err := ValidateSSID(ssid); err == nil || !strings.Contains(err.Error(), "control characters") {
+			t.Errorf("ValidateSSID(%q) = %v, want a control character refusal", ssid, err)
+		}
+	}
+	for _, ssid := range []string{"Office", "Büro WLAN", "x y~", "\x80\xff"} {
+		if err := ValidateSSID(ssid); err != nil {
+			t.Errorf("ValidateSSID(%q) = %v", ssid, err)
+		}
+	}
+}

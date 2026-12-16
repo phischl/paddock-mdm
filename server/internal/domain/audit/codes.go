@@ -2132,7 +2132,7 @@ var registry = map[Code]Definition{
 		Description: "An administrator deleted a network profile after a step-up (kind, name); its devices remove it with their next bundle. Deleting a WireGuard profile ends its peers; peers is their number.",
 		Params:      []string{"kind", "name", "peers"},
 		Outcomes:    adminOutcomes,
-		Note:        "peers only for a WireGuard profile. Failure with in_use for a CA certificate a Wi-Fi profile names, not_found for an unknown profile; denied with step_up_required without a fresh step-up.",
+		Note:        "peers only for a WireGuard profile. Failure with in_use for a CA certificate a Wi-Fi profile names or that a device's published configuration still carries with a Wi-Fi profile kept in its earlier version (secrets_carried), not_found for an unknown profile; denied with step_up_required without a fresh step-up.",
 	},
 	CodeNetworkProfilePeersExported: {
 		Code: CodeNetworkProfilePeersExported, Emitted: true,
