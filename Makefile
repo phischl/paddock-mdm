@@ -329,9 +329,21 @@ test: ## Unit and integration tests (requires Docker)
 	bash scripts/release-notes-check_test.sh
 	bash scripts/acceptance-scope_test.sh
 	$(MAKE) --no-print-directory test-selfservice
-	$(MAKE) --no-print-directory image-pgbackrest
-	PADDOCK_PGBACKREST_IMAGE=$(PGBACKREST_IMAGE) bash $(COMPOSE_DIR)/pgbackrest/pgbackrest_test.sh
+	$(MAKE) --no-print-directory test-pgbackrest
 	@if [ -f $(WEB_DIR)/package.json ]; then $(NODE_RUN) sh -c 'npm ci --no-audit --no-fund >/dev/null && npm run test'; fi
+
+# A tag private to this run: parallel sessions build the shared :dev tag from other trees (PDK-1413). It is computed once
+# per make invocation, passed to the build (target-specific PGBACKREST_IMAGE reaches the prerequisite) and to the test,
+# and the image is removed afterwards without the removal masking the test result.
+TEST_PGBACKREST_IMAGE := paddock-pgbackrest:test-$(shell git rev-parse --short HEAD 2>/dev/null || echo nogit)-$(shell echo $$PPID)
+
+.PHONY: test-pgbackrest
+test-pgbackrest: PGBACKREST_IMAGE := $(TEST_PGBACKREST_IMAGE)
+test-pgbackrest: image-pgbackrest ## Test the pgBackRest image against a run-private tag (part of make test)
+	@rc=0; \
+	PADDOCK_PGBACKREST_IMAGE=$(PGBACKREST_IMAGE) bash $(COMPOSE_DIR)/pgbackrest/pgbackrest_test.sh || rc=$$?; \
+	docker rmi $(PGBACKREST_IMAGE) >/dev/null 2>&1 || true; \
+	exit $$rc
 
 .PHONY: fuzz
 fuzz: ## Run every fuzz test of pkg for FUZZTIME each (default 30s)
