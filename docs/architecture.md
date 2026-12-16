@@ -1688,8 +1688,8 @@ Expired commands are marked `expired` and never executed (platform outage questi
 > `himmelblaud.service` or watched unit that runs at two passes but was stopped and started in between (new systemd
 > invocation, or a counted automatic restart) is reported once with the same code, `state` `inactive` or `failed`, and
 > `reason` `cycle`. A cycle is not reported only when it is attributed to the agent's own restart, a package hold of
-> Paddock, a `restart_unit` trigger, or a package change in the same contiguous dpkg run (`needrestart` named the unit,
-> or a changed package owns the unit's binary or a library it maps). A cycle during package activity that cannot be
+> Paddock, a `restart_unit` trigger, or a package change in the same contiguous dpkg run (`needrestart` named the unit
+> in apt's terminal log or the unattended-upgrades log, or a changed package owns the unit's binary or a library it maps). A cycle during package activity that cannot be
 > attributed is reported once with `reason` `cycle_during_package_activity` (lower SIEM severity), never dropped. The
 > reference runs are kept with the boot ID, so a cycle while the agent restarted is reported and a reboot is not.
 > `orbit.service` is outside the cycle check (the agent starts it again itself). The records are root-writable; a

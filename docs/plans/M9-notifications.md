@@ -1544,8 +1544,8 @@ amendment of 2026-10-31, this amendment wins. It covers the watched units of dec
    - a restart by the agent itself (the login reconciler's restart of `himmelblaud`);
    - a package hold of Paddock (the NSS shield, also of `paddockd updates run`);
    - a `restart_unit` trigger of the applied bundle;
-   - a package change in the contiguous dpkg run that contains the cycle: the `needrestart` output in apt's log names
-     the unit, or a package that run changed (installed, upgraded to another version, removed or purged; a reinstall
+   - a package change in the contiguous dpkg run that contains the cycle: the `needrestart` output in apt's terminal
+     log or the unattended-upgrades log names the unit, or a package that run changed (installed, upgraded to another version, removed or purged; a reinstall
      of the same version is not a change) owns the unit's `ExecStart` binary or a library the unit's process maps.
 3. **A cycle during package activity that is not attributed MUST be reported once** with
    `reason = cycle_during_package_activity`; every other cycle with `reason = cycle`. Package activity alone never
