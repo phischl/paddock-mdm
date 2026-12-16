@@ -123,6 +123,14 @@ type System struct {
 	// FailRemove is a path whose Remove fails with EBUSY.
 	FailRemove string
 	failWrites int
+
+	// Reads records the path of every ReadFile call.
+	Reads []string
+	// PrivateDirs are the directories WritePrivateFile created, with their mode (0700).
+	PrivateDirs map[string]fs.FileMode
+	// ActiveConnections are the UUIDs of the NetworkManager connections that are active; `nmcli connection down uuid
+	// <uuid>` removes one. FailCmd "nmcli connection reload" fails that call.
+	ActiveConnections []string
 }
 
 // OutputReply is a scripted Output answer: Data with Exit (non-zero: a *reconcile.ExitError), or Err.
@@ -186,6 +194,7 @@ func (i info) Sys() any           { return i.f }
 func (s *System) ReadFile(path string) ([]byte, fs.FileInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.Reads = append(s.Reads, path)
 	f, ok := s.Files[path]
 	if !ok {
 		return nil, nil, fs.ErrNotExist
@@ -772,6 +781,44 @@ func (s *System) UpdateCACertificates(context.Context) (string, int, error) {
 		return "error\n", 1, nil
 	}
 	return "", 0, nil
+}
+
+// Nmcli implements reconcile.System: every call is logged ("nmcli <args>"); `-t -f UUID connection show --active`
+// lists ActiveConnections, `connection down uuid <uuid>` removes one; FailCmd makes a call fail.
+func (s *System) Nmcli(_ context.Context, args ...string) (string, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cmd := "nmcli " + strings.Join(args, " ")
+	s.Calls = append(s.Calls, cmd)
+	if cmd == s.FailCmd {
+		return "Error: failed\n", 1, nil
+	}
+	switch {
+	case cmd == "nmcli -t -f UUID connection show --active":
+		var out strings.Builder
+		for _, u := range s.ActiveConnections {
+			out.WriteString(u + "\n")
+		}
+		return out.String(), 0, nil
+	case len(args) == 4 && args[0] == "connection" && args[1] == "down" && args[2] == "uuid":
+		s.ActiveConnections = slices.DeleteFunc(s.ActiveConnections, func(u string) bool { return u == args[3] })
+	}
+	return "", 0, nil
+}
+
+// WritePrivateFile implements reconcile.System: a WriteFileAtomic with mode 0600 and owner root; the missing parent
+// directory is recorded in PrivateDirs with mode 0700.
+func (s *System) WritePrivateFile(path string, data []byte) error {
+	s.mu.Lock()
+	dir := filepath.Dir(path)
+	if s.PrivateDirs == nil {
+		s.PrivateDirs = map[string]fs.FileMode{}
+	}
+	if _, ok := s.PrivateDirs[dir]; !ok {
+		s.PrivateDirs[dir] = 0o700
+	}
+	s.mu.Unlock()
+	return s.WriteFileAtomic(path, data, 0o600, 0, 0)
 }
 
 // Gpasswd implements reconcile.System for -d <user> <group> (Members); FailCmd makes it fail.

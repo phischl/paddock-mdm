@@ -348,6 +348,19 @@ func (o OS) UpdateCACertificates(ctx context.Context) (string, int, error) {
 	return packageCommand(ctx, TriggerTimeout, nil, "update-ca-certificates")
 }
 
+// Nmcli implements System.
+func (o OS) Nmcli(ctx context.Context, args ...string) (string, int, error) {
+	if o.testRoot() {
+		return "", -1, errTestRoot
+	}
+	return command(ctx, "nmcli", args...)
+}
+
+// WritePrivateFile implements System.
+func (o OS) WritePrivateFile(path string, data []byte) error {
+	return fsutil.WriteFileOwned(o.path(path), data, 0o600, 0o700, 0, 0)
+}
+
 // Gpasswd implements System.
 func (o OS) Gpasswd(ctx context.Context, args ...string) (string, int, error) {
 	if o.testRoot() {
