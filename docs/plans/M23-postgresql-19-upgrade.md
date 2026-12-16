@@ -285,8 +285,8 @@ of 2026-12-16 a.
 
 ## Amendment 2026-12-16 c (PDK-1347: the installation identity of the backup set survives a major upgrade)
 
-Source: the upgrade rehearsal of PDK-1347 (pull request #890) and main's direction in decisions-alpha13 §M45. The
-letter b of this date is the amendment that #890 itself carries. Decisions 19–25 are added; the others are unchanged.
+Source: the upgrade rehearsal of PDK-1347 (pull request #890) and main's direction in decisions-alpha13 §M45 and its hardening in §M46. The
+letter b of this date is the amendment that #890 itself carries. Decisions 19–28 are added; the others are unchanged.
 
 **Finding.** `pg_upgrade` creates the new cluster with `initdb`, so PostgreSQL's system identifier changes. The
 backup role derives the `installation_id` of `manifest.json` from it (`backuprole.InstallationID`, a UUID version 5),
@@ -300,8 +300,9 @@ as "the uuid of the platform row"; the code never had such a row.
   the old system identifier.
 - B. A migration that records the derived value. Rejected as the only means: migrations run in step 5 of decision
   12, after `pg_upgrade`, on the new cluster, where the system identifier is already the new one.
-- C. The upgrade writes the old identifier into `.pg-upgrade` and the backup role accepts both. Rejected: a list
-  that grows with every major, configuration that must never be lost, and nothing for the development path.
+- C. The upgrade writes the old identifier into `.pg-upgrade` and the backup role accepts both for good. Rejected
+  as the definition: a list that grows with every major and configuration that must never be lost. The record is
+  used once, as a seed source (decision 21 rule 3), which has neither drawback.
 - D. Give the new cluster the old system identifier. Rejected: pgBackRest and the WAL archive tell clusters apart by
   it.
 
@@ -310,13 +311,13 @@ as "the uuid of the platform row"; the code never had such a row.
     same identity; an installation that starts with an empty database and an empty local repository is a new
     identity. `foreign_set` keeps protecting exactly that case: a new installation pointed at a target that holds
     another installation's set writes and deletes nothing there.
-20. **Table** (one migration; main assigns the number; platform data without `organization_id` and without RLS, the
+20. **Table** (migration `00203_backup_installation.sql`, the slot main assigned in §M46; platform data without `organization_id` and without RLS, the
     pattern of `00127_backup_leader.sql`; forward-only; registered wherever `backup_leader` is registered):
     ```sql
     CREATE TABLE backup_installation (
       id boolean PRIMARY KEY DEFAULT true CHECK (id),
       installation_id uuid NOT NULL,
-      source text NOT NULL CHECK (source IN ('manifest', 'system_identifier')),
+      source text NOT NULL CHECK (source IN ('manifest', 'upgrade', 'system_identifier')),
       recorded_at timestamptz NOT NULL DEFAULT now()
     );
     GRANT SELECT, INSERT ON backup_installation TO paddock_backup;
@@ -327,24 +328,32 @@ as "the uuid of the platform row"; the code never had such a row.
     1. the row of `backup_installation` exists → its `installation_id`;
     2. else the local repository holds a `manifest.json` that `backupset.Parse` accepts → that manifest's
        `installation_id`, `source = 'manifest'`;
-    3. else `InstallationID(<system identifier>)` as today, `source = 'system_identifier'`. A local `manifest.json`
+    3. else the environment variable `PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER` (decision 26) is set →
+       `InstallationID(<that value>)`, `source = 'upgrade'`; a value that is not a decimal 64-bit integer ends the
+       role's start with a configuration error;
+    4. else `InstallationID(<system identifier>)` as today, `source = 'system_identifier'`. A local `manifest.json`
        that does not parse counts as absent and is logged as a warning.
-    The value of 2 or 3 is stored with `INSERT … ON CONFLICT (id) DO NOTHING`, then the row is read and its value
-    returned, so two processes agree. The resolution runs before `manifest.json` is written. Rule 2 is what carries
+    The value of 2, 3 or 4 is stored with `INSERT … ON CONFLICT (id) DO NOTHING`, then the row is read and its value
+    returned, so two processes agree. The resolution runs before `manifest.json` is written. Rule 2 carries
     an existing installation across the upgrade: the pre-upgrade backup of decision 12 step 1 left a manifest with
-    the old value. It also holds after a rollback and a second upgrade, because release N writes the same value.
+    the old value. Rule 3 carries it when no manifest exists (`--skip-backup`, a lost repository volume): release N
+    derives its value from the old system identifier, so rules 2 and 3 give the same value. Both hold after a
+    rollback and a second upgrade, because release N writes the same value. Rule 4 is reached only by an
+    installation that was never upgraded across a major.
     SQL lives in `server/internal/platform/db` (`BackupPool.InstallationID(ctx) (id string, found bool, err error)`,
     `BackupPool.RecordInstallationID(ctx, id, source string) (string, error)`); the `Store` interface of
     `backuprole` gains the same two methods and loses nothing the tests use. `backuprole.InstallationID(int64)`
     stays.
 22. **Unchanged:** the manifest schema `paddock.backup-set.v1`, the mirror's comparison, the class `foreign_set`,
-    the Admin API, `restore.sh`, the tool `paddock-pg-upgrade` and `.pg-upgrade`. No audit event: nothing is decided
+    the Admin API, `restore.sh`, the tool `paddock-pg-upgrade`. No audit event: nothing is decided
     by a person; one `slog` line at info level names the value and its source when the row is written.
 23. **Tests.**
     - Go, `backuprole` with the fake store: (a) a row wins over a local manifest; (b) no row, local manifest with
       value X → X is stored with source `manifest`, and stays X when the system identifier changes afterwards;
-      (c) no row, no manifest → the derived value is stored and stays when the system identifier changes; (d) an
-      unparseable local manifest → derived value; (e) a round after a changed system identifier mirrors to a target
+      (c) no row, no manifest, no variable → the derived value is stored and stays when the system identifier
+      changes; (c2) no row, no manifest, the variable set to the old identifier → the old derived value with source
+      `upgrade`; a manifest wins over the variable; an invalid variable is a configuration error; (d) an
+      unparseable local manifest → the next rule; (e) a round after a changed system identifier mirrors to a target
       whose manifest names X without `foreign_set`; (f) an empty database and an empty repository with another
       system identifier against the same target → `foreign_set`, nothing written.
     - Go, integration on PostgreSQL: a second `RecordInstallationID` with another value returns the first;
@@ -357,6 +366,11 @@ as "the uuid of the platform row"; the code never had such a row.
       read before the first upgrade.
     - `deploy/compose/scripts/dev-pg-upgrade_test.sh`: the same assertion once, after `make pg-upgrade` with
       `BACKUP=1`.
+    - `deploy/bundle/upgrade_test.sh`: the record holds `system-identifier=`; a failed read ends step 2 with the old
+      release running; the upgrade-check item of decision 26 (FAIL with targets, no manifest and no readable
+      identifier; pass otherwise); the summary block of decision 27 with one failing and one healthy target.
+      One run of the job `upgrade` uses `--skip-backup` on an installation without a local manifest and expects
+      the same `installation_id` afterwards (rule 3).
     - The rehearsal smoke keeps `TestBackupRuns` and adds: after the upgrade `./paddock backup status` shows no
       target with `foreign_set`.
 24. **Development path.** `make pg-upgrade` gets no rollback command. Reason: the old cluster stays in
@@ -364,7 +378,30 @@ as "the uuid of the platform row"; the code never had such a row.
     working tree, so returning is checking out the old pin and starting the stack; the only extra step, with
     `BACKUP=1`, is the offline `stanza-upgrade` of amendment b point 2. PDK-1348 writes these steps into the
     development section of `docs/operations/upgrade.md`. The identity needs nothing there: rule 21.2.
-25. **Stop conditions added to §11.** The previous release cannot configure a target in the job `upgrade`; a local
+25. **Pre-upgrade identity in the record (amends decision 12 step 2).** `pgu_settings_step` also reads
+    `select system_identifier from pg_control_system()` from the running old cluster `postgres` and writes the line
+    `system-identifier=<decimal>` into `.pg-upgrade`; a value that is not a decimal integer fails the step like the
+    other settings (nothing changed, the old release keeps running). `deploy/compose/scripts/lib.sh` exports
+    `PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER` with that value when the bundle directory's `.pg-upgrade` holds the
+    line, and empty otherwise; `compose.backup.yaml` passes it to `paddock-backup` only. `dev-pg-upgrade.sh` writes
+    the same line with the same helper before it stops the stack. The variable is ignored once the row exists.
+26. **Never a silent new identity (amends decision 11).** `./paddock upgrade-check` with a differing major gains
+    the item "backup identity": FAIL when the table `backup_target` of the old cluster has at least one row, the
+    local repository holds no `manifest.json` and the system identifier of the old cluster cannot be read; the
+    message names the remedy (start the old release's database, or run a backup first). Without a row in
+    `backup_target` the same state is a WARN. In every other case the item prints which source will carry the
+    identity (`manifest` or `system identifier`).
+27. **Target errors after the upgrade (folded into PDK-1347; no ticket PDK-1347a).** After
+    `backup now --label post-upgrade-<release> --wait` of decision 12 step 7 the upgrade reads the targets' status
+    and prints, as the last block of its summary, one line per enabled target: its name and either "mirrored" or
+    its error class; a target that has not finished a mirror attempt started after that backup within 120 s is
+    printed as "not mirrored yet". A target with an error class makes the summary end with "upgrade complete WITH
+    WARNINGS" and the hint `./paddock backup status`; the exit code stays 0 and nothing is rolled back: the local
+    backup is whole. The existing alert on `paddock_backup_target_reachable == 0` MUST fire for a target whose last
+    mirror ended with `foreign_set`; a Go test asserts the metric's value for that class.
+28. **Stop conditions added to §11.** The status output offers no per-target error class and time of the last
+    mirror attempt that a script can read; `paddock_backup_target_reachable` is not 0 for `foreign_set` today (then
+    the alert needs a decision); The previous release cannot configure a target in the job `upgrade`; a local
     `manifest.json` is missing after the pre-upgrade backup of decision 12 step 1; a path other than
     `writeManifest` puts an `installation_id` into a manifest; a restore path truncates or rewrites platform tables
     so that the row would not survive.
@@ -376,6 +413,6 @@ as "the uuid of the platform row"; the code never had such a row.
 - A fresh database on a kept local repository adopts the repository's identity (rule 21.2) and may mirror to that
   set's targets. The guards G1 and G2 of plan M15 (`set_shrunk`) still stop any write that would make a target's
   copy unrestorable, and the pgBackRest stanza check of plan M6d refuses the stanza of another cluster.
-- Open, default chosen: `./paddock upgrade` does not fail on a target error after the post-upgrade backup, because
-  the mirror runs in the target's lane after the run. Follow-up stub PDK-1347a: a post-check line that names every
-  target with an error.
+- `.pg-upgrade` is renamed by a rollback (`.pg-upgrade.rolled-back-…`); the variable is then empty, which is
+  right: release N runs and derives the old value itself, and the next upgrade writes a new record.
+- Dev path without a rollback command: accepted by main (§M46); PDK-1348 documents the way back.
