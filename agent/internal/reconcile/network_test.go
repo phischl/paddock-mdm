@@ -121,7 +121,7 @@ func eapWiFi(method string) bundle.NetworkWiFi {
 }
 
 func wireGuard(address string, epoch int64) bundle.NetworkWireGuard {
-	return bundle.NetworkWireGuard{ID: netWGID, Name: "vpn", Address: address, KeyEpoch: epoch, DNS: []string{"10.20.0.1", "fd00::1"},
+	return bundle.NetworkWireGuard{ID: netWGID, Name: "vpn", Address: address, KeyEpoch: epoch, DNS: []string{"10.20.0.1", "10.20.0.2"},
 		Peer: bundle.NetworkWireGuardPeer{PublicKey: netGateway, Endpoint: "vpn.example.com:51820", AllowedIPs: []string{"10.20.0.0/16", "192.168.10.0/24"},
 			PersistentKeepalive: 25}}
 }
@@ -637,5 +637,79 @@ func TestNetworkRecordFormat(t *testing.T) {
 	}
 	if fr := rec.Files[netVPNKeyfile]; len(fr.SHA256) != 64 || rec.WireGuard[netWGID].KeyEpoch != 2 {
 		t.Fatalf("record %s", f.file(t, netRecord).Data)
+	}
+}
+
+// TestNetworkInterfaceNameConflict (plan M22 decision 94): two WireGuard entries whose interface names collide are both
+// held with name_conflict and get no file and no nmcli call; a third entry applies.
+func TestNetworkInterfaceNameConflict(t *testing.T) {
+	f := newNetFixture(t)
+	a, b, c := wireGuard("10.20.0.7/22", 1), wireGuard("10.21.0.7/22", 1), wireGuard("10.22.0.7/22", 1)
+	a.ID, a.Name = "0193c1a2-7b3c-7d4e-8f90-000000012156", "vpn-a"
+	b.ID, b.Name = "0193c1a2-7b3c-7d4e-8f90-0000000192d3", "vpn-b"
+	c.ID, c.Name = "0193c1a2-7b3c-7d4e-8f90-1a2b3c4d5e6f", "vpn-c"
+	res := f.apply(t, &bundle.Bundle{Network: &bundle.Network{WireGuard: []bundle.NetworkWireGuard{a, b, c}}})
+	if res.Status != reconcile.Error || res.Message != reconcile.MsgNameConflict+": "+a.ID+"; "+reconcile.MsgNameConflict+": "+b.ID {
+		t.Fatalf("%+v", res)
+	}
+	keyfiles := "/etc/NetworkManager/system-connections/paddock-"
+	for _, call := range f.sys.TakeCalls() {
+		if strings.Contains(call, keyfiles+"vpn-a") || strings.Contains(call, keyfiles+"vpn-b") ||
+			strings.Contains(call, a.ID) || strings.Contains(call, b.ID) {
+			t.Fatalf("call %q for a held entry", call)
+		}
+	}
+	data := string(f.file(t, keyfiles+"vpn-c.nmconnection").Data)
+	if !strings.Contains(data, "\ninterface-name=wg-0bf9e28e\n") {
+		t.Fatalf("third entry\n%s", data)
+	}
+}
+
+// TestNetworkHeldEntryClaims (plan M22 decision 94): a WireGuard profile held for an unreadable preshared key still
+// claims its keyfile path, so a Wi-Fi entry of the same name is held too and the existing keyfile stays byte for byte.
+func TestNetworkHeldEntryClaims(t *testing.T) {
+	f := newNetFixture(t)
+	_, otherPub, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := wireGuard("10.20.0.7/22", 1)
+	g.Name = "office"
+	g.Peer.PresharedKeySecretID = netPresharID
+	first := &bundle.Bundle{Network: &bundle.Network{WireGuard: []bundle.NetworkWireGuard{g}}}
+	first.Secrets = []bundle.Secret{seal(t, f.encPub, netDevice, netPresharID, netGateway)}
+	if res := f.apply(t, first); res.Status != reconcile.Changed {
+		t.Fatalf("%+v", res)
+	}
+	before := slices.Clone(f.file(t, netWiFiKeyfile).Data)
+	second := &bundle.Bundle{Network: &bundle.Network{WiFi: []bundle.NetworkWiFi{pskWiFi()}, WireGuard: []bundle.NetworkWireGuard{g}}}
+	second.Secrets = []bundle.Secret{seal(t, f.encPub, netDevice, netPSKID, netPSKValue), seal(t, otherPub, netDevice, netPresharID, netGateway)}
+	res := f.apply(t, second)
+	if res.Status != reconcile.Error || !strings.Contains(res.Message, reconcile.MsgNameConflict+": "+netWiFiID) ||
+		!strings.Contains(res.Message, reconcile.MsgNameConflict+": "+netWGID) {
+		t.Fatalf("%+v", res)
+	}
+	if !bytes.Equal(f.file(t, netWiFiKeyfile).Data, before) {
+		t.Fatal("the held keyfile changed")
+	}
+}
+
+// TestNetworkIPv6Refused (plan M22 decisions 96 and 97): an IPv6 DNS server or allowed IP makes the section
+// invalid_spec and nothing is written.
+func TestNetworkIPv6Refused(t *testing.T) {
+	for name, mutate := range map[string]func(*bundle.NetworkWireGuard){
+		"dns":         func(g *bundle.NetworkWireGuard) { g.DNS = []string{"fd00::53"} },
+		"allowed ips": func(g *bundle.NetworkWireGuard) { g.Peer.AllowedIPs = []string{"10.0.0.0/8", "fd00::/8"} },
+	} {
+		f := newNetFixture(t)
+		g := wireGuard("10.20.0.7/22", 1)
+		mutate(&g)
+		res := f.apply(t, &bundle.Bundle{Network: &bundle.Network{WireGuard: []bundle.NetworkWireGuard{g}}})
+		if res.Status != reconcile.Error || res.Message != reconcile.ErrInvalidSpec.Error() {
+			t.Fatalf("%s: %+v", name, res)
+		}
+		if calls := f.sys.TakeCalls(); len(calls) != 0 {
+			t.Fatalf("%s: calls %v", name, calls)
+		}
 	}
 }

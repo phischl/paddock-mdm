@@ -3,7 +3,7 @@
 id=paddock-vpn
 uuid=f3c2c3c1-71df-589a-8279-82058cdf861f
 type=wireguard
-interface-name=wg-30000000
+interface-name=wg-36f351e7
 autoconnect=false
 [wireguard]
 private-key=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
@@ -14,6 +14,6 @@ persistent-keepalive=25
 [ipv4]
 method=manual
 address1=10.20.0.7/22
-dns=10.20.0.1;
+dns=10.20.0.1;10.20.0.2;
 [ipv6]
 method=disabled

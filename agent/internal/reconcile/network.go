@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"net/netip"
 	"slices"
 	"strings"
 	"unicode"
@@ -335,11 +334,23 @@ func (n *Network) desired(s networkSpec, rec networkRecord, missingCA []string, 
 		}
 	}
 	cas := map[string]bundle.NetworkCA{}
+	// Every entry claims the files and the interface it has or would get, also a held one (decision 94); two
+	// claims on one name hold both entries.
 	claims := map[string][]string{}
-	add := func(path string, f wantFile) {
-		claims[path] = append(claims[path], f.profileID)
-		w.files[path] = f
+	claim := func(name, id string) { claims[name] = append(claims[name], id) }
+	for _, c := range s.Network.CACertificates {
+		claim(caPath(c.Name), c.ID)
 	}
+	for _, wifi := range s.Network.WiFi {
+		claim(keyfilePath(wifi.Name), wifi.ID)
+	}
+	for _, g := range s.Network.WireGuard {
+		if g.Address != "" {
+			claim(keyfilePath(g.Name), g.ID)
+			claim("interface "+bundle.WireGuardInterfaceName(g.ID), g.ID)
+		}
+	}
+	add := func(path string, f wantFile) { w.files[path] = f }
 	for _, c := range s.Network.CACertificates {
 		cas[c.ID] = c
 		pem := c.PEM
@@ -462,7 +473,7 @@ func connectionHeader(b *strings.Builder, deviceID, id, name, typ string, autoco
 	b.WriteString("uuid=" + connectionUUID(deviceID, id) + "\n")
 	b.WriteString("type=" + typ + "\n")
 	if typ == "wireguard" {
-		b.WriteString("interface-name=wg-" + id[:8] + "\n")
+		b.WriteString("interface-name=" + bundle.WireGuardInterfaceName(id) + "\n")
 	}
 	fmt.Fprintf(b, "autoconnect=%t\n", autoconnect)
 }
@@ -498,9 +509,8 @@ func renderWiFi(deviceID string, w bundle.NetworkWiFi, psk []byte, caCert string
 	return []byte(b.String())
 }
 
-// renderWireGuard renders the keyfile of a WireGuard profile with the device's private key (plan M22 §6.5). Only
-// IPv4 DNS servers are written: the tunnel has no IPv6 (method disabled), and NetworkManager refuses an IPv6 server in
-// the ipv4 setting.
+// renderWireGuard renders the keyfile of a WireGuard profile with the device's private key (plan M22 §6.5 as amended
+// on 2026-12-16 b); the DNS servers are IPv4 addresses (decision 96).
 func renderWireGuard(deviceID string, g bundle.NetworkWireGuard, priv, preshared []byte) []byte {
 	var b strings.Builder
 	connectionHeader(&b, deviceID, g.ID, g.Name, "wireguard", g.Autoconnect)
@@ -516,14 +526,8 @@ func renderWireGuard(deviceID string, g bundle.NetworkWireGuard, priv, preshared
 	}
 	b.WriteString("[ipv4]\nmethod=manual\n")
 	b.WriteString("address1=" + g.Address + "\n")
-	var dns []string
-	for _, d := range g.DNS {
-		if a, err := netip.ParseAddr(d); err == nil && a.Is4() {
-			dns = append(dns, d)
-		}
-	}
-	if len(dns) > 0 {
-		b.WriteString("dns=" + strings.Join(dns, ";") + ";\n")
+	if len(g.DNS) > 0 {
+		b.WriteString("dns=" + strings.Join(g.DNS, ";") + ";\n")
 	}
 	b.WriteString("[ipv6]\nmethod=disabled\n")
 	return []byte(b.String())
