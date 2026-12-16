@@ -33,8 +33,10 @@ func wgDeviceKey(b byte) string {
 }
 
 // reportWireGuardKey checks d in with a WireGuard key for profile (path …/wireguard-profiles/<id>), as the agent of
-// PDK-1188 reports it in health.network.
-func reportWireGuardKey(t *testing.T, d *devicesim.Device, profile, key string, epoch int64) {
+// PDK-1188 reports it in health.network with every check-in, until dev's row in the peer list satisfies cond. The
+// worker materializes a device's heartbeat at most once per devicecache.HeartbeatInterval (60 s) and drops the
+// coalesced ones with their keys, so a single check-in right after an earlier one can be swallowed; keep checking in.
+func reportWireGuardKey(t *testing.T, p *env.Portal, d *devicesim.Device, profile, key string, epoch int64, cond func(wgPeer) bool) wgPeer {
 	t.Helper()
 	id := strings.TrimPrefix(profile, networkWireGuard+"/")
 	health, err := json.Marshal(map[string]any{"reconcile": "ok",
@@ -43,9 +45,30 @@ func reportWireGuardKey(t *testing.T, d *devicesim.Device, profile, key string, 
 		t.Fatal(err)
 	}
 	d.Health = health
-	if _, res, err := d.Checkin(testContext(t, time.Minute)); err != nil || res.Status != http.StatusOK {
-		t.Fatalf("checkin: %v HTTP %d %s", err, res.Status, res.Body)
+	var found wgPeer
+	checkinUntil(t, d, 2*time.Minute, func(protocol.CheckinResponse) bool {
+		var ok bool
+		found, ok = wgPeerRow(t, p, profile, d.DeviceID)
+		return ok && cond(found)
+	})
+	return found
+}
+
+// wgPeerRow is dev's row in the peer list of profile, if it has one.
+func wgPeerRow(t *testing.T, p *env.Portal, profile, dev string) (wgPeer, bool) {
+	t.Helper()
+	res := call(t, p, http.MethodGet, profile+"/peers?page_size=100", nil)
+	expectStatus(t, res, http.StatusOK, "")
+	var page struct{ Items []wgPeer }
+	if err := res.JSON(&page); err != nil {
+		t.Fatal(err)
 	}
+	for _, r := range page.Items {
+		if r.DeviceID == dev {
+			return r, true
+		}
+	}
+	return wgPeer{}, false
 }
 
 // wgPeerOf polls the peer list of profile until dev's row satisfies cond.
@@ -53,19 +76,9 @@ func wgPeerOf(t *testing.T, p *env.Portal, profile, dev string, cond func(wgPeer
 	t.Helper()
 	var found wgPeer
 	eventually(t, "peer "+dev, 2*time.Minute, func() bool {
-		res := call(t, p, http.MethodGet, profile+"/peers?page_size=100", nil)
-		expectStatus(t, res, http.StatusOK, "")
-		var page struct{ Items []wgPeer }
-		if err := res.JSON(&page); err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range page.Items {
-			if r.DeviceID == dev && cond(r) {
-				found = r
-				return true
-			}
-		}
-		return false
+		var ok bool
+		found, ok = wgPeerRow(t, p, profile, dev)
+		return ok && cond(found)
 	})
 	return found
 }
@@ -75,8 +88,7 @@ func wgActivePeer(t *testing.T, s stepper, profile string, key byte) *devicesim.
 	t.Helper()
 	d := activeDevice(t, s.Portal, "", "wg-peer-"+uniqueSuffix())
 	d.AgentVersion, d.SchemaVersions = networkAgent, []int{1, 2}
-	reportWireGuardKey(t, d, profile, wgDeviceKey(key), 1)
-	wgPeerOf(t, s.Portal, profile, d.DeviceID, func(r wgPeer) bool { return r.Status == "active" })
+	reportWireGuardKey(t, s.Portal, d, profile, wgDeviceKey(key), 1, func(r wgPeer) bool { return r.Status == "active" })
 	return d
 }
 
@@ -250,8 +262,9 @@ func TestWireGuardPeers(t *testing.T) {
 	if err := res.JSON(&reinstated); err != nil || reinstated.KeyEpoch != 2 || reinstated.Status != "awaiting_key" {
 		t.Fatalf("reinstate %+v, %v", reinstated, err)
 	}
-	reportWireGuardKey(t, d, profile, wgDeviceKey(8), 2)
-	wgPeerOf(t, admin.Portal, profile, d.DeviceID, func(r wgPeer) bool { return r.Status == "active" && *r.PublicKey == wgDeviceKey(8) })
+	reportWireGuardKey(t, admin.Portal, d, profile, wgDeviceKey(8), 2, func(r wgPeer) bool {
+		return r.Status == "active" && *r.PublicKey == wgDeviceKey(8)
+	})
 
 	// A hand-over without rotate_vpn_keys renews the device's key (the field defaults to true, decision 55).
 	res = call(t, admin.Portal, http.MethodGet, "/api/v1/devices/"+d.DeviceID, nil)
@@ -293,8 +306,7 @@ func TestWireGuardPeers(t *testing.T) {
 // and reinstate-vpn answers 409 while it is under way.
 func wgLockCases(t *testing.T, admin stepper, gateway *env.Portal, profile string, d *devicesim.Device, hostname string) {
 	t.Helper()
-	reportWireGuardKey(t, d, profile, wgDeviceKey(9), 3)
-	wgPeerOf(t, admin.Portal, profile, d.DeviceID, func(r wgPeer) bool { return r.Status == "active" })
+	reportWireGuardKey(t, admin.Portal, d, profile, wgDeviceKey(9), 3, func(r wgPeer) bool { return r.Status == "active" })
 	db := ownerDB(t)
 	ctx := testContext(t, time.Minute)
 	finished := uuid.Must(uuid.NewV7()).String()
@@ -337,8 +349,9 @@ func wgLockCases(t *testing.T, admin stepper, gateway *env.Portal, profile strin
 	}
 	admin.stepUp(t)
 	expectStatus(t, call(t, admin.Portal, http.MethodPost, reinstate, nil), http.StatusConflict, "invalid_state")
-	reportWireGuardKey(t, d, profile, wgDeviceKey(10), 4)
-	wgPeerOf(t, admin.Portal, profile, d.DeviceID, func(r wgPeer) bool { return r.Status == "active" && *r.PublicKey == wgDeviceKey(10) })
+	reportWireGuardKey(t, admin.Portal, d, profile, wgDeviceKey(10), 4, func(r wgPeer) bool {
+		return r.Status == "active" && *r.PublicKey == wgDeviceKey(10)
+	})
 
 	admin.stepUp(t)
 	res = call(t, admin.Portal, http.MethodPost, "/api/v1/devices/"+d.DeviceID+"/lock",
