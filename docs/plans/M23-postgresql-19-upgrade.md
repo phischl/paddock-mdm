@@ -282,3 +282,100 @@ signing key has no expiry date: PDK-1321a's expiry check covers `pgdg.asc` and p
 A later version of the key that carries an expiry date is checked like every other key. The fingerprint check in the
 image build is unchanged and stays the control that detects a replaced key. Same correction as ADR 0064, amendment
 of 2026-12-16 a.
+
+## Amendment 2026-12-16 c (PDK-1347: the installation identity of the backup set survives a major upgrade)
+
+Source: the upgrade rehearsal of PDK-1347 (pull request #890) and main's direction in decisions-alpha13 §M45. The
+letter b of this date is the amendment that #890 itself carries. Decisions 19–25 are added; the others are unchanged.
+
+**Finding.** `pg_upgrade` creates the new cluster with `initdb`, so PostgreSQL's system identifier changes. The
+backup role derives the `installation_id` of `manifest.json` from it (`backuprole.InstallationID`, a UUID version 5),
+and the mirror refuses a target whose manifest names another `installation_id` (`foreign_set`, plan M15, mirror step
+0). After `./paddock upgrade` every off-host target was refused; local backups went on. Plan M15 §6 defines the field
+as "the uuid of the platform row"; the code never had such a row.
+
+**Options.**
+- A. A row in the database, written once, read from then on (chosen). `pg_upgrade` copies user tables, a pgBackRest
+  restore is physical, and the kept cluster of a rollback is served by release N, which derives the same value from
+  the old system identifier.
+- B. A migration that records the derived value. Rejected as the only means: migrations run in step 5 of decision
+  12, after `pg_upgrade`, on the new cluster, where the system identifier is already the new one.
+- C. The upgrade writes the old identifier into `.pg-upgrade` and the backup role accepts both. Rejected: a list
+  that grows with every major, configuration that must never be lost, and nothing for the development path.
+- D. Give the new cluster the old system identifier. Rejected: pgBackRest and the WAL archive tell clusters apart by
+  it.
+
+19. **Definition.** The installation identity is the identity of the backup set's lineage. It is stored in the
+    Paddock database and never changes. A database restored from the set (same host or a new one) continues the
+    same identity; an installation that starts with an empty database and an empty local repository is a new
+    identity. `foreign_set` keeps protecting exactly that case: a new installation pointed at a target that holds
+    another installation's set writes and deletes nothing there.
+20. **Table** (one migration; main assigns the number; platform data without `organization_id` and without RLS, the
+    pattern of `00127_backup_leader.sql`; forward-only; registered wherever `backup_leader` is registered):
+    ```sql
+    CREATE TABLE backup_installation (
+      id boolean PRIMARY KEY DEFAULT true CHECK (id),
+      installation_id uuid NOT NULL,
+      source text NOT NULL CHECK (source IN ('manifest', 'system_identifier')),
+      recorded_at timestamptz NOT NULL DEFAULT now()
+    );
+    GRANT SELECT, INSERT ON backup_installation TO paddock_backup;
+    ```
+    The migration inserts no row. No role gets `UPDATE` or `DELETE`.
+21. **Resolution** (`server/internal/backuprole`, new method `(*Engine).installationID(ctx, repo *os.Root) (string,
+    error)`, the only source of `Manifest.InstallationID` in `writeManifest`), in this order:
+    1. the row of `backup_installation` exists → its `installation_id`;
+    2. else the local repository holds a `manifest.json` that `backupset.Parse` accepts → that manifest's
+       `installation_id`, `source = 'manifest'`;
+    3. else `InstallationID(<system identifier>)` as today, `source = 'system_identifier'`. A local `manifest.json`
+       that does not parse counts as absent and is logged as a warning.
+    The value of 2 or 3 is stored with `INSERT … ON CONFLICT (id) DO NOTHING`, then the row is read and its value
+    returned, so two processes agree. The resolution runs before `manifest.json` is written. Rule 2 is what carries
+    an existing installation across the upgrade: the pre-upgrade backup of decision 12 step 1 left a manifest with
+    the old value. It also holds after a rollback and a second upgrade, because release N writes the same value.
+    SQL lives in `server/internal/platform/db` (`BackupPool.InstallationID(ctx) (id string, found bool, err error)`,
+    `BackupPool.RecordInstallationID(ctx, id, source string) (string, error)`); the `Store` interface of
+    `backuprole` gains the same two methods and loses nothing the tests use. `backuprole.InstallationID(int64)`
+    stays.
+22. **Unchanged:** the manifest schema `paddock.backup-set.v1`, the mirror's comparison, the class `foreign_set`,
+    the Admin API, `restore.sh`, the tool `paddock-pg-upgrade` and `.pg-upgrade`. No audit event: nothing is decided
+    by a person; one `slog` line at info level names the value and its source when the row is written.
+23. **Tests.**
+    - Go, `backuprole` with the fake store: (a) a row wins over a local manifest; (b) no row, local manifest with
+      value X → X is stored with source `manifest`, and stays X when the system identifier changes afterwards;
+      (c) no row, no manifest → the derived value is stored and stays when the system identifier changes; (d) an
+      unparseable local manifest → derived value; (e) a round after a changed system identifier mirrors to a target
+      whose manifest names X without `foreign_set`; (f) an empty database and an empty repository with another
+      system identifier against the same target → `foreign_set`, nothing written.
+    - Go, integration on PostgreSQL: a second `RecordInstallationID` with another value returns the first;
+      `paddock_backup` can neither update nor delete the row.
+    - `deploy/compose/pg-upgrade/run_test.sh`: a row written to a table of the old cluster before `upgrade` is
+      present with the same value in the new cluster, and in the kept cluster started on the old major.
+    - Job `upgrade` (decision 15): an off-host target (a local directory target) is configured and mirrored on the
+      previous release; after `upgrade`, after `rollback` and after the second `upgrade` one backup run is taken,
+      the target's status shows no error, and the `installation_id` of the target's `manifest.json` equals the one
+      read before the first upgrade.
+    - `deploy/compose/scripts/dev-pg-upgrade_test.sh`: the same assertion once, after `make pg-upgrade` with
+      `BACKUP=1`.
+    - The rehearsal smoke keeps `TestBackupRuns` and adds: after the upgrade `./paddock backup status` shows no
+      target with `foreign_set`.
+24. **Development path.** `make pg-upgrade` gets no rollback command. Reason: the old cluster stays in
+    `/var/lib/postgresql/<old major>/docker`, the data directory follows the pin, and a development stack is one
+    working tree, so returning is checking out the old pin and starting the stack; the only extra step, with
+    `BACKUP=1`, is the offline `stanza-upgrade` of amendment b point 2. PDK-1348 writes these steps into the
+    development section of `docs/operations/upgrade.md`. The identity needs nothing there: rule 21.2.
+25. **Stop conditions added to §11.** The previous release cannot configure a target in the job `upgrade`; a local
+    `manifest.json` is missing after the pre-upgrade backup of decision 12 step 1; a path other than
+    `writeManifest` puts an `installation_id` into a manifest; a restore path truncates or rewrites platform tables
+    so that the row would not survive.
+
+**Risks and open points (§12).**
+- A development or lab stack that already ran on the new major without this change has written the new derived
+  value into its local manifest; rule 21.2 then adopts that value and its targets stay `foreign_set`. Remedy, once:
+  empty the target's `paddock-backup/` (`docs/operations/backup.md`). No released version is affected.
+- A fresh database on a kept local repository adopts the repository's identity (rule 21.2) and may mirror to that
+  set's targets. The guards G1 and G2 of plan M15 (`set_shrunk`) still stop any write that would make a target's
+  copy unrestorable, and the pgBackRest stanza check of plan M6d refuses the stanza of another cluster.
+- Open, default chosen: `./paddock upgrade` does not fail on a target error after the post-upgrade backup, because
+  the mirror runs in the target's lane after the run. Follow-up stub PDK-1347a: a post-check line that names every
+  target with an error.
