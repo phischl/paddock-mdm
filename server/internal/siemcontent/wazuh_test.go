@@ -463,6 +463,8 @@ var informational = map[audit.Code]bool{
 	"device.inventory_purged":                       true,
 	"device.inventory_viewed":                       true,
 	"device.name_changed":                           true,
+	"device.network_profile_disabled":               true,
+	"device.network_profile_enabled":                true,
 	"device.os_release_changed":                     true,
 	"device.owners_changed":                         true,
 	"device.presumed_self_locked":                   true,

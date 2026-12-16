@@ -212,7 +212,7 @@ func TestLeave(t *testing.T) {
 	}
 	var data protocol.AgentUninstalled
 	if err := json.Unmarshal(w.sent[0][0].Data, &data); err != nil || data.CommandID != "c1" || data.Outcome != "completed" ||
-		len(data.Steps) != 10 {
+		len(data.Steps) != 11 {
 		t.Fatalf("event data %+v, %v", data, err)
 	}
 	var summary Summary
@@ -748,4 +748,64 @@ func TestSelfLockDeletionFailedRemovesNothing(t *testing.T) {
 		}
 	}
 	w.userDataIntact()
+}
+
+// TestNetworkProfiles (plan M22 decision 64): removing Paddock brings Paddock's active WireGuard connection down,
+// removes its keyfiles, certificates and /var/lib/paddock/network/, reloads the connections and the CA store, and
+// reports the step; a keyfile named like Paddock's without its header and every other connection stay. Without
+// profiles the step is skipped.
+func TestNetworkProfiles(t *testing.T) {
+	const (
+		vpnUUID   = "f3c2c3c1-71df-589a-8279-82058cdf861f"
+		wifiUUID  = "a1c2c3c1-71df-589a-8279-82058cdf861f"
+		otherUUID = "bbbbbbbb-0000-4000-8000-000000000000"
+		dir       = "/etc/NetworkManager/system-connections/"
+	)
+	header := reconcile.ManagedHeader
+	for _, mode := range []string{"leave", "reset"} {
+		w := newWorld(t)
+		w.write(dir+"paddock-vpn.nmconnection", header+"[connection]\nid=paddock-vpn\nuuid="+vpnUUID+"\ntype=wireguard\n")
+		w.write(dir+"paddock-office.nmconnection", header+"[connection]\nid=paddock-office\nuuid="+wifiUUID+"\ntype=wifi\n")
+		w.write(dir+"paddock-mine.nmconnection", "[connection]\nid=paddock-mine\nuuid="+otherUUID+"\ntype=wireguard\n")
+		w.write(dir+"home.nmconnection", "[connection]\nid=home\ntype=wifi\n")
+		w.write("/usr/local/share/ca-certificates/paddock/net-corp-ca.crt", "pem")
+		w.write("/usr/local/share/ca-certificates/own.crt", "pem")
+		w.write("/var/lib/paddock/network/state.json", "{}")
+		w.write("/var/lib/paddock/network/wg-x.key", "k")
+		w.out = map[string]string{"nmcli -t -f UUID connection show --active": vpnUUID + "\n" + otherUUID + "\n"}
+		var atStep []bool
+		w.onRun = func(line string) {
+			if line == "nmcli connection reload" {
+				atStep = append(atStep, w.exists(dir+"paddock-vpn.nmconnection"))
+			}
+		}
+		s := w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: mode, DeviceID: "d1", EventSeqBase: 5})
+		if s.Steps[StepNetwork] != "done" {
+			t.Fatalf("%s: step %q (%v)", mode, s.Steps[StepNetwork], s.Steps)
+		}
+		for _, gone := range []string{dir + "paddock-vpn.nmconnection", dir + "paddock-office.nmconnection",
+			"/usr/local/share/ca-certificates/paddock/net-corp-ca.crt", "/var/lib/paddock/network"} {
+			if w.exists(gone) {
+				t.Fatalf("%s: %s left", mode, gone)
+			}
+		}
+		for _, kept := range []string{dir + "paddock-mine.nmconnection", dir + "home.nmconnection", "/usr/local/share/ca-certificates/own.crt"} {
+			if !w.exists(kept) {
+				t.Fatalf("%s: %s removed", mode, kept)
+			}
+		}
+		if !w.called("nmcli connection down uuid "+vpnUUID) || w.called("nmcli connection down uuid "+otherUUID) ||
+			w.called("nmcli connection down uuid "+wifiUUID) || !w.called("update-ca-certificates") || !slices.Equal(atStep, []bool{false}) {
+			t.Fatalf("%s: calls %v", mode, w.calls)
+		}
+		var data protocol.AgentUninstalled
+		if err := json.Unmarshal(w.sent[0][0].Data, &data); err != nil || data.Steps[StepNetwork] != "done" {
+			t.Fatalf("%s: report %+v", mode, data)
+		}
+	}
+	w := newWorld(t)
+	if s := w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: "reset", DeviceID: "d1", EventSeqBase: 5}); s.Steps[StepNetwork] != "skipped" ||
+		w.called("nmcli") {
+		t.Fatalf("without profiles: step %q calls %v", s.Steps[StepNetwork], w.calls)
+	}
 }

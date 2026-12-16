@@ -68,6 +68,7 @@ const (
 	StepAccess      = "sudoers_and_notices"
 	StepQuarantine  = "quarantine_copy"
 	StepManaged     = "managed_files"
+	StepNetwork     = "network_profiles"
 	StepHimmelblau  = "himmelblau"
 	StepLocalAdmin  = "local_admin"
 	StepPackages    = "packages"
@@ -152,6 +153,9 @@ func (h *Helper) Execute(ctx context.Context, plan Plan) Summary {
 	s.Steps[StepAccess] = h.sudoersAndNotices(ctx)
 	s.Steps[StepQuarantine] = h.quarantineCopy()
 	s.Steps[StepManaged] = skipUnless(reset, func() string { return h.managedFiles(ctx) })
+	// In both modes: the WireGuard keys and the record go with /var/lib/paddock anyway, and a keyfile left behind
+	// would carry a private key the server no longer knows (plan M22 decision 64).
+	s.Steps[StepNetwork] = h.networkProfiles(ctx)
 	s.Steps[StepHimmelblau] = skipUnless(reset, func() string { return h.himmelblau(ctx) })
 	s.Steps[StepLocalAdmin] = stepSkipped
 	if reset && !plan.KeepLocalAdmin {

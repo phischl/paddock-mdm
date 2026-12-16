@@ -586,6 +586,8 @@
       "software_request_withdrawn": "{user} withdrew a request on the device {target} for an application that needs approval",
       "reboot_deferred": "The device {target} postponed its restart ({deferrals_used, number} of {max_deferrals, number} postponements used)",
       "reboot_performed": "The device {target} restarted to finish installing updates (pending since {pending_since}, {deferrals_used, number} postponements used)",
+      "network_profile_disabled": "The device {target} could not reach the server while the VPN connection of the profile {profile_id} was up, and took it down",
+      "network_profile_enabled": "The VPN connection of the profile {profile_id} on {target} is no longer held back ({reason, select, connected {it connected and the server was reached} profile_changed {the profile changed} profile_removed {the profile was removed} other {{reason}}})",
       "reboot_failed": "The device {target} did not restart at its deadline ({reason, select, inhibited {a session or a running operation held it back} command_failed {the restart command failed} other {{reason}}})",
       "stale_warning": "The device {target} has not contacted Paddock for {threshold_h, number} hours (warning)",
       "stale_critical": "The device {target} has not contacted Paddock for {threshold_h, number} hours and is presumed lost",
@@ -2935,7 +2937,8 @@
       "fleetd_silent": "fleetd silent",
       "agent_binary_changed": "Agent binary unknown",
       "reboot_overdue": "Restart overdue",
-      "bundle_too_large": "Configuration too large"
+      "bundle_too_large": "Configuration too large",
+      "network_profile_disabled": "VPN connection held back"
     },
     "action": {
       "stale_warning": "Open device",
@@ -2962,7 +2965,8 @@
       "fleetd_silent": "Open device",
       "agent_binary_changed": "Open device",
       "reboot_overdue": "Open device",
-      "bundle_too_large": "Open device"
+      "bundle_too_large": "Open device",
+      "network_profile_disabled": "Open device"
     },
     "more": "+{count}",
     "empty": {

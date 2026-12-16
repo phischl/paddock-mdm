@@ -586,6 +586,8 @@
       "software_request_withdrawn": "{user} hat auf dem Gerät {target} die Anfrage nach einer Anwendung zurückgezogen, die eine Freigabe braucht",
       "reboot_deferred": "Das Gerät {target} hat seinen Neustart verschoben ({deferrals_used, number} von {max_deferrals, number} Verschiebungen genutzt)",
       "reboot_performed": "Das Gerät {target} wurde neu gestartet, um die Installation von Updates abzuschließen (ausstehend seit {pending_since}, {deferrals_used, number} Verschiebungen genutzt)",
+      "network_profile_disabled": "Das Gerät {target} hat den Server bei aktiver VPN-Verbindung des Profils {profile_id} nicht erreicht und die Verbindung getrennt",
+      "network_profile_enabled": "Die VPN-Verbindung des Profils {profile_id} auf {target} wird nicht mehr zurückgehalten ({reason, select, connected {sie hat verbunden und der Server war erreichbar} profile_changed {das Profil wurde geändert} profile_removed {das Profil wurde entfernt} other {{reason}}})",
       "reboot_failed": "Das Gerät {target} wurde zur Frist nicht neu gestartet ({reason, select, inhibited {eine Sitzung oder ein laufender Vorgang hat es verhindert} command_failed {der Neustart-Befehl ist fehlgeschlagen} other {{reason}}})",
       "stale_warning": "Das Gerät {target} hat Paddock seit {threshold_h, number} Stunden nicht kontaktiert (Warnung)",
       "stale_critical": "Das Gerät {target} hat Paddock seit {threshold_h, number} Stunden nicht kontaktiert und gilt als vermutlich verloren",
@@ -2935,7 +2937,8 @@
       "fleetd_silent": "fleetd schweigt",
       "agent_binary_changed": "Agent-Binärdatei unbekannt",
       "reboot_overdue": "Neustart überfällig",
-      "bundle_too_large": "Konfiguration zu groß"
+      "bundle_too_large": "Konfiguration zu groß",
+      "network_profile_disabled": "VPN-Verbindung zurückgehalten"
     },
     "action": {
       "stale_warning": "Gerät öffnen",
@@ -2962,7 +2965,8 @@
       "fleetd_silent": "Gerät öffnen",
       "agent_binary_changed": "Gerät öffnen",
       "reboot_overdue": "Gerät öffnen",
-      "bundle_too_large": "Gerät öffnen"
+      "bundle_too_large": "Gerät öffnen",
+      "network_profile_disabled": "Gerät öffnen"
     },
     "more": "+{count}",
     "empty": {

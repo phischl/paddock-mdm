@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -301,5 +302,23 @@ func TestRebootEventTypes(t *testing.T) {
 		if got != want {
 			t.Fatalf("event type %q, want %q", got, want)
 		}
+	}
+}
+
+// TestNetworkGuardEvents (plan M22 decision 61): the guard's event types and their data on the wire.
+func TestNetworkGuardEvents(t *testing.T) {
+	if EventNetworkProfileDisabled != "network.profile_disabled" || EventNetworkProfileEnabled != "network.profile_enabled" {
+		t.Fatal("event types changed")
+	}
+	if !slices.Contains(EventTypes, EventNetworkProfileDisabled) || !slices.Contains(EventTypes, EventNetworkProfileEnabled) {
+		t.Fatal("the guard's events are not in the closed set")
+	}
+	raw, _ := json.Marshal(NetworkProfileDisabled{ProfileID: "p", Reason: NetworkReasonServerUnreachable, HoldSeconds: 300})
+	if string(raw) != `{"profile_id":"p","reason":"server_unreachable","hold_seconds":300}` {
+		t.Fatalf("%s", raw)
+	}
+	raw, _ = json.Marshal(NetworkProfileEnabled{ProfileID: "p", Reason: NetworkReasonConnected})
+	if string(raw) != `{"profile_id":"p","reason":"connected"}` {
+		t.Fatalf("%s", raw)
 	}
 }

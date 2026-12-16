@@ -31,7 +31,11 @@ const (
 // noticeFiles are the notice files in a fixed order.
 var noticeFiles = []string{NoticeGDM, NoticeIssue, NoticeSSH, NoticeSSHConfig}
 
-const managedHeader = "# Managed by Paddock. Do not edit: local changes are reverted.\n"
+const managedHeader = ManagedHeader
+
+// ManagedHeader is the first line of every file Paddock writes in a format with # comments; the uninstall helper tells
+// Paddock's NetworkManager keyfiles from others' by it.
+const ManagedHeader = "# Managed by Paddock. Do not edit: local changes are reverted.\n"
 
 // validNotice is plain text: at most 2000 characters, no control characters but line breaks and tabs.
 func validNotice(text string) bool {

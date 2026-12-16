@@ -329,6 +329,75 @@ func (h *Helper) managedFiles(ctx context.Context) string {
 	return stepDone
 }
 
+// networkProfiles removes Paddock's network profiles (plan M22 decision 64): it brings Paddock's active WireGuard
+// connections down, removes the keyfiles paddock-*.nmconnection that carry Paddock's header, the certificates
+// net-*.crt and /var/lib/paddock/network/ (the WireGuard keys and the record), then reloads NetworkManager's
+// connections and the CA store. A keyfile without Paddock's header is another's connection and stays, and so does
+// every other connection.
+func (h *Helper) networkProfiles(ctx context.Context) string {
+	keyfiles, _ := filepath.Glob(h.path(filepath.Join(reconcile.NetworkConnectionsDir, "paddock-*.nmconnection")))
+	certs, _ := filepath.Glob(h.path(filepath.Join(reconcile.NetworkCADir, "net-*.crt")))
+	var ours []string
+	var wireGuard []string
+	for _, p := range keyfiles {
+		data, err := os.ReadFile(p) //nolint:gosec // a NetworkManager keyfile below the helper's root
+		if err != nil || !strings.HasPrefix(string(data), reconcile.ManagedHeader) {
+			continue
+		}
+		ours = append(ours, p)
+		if !strings.Contains(string(data), "\ntype=wireguard\n") {
+			continue
+		}
+		for line := range strings.Lines(string(data)) {
+			if u, ok := strings.CutPrefix(strings.TrimSpace(line), "uuid="); ok {
+				wireGuard = append(wireGuard, u)
+				break
+			}
+		}
+	}
+	_, statErr := os.Stat(h.path(paths.NetworkDir))
+	if len(ours) == 0 && len(certs) == 0 && errors.Is(statErr, fs.ErrNotExist) {
+		return stepSkipped
+	}
+	var errs []string
+	if len(wireGuard) > 0 {
+		out, exit, err := h.Run(ctx, packageTimeout, "nmcli", "-t", "-f", "UUID", "connection", "show", "--active")
+		if err != nil || exit != 0 {
+			errs = append(errs, fmt.Sprintf("nmcli active connections: exit %d: %v", exit, err))
+		}
+		active := strings.Fields(out)
+		for _, u := range wireGuard {
+			if slices.Contains(active, u) {
+				if err := h.run(ctx, "nmcli", "connection", "down", "uuid", u); err != nil {
+					errs = append(errs, err.Error())
+				}
+			}
+		}
+	}
+	for _, p := range append(ours, certs...) {
+		if err := fsutil.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err.Error())
+		}
+	}
+	if err := os.RemoveAll(h.path(paths.NetworkDir)); err != nil {
+		errs = append(errs, err.Error())
+	}
+	if len(ours) > 0 {
+		if err := h.run(ctx, "nmcli", "connection", "reload"); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if len(certs) > 0 {
+		if err := h.run(ctx, "update-ca-certificates"); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if len(errs) > 0 {
+		return failed("%s", strings.Join(errs, "; "))
+	}
+	return stepDone
+}
+
 // Himmelblau's caches and configuration; home directories of directory users are never touched. The purge leaves the
 // socket nodes in /run/himmelblaud behind (the socket unit keeps them, PDK-1126).
 var himmelblauPaths = []string{"/etc/himmelblau", "/var/cache/himmelblau", "/var/lib/himmelblau", "/run/himmelblaud",

@@ -165,6 +165,28 @@ func (q *Queries) SetDeviceLoginState(ctx context.Context, arg SetDeviceLoginSta
 	return err
 }
 
+const setDeviceNetworkState = `-- name: SetDeviceNetworkState :exec
+INSERT INTO device_status (device_id, organization_id, network_state)
+VALUES ($1, $2, $3::jsonb)
+ON CONFLICT (device_id) DO UPDATE
+SET network_state = $3::jsonb
+WHERE device_status.network_state IS NULL
+   OR (device_status.network_state ->> 'occurred_at')::timestamptz <= ($3::jsonb ->> 'occurred_at')::timestamptz
+`
+
+type SetDeviceNetworkStateParams struct {
+	DeviceID       uuid.UUID
+	OrganizationID uuid.UUID
+	State          json.RawMessage
+}
+
+// The newest network.* event of a device (plan M22 decision 63, the pattern of SetDeviceLoginState); an older event
+// never overwrites a newer one. A device whose heartbeat was not materialized yet gets its status row here.
+func (q *Queries) SetDeviceNetworkState(ctx context.Context, arg SetDeviceNetworkStateParams) error {
+	_, err := q.db.Exec(ctx, setDeviceNetworkState, arg.DeviceID, arg.OrganizationID, arg.State)
+	return err
+}
+
 const upsertDeviceStatus = `-- name: UpsertDeviceStatus :exec
 INSERT INTO device_status (device_id, organization_id, last_contact_at, applied_bundle_version, agent_version, last_seq, health,
                            schema_versions, arch, components_outdated, clock_offset_s, event_seq_high,

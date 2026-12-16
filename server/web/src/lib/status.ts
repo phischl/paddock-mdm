@@ -108,6 +108,7 @@ export function attentionStatus(kind: AttentionKind): StatusView {
     case 'agent_binary_changed':
     case 'reboot_overdue':
     case 'bundle_too_large':
+    case 'network_profile_disabled':
       return { status: 'warn', label }
     case 'revocation_pending':
     case 'report_only':

@@ -171,9 +171,10 @@ var planSeeded = []string{"compile_warning", "device_event_seen", "bundle", "inv
 // planOrgs seeds a small organization and one of planLargeDevices devices, each device with status, a bundle,
 // planEventsPerDev seen events, an inventory reference and the passing results of the agent's two inventory policies,
 // set-based like the devstack's; it returns both organizations and a device of each. In the large organization
-// planMarkedDevices devices have a reported fleetd silence, planMarkedDevices an alerted unknown agent binary and
-// planMarkedDevices a bundle_too_large compile warning, so the attention branches fleetd_silent, agent_binary_changed
-// (plan M5a amendment 2026-12-09 i, I-5) and bundle_too_large (plan M22 decision 68) have rows.
+// planMarkedDevices devices have a reported fleetd silence, planMarkedDevices an alerted unknown agent binary,
+// planMarkedDevices a bundle_too_large compile warning and planMarkedDevices a network.profile_disabled network state,
+// so the attention branches fleetd_silent, agent_binary_changed (plan M5a amendment 2026-12-09 i, I-5),
+// bundle_too_large (plan M22 decision 68) and network_profile_disabled (decision 63) have rows.
 // The rows are removed again in Cleanup: the package's tests share one database.
 func planOrgs(t *testing.T) (small, large, smallDevice, largeDevice uuid.UUID) {
 	t.Helper()
@@ -228,7 +229,7 @@ func planSeedOrgs(t *testing.T) (super *pgx.Conn, small, large uuid.UUID) {
 
 // planSeedOrg fills one organization with n devices as planOrgs describes. The large organization (marked) also gets
 // the rare rows of the attention branches planMarkedDevices at a time: fleetd_silent, agent_binary_changed,
-// bundle_too_large and, when rare is set, uninstall_pending (a device_command row each) and patch_sla_breached (a
+// bundle_too_large, network_profile_disabled and, when rare is set, uninstall_pending (a device_command row each) and patch_sla_breached (a
 // vulnerability_finding row each, past the organization's default critical SLA); ADR 0055 amendment 2026-12-09 (8),
 // condition 7.
 func planSeedOrg(t *testing.T, super *pgx.Conn, org uuid.UUID, n int, rare bool) {
@@ -266,6 +267,9 @@ func planSeedOrg(t *testing.T, super *pgx.Conn, org uuid.UUID, n int, rare bool)
 			{"INSERT INTO compile_warning (organization_id, device_id, code, params) " +
 				"SELECT organization_id, id, 'bundle_too_large', '{\"bytes\": 13000000, \"limit\": 12582912}' " +
 				"FROM device WHERE organization_id = $1 ORDER BY id OFFSET $2 * 3 LIMIT $2", []any{org, planMarkedDevices}},
+			{"UPDATE device_status SET network_state = jsonb_build_object('type', 'network.profile_disabled', 'occurred_at', now(), " +
+				"'params', jsonb_build_object('profile_id', 'plan')) " +
+				"WHERE device_id IN (SELECT id FROM device WHERE organization_id = $1 ORDER BY id OFFSET $2 * 6 LIMIT $2)", []any{org, planMarkedDevices}},
 		}...)
 	}
 	if rare {

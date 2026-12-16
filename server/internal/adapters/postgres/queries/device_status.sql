@@ -72,3 +72,13 @@ ON CONFLICT (device_id) DO UPDATE
 SET login_state = device_status.login_state || jsonb_build_object(@area::text, @state::jsonb)
 WHERE (device_status.login_state -> @area::text) IS NULL
    OR (device_status.login_state -> @area::text ->> 'occurred_at')::timestamptz <= (@state::jsonb ->> 'occurred_at')::timestamptz;
+
+-- The newest network.* event of a device (plan M22 decision 63, the pattern of SetDeviceLoginState); an older event
+-- never overwrites a newer one. A device whose heartbeat was not materialized yet gets its status row here.
+-- name: SetDeviceNetworkState :exec
+INSERT INTO device_status (device_id, organization_id, network_state)
+VALUES (@device_id, @organization_id, @state::jsonb)
+ON CONFLICT (device_id) DO UPDATE
+SET network_state = @state::jsonb
+WHERE device_status.network_state IS NULL
+   OR (device_status.network_state ->> 'occurred_at')::timestamptz <= (@state::jsonb ->> 'occurred_at')::timestamptz;

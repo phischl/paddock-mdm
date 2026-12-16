@@ -267,6 +267,14 @@ func TestAttentionFunctionMatchesBranches(t *testing.T) {
 	exec("INSERT INTO device_inventory_ref (device_id, organization_id, external_id, fleet_silent_reported_at) VALUES ($1, $2, 'x', $3)", silent, org, ago(16*hour))
 	expect("fleetd_silent", silent, ago(16*hour), "", "fleetd_silent:"+silent.String())
 
+	vpnDown := withContact("vpn-down")
+	exec(`UPDATE device_status SET network_state = jsonb_build_object('type', 'network.profile_disabled', 'occurred_at', $2::timestamptz,
+		'params', jsonb_build_object('profile_id', 'p1')) WHERE device_id = $1`, vpnDown, ago(17*hour))
+	expect("network_profile_disabled", vpnDown, ago(17*hour), "p1", "network_profile_disabled:"+vpnDown.String())
+	vpnUp := withContact("vpn-up")
+	exec(`UPDATE device_status SET network_state = jsonb_build_object('type', 'network.profile_enabled', 'occurred_at', $2::timestamptz,
+		'params', jsonb_build_object('profile_id', 'p1')) WHERE device_id = $1`, vpnUp, ago(17*hour))
+
 	sort.Slice(want, func(i, j int) bool { return want[i].ID < want[j].ID })
 	got, err := readAttention(ctx, t, tx, org, "attention_condition")
 	if err != nil {

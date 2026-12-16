@@ -288,6 +288,33 @@ const (
 	EventRebootDeferred  = "reboot.deferred"  // data: {deferrals_used, max_deferrals}
 	EventRebootPerformed = "reboot.performed" // data: {pending_since, deferrals_used}; after the restart
 	EventRebootFailed    = "reboot.failed"    // data: {reason: "inhibited" | "command_failed"}
+	// The WireGuard guard (plan M22 decisions 59–63, ADR 0066 decision 9): the agent emits them only for a profile of
+	// its bundle's network section, which only a server that knows the section renders (ADR 0024).
+	EventNetworkProfileDisabled = "network.profile_disabled" // data: NetworkProfileDisabled; once per series
+	EventNetworkProfileEnabled  = "network.profile_enabled"  // data: NetworkProfileEnabled; ends a series
+)
+
+// NetworkProfileDisabled is the data of network.profile_disabled: the guard took the profile's connection down because
+// the server was reachable only without it. HoldSeconds is how long the connection is kept from connecting by itself in
+// the first round of the series, 0 for a profile without autoconnect.
+type NetworkProfileDisabled struct {
+	ProfileID   string `json:"profile_id"`
+	Reason      string `json:"reason"`
+	HoldSeconds int64  `json:"hold_seconds"`
+}
+
+// NetworkProfileEnabled is the data of network.profile_enabled: the guard series of the profile ended.
+type NetworkProfileEnabled struct {
+	ProfileID string `json:"profile_id"`
+	Reason    string `json:"reason"`
+}
+
+// Reasons of the network.profile_* events (plan M22 decision 61).
+const (
+	NetworkReasonServerUnreachable = "server_unreachable"
+	NetworkReasonConnected         = "connected"
+	NetworkReasonProfileChanged    = "profile_changed"
+	NetworkReasonProfileRemoved    = "profile_removed"
 )
 
 // RebootStatus is the reboot object of the health report (ADR 0058 decision 5). DueAt is the moment the agent
@@ -485,6 +512,7 @@ var EventTypes = []string{
 	EventSoftwareInstalled, EventSoftwareReinstalled, EventSoftwareRemoved, EventSoftwareApplyFailed,
 	EventSoftwareSelfService, EventSoftwareRequest, EventSoftwareRequestWithdrawn,
 	EventRebootDeferred, EventRebootPerformed, EventRebootFailed,
+	EventNetworkProfileDisabled, EventNetworkProfileEnabled,
 }
 
 // SudoGroupMemberKeptLastAdmin is the reason of a TamperSudoGroupMember whose member was kept because no break-glass

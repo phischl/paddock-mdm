@@ -268,7 +268,7 @@ func (q *Queries) GetDeviceIdentityKey(ctx context.Context, keyID string) (Devic
 }
 
 const getDeviceStatus = `-- name: GetDeviceStatus :one
-SELECT device_id, organization_id, last_contact_at, applied_bundle_version, agent_version, last_seq, health, schema_versions, login_state, presumed_self_locked_at, presumed_lost_at, agent_version_key, arch, components_outdated, clock_offset_s, clock_drift_since, event_seq_high, event_seq_contiguous, event_seq_scanned, software_digest, software_truncated, reboot_pending_since, reboot_due_at, reboot_deferrals_used FROM device_status WHERE device_id = $1
+SELECT device_id, organization_id, last_contact_at, applied_bundle_version, agent_version, last_seq, health, schema_versions, login_state, presumed_self_locked_at, presumed_lost_at, agent_version_key, arch, components_outdated, clock_offset_s, clock_drift_since, event_seq_high, event_seq_contiguous, event_seq_scanned, software_digest, software_truncated, reboot_pending_since, reboot_due_at, reboot_deferrals_used, network_state FROM device_status WHERE device_id = $1
 `
 
 func (q *Queries) GetDeviceStatus(ctx context.Context, deviceID uuid.UUID) (DeviceStatus, error) {
@@ -299,6 +299,7 @@ func (q *Queries) GetDeviceStatus(ctx context.Context, deviceID uuid.UUID) (Devi
 		&i.RebootPendingSince,
 		&i.RebootDueAt,
 		&i.RebootDeferralsUsed,
+		&i.NetworkState,
 	)
 	return i, err
 }
