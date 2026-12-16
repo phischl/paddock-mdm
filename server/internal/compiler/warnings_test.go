@@ -238,6 +238,47 @@ func TestCompileWarningsOutdatedCompile(t *testing.T) {
 	}
 }
 
+// TestCompileWarningsOfPublishedBundleAfterNewerUnchangedCompile (PDK-923): compile A reads a forbid of flatpak, the
+// forbid is lifted, and compile B, reading after that, finds the bundle unchanged and writes first. A then publishes
+// its bundle with flatpak_forbidden at the next bundle_seq; the newer snapshot stamp B left at the old bundle_seq does
+// not hold back the warnings of the bundle the device now has.
+func TestCompileWarningsOfPublishedBundleAfterNewerUnchangedCompile(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	flathub := w.flathub(loadSoftwareKey(t, "ed25519.asc"))
+	w.assign(w.flatpakEntry("GIMP", flathub, "org.gimp.GIMP"), nil, "required", "latest", nil)
+	flatpak := w.entry("Flatpak", nil, [4]string{"ubuntu", "*", "*", "flatpak"})
+	d := w.v2Device("{1,2}", w.g1)
+	w.ubuntu(d, "amd64")
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	seq := w.bundleSeq(d)
+	compA := w.comp
+	w.restart(func(*compiler.Config) {})
+	compB := w.comp
+	events := []statechange.Event{{OrganizationID: w.org, Scope: statechange.ScopeOrg, ID: w.org}}
+
+	w.assign(flatpak, nil, "forbid", "latest", nil)
+	aRead, aRelease := pauseOnce(compA)
+	aDone := make(chan error, 1)
+	go func() { aDone <- compA.Compile(ctx, events) }()
+	<-aRead
+	w.exec("DELETE FROM software_assignment WHERE catalog_entry_id = $1", flatpak)
+	bErr := compB.Compile(ctx, events)
+	aRelease()
+	if err := <-aDone; err != nil {
+		t.Fatalf("compile A: %v", err)
+	}
+	if bErr != nil {
+		t.Fatalf("compile B: %v", bErr)
+	}
+	if got := w.bundleSeq(d); got != seq+1 {
+		t.Fatalf("seq %d, want A's bundle at %d", got, seq+1)
+	}
+	if got := w.warnings(d); len(got) != 1 || got[0].code != compiler.WarningFlatpakForbidden {
+		t.Fatalf("warnings %+v of the published bundle, want flatpak_forbidden", got)
+	}
+}
+
 // TestCompileWarningsClearedWhenDeviceLeavesActive: a device that leaves active is no longer compiled; its
 // device-scoped recompile removes its warnings.
 func TestCompileWarningsClearedWhenDeviceLeavesActive(t *testing.T) {

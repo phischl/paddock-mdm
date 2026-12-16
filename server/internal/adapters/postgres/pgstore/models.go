@@ -431,6 +431,7 @@ type Device struct {
 	HardwareUuidSharedReportedAt *time.Time
 	SecretsPublicKey             []byte
 	SecretsKeyUpdatedAt          *time.Time
+	CompileWarningsReadAt        *time.Time
 }
 
 type DeviceAlert struct {

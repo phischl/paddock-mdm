@@ -13,6 +13,19 @@ import (
 	"github.com/google/uuid"
 )
 
+const compileReadAt = `-- name: CompileReadAt :one
+SELECT clock_timestamp()::timestamptz AS read_at
+`
+
+// The stamp of a compile's snapshot read, which orders its warning write against compiles at the same bundle_seq
+// (PDK-923); the database clock, so compiler replicas share one clock.
+func (q *Queries) CompileReadAt(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, compileReadAt)
+	var read_at time.Time
+	err := row.Scan(&read_at)
+	return read_at, err
+}
+
 const countCompileWarnings = `-- name: CountCompileWarnings :one
 SELECT count(*) FROM (
   SELECT 1 FROM compile_warning w JOIN device d ON d.id = w.device_id
@@ -203,16 +216,37 @@ func (q *Queries) ListCompileWarnings(ctx context.Context, arg ListCompileWarnin
 }
 
 const lockDeviceBundleSeq = `-- name: LockDeviceBundleSeq :one
-SELECT bundle_seq FROM device WHERE id = $1 FOR NO KEY UPDATE
+SELECT bundle_seq, compile_warnings_read_at FROM device WHERE id = $1 FOR NO KEY UPDATE
 `
 
+type LockDeviceBundleSeqRow struct {
+	BundleSeq             int64
+	CompileWarningsReadAt *time.Time
+}
+
 // The compiler replaces a device's warnings only while the device still has the bundle its compile saw (PDK-918). The
-// lock conflicts with SetDeviceBundleSeq, so no other compile publishes a bundle for the device in between.
-func (q *Queries) LockDeviceBundleSeq(ctx context.Context, id uuid.UUID) (int64, error) {
+// lock conflicts with SetDeviceBundleSeq, so no other compile publishes a bundle for the device in between. Among
+// compiles at the same bundle_seq, compile_warnings_read_at holds the snapshot stamp of the last writer (PDK-923).
+func (q *Queries) LockDeviceBundleSeq(ctx context.Context, id uuid.UUID) (LockDeviceBundleSeqRow, error) {
 	row := q.db.QueryRow(ctx, lockDeviceBundleSeq, id)
-	var bundle_seq int64
-	err := row.Scan(&bundle_seq)
-	return bundle_seq, err
+	var i LockDeviceBundleSeqRow
+	err := row.Scan(&i.BundleSeq, &i.CompileWarningsReadAt)
+	return i, err
+}
+
+const setCompileWarningsReadAt = `-- name: SetCompileWarningsReadAt :exec
+UPDATE device SET compile_warnings_read_at = $1 WHERE id = $2
+`
+
+type SetCompileWarningsReadAtParams struct {
+	ReadAt *time.Time
+	ID     uuid.UUID
+}
+
+// The compiler stores the snapshot stamp of the compile whose warnings a device now holds (PDK-923).
+func (q *Queries) SetCompileWarningsReadAt(ctx context.Context, arg SetCompileWarningsReadAtParams) error {
+	_, err := q.db.Exec(ctx, setCompileWarningsReadAt, arg.ReadAt, arg.ID)
+	return err
 }
 
 const updateCompileWarningParams = `-- name: UpdateCompileWarningParams :execrows
