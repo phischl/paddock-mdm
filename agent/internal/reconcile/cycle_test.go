@@ -113,15 +113,23 @@ func aptTermLog(start, end time.Time, lines ...string) string {
 
 // TestCycleDuringAPackageTransaction (PDK-1400): a cycle near package activity is excused only when it is attributable
 // to the transaction: needrestart's log names the unit, or a changed package ships the unit's binary or a library its
-// process maps (also from the rotated dpkg log, and across the merged /usr). Package activity that does not explain
-// it is reported once with the reason cycle_during_package_activity; a cycle away from package activity, or with an
+// process maps (also from the rotated dpkg log, across the merged /usr, and early in a long contiguous dpkg run).
+// Package activity that does not explain it, a reinstall of the same version or a run that changes nothing included,
+// is reported once with the reason cycle_during_package_activity; a cycle away from package activity, or with an
 // unreadable log, is a plain cycle.
 func TestCycleDuringAPackageTransaction(t *testing.T) {
 	base := time.Now()
 	libssl := dpkgLine(base.Add(-time.Hour), "startup archives unpack") +
 		dpkgLine(base.Add(-30*time.Second), "upgrade libssl3t64:amd64 3.0.13-0ubuntu3.4 3.0.13-0ubuntu3.5") +
 		dpkgLine(base.Add(-20*time.Second), "status installed libssl3t64:amd64 3.0.13-0ubuntu3.5")
-	agentPkg := dpkgLine(base.Add(8*time.Second), "status installed wazuh-agent:amd64 4.9.1-1")
+	agentPkg := dpkgLine(base.Add(8*time.Second), "upgrade wazuh-agent:amd64 4.9.0-1 4.9.1-1") +
+		dpkgLine(base.Add(9*time.Second), "status installed wazuh-agent:amd64 4.9.1-1")
+	// A long run: the library is upgraded 20 minutes before needrestart restarts the unit after the run's last entry.
+	longRun := dpkgLine(base.Add(-21*time.Minute), "startup archives unpack") +
+		dpkgLine(base.Add(-20*time.Minute), "upgrade libssl3t64:amd64 3.0.13-0ubuntu3.4 3.0.13-0ubuntu3.5")
+	for m := 19; m >= 0; m-- {
+		longRun += dpkgLine(base.Add(-time.Duration(m)*time.Minute), "status unpacked texlive-base:all 2023.20240207-1")
+	}
 	for _, tc := range []struct {
 		name   string
 		files  map[string]string
@@ -150,12 +158,25 @@ func TestCycleDuringAPackageTransaction(t *testing.T) {
 			"/var/lib/dpkg/info/libssl3t64:amd64.list": "/lib/x86_64-linux-gnu/libcrypto.so.3\n",
 		}},
 		{name: "an unrelated package during the cycle", reason: protocol.TamperServiceCyclePackageActivity, files: map[string]string{
-			reconcile.DpkgLog:             dpkgLine(base.Add(10*time.Second), "status installed vim:amd64 2:9.1"),
+			reconcile.DpkgLog:             dpkgLine(base.Add(10*time.Second), "upgrade vim:amd64 2:9.1.0016-1 2:9.1.0016-2"),
 			"/var/lib/dpkg/info/vim.list": "/usr/bin/vim.basic\n",
 		}},
 		{name: "package activity long before", reason: protocol.TamperServiceCycle, files: map[string]string{
-			reconcile.DpkgLog:                     dpkgLine(base.Add(-time.Hour), "status installed wazuh-agent:amd64 4.9.1-1"),
+			reconcile.DpkgLog:                     dpkgLine(base.Add(-time.Hour), "upgrade wazuh-agent:amd64 4.9.0-1 4.9.1-1"),
 			"/var/lib/dpkg/info/wazuh-agent.list": "/var/ossec/bin/wazuh-agentd\n",
+		}},
+		{name: "a library upgraded early in a long run", files: map[string]string{
+			reconcile.DpkgLog:                          longRun,
+			"/var/lib/dpkg/info/libssl3t64:amd64.list": "/lib/x86_64-linux-gnu/libssl.so.3\n",
+		}},
+		{name: "a reinstall of the library", reason: protocol.TamperServiceCyclePackageActivity, files: map[string]string{
+			reconcile.DpkgLog: dpkgLine(base.Add(10*time.Second), "upgrade libssl3t64:amd64 3.0.13-0ubuntu3.5 3.0.13-0ubuntu3.5") +
+				dpkgLine(base.Add(11*time.Second), "configure libssl3t64:amd64 3.0.13-0ubuntu3.5 <none>") +
+				dpkgLine(base.Add(11*time.Second), "trigproc libc-bin:amd64 2.39-0ubuntu8.4 <none>"),
+			"/var/lib/dpkg/info/libssl3t64:amd64.list": "/lib/x86_64-linux-gnu/libssl.so.3\n",
+		}},
+		{name: "a dpkg run that changes nothing", reason: protocol.TamperServiceCyclePackageActivity, files: map[string]string{
+			reconcile.DpkgLog: dpkgLine(base.Add(10*time.Second), "startup packages configure"),
 		}},
 		{name: "unreadable log", reason: protocol.TamperServiceCycle, files: map[string]string{reconcile.DpkgLog: "not a dpkg log\n"}},
 	} {

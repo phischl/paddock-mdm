@@ -330,8 +330,8 @@ is every package operation a user or another tool starts.
   recorded in `/var/lib/paddock/state/unit-actions.json` and not reported, nor are restarts attributable to a package
   transaction (`needrestart` named the daemon in apt's log, or a changed package ships its binary or a library it
   maps). The last run is kept with the boot ID in `/var/lib/paddock/state/login-runs.json`, so a cycle while the agent
-  restarted is reported by its first pass. These records are root-writable: a local administrator who edits them can
-  hide a cycle. A stop counts as a hold only for 12 minutes after the hold began (5 minutes in a development build);
+  restarted is reported by its first pass. These records, the dpkg and apt logs and dpkg's file lists are
+  root-writable, and a local administrator can install a crafted package: one who forges them can hide a cycle. A stop counts as a hold only for 12 minutes after the hold began (5 minutes in a development build);
   holding the lock file alone never counts. If another process keeps the lock file, the agent's transactions stay
   deferred (`pending`, `dpkg_locked`) and the agent logs a warning at most once an hour. If the lock file cannot be opened at all, a transaction runs
   without a hold and is reported as `hold_failed`, and the agent leaves an unfinished hold alone.

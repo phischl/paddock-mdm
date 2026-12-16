@@ -1,7 +1,6 @@
 package reconcile
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -142,64 +141,62 @@ type fileReader interface {
 	ReadFile(path string) ([]byte, fs.FileInfo, error)
 }
 
-// dpkgChanges reports whether the dpkg log, or its rotated predecessor, has an entry between from and to, and the
-// packages (with architecture where dpkg names one) its entries in that time install, upgrade, configure, remove or
-// trigger. A log that cannot be read has none.
+// dpkgChanges reports whether a contiguous dpkg run (entries of the dpkg log and its rotated predecessor no more than
+// dpkgSlack apart) overlaps from to, and the packages (with architecture where dpkg names one) those runs changed:
+// installed, upgraded to another version, removed or purged. A whole run counts, because needrestart restarts services
+// after the last entry of a long run whose library upgrades lie far before. A reinstall (the same version) or a line
+// that only configures or triggers changes nothing: it must not excuse a cycle. A log that cannot be read has none.
 func dpkgChanges(sys fileReader, from, to time.Time) (active bool, packages []string) {
-	for _, path := range []string{DpkgLog, DpkgLog + ".1"} {
-		data, _, err := sys.ReadFile(path)
-		if err != nil || data == nil {
-			continue
+	var entries []dpkgEntry
+	for _, path := range []string{DpkgLog + ".1", DpkgLog} {
+		if data, _, err := sys.ReadFile(path); err == nil && data != nil {
+			entries = append(entries, dpkgEntries(data)...)
 		}
-		found, pkgs, before := dpkgEntriesWithin(data, from, to)
-		active = active || found
-		for _, p := range pkgs {
-			if !slices.Contains(packages, p) {
-				packages = append(packages, p)
+	}
+	for i := 0; i < len(entries); {
+		j := i + 1
+		for j < len(entries) && entries[j].at.Sub(entries[j-1].at) <= dpkgSlack {
+			j++
+		}
+		if run := entries[i:j]; !run[0].at.After(to) && !run[len(run)-1].at.Before(from) {
+			active = true
+			for _, e := range run {
+				if e.changed != "" && !slices.Contains(packages, e.changed) {
+					packages = append(packages, e.changed)
+				}
 			}
 		}
-		if before {
-			// The current log already reaches back past from: its predecessor is older still.
-			break
-		}
+		i = j
 	}
 	return active, packages
 }
 
-// dpkgEntriesWithin scans a dpkg log from its end: found is an entry between from and to, packages are the packages of
-// those entries, before that the log has an entry older than from.
-func dpkgEntriesWithin(data []byte, from, to time.Time) (found bool, packages []string, before bool) {
-	for len(data) > 0 {
-		i := bytes.LastIndexByte(bytes.TrimRight(data, "\n"), '\n')
-		line := string(bytes.TrimRight(data[i+1:], "\n"))
-		data = data[:max(i, 0)]
+// dpkgEntry is one line of the dpkg log: its time, and the package it changed ("" for none).
+type dpkgEntry struct {
+	at      time.Time
+	changed string
+}
+
+// dpkgEntries parses a dpkg log in its order, skipping lines without a timestamp.
+func dpkgEntries(data []byte) []dpkgEntry {
+	var out []dpkgEntry
+	for _, line := range strings.Split(string(data), "\n") {
 		if len(line) < len(dpkgLogTime) {
 			continue
 		}
 		t, err := time.ParseInLocation(dpkgLogTime, line[:len(dpkgLogTime)], time.Local)
-		switch {
-		case err != nil:
-			continue
-		case t.Before(from):
-			return found, packages, true
-		case t.After(to):
+		if err != nil {
 			continue
 		}
-		found = true
-		// "<date> <time> <action> <package> …", or "<date> <time> status <state> <package> <version>".
-		f := strings.Fields(line)
-		var pkg string
-		switch {
-		case len(f) >= 5 && f[2] == "status":
-			pkg = f[4]
-		case len(f) >= 4 && slices.Contains([]string{"install", "upgrade", "configure", "remove", "purge", "trigproc"}, f[2]):
-			pkg = f[3]
+		// "<date> <time> install|upgrade|remove|purge <package> <old version> <new version>"; every other line
+		// (startup, status, configure, trigproc, conffile) changes no package's files.
+		e := dpkgEntry{at: t}
+		if f := strings.Fields(line); len(f) >= 6 && slices.Contains([]string{"install", "upgrade", "remove", "purge"}, f[2]) && f[4] != f[5] {
+			e.changed = f[3]
 		}
-		if pkg != "" && !slices.Contains(packages, pkg) {
-			packages = append(packages, pkg)
-		}
+		out = append(out, e)
 	}
-	return found, packages, false
+	return out
 }
 
 // needrestartLogs are the logs that keep the output of an apt run's hooks, needrestart's "systemctl restart <unit>"

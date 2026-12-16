@@ -40,16 +40,19 @@ Rules of the report:
 - **Stop and start between two passes.** A unit that runs at both passes but was stopped and started in between
   (systemd gave it a new invocation ID or counted an automatic restart) is reported once, with `state` `inactive`
   (stopped and started) or `failed` (restarted by systemd after it exited) and the parameter `reason`:
-  `cycle_during_package_activity` when the dpkg log (`/var/log/dpkg.log`) has an entry within two minutes of the cycle
-  that does not explain it (SIEM level 7), `cycle` otherwise (tamper level 12). Not reported: restarts by Paddock
+  `cycle_during_package_activity` when a dpkg run (entries of `/var/log/dpkg.log` at most two minutes apart) reaches
+  to within two minutes of the cycle but does not explain it (SIEM level 7), `cycle` otherwise (tamper level 12). Not reported: restarts by Paddock
   itself (a `restart_unit` trigger), and restarts attributable to a package transaction in that window: `needrestart`
   named the unit in apt's log (`/var/log/apt/term.log`, `/var/log/unattended-upgrades/unattended-upgrades-dpkg.log`), or
-  a package the transaction changed ships the unit's `ExecStart` binary or a file its new process maps (a library).
+  a package that run changed (installed, upgraded to another version, removed; a reinstall of the same version changes
+  nothing) ships the unit's `ExecStart` binary or a file its new process maps (a library).
   The agent keeps the last run of each unit with the boot ID in `/var/lib/paddock/state/watch-runs.json`, so a cycle
   while the agent itself restarted is reported too; after a reboot the first pass compares nothing.
 - **Root can edit the records.** The records of runs and of Paddock's own restarts
-  (`/var/lib/paddock/state/watch-runs.json`, `login-runs.json`, `unit-actions.json`) are files a local administrator can
-  write: an administrator who edits them before the next pass can hide a cycle, as one who stops the agent could.
+  (`/var/lib/paddock/state/watch-runs.json`, `login-runs.json`, `unit-actions.json`) and the logs the attribution reads
+  (`/var/log/dpkg.log`, apt's logs, `/var/lib/dpkg/info/*.list`) are files a local administrator can write, and a
+  local administrator can install a crafted package that ships a unit's binary or library: one who forges them before
+  the next pass can hide a cycle, as one who stops the agent could.
 - **Transitions are not stops.** A plain start or stop in progress (`activating`, `deactivating`) keeps the previous
   state and reports nothing. A failing query for one unit is logged on the device, keeps the previous state and does not
   stop the other units.
