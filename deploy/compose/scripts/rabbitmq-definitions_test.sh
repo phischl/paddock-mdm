@@ -34,7 +34,7 @@ check() {
 
 mkdir -p "$tmp/compose/scripts" "$tmp/compose/.secrets/rabbitmq" "$tmp/compose/rabbitmq" "$tmp/bin"
 cp "$here/lib.sh" "$here/rabbitmq-definitions.sh" "$tmp/compose/scripts/"
-printf 'PADDOCK_IMAGE=example.org/paddock-server:test\n' >"$tmp/compose/versions.env"
+printf 'PADDOCK_IMAGE=example.org/paddock-server:test\nPOSTGRES_IMAGE=postgres:18.1@sha256:aa\nAUTHENTIK_POSTGRES_IMAGE=postgres:18.1@sha256:bb\n' >"$tmp/compose/versions.env"
 printf 'PADDOCK_HOST=controlplane\n' >"$tmp/compose/.env"
 printf '{"users":[{"name":"worker","password":"not-a-real-secret-4711"}]}\n' >"$tmp/compose/.secrets/rabbitmq/definitions.json"
 printf '{}\n' >"$tmp/compose/rabbitmq/definitions.json.tmpl"
