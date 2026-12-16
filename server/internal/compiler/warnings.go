@@ -36,6 +36,9 @@ const (
 	// keeps its previous bundle (plan M22 decisions 66 and 67); params bytes (the envelope bound) and limit. It is kept
 	// next to the warnings of the current bundle, outside maxDeviceWarnings, with the created_at of the first refusal.
 	WarningBundleTooLarge = "bundle_too_large"
+	// WarningUnitRefused: a stored managed unit fails policy.ValidateManagedUnit, so it is left out (plan M22 decision
+	// 72); params unit.
+	WarningUnitRefused = "unit_refused"
 )
 
 // maxDeviceWarnings bounds the warnings one compile stores for a device, so a catalog with many assignments cannot

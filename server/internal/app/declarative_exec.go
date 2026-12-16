@@ -401,7 +401,7 @@ func (ex *configExec) unit(ctx context.Context, c declarative.Change) error {
 		return err
 	}
 	u := (*ex.desired.ManagedUnits)[ex.item(c)]
-	if err := policy.ValidateUnit(u.Unit); err != nil {
+	if err := policy.ValidateManagedUnit(u.Unit); err != nil {
 		return problem.UnitNotAllowed.WithDetail(err.Error())
 	}
 	var err error

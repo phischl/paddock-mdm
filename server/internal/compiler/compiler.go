@@ -717,6 +717,8 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		}
 	}
 	effective, fileWarnings := gateFiles(defs.Resolve(groups), t.agent)
+	effective, unitWarnings := refuseUnits(effective)
+	fileWarnings = append(fileWarnings, unitWarnings...)
 	resources, err := managedconfig.Resources(effective)
 	if err != nil {
 		return rendered{}, false, nil, err

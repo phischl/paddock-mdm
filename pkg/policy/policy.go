@@ -20,6 +20,7 @@ var (
 	ErrInvalidTrigger = errors.New("a trigger must be systemd_daemon_reload, update_ca_certificates, dconf_update, reload_unit:<unit> or restart_unit:<unit> with a .service unit Paddock may control that is not session- or system-critical")
 	ErrTriggerList    = errors.New("a file names at most 4 triggers, each once")
 	ErrUnitNotAllowed = errors.New("unit must be a .service, .timer, .socket or .path unit not managed by Paddock, Himmelblau, Fleet (fleet*, orbit*), SSH, GDM or systemd")
+	ErrUnitCritical   = errors.New("a managed unit must not be session- or system-critical: the message bus and its D-Bus aliases, a display manager, the per-user and login units, emergency and rescue are refused")
 	ErrInvalidMode    = errors.New("mode must be four octal digits without setuid, setgid or sticky bit, e.g. 0644")
 	ErrInvalidOwner   = errors.New("owner and group must match ^[a-z_][a-z0-9_-]{0,31}$")
 )
@@ -256,7 +257,7 @@ var unitTriggerExceptions = []string{
 }
 
 // triggerRefusedUnits is the closed list of unit name prefixes, compared lower-case, that a trigger never reloads or
-// restarts (plan M22 decision 71): the message bus and every D-Bus alias of a reserved unit (dbus-org.freedesktop.*),
+// restarts (plan M22 decision 71) and that is never a managed unit (decision 72, ValidateManagedUnit): the message bus and every D-Bus alias of a reserved unit (dbus-org.freedesktop.*),
 // the display managers, the per-user and per-login units and the emergency and rescue services. Restarting one ends
 // every session of the device or leaves it unusable. An addition needs an architect decision. NetworkManager and
 // polkit are deliberately absent: restarting them ends no session.
@@ -293,11 +294,16 @@ func ValidateTrigger(t string) error {
 	if !ok || !strings.HasSuffix(unit, ".service") || ValidateUnit(unit) != nil {
 		return ErrInvalidTrigger
 	}
-	lower := strings.ToLower(unit)
-	if slices.ContainsFunc(triggerRefusedUnits, func(prefix string) bool { return strings.HasPrefix(lower, prefix) }) {
+	if sessionCritical(unit) {
 		return ErrInvalidTrigger
 	}
 	return nil
+}
+
+// sessionCritical reports a unit whose name starts with one of triggerRefusedUnits, compared lower-case.
+func sessionCritical(unit string) bool {
+	lower := strings.ToLower(unit)
+	return slices.ContainsFunc(triggerRefusedUnits, func(prefix string) bool { return strings.HasPrefix(lower, prefix) })
 }
 
 // ValidateTriggers checks the trigger list of a managed file: at most bundle.MaxFileTriggers entries, none twice, each
@@ -361,9 +367,10 @@ func ValidateOwner(name string) error {
 	return nil
 }
 
-// ValidateUnit checks a systemd unit name.
+// ValidateUnit checks a systemd unit name. A leading "-" is refused because systemctl would read the name as an
+// option (PDK-1184 Review 1).
 func ValidateUnit(name string) error {
-	if len(name) > 255 || !unitPattern.MatchString(name) {
+	if len(name) > 255 || !unitPattern.MatchString(name) || strings.HasPrefix(name, "-") {
 		return ErrUnitNotAllowed
 	}
 	lower := strings.ToLower(name)
@@ -371,6 +378,20 @@ func ValidateUnit(name string) error {
 		if strings.HasPrefix(lower, prefix) {
 			return ErrUnitNotAllowed
 		}
+	}
+	return nil
+}
+
+// ValidateManagedUnit checks the unit of a managed unit: ValidateUnit, and none of the session- or system-critical
+// triggerRefusedUnits, whose aliases (dbus-org.freedesktop.login1.service, display-manager.service) would reach
+// logind or the display manager past reservedUnitPrefixes (plan M22 decision 72). The .service rule of triggers does
+// not apply. Watched units keep ValidateUnit: watching a critical unit stays valid. Server and agent share it.
+func ValidateManagedUnit(name string) error {
+	if err := ValidateUnit(name); err != nil {
+		return err
+	}
+	if sessionCritical(name) {
+		return ErrUnitCritical
 	}
 	return nil
 }

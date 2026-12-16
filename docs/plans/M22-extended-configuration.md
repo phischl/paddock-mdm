@@ -1568,3 +1568,567 @@ its warnings belong to the new bundle and must not be skipped.
      writes `bundle_seq` follows 91a.
 91c. **Only the compiler's warning write sets the stamp.** No other code path writes
      `device.compile_warnings_read_at` to a non-NULL value.
+
+## Amendment 2026-12-16 b (WireGuard interface name, one name space for Wi-Fi and WireGuard, IPv4-only tunnel DNS)
+
+Source: PDK-1188 review 1 (PDK-1403; finding 4 on `dns=`), main §M35 and main's answers on pull request #901. Decisions 94–97 and the note 89b. They amend
+§6.5, decision 25, decision 27 and decision 31; nothing else changes. Tickets: PDK-1188 (agent part, in its open fix
+round), PDK-1187a (server part, new), PDK-1191 and PDK-1192 (one addition each), PDK-1403 (closed by PDK-1188).
+ADR 0063 and ADR 0066 are unchanged: ADR 0066 decision 5 already makes a WireGuard profile's name unique in the
+organization, and neither ADR fixes the interface name or the DNS form.
+
+94. **WireGuard interface name (replaces the `interface-name` form of §6.5; PDK-1403).** The old form
+    `wg-<first 8 hex of profile id>` is wrong: profile IDs are UUID v7, whose first 8 hex digits are the upper 32
+    bits of the millisecond timestamp and change only every 65.5 s, so two profiles created within that time get
+    the same interface and cannot be active together. New form:
+    `interface-name=wg-<h8>` (function `bundle.WireGuardInterfaceName`, shared by agent and server), where `<h8>` is the first 8 lower-case hex digits of the SHA-256 of the profile ID
+    written as its canonical lower-case UUID string (36 ASCII bytes, form 8-4-4-4-12, no trailing newline). The
+    name has 11 characters (the kernel limit is 15). Test vectors, binding for the unit test:
+    `0193c1a2-7b3c-7d4e-8f90-1a2b3c4d5e6f` → `wg-0bf9e28e`; `0193c1a2-7b3c-7d4e-8f90-1a2b3c4d5e70` → `wg-b9124b01`.
+    Options weighed: the last 8 hex digits of the ID (random bits of a UUID v7, but the form then depends on the ID
+    version the server happens to use); 12 hash digits (fewer collisions, not needed next to the rule below). The
+    hash is independent of the ID layout.
+    **Collision rule on the agent (fail safe, the rule of keyfile names).** Every WireGuard entry of the bundle
+    with a non-empty `address` claims its interface name, and every Wi-Fi and WireGuard entry that has or would
+    get a keyfile claims its keyfile path — also an entry that is held for another reason (an unreadable secret,
+    a missing CA) and keeps its existing files. When two or more entries claim the same interface name or the same
+    keyfile path, each of them is held with `name_conflict`: no file of these entries is written, rewritten or
+    removed, their active connections are not touched, and the resource `network` reports `failed` with one
+    problem `name_conflict: <profile id>` per entry. The other entries of the section apply normally.
+    **The server avoids the collision at create (ticket PDK-1187a).** Without it the only way out of a collision
+    is to delete one of the two profiles and create it again (a new ID gives a new name), which discards that
+    profile's peers, addresses and keys and forces a new gateway list. Options: (a) nothing on the server — the
+    chance is about n²/2³³ for n profiles of an organization, but the remedy is destructive; (b) the server draws
+    a new ID by itself — the audit target of the action is fixed before the transaction, so a redraw needs a
+    second audited attempt or a changed runner contract; (c) refuse the create (chosen): in the transaction of
+    `CreateWireGuardProfile`, after the name check of decision 95, the use case reads
+    `ListNetworkWireGuardProfileNames` and, when `bundle.WireGuardInterfaceName` of the new ID equals that of an
+    existing profile of the organization, returns **409 `conflict`** with the detail `the new profile's interface
+    name collides with WireGuard profile "<name>"; send the request again`. Nothing is stored; the repeated
+    request draws a new ID. The portal shows its existing message for `conflict`. Two concurrent creates whose IDs
+    collide with each other are not serialized (chance 2⁻³² per pair); the agent rule above covers them. A
+    collision that exists nevertheless ends by deleting and recreating one of the two profiles; the runbook
+    `network-profiles.md` says so.
+    **Not covered, accepted:** an interface of that name that Paddock did not create (a hand-made connection).
+    The agent does not look at foreign interfaces (decision 31); NetworkManager then fails to activate the Paddock
+    connection and the user's connection is unchanged.
+    **Dependencies checked.** PDK-1346 identifies its connections by the connection name `paddock-<name>`, the type
+    and the reconciler's record (decision 59) and removes files by path (decision 64); it does not use the interface
+    name and needs no change. PDK-1192's gate asserts that an interface is gone after a revocation; it MUST read the
+    name with `nmcli -g connection.interface-name connection show paddock-<name>` before the revocation and MUST NOT
+    compute it. No released agent wrote the old form, so there is no transition: PDK-1188 ships the new form in its
+    first merge, which is before PDK-1346 starts.
+95. **One name space for Wi-Fi and WireGuard profiles (amends decision 25; ticket PDK-1187a).** Both kinds write
+    `/etc/NetworkManager/system-connections/paddock-<name>.nmconnection` and the connection `paddock-<name>`, so a
+    Wi-Fi profile and a WireGuard profile of the same name can never both reach a device. Rule: in one organization
+    a name MUST NOT be used by a Wi-Fi profile (of any scope) and a WireGuard profile at the same time.
+    - **Unchanged within a kind.** Wi-Fi stays unique per `(organization, device group, name)`, so an
+      organization-wide and a device-group Wi-Fi profile of the same name remain allowed: that pair is how
+      resolution (decision 25) and the resolution switch of decision 88 work, and resolution gives a device at most
+      one Wi-Fi profile per name. WireGuard stays unique per `(organization, name)`.
+    - **CA certificates are not part of the rule.** They are written to `net-<name>.crt` in their own directory,
+      have no connection, and are resolved by name like Wi-Fi profiles; a CA certificate MAY share its name with a
+      Wi-Fi or WireGuard profile.
+    - **Enforcement (server).** Create and update of a Wi-Fi profile and of a WireGuard profile take the
+      transaction lock `LockNetworkProfileName` on the requested name and then check the other kind, directly
+      before their `INSERT` or `UPDATE` statement and after the existing validation (an invalid body stays 422).
+      A name in use by the other kind returns **409 `name_taken`** with exactly this detail — on a Wi-Fi write:
+      `a WireGuard profile with this name exists; Wi-Fi and WireGuard profiles share their names`; on a WireGuard
+      write: `a Wi-Fi profile with this name exists; Wi-Fi and WireGuard profiles share their names`. The clash
+      within a kind keeps its present detail. The refused attempt is audited by `ActionRunner` like every refusal
+      (error code `name_taken`). No new problem code, no new field in the problem document.
+    - **Options weighed.** (a) Check under an advisory lock in the use case's transaction (chosen): no schema
+      change, race-free, the pattern of `config_secret.sql` and `managed_config.sql`. (b) A table of names with a
+      primary key `(organization_id, name)`, kept by the use cases: a database guarantee, but Wi-Fi rows of several
+      scopes share one name row, which needs reference counting. (c) Triggers on both tables: a database guarantee
+      without the counting, but logic in migrations that are frozen once committed. The agent's `name_conflict`
+      (decision 94) is the second line behind (a).
+    - **Existing rows.** None: no release contains the network tables. No migration and no clean-up step.
+    - **Known gap, covered by the agent.** The check reads the profile tables, not the carried copies of decision
+      89. After a Wi-Fi profile was renamed, a device that still carries its old version (decision 88) keeps the
+      old name; a WireGuard profile created with that name reaches this device as a second claim on the keyfile
+      path, and decision 94 holds both: the Wi-Fi keyfile the device has stays as it is, the WireGuard profile is
+      not written, the resource reports `failed`. It ends with the first compile that can seal the Wi-Fi profile.
+      The reverse holds as well: a renamed WireGuard profile that a device still carries under its old name, and a
+      Wi-Fi profile created with that name, are two claims on one keyfile path; both are held, the WireGuard
+      keyfile and its connection stay as they are, and it ends with the first compile that can seal the WireGuard
+      profile's preshared key.
+96. **DNS servers of a WireGuard profile are IPv4 addresses (amends decision 27 and §6.5; PDK-1188 review 1
+    finding 4).** The tunnel of M22 is IPv4 only: `address_pool` is an IPv4 CIDR, the device has no IPv6 address in
+    the tunnel, and the gateway's peer entry accepts only the device's IPv4 `/32` (§6.4, `AllowedIPs =
+    <address>/32`). **Reason for the refusal:** an IPv6 packet sent into the tunnel would carry a source address of
+    another interface of the device, and the gateway drops it because that source is not in the peer's allowed
+    IPs. An IPv6 DNS server and an IPv6 route (decision 97) therefore cannot work, whatever the keyfile says.
+    The keyfile is not the obstacle: measured with NetworkManager 1.46.0 (`nmcli --offline connection add type
+    wireguard …`), `ipv6.dns` is refused with `method=disabled`, `ignore` and `link-local` and `method=auto` is
+    "not supported for WireGuard", but `[ipv6] method=manual` with one route and `dns=` is accepted without an
+    address. Options: (a) keep accepting IPv6 servers and leave them out of the keyfile (the state of PDK-1188
+    review 1): the administrator sees a setting that no device applies — rejected; (b) write `[ipv6]
+    method=manual` with the routes and `dns=` (main's first preference): a valid keyfile whose IPv6 traffic the
+    gateway drops, and name resolution that times out on the IPv6 server — rejected; (c) give the device an IPv6
+    tunnel address: a second address pool, a wider peer row and a wider export, which changes the data model and
+    ADR 0066's contract — not in M22, ticket PDK-1406; (d) refuse them (chosen).
+    - `bundle.ValidateWireGuardPeer` (`pkg/bundle/network.go`) accepts a `dns` entry only when
+      `netip.ParseAddr` succeeds and `Addr.Is4()` is true; otherwise the error is `dns: "<value>" is not an IPv4
+      address`. An IPv4-mapped IPv6 address is refused. Because the admin API, the compiler and the agent all call
+      this function, the admin API returns 422 `invalid_request` with that detail, and an agent refuses a section
+      that carries such an entry as `invalid_spec` (nothing is written, existing files stay).
+    - The agent writes every entry of `dns`, in the bundle's order, to `[ipv4] dns=`; the IPv4 filter in
+      `renderWireGuard` is removed. The line is omitted when `dns` is empty. There is no `ipv6.dns` key.
+    - Confirmed by main on 2026-12-16 (pull request #901).
+97. **Allowed IPs of a WireGuard profile are IPv4 CIDRs (amends decision 27; main on pull request #901).** For
+    the reason of decision 96 an IPv6 CIDR in `peer.allowed_ips` cannot work: the device has no IPv6 tunnel
+    address, so such traffic would carry a source address the gateway's peer entry does not accept; and with
+    `[ipv6] method=disabled` no IPv6 route is installed at all, so the traffic leaves the device outside the VPN
+    although the profile names it. It is refused instead of explained in a runbook.
+    - `bundle.ValidateAllowedIPs` (`pkg/bundle/network.go`) accepts an entry only when `netip.ParsePrefix`
+      succeeds, the prefix is in network form and `Prefix.Addr().Is4()` is true; every other entry gets the one
+      error `allowed_ips: "<value>" is not an IPv4 CIDR in network form` (it replaces the present text). An
+      IPv4-mapped IPv6 prefix is refused. The bounds (1 to 32 entries) are unchanged. Through the shared function
+      the admin API returns 422 `invalid_request` with the detail `peer.allowed_ips: "<value>" is not an IPv4 CIDR
+      in network form`, whatever `autoconnect` is, and an agent refuses a section with such an entry as
+      `invalid_spec`.
+    - **Relation to the default-route rule (decision 27; PDK-1187 fix round 1).** `ValidateWireGuardPeer` keeps
+      its order: `ValidateAllowedIPs` runs before the `autoconnect` check. `::/0` and every IPv6 split
+      (`::/1` with `8000::/1`) are therefore refused by decision 97 before the default-route rule is reached,
+      with or without `autoconnect`. The default-route rule stays in force for IPv4 exactly as built: `0.0.0.0/0`
+      and every set that covers all IPv4 addresses require `autoconnect: false`. `bundle.DefaultRoute` is not
+      changed: it is an exported pure function, its IPv6 half stays correct for any caller that passes an
+      unvalidated list, and its unit tests (IPv6 splits included) stay as they are. Only the error text of the
+      `autoconnect` check changes, to `autoconnect must be false when peer.allowed_ips cover every IPv4 address
+      (such as 0.0.0.0/0)`. Tests that sent `::/0` or an IPv6 split through `ValidateWireGuardPeer` or the admin
+      API to prove the default-route rule are changed to expect the refusal of decision 97; they MUST NOT be
+      deleted.
+    - **Accepted:** the pair `0.0.0.0/0, ::/0` that administrators copy from `wg-quick` files is refused; the
+      detail names the entry, and the portal's hint says that only IPv4 networks go through the tunnel.
+    - Existing rows: none (decision 95). An IPv6 tunnel is ticket PDK-1406 (alpha.14; ADR 0066 amendment).
+89b. **Note on decision 89 (carried CA certificates).** A resource is carried only when sealing one of its secrets
+    fails (decision 87). A `wpa_eap` profile names no secret (decision 27), so it is never carried and the `ca`
+    field of a copy row is never written for it: the carried-CA branch of decision 89 is unreachable by design in
+    M22, not a gap in the implementation or the tests of PDK-1187. The CA of an EAP profile is protected by the
+    ordinary reference check alone (409 `in_use` while a Wi-Fi profile names it). The branch stays specified for a
+    later profile kind that names both a secret and a CA.
+
+### §6.5, WireGuard keyfile as amended (binding, complete)
+
+```ini
+# Managed by Paddock. Do not edit: local changes are reverted.
+[connection]
+id=paddock-<name>
+uuid=<uuid v5>
+type=wireguard
+interface-name=wg-<h8>
+autoconnect=<true|false>
+[wireguard]
+private-key=<device private key>
+[wireguard-peer.<peer public key>]
+endpoint=<host:port>
+allowed-ips=<a;b;>
+persistent-keepalive=<n>
+preshared-key=<opened secret>
+preshared-key-flags=0
+[ipv4]
+method=manual
+address1=<address>
+dns=<a;b;>
+[ipv6]
+method=disabled
+```
+
+`preshared-key` and `preshared-key-flags` are present only when the profile names a preshared key; `dns` only when
+the profile lists at least one server (IPv4 addresses, each followed by `;`). The Wi-Fi keyfile of §6.5 is unchanged.
+
+### Interfaces (binding)
+
+```sql
+-- server/internal/adapters/postgres/queries/network.sql (no migration)
+-- name: LockNetworkProfileName :exec
+SELECT pg_advisory_xact_lock(hashtextextended('network_profile_name:' || current_setting('paddock.org_id') || ':' || @name::text, 0));
+-- name: NetworkWiFiProfileNameExists :one
+SELECT EXISTS (SELECT 1 FROM network_wifi_profile WHERE name = @name);
+-- name: NetworkWireGuardProfileNameExists :one
+SELECT EXISTS (SELECT 1 FROM network_wireguard_profile WHERE name = @name);
+-- name: ListNetworkWireGuardProfileNames :many
+SELECT id, name FROM network_wireguard_profile ORDER BY id;
+```
+
+```go
+// pkg/bundle/network.go (PDK-1188; used by the agent's renderer and claim rule and by the server's create check)
+// WireGuardInterfaceName returns "wg-" and the first 8 hex digits of the SHA-256 of the canonical profile ID.
+func WireGuardInterfaceName(profileID string) string
+
+// server/internal/app/networkprofiles.go (PDK-1187a): NetworkProfiles gains the unexported field
+// newID func() uuid.UUID, set by NewNetworkProfiles to a function returning uuid.Must(uuid.NewV7()); the three
+// create use cases draw their ID from it. NewNetworkProfiles keeps its signature.
+//
+// server/internal/app/export_test.go (PDK-1187a; the integration tests are package app_test):
+// SetNewID replaces the ID source of the network profile use cases, for tests of colliding interface names.
+func (n *NetworkProfiles) SetNewID(f func() uuid.UUID) { n.newID = f }
+```
+
+Admin API (`api/openapi/admin.yaml`): the descriptions of the create and update operations of Wi-Fi and WireGuard
+profiles name the 409 `name_taken` for a name the other kind uses; the create operation of WireGuard profiles names
+the 409 `conflict` of decision 94 ("send the request again"); `NetworkWireGuardProfileWrite.dns` is described as
+"IPv4 addresses of DNS servers for the tunnel; the tunnel is IPv4 only", and `NetworkWireGuardPeer.allowed_ips` as
+"1 to 32 IPv4 CIDRs in network form; IPv6 CIDRs are refused because the tunnel is IPv4 only". No schema, path or status code is added.
+
+Portal (PDK-1191): on 409 `name_taken` the Wi-Fi form shows the message key `network.wifi.nameTaken` ("This name is
+already used by a Wi-Fi profile of the same scope or by a VPN profile.") and the WireGuard form
+`network.wireguard.nameTaken` ("This name is already used by another VPN profile or by a Wi-Fi profile.") as an
+inline alert at the name field, in both locales; the portal MUST NOT parse the problem detail. The WireGuard form
+has the field hints `network.wireguard.dnsHint` ("IPv4 addresses only. The VPN tunnel carries IPv4.") and
+`network.wireguard.allowedIpsHint` ("IPv4 networks in CIDR form, for example 10.20.0.0/16. IPv6 networks are not
+supported: the VPN tunnel carries IPv4 only."); a 422 `invalid_request` is shown as an inline alert at the form.
+
+### Ownership and order
+
+| Ticket | Part |
+| --- | --- |
+| PDK-1188 (open fix round) | Decision 94 (interface name, both claim rules), decisions 96 and 97 in `pkg/bundle`, decision 96 in the renderer, the golden files. Closes PDK-1403 |
+| PDK-1187a (new; after PDK-1187 and PDK-1188) | Decision 95 on the server; the create check of decision 94; the OpenAPI texts; the server tests of decisions 96 and 97 |
+| PDK-1191 | The four message keys |
+| PDK-1192 | Acceptance cases for decisions 95, 96 and 97; the interface name read from NetworkManager; the runbook sentences |
+| PDK-1346 | No change |
+
+PDK-1188 MUST contain decisions 94, 96 and 97 when it merges. If it merged without them, PDK-1403 implements them as a
+bug fix that MUST merge before PDK-1346 starts. PDK-1187a MUST merge before the release regression of alpha.13.
+
+### Additions to §8, §9, §11 and §12
+
+- **§8 unit (PDK-1188):** the two test vectors of decision 94; the WireGuard golden file with the new
+  `interface-name`; two WireGuard entries with the same interface name (the IDs
+  `0193c1a2-7b3c-7d4e-8f90-000000012156` and `0193c1a2-7b3c-7d4e-8f90-0000000192d3`, both `wg-81f15e0f`) → both
+  `name_conflict`, no write and no `nmcli` call for them, a third entry applies; a held WireGuard profile with
+  an existing keyfile and a Wi-Fi entry of the same name → both held, the keyfile unchanged byte for byte;
+  `ValidateWireGuardPeer` with `fd00::53`, `::ffff:10.0.0.1` and `10.0.0.1` (refused, refused, accepted);
+  `ValidateAllowedIPs` with `fd00::/8`, `::/0`, `::ffff:10.0.0.0/104`, `10.0.0.1/8` and `10.0.0.0/8` (refused four
+  times with the text of decision 97, accepted); `ValidateWireGuardPeer` with `autoconnect: false` and `::/0` →
+  the error of decision 97; with `autoconnect: true` and `0.0.0.0/1, 128.0.0.0/1` → the default-route error.
+- **§8 integration (PDK-1187a):** Wi-Fi then WireGuard of one name, and the reverse, on create and on rename → 409
+  `name_taken` with the detail of decision 95 and one audit event with error code `name_taken`; an organization-wide
+  and a device-group Wi-Fi profile of one name → both 201; a CA certificate named like a Wi-Fi and like a WireGuard
+  profile → 201; two concurrent creates of one name, one per kind → exactly one 201; a second organization may use
+  the same name for the other kind; with `SetNewID` returning the colliding pair of the unit test, the second WireGuard
+  create → 409 `conflict` with the detail of decision 94, no row, one audit event, and the next create (a third ID)
+  → 201; one ID of the pair created in organization A and the other in organization B → both 201 (the check is
+  scoped to the organization); `dns: ["fd00::53"]` → 422 `invalid_request`; `peer.allowed_ips: ["10.0.0.0/8",
+  "fd00::/8"]` → 422 `invalid_request`.
+- **§8 gates (PDK-1192):** `network_profiles_test.go` gains the cross-kind 409 in both directions and the 422 for
+  an IPv6 DNS server and for an IPv6 CIDR in `peer.allowed_ips`.
+- **§9, F-12-5 (org_admin; decision 95).** Given a WireGuard profile `office`, when an `org_admin` creates or
+  renames a Wi-Fi profile to `office` through the API or the portal, then the API answers 409 `name_taken` with the
+  detail naming the WireGuard profile, the portal shows `network.wifi.nameTaken` at the name field, nothing is
+  stored, and the audit trail shows the refused attempt to every organization role that may read it. The reverse
+  holds for a WireGuard profile.
+- **§9, F-12-6 (org_admin; decision 88 kept).** Given an organization-wide Wi-Fi profile `office`, when an
+  `org_admin` creates a device-group Wi-Fi profile `office`, then it is created and a device of that group gets the
+  group's profile.
+- **§9, F-12-7 (org_admin, device user; decision 94).** Given two WireGuard profiles created within the same
+  second and a device in the audience of both, when the device applied its bundle, then `nmcli -g
+  connection.interface-name connection show` gives two different names for the two connections and both can be
+  active at once.
+- **§9, F-12-8 (org_admin; decision 96).** Given a WireGuard profile form, when an `org_admin` saves it with the
+  DNS server `fd00::53`, then the API answers 422 `invalid_request` with `dns: "fd00::53" is not an IPv4 address`
+  and the portal shows the refusal at the form; with `10.0.0.1` the device's keyfile has `dns=10.0.0.1;`.
+- **§9, F-12-9 (org_admin; decision 97).** Given a WireGuard profile form, when an `org_admin` saves it with the
+  allowed IPs `0.0.0.0/0` and `::/0` and `autoconnect` off, then the API answers 422 `invalid_request` with
+  `peer.allowed_ips: "::/0" is not an IPv4 CIDR in network form`, the portal shows the refusal at the form, and
+  nothing is stored; with `0.0.0.0/0` alone and `autoconnect` off the profile is saved; with `0.0.0.0/0` alone and
+  `autoconnect` on the API answers 422 with the default-route detail.
+- **§11 (stop conditions).** `current_setting('paddock.org_id')` is not set in the transaction that runs the
+  network use cases; a test vector of this amendment does not reproduce.
+- **§12 (open points).** None from this amendment. An IPv6 tunnel address (option c of decision 96), which would
+  lift decisions 96 and 97, is not part of M22: ticket PDK-1406 (alpha.14) prepares the amendment of ADR 0066 and the
+  plan and needs a maintainer decision.
+
+## Amendment 2026-12-16 c (decision 58: a Lock or Destroy is cleared by request identity, once per device)
+
+Source: PDK-1345 external review 1 and security review 1 (both "not approved", one medium finding each), main §M37
+and §M38. Decision 98. It amends decisions 49, 52, 54 and 58 and §6.3 and §6.4; ADR 0066 gets the matching
+"Amendment 2026-12-16 a". Decision 58's table (which request blocks, which one only an administrator can end) is
+the maintainer's decision and is unchanged. Ticket: PDK-1345 (open fix round; its migration `00202` is not merged);
+one addition each for PDK-1191 and PDK-1192.
+
+**Defect 1, two clocks.** Decision 58 blocks a peer while a request has `requested_at` later than the row's
+`lock_cleared_at`. `lock_cleared_at` is the database clock (`now()` in the reinstate statement, decision 54);
+`requested_at` is the API host's clock (`Revocations.Request`). When the API clock is behind the database, a Lock
+recorded after a reinstate counts as cleared and the device stays in the gateway list; when it is ahead, a finished
+Lock can stay blocking after a reinstate. A request recorded concurrently with a reinstate has the same effect.
+Options: (a) one clock — set `lock_cleared_at` to the newest `requested_at` the reinstate saw: still wrong with
+several API hosts or a stepped clock; (b) identity — store which requests were cleared (chosen, main §M37).
+
+**Defect 2, a block nobody can end.** The clear was stored on the peer row. A device without a peer row in a
+profile — it never reported a key there, or the profile was created later — is blocked by a rejected Destroy or an
+expired Lock for good, because a reinstate needs a row (404), and a device with rows in several profiles had to be
+reinstated in each. Options: (a) a clear record per device (chosen, main §M38): one table row per device, read by
+the one predicate; a profile created later needs no rule of its own; (b) peer rows without a key for every profile
+of the audience, plus a rule that creates them for later profiles: each row takes an address of the pool
+(`address NOT NULL`, decision 50), a profile for every device would reserve an address per blocked device, and the
+"later profile" rule is a second writer that can be forgotten. Rejected.
+
+98. **A Lock or Destroy block is cleared per device, by request ID.**
+    1. **Record.** New table `device_vpn_clearance` (§6.3 below): at most one row per device, with
+       `cleared_request_ids uuid[]` — the IDs of the device's Lock and Destroy requests that an administrator
+       cleared. `network_wireguard_peer.lock_cleared_at` is dropped; the peer row holds nothing about Lock or
+       Destroy. No predicate, status or response uses a time to decide a block.
+    2. **Predicate (binding, the only form).** Device `d` is blocked, for every WireGuard profile, exactly when
+       ```sql
+       EXISTS (SELECT 1 FROM revocation_request r
+         WHERE r.device_id = d.id AND r.action IN ('lock','destroy') AND r.status <> 'cancelled'
+           AND r.id <> ALL (COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c
+                                      WHERE c.device_id = d.id), '{}'::uuid[])))
+       ```
+       It replaces the `requested_at > COALESCE(p.lock_cleared_at, '-infinity')` conjunct in
+       `ListEffectiveWireGuardPeers`, `ListWireGuardProfilesForDevice`, both places of `ListWireGuardPeers`
+       (status and `blocking_revocation_id`) and its count query. The `COALESCE` MUST NOT be left out: a device
+       without a clearance row yields NULL, `r.id <> ALL (NULL)` is NULL, and `EXISTS` would be false. **Fail
+       closed:** every Lock or Destroy request that is not `cancelled` and whose ID is not in the array blocks —
+       a request of any status, including a status this plan does not know, for a device with or without peer
+       rows, in every profile that exists or is created later.
+    3. **Clearing: one action per device (new).** `POST /api/v1/devices/{id}/reinstate-vpn` (no body;
+       `org_admin`, step-up, `ActionRunner`, audit `device.vpn_reinstated` with params `cleared` = number of
+       request IDs newly cleared and `peers` = number of peer rows that got a new epoch; not in the change-request
+       registry, decision 57). Use case `NetworkPeers.ReinstateDevice(ctx, deviceID)`. In its transaction it MUST
+       first take the device row lock (`LockDevice`, the lock `Revocations.Request` holds while it records a
+       request; no row → 404 `not_found`) and only then run **one** statement, `GetDeviceVPNLockState`, that
+       returns for the device's requests with action `lock` or `destroy`: `open` — one exists whose status is not
+       in (`cancelled`, `rejected`, `failed`, `expired`, `confirmed`); `destroyed` — a `destroy` with status
+       `confirmed` exists; `blocking_ids` — the IDs of all whose status is not `cancelled`, sorted; `cleared_ids`
+       — the stored array, `{}` without a row. Then, the first rule that matches:
+       - `open` → 409 `invalid_state`, detail `a Lock or Destroy of the device is under way` (an unknown status
+         counts as open, so it can never be cleared);
+       - `destroyed` → 409 `invalid_state`, detail `the device was destroyed; it returns only by a new
+         enrollment` — a confirmed Destroy can never be cleared;
+       - every ID of `blocking_ids` is in `cleared_ids` → 409 `invalid_state`, detail `no Lock or Destroy blocks
+         the device`;
+       - otherwise `UpsertDeviceVPNClearance` stores `cleared_request_ids = blocking_ids` (the whole array is
+         replaced), then `NetworkPeers.RenewForDevice` (decision 55: the immediate rotation of every non-revoked
+         peer row of the device — a new key wherever a key exists), then `StateChanged` for the device. → 200
+         `{"cleared": <n>, "peers": <n>}`, the two audit params.
+       `blocking_ids` is then exactly the set of finished requests: `rejected`, `failed`, `expired` and a
+       `confirmed` Lock. The array is bounded by the number of Lock and Destroy requests the device ever had.
+       One action admits the device again in every profile of whose audience it is, also in a profile created
+       afterwards: there it reports its first key and gets a row by decision 50 rule 3.
+    4. **Why this is free of races.** A request is recorded under the device lock, so it is either committed
+       before `GetDeviceVPNLockState` runs (then it is `requested`, `open` is true, 409) or recorded after the
+       clear committed (then its ID is not in the array and it blocks). A status change by the issuer or the
+       worker takes no device lock, and needs none: a request that the statement saw finished stays finished, and
+       one it saw under way gave 409. The checks and the ID lists MUST come from the same statement.
+       **Isolation level.** `ReinstateDevice` MUST run in a READ COMMITTED transaction (`ActionRunner.RunTx` over
+       `OrgPool.InOrg`), never in REPEATABLE READ or a snapshot transaction (`InOrgSnapshot`): only under READ
+       COMMITTED does the statement after `LockDevice` take a new snapshot and see a request that committed
+       while the action waited for the lock. With a transaction snapshot it would not see that request: the
+       action would answer 200 instead of 409 and raise the key epochs, while the unseen request keeps blocking
+       the device (its ID is not in the array) — fail closed, but a result the administrator cannot understand.
+    5. **Peer `reinstate` (replaces that bullet of decision 54).** `POST
+       /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/reinstate` only ends an administrator's
+       revocation of that peer: it clears the three revocation columns and sets `key_epoch = key_epoch + 1`; a
+       stored key is appended to `retired_public_keys` and cleared. Not revoked → 409 `invalid_state`. It does
+       not read `revocation_request` and has no Lock or Destroy condition: a peer that is un-revoked while the
+       device is blocked has the status `lock_requested` and stays out of the list. The audit param `after` is
+       removed (`network_profile.peer_reinstated` keeps the profile name and the device). An administrator's
+       revocation stays a decision per profile; `reinstate-vpn` never ends one.
+    6. **Only `UpsertDeviceVPNClearance` writes the table**, and only `ReinstateDevice` calls it. Nothing deletes
+       a row except the device's cascade and the organization offboarding. Not enforced beyond the grants of
+       point 10, weighed: the worker may update `revocation_request.status` itself (migration `00020`), so no
+       grant would stop a worker that wants to lift a block; the worker gets `SELECT` only all the same.
+    7. **Decision 58, row by row (unchanged in effect).**
+
+       | Request | Effect with decision 98 |
+       | --- | --- |
+       | `requested`, `approved`, `issued`, `delivered` | blocks (its ID cannot be in the array: the clear is refused while it is under way) |
+       | `cancelled` | never blocks, whatever the array holds; the peer is back by itself with the key it had |
+       | `rejected`, `failed`, `expired`, `confirmed` Lock | blocks, in every profile, until `reinstate-vpn` puts its ID into the array |
+       | `confirmed` Destroy | blocks for good: `reinstate-vpn` is refused, so its ID never enters the array |
+       | action `self_lock`, any status | never read by the predicate, never in the array |
+       | a request recorded after a clear | blocks: a new ID, whatever its `requested_at` says |
+       | a status this plan does not know | blocks and cannot be cleared |
+
+    8. **What people see (amends decision 52).** The peer status `lock_requested` and `blocking_revocation_id`
+       stay, computed with the predicate; `blocking_revocation_id` is the newest request that satisfies it,
+       ordered by `requested_at DESC, id DESC` (here `requested_at` only picks which request is shown). The
+       device's detail representation (`DeviceDetail`, not the list) gains the read-only, nullable
+       `vpn_blocking_revocation_id` with the same value, so that a device without any peer row shows its block.
+    9. **Portal (PDK-1191).** The device detail page shows, while `vpn_blocking_revocation_id` is set, an inline
+       alert that VPN access is blocked by that request (linked), and for `org_admin` the action *Reinstate VPN
+       access* (`ConfirmDialog`, typing the hostname; ADR 0018). The peer list's action on a `lock_requested`
+       row links to that device action; *Reinstate* in the peer list is offered only on `revoked` rows.
+    10. **Grants (security review to confirm).** Read-only on `revocation_request`, as before; no write, no new
+        policy on it, no new role.
+        - `paddock_compiler` runs the predicate in `ListWireGuardProfilesForDevice`. Its column grant on
+          `revocation_request` changes from (`organization_id`, `device_id`, `action`, `status`, `requested_at`)
+          to (`organization_id`, `device_id`, `action`, `status`, `id`): `id` is added because the predicate
+          compares it, `requested_at` is revoked because no compiler query reads it any more. Still five columns,
+          never the envelope, the reason, the requester or the step-up data. The policy `network_compiler` is
+          unchanged. It gets `SELECT` on `device_vpn_clearance`.
+        - `paddock_worker` runs the same query for rule 1 of decision 50; it reads `revocation_request` with its
+          grant of `00020` and gets `SELECT` on `device_vpn_clearance`.
+        - `paddock_api` runs the export, the peer list, the device detail and the clear; it reads
+          `revocation_request` with its grant of `00020` and gets `SELECT, INSERT, UPDATE` on
+          `device_vpn_clearance` (no `DELETE`).
+    11. **No revocation code changes.** `server/internal/app/revocations.go`,
+        `server/internal/domain/revocation/`, `server/internal/revocationissuer/`, `pkg/revocation/`,
+        `agent/internal/revoke/` and `agent/cmd/paddock-revoke/` MUST NOT be changed. The rule relies on one
+        property of that code as it is: `Revocations.Request` records a Lock or Destroy while it holds the device
+        row lock, and `InsertSelfLock` is the only other insert and writes `self_lock` only.
+
+### §6.3 and §6.4 as amended (migration `00202`, PDK-1345; `00200` is not edited)
+
+```sql
+ALTER TABLE network_wireguard_peer DROP COLUMN lock_cleared_at;
+
+CREATE TABLE device_vpn_clearance (
+  device_id uuid PRIMARY KEY,
+  organization_id uuid NOT NULL,
+  cleared_request_ids uuid[] NOT NULL
+    CHECK (array_position(cleared_request_ids, NULL) IS NULL),  -- a NULL element makes `<> ALL` NULL for every
+                                                                -- request and would unblock them all
+  updated_at timestamptz NOT NULL DEFAULT now(),                -- for people; MUST NOT appear in a predicate
+  updated_by uuid,
+  FOREIGN KEY (organization_id, device_id) REFERENCES device_org_key (organization_id, id) ON DELETE CASCADE
+);
+ALTER TABLE device_vpn_clearance ENABLE ROW LEVEL SECURITY;
+ALTER TABLE device_vpn_clearance FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant ON device_vpn_clearance TO paddock_api, paddock_compiler, paddock_worker
+  USING (organization_id = current_setting('paddock.org_id')::uuid)
+  WITH CHECK (organization_id = current_setting('paddock.org_id')::uuid);
+GRANT SELECT, INSERT, UPDATE ON device_vpn_clearance TO paddock_api;
+GRANT SELECT ON device_vpn_clearance TO paddock_compiler, paddock_worker;
+INSERT INTO offboarding_table (table_name, delete_order) VALUES ('device_vpn_clearance', 689);  -- below device (690)
+
+REVOKE SELECT (requested_at) ON revocation_request FROM paddock_compiler;
+GRANT SELECT (id) ON revocation_request TO paddock_compiler;
+```
+
+```sql
+-- name: GetDeviceVPNLockState :one   (run after LockDevice, in the transaction of ReinstateDevice)
+SELECT
+  COALESCE(bool_or(r.status NOT IN ('cancelled','rejected','failed','expired','confirmed')), false)::bool AS open,
+  COALESCE(bool_or(r.action = 'destroy' AND r.status = 'confirmed'), false)::bool AS destroyed,
+  COALESCE(array_agg(r.id ORDER BY r.id) FILTER (WHERE r.status <> 'cancelled'), '{}')::uuid[] AS blocking_ids,
+  COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c WHERE c.device_id = @device_id),
+           '{}')::uuid[] AS cleared_ids
+FROM revocation_request r
+WHERE r.device_id = @device_id AND r.action IN ('lock','destroy');
+
+-- name: UpsertDeviceVPNClearance :exec
+INSERT INTO device_vpn_clearance (device_id, organization_id, cleared_request_ids, updated_by)
+VALUES (@device_id, @organization_id, @cleared_request_ids::uuid[], sqlc.narg(updated_by))
+ON CONFLICT (device_id) DO UPDATE SET cleared_request_ids = EXCLUDED.cleared_request_ids,
+  updated_at = now(), updated_by = EXCLUDED.updated_by;
+
+-- ReinstateWireGuardPeer: as today without `lock_cleared_at = now()`. GetWireGuardLockState is removed.
+```
+
+```
+POST /api/v1/devices/{id}/reinstate-vpn                → 200 {cleared, peers} | 409 invalid_state | 404 not_found
+POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/reinstate   → 200 peer | 409 invalid_state (not revoked)
+DeviceDetail gains read-only vpn_blocking_revocation_id (uuid, nullable)
+Audit code (new): device.vpn_reinstated {cleared, peers}; network_profile.peer_reinstated loses the param `after`
+```
+
+No change to the bundle or the export format. Where decisions 49, 54 and 58 and §6.3 name `lock_cleared_at` or a
+reinstate that ends a Lock block, read this amendment.
+
+### Additions to §8, §9, §11 and §12
+
+- **§8 integration (PDK-1345).** The fixtures MUST set `requested_at` explicitly, not from the database clock.
+  1. *API clock behind:* a finished Lock, `reinstate-vpn`, then a new Lock whose `requested_at` is one hour
+     **before** the database's `now()` and before the first request's → the peer is out of the export and out of
+     `ListWireGuardProfilesForDevice`, status `lock_requested`, `vpn_blocking_revocation_id` = the new request.
+  2. *API clock ahead:* a `confirmed` Lock whose `requested_at` is one hour **after** the database's `now()`,
+     `reinstate-vpn` → 200, the device is not blocked, and it is in the export once its new key was reported.
+  3. *Concurrent, request first:* a transaction holds the device lock and inserts a `requested` Lock; a
+     `reinstate-vpn` started meanwhile waits, and after the commit answers 409 `invalid_state`; no clearance row
+     was written. Inside the action `SHOW transaction_isolation` is `read committed`.
+  4. *Concurrent, clear first:* `reinstate-vpn` holds the device lock; `Revocations.Request` (the real use case)
+     started meanwhile waits; after both committed the device is blocked by the new request.
+  5. Every row of the table in point 7, for the export, the compiler query (as `paddock_compiler`), the
+     peer-list status and `vpn_blocking_revocation_id`; `self_lock` in every status.
+  6. *No peer row, later profile:* a device without any peer row and with a `rejected` Destroy gets no WireGuard
+     entry and its reported key is ignored; `reinstate-vpn` → 200 with `peers: 0`; a WireGuard profile created
+     **afterwards** for every device renders an entry for it, its reported key gets a row and an address, and it
+     is in that profile's export.
+  7. *Several profiles:* a device with peer rows in two profiles and an `expired` Lock is out of both exports;
+     one `reinstate-vpn` → both rows have a higher epoch and no key, the previous keys are in
+     `retired_public_keys`, audit `device.vpn_reinstated` with `peers: 2`; after the new keys were reported the
+     device is in both exports.
+  8. A `confirmed` Destroy → `reinstate-vpn` 409 `invalid_state`, no clearance row; a device without a blocking
+     request, and a second `reinstate-vpn` directly after a successful one → 409 `invalid_state`.
+  9. Two finished requests, clear → the array holds both IDs; a third request, finished, blocks again; the next
+     clear → three IDs.
+  10. Peer `reinstate` on a revoked peer of a device with an `expired` Lock → 200, status `lock_requested`, not
+      in the export, the clearance unchanged; on a peer that is not revoked → 409 `invalid_state`.
+  11. No clearance row is written or changed by revoke, peer `reinstate`, `rotate-key`, `rotate-keys`, a
+      hand-over, a resolved quarantine or a reported key.
+  12. An `INSERT` with `ARRAY[NULL]::uuid[]` and an `UPDATE` that appends NULL fail with a check violation (as
+      superuser).
+  13. Grants: `paddock_compiler` can select `id` and cannot select `requested_at`, `envelope`, `reason` or
+      `requested_by` of `revocation_request` (`TestCompilerRevocationColumns` of PDK-1187 is changed to these
+      columns, not weakened); `paddock_compiler` and `paddock_worker` can select and cannot insert, update or
+      delete `device_vpn_clearance`; no role reads a row of another organization, and a read without
+      `paddock.org_id` fails.
+  14. `reinstate-vpn`: `org_operator`, `org_auditor` and an API token → 403; without step-up → 403
+      `step_up_required`; a device of another organization → 404 `not_found`; each attempt one audit event.
+  15. Organization offboarding deletes the rows of `device_vpn_clearance` (the offboarding completeness test).
+- **§8 gates.** `wireguard_peers_test.go` (PDK-1192): the Lock cases use `reinstate-vpn`; the role-matrix and
+  step-up gates cover the new operation.
+- **§9, F-12-10 (org_admin, the gateway's operator; decision 98).** Given a device whose VPN access was reinstated
+  after a finished Lock, when an `org_admin` requests a new Lock for the device — whatever the clocks of the API
+  host and the database say — then the next fetch of the peer list by the gateway does not contain the device, the
+  portal shows the block on the device page and in the peer list with the new request, and *Reinstate VPN access*
+  answers 409 until that request is finished.
+- **§9, F-12-11 (org_admin; decision 98).** Given a device that is blocked by a rejected Destroy, when an
+  `org_admin` uses *Reinstate VPN access* on the device page once, then the device gets every WireGuard profile of
+  its audience again, with a new key where it had one, including a profile created later, and no further action
+  per profile is needed; the audit trail shows `device.vpn_reinstated`.
+- **§11 (stop conditions).** A code path other than `Revocations.Request` inserts a request with action `lock` or
+  `destroy`, or `Revocations.Request` does not hold the device row lock when it inserts; the criteria cannot be met
+  without changing a path named in point 11; `REVOKE SELECT (requested_at)` leaves a compiler query that still
+  needs the column; the transaction of `ReinstateDevice` is not READ COMMITTED, or `RunTx` cannot give one;
+  `device_org_key` does not have the device at the time a clearance is written.
+- **§12.** The open point of the first form of this amendment (a device without a peer row could not be
+  reinstated) is closed by point 3. Accepted: a clear is all-or-nothing for a device; an administrator who wants
+  the device back in one profile only revokes its peers in the others.
+
+## Amendment 2026-12-16 d (decision 72: a unit name never starts with `-`; display managers of decision 71)
+
+Author: architect. Source: PDK-1377 (pull request #900, written against `8dac33d1` before the merge; merged as
+`f584a05b`) and the PDK-1184 review, which found that `policy.ValidateUnit` accepted a name starting with `-`. The
+decisions below apply from the moment #900 is merged. Decision numbers of this plan are reserved by lane (main §M41):
+the feature lane continues with 99–119, the maintenance lane starts at 120. PDK-1377 is in the maintenance lane, so
+this amendment adds 120–122; the numbers 99–119 are not used here. Where it contradicts decision 72, this amendment
+wins; nothing else changes.
+
+120. **`policy.ValidateUnit` refuses a name that starts with `-`** (`ErrUnitNotAllowed`). This is the one exception to
+     "`policy.ValidateUnit` itself MUST NOT change" of decision 72. Reason: the name is passed to `systemctl` as an
+     argument, and a name starting with `-` is read as an option (option injection); no exploit was found, the check
+     closes the path for every caller. No valid name is lost: the pattern admits only `.service`, `.timer`, `.socket`
+     and `.path` units, and systemd's own names that start with `-` are `-.mount` and `-.slice`. The refusal reaches
+     every caller of `ValidateUnit`: managed units (through `ValidateManagedUnit`), the unit of `reload_unit:` and
+     `restart_unit:` (through `ValidateTrigger`) and watched units. The agent's watch resource has refused such a name
+     since plan M9 (`agent/internal/reconcile/watch.go`); the server now answers 422 `unit_not_allowed` for it as
+     well.
+121. **Everything else of decision 72 stands.** `ValidateUnit` gains no entry of `policy.triggerRefusedUnits`:
+     a watched-unit list MAY name `display-manager.service`, `dbus.service` and every other unit of that list, on the
+     server and in the agent's watch spec; only `ValidateManagedUnit` and `ValidateTrigger` refuse them. A change to
+     `ValidateUnit` beyond decision 120 needs an architect decision.
+122. **`greetd`, `lxdm` and `xdm` are added to the closed list of decision 71** (`policy.triggerRefusedUnits`), each
+     for the reason `lightdm` and `sddm` were: it is a display manager, and stopping or restarting it ends every
+     graphical session.
+     - `greetd`: added.
+     - `lxdm`: added.
+     - `xdm`: added.
+     The addition is **not part of PDK-1377 or #900**; it is a follow-up ticket of its own. As for every entry, it
+     applies to triggers, to managed units and, through `policy.deniedPrefixes`, to the paths
+     `/etc/systemd/system/greetd`, `/etc/systemd/system/lxdm` and `/etc/systemd/system/xdm`; a stored managed unit or
+     file that becomes refused is treated as decisions 72 and 3 state (left out with a compile warning). Watched
+     units are not affected (decision 121). The alias `display-manager.service` was refused already; the entries
+     close the direct names. `slim` and `ly` are not added: the entries are prefixes, so `slim` would also refuse
+     unrelated units whose name starts with it (`slimserver.service`) and `ly` would refuse `lynis.service`; adding
+     either needs its own decision with an exact-name rule.
+
+**Known limit of decision 120 (follow-up ticket, not part of #900).** A watched unit or a file trigger stored with a
+leading `-` before #900 is still compiled into the bundle. The agent then refuses the whole watch spec, or the file
+resource, as it did before #900. The compiler SHOULD leave such an entry out with a compile warning, as it does for
+managed units (`unit_refused`); until then an administrator removes the entry. No such entry is known.
