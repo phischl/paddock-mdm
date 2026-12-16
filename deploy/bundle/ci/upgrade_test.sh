@@ -415,5 +415,43 @@ if ((rc == 143)) && [[ "$out" == *"upgrade: step '6 restore drill: backup' faile
   pass "a TERM fails the run through finish, which names the step and collects the logs"
 else failed "TERM (exit $rc): $out"; fi
 
+# --- target_identity (plan M23 amendment 2026-12-16 c, decision 23; review 5, M1) -------------------------------------
+# The target still holds the earlier set's manifest with the right installation_id while the mirror of the new backup
+# has not run: only a LAST SUCCESS of the Paddock database at or after the time before the run counts.
+mkdir -p "$work/tgt/ci/paddock-backup"
+printf '{\n  "installation_id": "6f1c2d3e-4a5b-5c6d-8e7f-0a1b2c3d4e5f"\n}\n' >"$work/tgt/ci/paddock-backup/manifest.json"
+# run_ident runs in the shell that sourced upgrade.sh: its stubs replace the library's sudo, sleep and cp_paddock.
+# shellcheck disable=SC2317 # the stubs are called by target_identity
+run_ident() {
+  sudo() { "$@"; }
+  sleep() { :; }
+  cp_paddock() {
+    printf 'TARGET    TYPE   ENABLED  HOST STATE  KIND      LAST SUCCESS          ERROR  ERROR AT\n'
+    printf 'ci-local  local  true     mounted     postgres  %s  %s  -\n' "$STUB_LAST" "$STUB_ERR"
+  }
+  local_target="$STUB_TGT"
+  target_identity "$@"
+}
+ident() { # ident <last success of ci-local's postgres row> <error> <arguments of target_identity…>
+  local last="$1" err="$2"
+  shift 2
+  STUB_LAST="$last" STUB_ERR="$err" STUB_TGT="$work/tgt" lib run_ident "$@"
+}
+ci_id=6f1c2d3e-4a5b-5c6d-8e7f-0a1b2c3d4e5f
+if out="$(ident 2026-12-16T10:00:00Z - 2026-12-16T11:00:00Z "$ci_id" 2>&1)"; then
+  failed "a mirror older than the backup passed: $out"
+elif [[ "$out" == *"no mirror of a backup after 2026-12-16T11:00:00Z"* ]]; then pass "an older mirror does not count, and the failure says so"; else
+  failed "older mirror: $out"
+fi
+if out="$(ident 2026-12-16T11:00:05Z - 2026-12-16T11:00:00Z "$ci_id" 2>&1)" && [[ "$out" == "$ci_id" ]]; then
+  pass "a mirror after the backup with the same installation_id passes"
+else failed "newer mirror: $out"; fi
+if out="$(ident 2026-12-16T11:00:05Z - 2026-12-16T11:00:00Z 00000000-0000-5000-8000-000000000000 2>&1)"; then
+  failed "another installation_id passed: $out"
+else pass "another installation_id fails"; fi
+if out="$(ident 2026-12-16T11:00:05Z foreign_set 2026-12-16T11:00:00Z "$ci_id" 2>&1)"; then
+  failed "a target error passed: $out"
+elif [[ "$out" == *"error foreign_set"* ]]; then pass "a target error fails and is named"; else failed "target error: $out"; fi
+
 ((failures == 0)) || { echo "upgrade-ci: $failures check(s) failed" >&2; exit 1; }
 echo "upgrade-ci: all checks passed"

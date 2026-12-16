@@ -420,13 +420,15 @@ pgu_stanza_step() {
     sleep 5
   done
   ((rc == 0)) || return 1
-  local before
-  before="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  # The time before the post-upgrade backup, for the summary of the targets at the end (decision 27), also after a
+  # rerun that resumes behind this step; a rerun of this step takes a new backup and records its own time.
+  grep -v '^post-upgrade-backup-at=' "$UG_NEW/.pg-upgrade" >"$UG_NEW/.pg-upgrade.tmp" || true
+  printf 'post-upgrade-backup-at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$UG_NEW/.pg-upgrade.tmp"
+  mv -T "$UG_NEW/.pg-upgrade.tmp" "$UG_NEW/.pg-upgrade"
   # The rollback moves the stanza back only when this line says it moved (decision 13).
   grep -q '^stanza=' "$UG_NEW/.pg-upgrade" ||
     printf 'stanza=%s at=%s\n' "$UG_PG_NEW" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$UG_NEW/.pg-upgrade"
   ug_show "$UG_NEW/paddock" backup now --label "post-upgrade-$UG_NEW_VERSION" --wait </dev/null || return 1
-  pgu_target_summary "$before"
   pgu_record_step 7
 }
 
@@ -435,15 +437,29 @@ pgu_stanza_step() {
 PGU_TARGET_WAIT_S="${PADDOCK_UPGRADE_TARGET_WAIT_S:-120}"
 PGU_TARGET_POLL_S=10
 
-# pgu_target_summary <time before the post-upgrade backup>: one line per enabled target into PGU_TARGET_LINES (name,
+# pgu_target_summary: the summary of the targets after the post-upgrade backup, from the time .pg-upgrade recorded
+# before it (post-upgrade-backup-at=): nothing on a host without pgBackRest or before that backup.
+pgu_target_summary() {
+  local at
+  PGU_TARGET_LINES="" PGU_TARGET_UNREAD=""
+  at="$(sed -n 's/^post-upgrade-backup-at=//p' "$UG_NEW/.pg-upgrade" 2>/dev/null | tail -n 1 || true)"
+  [[ -n "$at" ]] || return 0
+  pgu_target_poll "$at"
+}
+
+# pgu_target_poll <time before the post-upgrade backup>: one line per enabled target into PGU_TARGET_LINES (name,
 # a tab, the state), read from ./paddock backup status (plan M23 amendment 2026-12-16 c, decision 27): its error class
 # when its last error of the Paddock database's kind came after the time, "mirrored" when its last success did, else
 # "not mirrored yet" once PGU_TARGET_WAIT_S passed. The mirror runs in the target's lane after the backup, so the
-# summary polls; an error never fails the upgrade: the local backup is whole.
-pgu_target_summary() {
+# summary polls; an error never fails the upgrade: the local backup is whole. A status that cannot be read sets
+# PGU_TARGET_UNREAD: the summary says so instead of going silent.
+pgu_target_poll() {
   local at="$1" deadline=$((SECONDS + PGU_TARGET_WAIT_S)) out lines=""
   while :; do
-    out="$("$UG_NEW/paddock" backup status </dev/null 2>/dev/null)" || out=""
+    if ! out="$("$UG_NEW/paddock" backup status </dev/null 2>/dev/null)" || ! grep -q '^TARGET  ' <<<"$out"; then
+      PGU_TARGET_UNREAD=1
+      return 0
+    fi
     lines="$(awk -F '  +' -v at="$at" '
       /^TARGET  / { seen = 1; next }
       seen && NF >= 8 && $3 == "true" && ($5 == "postgres" || $5 == "-") {
@@ -462,6 +478,10 @@ pgu_target_summary() {
 # error class, which ends the summary WITH WARNINGS (the exit code stays 0).
 pgu_target_report() {
   local name state warn=0
+  if [[ -n "${PGU_TARGET_UNREAD:-}" ]]; then
+    echo "Backup targets after the post-upgrade backup: not read (./paddock backup status failed)"
+    return 1
+  fi
   [[ -n "${PGU_TARGET_LINES:-}" ]] || return 0
   echo "Backup targets after the post-upgrade backup:"
   while IFS=$'\t' read -r name state; do

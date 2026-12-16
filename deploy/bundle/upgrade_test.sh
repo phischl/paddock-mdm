@@ -42,7 +42,8 @@ case "$1" in
       *" config --images "*) printf '%s\n' ghcr.io/x/a:1@sha256:0000 docker.io/x/b:2@sha256:1111 ;;
       *" admin upgrade-check "*) printf '%s\n' "${FIXTURE_NEW_REPORT-PASS  migrations  00104 = 00104}" ;;
       *" run --rm --no-deps -T pgbackrest stanza-upgrade "*) exit "${FIXTURE_STANZA_EXIT:-0}" ;;
-      *" backup status "*) printf '%b' "${FIXTURE_BACKUP_STATUS:-}" ;;
+      # Without a fixture: a status with no target.
+      *" backup status "*) printf '%b' "${FIXTURE_BACKUP_STATUS-key  bk-1\n\nTARGET  TYPE  ENABLED  HOST STATE  KIND  LAST SUCCESS  ERROR  ERROR AT\n}"; exit "${FIXTURE_STATUS_EXIT:-0}" ;;
       # The new major's pgBackRest refuses a segment of the old cluster left in the spool, and every segment behind it
       # waits: the backup on the new major times out on its WAL (exit 82, plan M23 amendment 2026-12-16 b, fix b).
       *" backup now --label post-upgrade-"*) [[ -z "$(ls -A "${FIXTURE_SPOOL:-/nonexistent}" 2>/dev/null)" ]] || exit 82 ;;
@@ -941,7 +942,8 @@ not_called "Authentik's cluster is not touched" 'authentik-postgres-data:/var/li
 if grep -qx 'cluster=postgres volume=postgres-data database=paddock old=18 new=19 superuser=postgres locale=en_US.utf8 encoding=UTF8 checksums=on' "$pgrec" &&
   [[ "$(grep -oE '^step=[0-9]+' "$pgrec" | paste -sd ' ' -)" == "step=1 step=2 step=3 step=4 step=5 step=6 step=7 step=8" ]] &&
   grep -qE '^stanza=19 at=' "$pgrec" && grep -qx 'system-identifier=7451284569873654321' "$pgrec" &&
-  ! grep -qvE '^(cluster=.*|system-identifier=[0-9]+|(step=[1-8]|stanza=19) at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$' "$pgrec"; then
+  grep -qE '^post-upgrade-backup-at=' "$pgrec" &&
+  ! grep -qvE '^(cluster=.*|system-identifier=[0-9]+|(step=[1-8]|stanza=19) at=[0-9-]{10}T[0-9:]{8}Z|post-upgrade-backup-at=[0-9-]{10}T[0-9:]{8}Z)$' "$pgrec"; then
   pass ".pg-upgrade holds the cluster's settings, the old system identifier, steps 1 to 8 and the stanza's move to 19"
 else fail ".pg-upgrade: $(cat "$pgrec" 2>&1)"; fi
 has "the plan names the PostgreSQL steps" 'pg-upgrade +paddock-pg-upgrade upgrade per cluster: PostgreSQL 18 → 19'
@@ -1031,13 +1033,31 @@ FIXTURE_BACKUP_STATUS="${STATUS_HEAD}nas       smb    true     mounted     postg
 has "a mirrored target is listed" '^  nas +mirrored$'
 has "a refusing target is listed with its class" '^  offsite +foreign_set$'
 hasnt "a disabled target is not listed" '^  old '
-has "the summary ends WITH WARNINGS" 'completed WITH WARNINGS on this host: a backup target did not take the post-upgrade backup \(\./paddock backup status'
+has "the summary ends WITH WARNINGS" 'completed WITH WARNINGS on this host: a backup target did not take the post-upgrade backup, or its status could not be read \(\./paddock backup status'
 before "the targets are read after the post-upgrade backup" "$POSTBACKUP" '^docker compose .* paddock-backup backup status$'
 pg_setup controlplane
 FIXTURE_BACKUP_STATUS="${STATUS_HEAD}nas       smb    true     mounted     postgres  2000-01-01T00:00:00Z  dial         2000-01-01T00:00:01Z\n" \
   PADDOCK_UPGRADE_TARGET_WAIT_S=0 run 0 "an upgrade whose target has not mirrored yet" "$work/t/old" --yes
 has "an older error is no warning: not mirrored yet" '^  nas +not mirrored yet$'
 has "without an error class the upgrade completes" 'upgrade: 0\.1\.0-alpha\.9 → 0\.1\.0-alpha\.10 completed on this host\.'
+
+# Review 5, M2: a status that cannot be read is named and ends the summary WITH WARNINGS.
+pg_setup controlplane
+FIXTURE_BACKUP_STATUS="" FIXTURE_STATUS_EXIT=1 run 0 "an upgrade whose backup status cannot be read" "$work/t/old" --yes
+has "the unread status is named" 'Backup targets after the post-upgrade backup: not read \(\./paddock backup status failed\)'
+has "and the summary ends WITH WARNINGS" 'completed WITH WARNINGS on this host'
+# A rerun that resumes behind pg-stanza still reports the targets from the recorded time of the post-upgrade backup.
+pg_setup controlplane
+FIXTURE_BUCKETS_EXIT=1 run 1 "an upgrade that fails after the post-upgrade backup" "$work/t/old" --yes
+if grep -q '^post-upgrade-backup-at=' "$work/t/new/.pg-upgrade"; then pass "the time of the post-upgrade backup is recorded"; else
+  fail "no post-upgrade-backup-at in .pg-upgrade: $(cat "$work/t/new/.pg-upgrade")"
+fi
+: >"$calls"
+FIXTURE_BACKUP_STATUS="${STATUS_HEAD}offsite   s3     true     n/a         postgres  2000-01-01T00:00:00Z  foreign_set  2999-01-01T00:00:01Z\n" \
+  run 0 "the rerun after the failure" "$work/t/old" --yes
+not_called "the rerun takes no second post-upgrade backup" "$POSTBACKUP"
+has "the rerun lists the refusing target" '^  offsite +foreign_set$'
+has "the rerun ends WITH WARNINGS" 'completed WITH WARNINGS on this host'
 
 # The audit host: its audit index, no pgBackRest.
 pg_setup audit
