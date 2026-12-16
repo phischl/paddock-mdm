@@ -1581,7 +1581,7 @@ organization, and neither ADR fixes the interface name or the DNS form.
     `wg-<first 8 hex of profile id>` is wrong: profile IDs are UUID v7, whose first 8 hex digits are the upper 32
     bits of the millisecond timestamp and change only every 65.5 s, so two profiles created within that time get
     the same interface and cannot be active together. New form:
-    `interface-name=wg-<h8>`, where `<h8>` is the first 8 lower-case hex digits of the SHA-256 of the profile ID
+    `interface-name=wg-<h8>` (function `bundle.WireGuardInterfaceName`, shared by agent and server), where `<h8>` is the first 8 lower-case hex digits of the SHA-256 of the profile ID
     written as its canonical lower-case UUID string (36 ASCII bytes, form 8-4-4-4-12, no trailing newline). The
     name has 11 characters (the kernel limit is 15). Test vectors, binding for the unit test:
     `0193c1a2-7b3c-7d4e-8f90-1a2b3c4d5e6f` → `wg-0bf9e28e`; `0193c1a2-7b3c-7d4e-8f90-1a2b3c4d5e70` → `wg-b9124b01`.
@@ -1595,6 +1595,20 @@ organization, and neither ADR fixes the interface name or the DNS form.
     keyfile path, each of them is held with `name_conflict`: no file of these entries is written, rewritten or
     removed, their active connections are not touched, and the resource `network` reports `failed` with one
     problem `name_conflict: <profile id>` per entry. The other entries of the section apply normally.
+    **The server avoids the collision at create (ticket PDK-1187a).** Without it the only way out of a collision
+    is to delete one of the two profiles and create it again (a new ID gives a new name), which discards that
+    profile's peers, addresses and keys and forces a new gateway list. Options: (a) nothing on the server — the
+    chance is about n²/2³³ for n profiles of an organization, but the remedy is destructive; (b) the server draws
+    a new ID by itself — the audit target of the action is fixed before the transaction, so a redraw needs a
+    second audited attempt or a changed runner contract; (c) refuse the create (chosen): in the transaction of
+    `CreateWireGuardProfile`, after the name check of decision 95, the use case reads
+    `ListNetworkWireGuardProfileNames` and, when `bundle.WireGuardInterfaceName` of the new ID equals that of an
+    existing profile of the organization, returns **409 `conflict`** with the detail `the new profile's interface
+    name collides with WireGuard profile "<name>"; send the request again`. Nothing is stored; the repeated
+    request draws a new ID. The portal shows its existing message for `conflict`. Two concurrent creates whose IDs
+    collide with each other are not serialized (chance 2⁻³² per pair); the agent rule above covers them. A
+    collision that exists nevertheless ends by deleting and recreating one of the two profiles; the runbook
+    `network-profiles.md` says so.
     **Not covered, accepted:** an interface of that name that Paddock did not create (a hand-made connection).
     The agent does not look at foreign interfaces (decision 31); NetworkManager then fails to activate the Paddock
     connection and the user's connection is unchanged.
@@ -1635,16 +1649,25 @@ organization, and neither ADR fixes the interface name or the DNS form.
       old name; a WireGuard profile created with that name reaches this device as a second claim on the keyfile
       path, and decision 94 holds both: the Wi-Fi keyfile the device has stays as it is, the WireGuard profile is
       not written, the resource reports `failed`. It ends with the first compile that can seal the Wi-Fi profile.
+      The reverse holds as well: a renamed WireGuard profile that a device still carries under its old name, and a
+      Wi-Fi profile created with that name, are two claims on one keyfile path; both are held, the WireGuard
+      keyfile and its connection stay as they are, and it ends with the first compile that can seal the WireGuard
+      profile's preshared key.
 96. **DNS servers of a WireGuard profile are IPv4 addresses (amends decision 27 and §6.5; PDK-1188 review 1
-    finding 4).** The tunnel of M22 is IPv4 only: `address_pool` is an IPv4 CIDR and the keyfile has `[ipv6]
-    method=disabled`. Writing IPv6 servers to `ipv6.dns` (main's preference) is not possible in that shape.
-    Measured with NetworkManager 1.46.0 (`nmcli --offline connection add type wireguard …`): `ipv6.dns` is refused
-    with `method=disabled`, `ignore` and `link-local` ("this property is not allowed"), `method=auto` is "not
-    supported for WireGuard", `method=manual` "requires at least an address or a route", and an IPv6 address in
-    `ipv4.dns` is "invalid". Options: (a) keep accepting IPv6 servers and leave them out of the keyfile (the state
-    of PDK-1188 review 1): the administrator sees a setting that no device applies — rejected; (b) give the tunnel
-    an IPv6 address so that `method=manual` is valid: a second address pool, a wider peer row and a wider export,
-    which is a change of the data model and of ADR 0066's contract — not in M22; (c) refuse them (chosen).
+    finding 4).** The tunnel of M22 is IPv4 only: `address_pool` is an IPv4 CIDR, the device has no IPv6 address in
+    the tunnel, and the gateway's peer entry accepts only the device's IPv4 `/32` (§6.4, `AllowedIPs =
+    <address>/32`). **Reason for the refusal:** an IPv6 packet sent into the tunnel would carry a source address of
+    another interface of the device, and the gateway drops it because that source is not in the peer's allowed
+    IPs. An IPv6 DNS server and an IPv6 route (decision 97) therefore cannot work, whatever the keyfile says.
+    The keyfile is not the obstacle: measured with NetworkManager 1.46.0 (`nmcli --offline connection add type
+    wireguard …`), `ipv6.dns` is refused with `method=disabled`, `ignore` and `link-local` and `method=auto` is
+    "not supported for WireGuard", but `[ipv6] method=manual` with one route and `dns=` is accepted without an
+    address. Options: (a) keep accepting IPv6 servers and leave them out of the keyfile (the state of PDK-1188
+    review 1): the administrator sees a setting that no device applies — rejected; (b) write `[ipv6]
+    method=manual` with the routes and `dns=` (main's first preference): a valid keyfile whose IPv6 traffic the
+    gateway drops, and name resolution that times out on the IPv6 server — rejected; (c) give the device an IPv6
+    tunnel address: a second address pool, a wider peer row and a wider export, which changes the data model and
+    ADR 0066's contract — not in M22, ticket PDK-1406; (d) refuse them (chosen).
     - `bundle.ValidateWireGuardPeer` (`pkg/bundle/network.go`) accepts a `dns` entry only when
       `netip.ParseAddr` succeeds and `Addr.Is4()` is true; otherwise the error is `dns: "<value>" is not an IPv4
       address`. An IPv4-mapped IPv6 address is refused. Because the admin API, the compiler and the agent all call
@@ -1654,9 +1677,10 @@ organization, and neither ADR fixes the interface name or the DNS form.
       `renderWireGuard` is removed. The line is omitted when `dns` is empty. There is no `ipv6.dns` key.
     - Confirmed by main on 2026-12-16 (pull request #901).
 97. **Allowed IPs of a WireGuard profile are IPv4 CIDRs (amends decision 27; main on pull request #901).** For
-    the reason of decision 96 an IPv6 CIDR in `peer.allowed_ips` installs no route: with `[ipv6] method=disabled`
-    NetworkManager adds no IPv6 route for the tunnel, so the entry promises traffic through the VPN that leaves
-    the device outside it. It is refused instead of explained in a runbook.
+    the reason of decision 96 an IPv6 CIDR in `peer.allowed_ips` cannot work: the device has no IPv6 tunnel
+    address, so such traffic would carry a source address the gateway's peer entry does not accept; and with
+    `[ipv6] method=disabled` no IPv6 route is installed at all, so the traffic leaves the device outside the VPN
+    although the profile names it. It is refused instead of explained in a runbook.
     - `bundle.ValidateAllowedIPs` (`pkg/bundle/network.go`) accepts an entry only when `netip.ParsePrefix`
       succeeds, the prefix is in network form and `Prefix.Addr().Is4()` is true; every other entry gets the one
       error `allowed_ips: "<value>" is not an IPv4 CIDR in network form` (it replaces the present text). An
@@ -1724,16 +1748,23 @@ SELECT pg_advisory_xact_lock(hashtextextended('network_profile_name:' || current
 SELECT EXISTS (SELECT 1 FROM network_wifi_profile WHERE name = @name);
 -- name: NetworkWireGuardProfileNameExists :one
 SELECT EXISTS (SELECT 1 FROM network_wireguard_profile WHERE name = @name);
+-- name: ListNetworkWireGuardProfileNames :many
+SELECT id, name FROM network_wireguard_profile ORDER BY id;
 ```
 
 ```go
-// agent/internal/reconcile/network.go
-// wireGuardInterface returns "wg-" and the first 8 hex digits of the SHA-256 of the canonical profile ID.
-func wireGuardInterface(profileID string) string
+// pkg/bundle/network.go (PDK-1188; used by the agent's renderer and claim rule and by the server's create check)
+// WireGuardInterfaceName returns "wg-" and the first 8 hex digits of the SHA-256 of the canonical profile ID.
+func WireGuardInterfaceName(profileID string) string
+
+// server/internal/app/networkprofiles.go (PDK-1187a): NetworkProfiles gains the unexported field
+// newID func() uuid.UUID, set by NewNetworkProfiles to a function returning uuid.Must(uuid.NewV7()); the three
+// create use cases draw their ID from it. NewNetworkProfiles keeps its signature.
 ```
 
 Admin API (`api/openapi/admin.yaml`): the descriptions of the create and update operations of Wi-Fi and WireGuard
-profiles name the 409 `name_taken` for a name the other kind uses; `NetworkWireGuardProfileWrite.dns` is described as
+profiles name the 409 `name_taken` for a name the other kind uses; the create operation of WireGuard profiles names
+the 409 `conflict` of decision 94 ("send the request again"); `NetworkWireGuardProfileWrite.dns` is described as
 "IPv4 addresses of DNS servers for the tunnel; the tunnel is IPv4 only", and `NetworkWireGuardPeer.allowed_ips` as
 "1 to 32 IPv4 CIDRs in network form; IPv6 CIDRs are refused because the tunnel is IPv4 only". No schema, path or status code is added.
 
@@ -1750,7 +1781,7 @@ supported: the VPN tunnel carries IPv4 only."); a 422 `invalid_request` is shown
 | Ticket | Part |
 | --- | --- |
 | PDK-1188 (open fix round) | Decision 94 (interface name, both claim rules), decisions 96 and 97 in `pkg/bundle`, decision 96 in the renderer, the golden files. Closes PDK-1403 |
-| PDK-1187a (new; after PDK-1187 and PDK-1188) | Decision 95 on the server; the OpenAPI texts; the server tests of decisions 96 and 97 |
+| PDK-1187a (new; after PDK-1187 and PDK-1188) | Decision 95 on the server; the create check of decision 94; the OpenAPI texts; the server tests of decisions 96 and 97 |
 | PDK-1191 | The four message keys |
 | PDK-1192 | Acceptance cases for decisions 95, 96 and 97; the interface name read from NetworkManager; the runbook sentences |
 | PDK-1346 | No change |
@@ -1773,7 +1804,9 @@ bug fix that MUST merge before PDK-1346 starts. PDK-1187a MUST merge before the 
   `name_taken` with the detail of decision 95 and one audit event with error code `name_taken`; an organization-wide
   and a device-group Wi-Fi profile of one name → both 201; a CA certificate named like a Wi-Fi and like a WireGuard
   profile → 201; two concurrent creates of one name, one per kind → exactly one 201; a second organization may use
-  the same name for the other kind; `dns: ["fd00::53"]` → 422 `invalid_request`; `peer.allowed_ips: ["10.0.0.0/8",
+  the same name for the other kind; with `newID` returning the colliding pair of the unit test, the second WireGuard
+  create → 409 `conflict` with the detail of decision 94, no row, one audit event, and the next create (a third ID)
+  → 201; `dns: ["fd00::53"]` → 422 `invalid_request`; `peer.allowed_ips: ["10.0.0.0/8",
   "fd00::/8"]` → 422 `invalid_request`.
 - **§8 gates (PDK-1192):** `network_profiles_test.go` gains the cross-kind 409 in both directions and the 422 for
   an IPv6 DNS server and for an IPv6 CIDR in `peer.allowed_ips`.
