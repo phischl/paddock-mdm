@@ -2,7 +2,8 @@
 # Tests of wait-healthy.sh (`make test`): on timeout it names the last health check output of every unhealthy service
 # (plan M8x decision 29); it reports healthy only after a stability window without restarts (PDK-1385). docker is a
 # stub on PATH that plays a scenario: poll n of `compose ps` prints <scenario>/ps.<n> and the inspect of that poll
-# <scenario>/inspect.<n>, the highest numbered file once n passes the last one.
+# <scenario>/inspect.<n>, the highest numbered file once n passes the last one; <scenario>/.times logs each
+# poll's time.
 set -euo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/wait-healthy.sh"
@@ -26,6 +27,7 @@ pick() {
 case "$1" in
   compose)
     echo $(($(cat "$SCENARIO/.poll" 2>/dev/null || echo 0) + 1)) >"$SCENARIO/.poll"
+    echo "$(cat "$SCENARIO/.poll") ${EPOCHREALTIME/,/.}" >>"$SCENARIO/.times"
     pick ps ;;
   inspect)
     if [[ "$3" == *RestartCount* ]]; then
@@ -160,8 +162,16 @@ dir="$(scenario flap \
   "ps.1=paddock-api|$api|running|healthy|0" "inspect.1=/$api|0|$t0" \
   "ps.3=paddock-api|$api|running|unhealthy|0" \
   "ps.4=paddock-api|$api|running|healthy|0")"
-out="$(run "$dir" 900)"
+out="$(run "$dir" 900 2)"
 check "flap without restart: exit 0" "rc=0" "$out"
+# Without the reset the window from poll 1 would end less than 2 s after poll 4, the first healthy poll again.
+window_ms="$(awk '$1 == 4 { t4 = $2 } END { printf "%d", ($2 - t4) * 1000 }' "$dir/.times")"
+if ((window_ms >= 2000)); then
+  echo "ok   flap without restart: a new window from poll 4 (${window_ms} ms)"
+else
+  echo "FAIL flap without restart: success ${window_ms} ms after poll 4, the window did not start again"
+  failures=$((failures + 1))
+fi
 
 if ((failures > 0)); then
   echo "wait-healthy: $failures failure(s)"
