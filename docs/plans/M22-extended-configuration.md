@@ -1568,3 +1568,201 @@ its warnings belong to the new bundle and must not be skipped.
      writes `bundle_seq` follows 91a.
 91c. **Only the compiler's warning write sets the stamp.** No other code path writes
      `device.compile_warnings_read_at` to a non-NULL value.
+
+## Amendment 2026-12-16 b (WireGuard interface name, one name space for Wi-Fi and WireGuard, IPv4-only tunnel DNS)
+
+Source: PDK-1188 review 1 (PDK-1403; finding 4 on `dns=`), main §M35. Decisions 94–96 and the note 89b. They amend
+§6.5, decision 25, decision 27 and decision 31; nothing else changes. Tickets: PDK-1188 (agent part, in its open fix
+round), PDK-1187a (server part, new), PDK-1191 and PDK-1192 (one addition each), PDK-1403 (closed by PDK-1188).
+ADR 0063 and ADR 0066 are unchanged: ADR 0066 decision 5 already makes a WireGuard profile's name unique in the
+organization, and neither ADR fixes the interface name or the DNS form.
+
+94. **WireGuard interface name (replaces the `interface-name` form of §6.5; PDK-1403).** The old form
+    `wg-<first 8 hex of profile id>` is wrong: profile IDs are UUID v7, whose first 8 hex digits are the upper 32
+    bits of the millisecond timestamp and change only every 65.5 s, so two profiles created within that time get
+    the same interface and cannot be active together. New form:
+    `interface-name=wg-<h8>`, where `<h8>` is the first 8 lower-case hex digits of the SHA-256 of the profile ID
+    written as its canonical lower-case UUID string (36 ASCII bytes, form 8-4-4-4-12, no trailing newline). The
+    name has 11 characters (the kernel limit is 15). Test vectors, binding for the unit test:
+    `0193c1a2-7b3c-7d4e-8f90-1a2b3c4d5e6f` → `wg-0bf9e28e`; `0193c1a2-7b3c-7d4e-8f90-1a2b3c4d5e70` → `wg-b9124b01`.
+    Options weighed: the last 8 hex digits of the ID (random bits of a UUID v7, but the form then depends on the ID
+    version the server happens to use); 12 hash digits (fewer collisions, not needed next to the rule below). The
+    hash is independent of the ID layout.
+    **Collision rule on the agent (fail safe, the rule of keyfile names).** Every WireGuard entry of the bundle
+    with a non-empty `address` claims its interface name, and every Wi-Fi and WireGuard entry that has or would
+    get a keyfile claims its keyfile path — also an entry that is held for another reason (an unreadable secret,
+    a missing CA) and keeps its existing files. When two or more entries claim the same interface name or the same
+    keyfile path, each of them is held with `name_conflict`: no file of these entries is written, rewritten or
+    removed, their active connections are not touched, and the resource `network` reports `failed` with one
+    problem `name_conflict: <profile id>` per entry. The other entries of the section apply normally.
+    **Not covered, accepted:** an interface of that name that Paddock did not create (a hand-made connection).
+    The agent does not look at foreign interfaces (decision 31); NetworkManager then fails to activate the Paddock
+    connection and the user's connection is unchanged.
+    **Dependencies checked.** PDK-1346 identifies its connections by the connection name `paddock-<name>`, the type
+    and the reconciler's record (decision 59) and removes files by path (decision 64); it does not use the interface
+    name and needs no change. PDK-1192's gate asserts that an interface is gone after a revocation; it MUST read the
+    name with `nmcli -g connection.interface-name connection show paddock-<name>` before the revocation and MUST NOT
+    compute it. No released agent wrote the old form, so there is no transition: PDK-1188 ships the new form in its
+    first merge, which is before PDK-1346 starts.
+95. **One name space for Wi-Fi and WireGuard profiles (amends decision 25; ticket PDK-1187a).** Both kinds write
+    `/etc/NetworkManager/system-connections/paddock-<name>.nmconnection` and the connection `paddock-<name>`, so a
+    Wi-Fi profile and a WireGuard profile of the same name can never both reach a device. Rule: in one organization
+    a name MUST NOT be used by a Wi-Fi profile (of any scope) and a WireGuard profile at the same time.
+    - **Unchanged within a kind.** Wi-Fi stays unique per `(organization, device group, name)`, so an
+      organization-wide and a device-group Wi-Fi profile of the same name remain allowed: that pair is how
+      resolution (decision 25) and the resolution switch of decision 88 work, and resolution gives a device at most
+      one Wi-Fi profile per name. WireGuard stays unique per `(organization, name)`.
+    - **CA certificates are not part of the rule.** They are written to `net-<name>.crt` in their own directory,
+      have no connection, and are resolved by name like Wi-Fi profiles; a CA certificate MAY share its name with a
+      Wi-Fi or WireGuard profile.
+    - **Enforcement (server).** Create and update of a Wi-Fi profile and of a WireGuard profile take the
+      transaction lock `LockNetworkProfileName` on the requested name and then check the other kind, directly
+      before their `INSERT` or `UPDATE` statement and after the existing validation (an invalid body stays 422).
+      A name in use by the other kind returns **409 `name_taken`** with exactly this detail — on a Wi-Fi write:
+      `a WireGuard profile with this name exists; Wi-Fi and WireGuard profiles share their names`; on a WireGuard
+      write: `a Wi-Fi profile with this name exists; Wi-Fi and WireGuard profiles share their names`. The clash
+      within a kind keeps its present detail. The refused attempt is audited by `ActionRunner` like every refusal
+      (error code `name_taken`). No new problem code, no new field in the problem document.
+    - **Options weighed.** (a) Check under an advisory lock in the use case's transaction (chosen): no schema
+      change, race-free, the pattern of `config_secret.sql` and `managed_config.sql`. (b) A table of names with a
+      primary key `(organization_id, name)`, kept by the use cases: a database guarantee, but Wi-Fi rows of several
+      scopes share one name row, which needs reference counting. (c) Triggers on both tables: a database guarantee
+      without the counting, but logic in migrations that are frozen once committed. The agent's `name_conflict`
+      (decision 94) is the second line behind (a).
+    - **Existing rows.** None: no release contains the network tables. No migration and no clean-up step.
+    - **Known gap, covered by the agent.** The check reads the profile tables, not the carried copies of decision
+      89. After a Wi-Fi profile was renamed, a device that still carries its old version (decision 88) keeps the
+      old name; a WireGuard profile created with that name reaches this device as a second claim on the keyfile
+      path, and decision 94 holds both: the Wi-Fi keyfile the device has stays as it is, the WireGuard profile is
+      not written, the resource reports `failed`. It ends with the first compile that can seal the Wi-Fi profile.
+96. **DNS servers of a WireGuard profile are IPv4 addresses (amends decision 27 and §6.5; PDK-1188 review 1
+    finding 4).** The tunnel of M22 is IPv4 only: `address_pool` is an IPv4 CIDR and the keyfile has `[ipv6]
+    method=disabled`. Writing IPv6 servers to `ipv6.dns` (main's preference) is not possible in that shape.
+    Measured with NetworkManager 1.46.0 (`nmcli --offline connection add type wireguard …`): `ipv6.dns` is refused
+    with `method=disabled`, `ignore` and `link-local` ("this property is not allowed"), `method=auto` is "not
+    supported for WireGuard", `method=manual` "requires at least an address or a route", and an IPv6 address in
+    `ipv4.dns` is "invalid". Options: (a) keep accepting IPv6 servers and leave them out of the keyfile (the state
+    of PDK-1188 review 1): the administrator sees a setting that no device applies — rejected; (b) give the tunnel
+    an IPv6 address so that `method=manual` is valid: a second address pool, a wider peer row and a wider export,
+    which is a change of the data model and of ADR 0066's contract — not in M22; (c) refuse them (chosen).
+    - `bundle.ValidateWireGuardPeer` (`pkg/bundle/network.go`) accepts a `dns` entry only when
+      `netip.ParseAddr` succeeds and `Addr.Is4()` is true; otherwise the error is `dns: "<value>" is not an IPv4
+      address`. An IPv4-mapped IPv6 address is refused. Because the admin API, the compiler and the agent all call
+      this function, the admin API returns 422 `invalid_request` with that detail, and an agent refuses a section
+      that carries such an entry as `invalid_spec` (nothing is written, existing files stay).
+    - The agent writes every entry of `dns`, in the bundle's order, to `[ipv4] dns=`; the IPv4 filter in
+      `renderWireGuard` is removed. The line is omitted when `dns` is empty. There is no `ipv6.dns` key.
+    - `peer.allowed_ips` is unchanged by this decision (open point below).
+89b. **Note on decision 89 (carried CA certificates).** A resource is carried only when sealing one of its secrets
+    fails (decision 87). A `wpa_eap` profile names no secret (decision 27), so it is never carried and the `ca`
+    field of a copy row is never written for it: the carried-CA branch of decision 89 is unreachable by design in
+    M22, not a gap in the implementation or the tests of PDK-1187. The CA of an EAP profile is protected by the
+    ordinary reference check alone (409 `in_use` while a Wi-Fi profile names it). The branch stays specified for a
+    later profile kind that names both a secret and a CA.
+
+### §6.5, WireGuard keyfile as amended (binding, complete)
+
+```ini
+# Managed by Paddock. Do not edit: local changes are reverted.
+[connection]
+id=paddock-<name>
+uuid=<uuid v5>
+type=wireguard
+interface-name=wg-<h8>
+autoconnect=<true|false>
+[wireguard]
+private-key=<device private key>
+[wireguard-peer.<peer public key>]
+endpoint=<host:port>
+allowed-ips=<a;b;>
+persistent-keepalive=<n>
+preshared-key=<opened secret>
+preshared-key-flags=0
+[ipv4]
+method=manual
+address1=<address>
+dns=<a;b;>
+[ipv6]
+method=disabled
+```
+
+`preshared-key` and `preshared-key-flags` are present only when the profile names a preshared key; `dns` only when
+the profile lists at least one server (IPv4 addresses, each followed by `;`). The Wi-Fi keyfile of §6.5 is unchanged.
+
+### Interfaces (binding)
+
+```sql
+-- server/internal/adapters/postgres/queries/network.sql (no migration)
+-- name: LockNetworkProfileName :exec
+SELECT pg_advisory_xact_lock(hashtextextended('network_profile_name:' || current_setting('paddock.org_id') || ':' || @name::text, 0));
+-- name: NetworkWiFiProfileNameExists :one
+SELECT EXISTS (SELECT 1 FROM network_wifi_profile WHERE name = @name);
+-- name: NetworkWireGuardProfileNameExists :one
+SELECT EXISTS (SELECT 1 FROM network_wireguard_profile WHERE name = @name);
+```
+
+```go
+// agent/internal/reconcile/network.go
+// wireGuardInterface returns "wg-" and the first 8 hex digits of the SHA-256 of the canonical profile ID.
+func wireGuardInterface(profileID string) string
+```
+
+Admin API (`api/openapi/admin.yaml`): the descriptions of the create and update operations of Wi-Fi and WireGuard
+profiles name the 409 `name_taken` for a name the other kind uses; `NetworkWireGuardProfileWrite.dns` is described as
+"IPv4 addresses of DNS servers for the tunnel; the tunnel is IPv4 only". No schema, path or status code is added.
+
+Portal (PDK-1191): on 409 `name_taken` the Wi-Fi form shows the message key `network.wifi.nameTaken` ("This name is
+already used by a Wi-Fi profile of the same scope or by a VPN profile.") and the WireGuard form
+`network.wireguard.nameTaken` ("This name is already used by another VPN profile or by a Wi-Fi profile.") as an
+inline alert at the name field, in both locales; the portal MUST NOT parse the problem detail.
+
+### Ownership and order
+
+| Ticket | Part |
+| --- | --- |
+| PDK-1188 (open fix round) | Decision 94 (interface name, both claim rules), decision 96 in `pkg/bundle` and in the renderer, the golden files. Closes PDK-1403 |
+| PDK-1187a (new; after PDK-1187 and PDK-1188) | Decision 95 on the server; the OpenAPI texts; the server test of decision 96 |
+| PDK-1191 | The two message keys |
+| PDK-1192 | Acceptance cases for decisions 95 and 96; the interface name read from NetworkManager; the runbook sentences |
+| PDK-1346 | No change |
+
+PDK-1188 MUST contain decisions 94 and 96 when it merges. If it merged without them, PDK-1403 implements them as a
+bug fix that MUST merge before PDK-1346 starts. PDK-1187a MUST merge before the release regression of alpha.13.
+
+### Additions to §8, §9, §11 and §12
+
+- **§8 unit (PDK-1188):** the two test vectors of decision 94; the WireGuard golden file with the new
+  `interface-name`; two WireGuard entries with the same interface name (the IDs
+  `0193c1a2-7b3c-7d4e-8f90-000000012156` and `0193c1a2-7b3c-7d4e-8f90-0000000192d3`, both `wg-81f15e0f`) → both
+  `name_conflict`, no write and no `nmcli` call for them, a third entry applies; a held WireGuard profile with
+  an existing keyfile and a Wi-Fi entry of the same name → both held, the keyfile unchanged byte for byte;
+  `ValidateWireGuardPeer` with `fd00::53`, `::ffff:10.0.0.1` and `10.0.0.1` (refused, refused, accepted).
+- **§8 integration (PDK-1187a):** Wi-Fi then WireGuard of one name, and the reverse, on create and on rename → 409
+  `name_taken` with the detail of decision 95 and one audit event with error code `name_taken`; an organization-wide
+  and a device-group Wi-Fi profile of one name → both 201; a CA certificate named like a Wi-Fi and like a WireGuard
+  profile → 201; two concurrent creates of one name, one per kind → exactly one 201; a second organization may use
+  the same name for the other kind; `dns: ["fd00::53"]` → 422 `invalid_request`.
+- **§8 gates (PDK-1192):** `network_profiles_test.go` gains the cross-kind 409 in both directions and the 422 for
+  an IPv6 DNS server.
+- **§9, F-12-5 (org_admin; decision 95).** Given a WireGuard profile `office`, when an `org_admin` creates or
+  renames a Wi-Fi profile to `office` through the API or the portal, then the API answers 409 `name_taken` with the
+  detail naming the WireGuard profile, the portal shows `network.wifi.nameTaken` at the name field, nothing is
+  stored, and the audit trail shows the refused attempt to every organization role that may read it. The reverse
+  holds for a WireGuard profile.
+- **§9, F-12-6 (org_admin; decision 88 kept).** Given an organization-wide Wi-Fi profile `office`, when an
+  `org_admin` creates a device-group Wi-Fi profile `office`, then it is created and a device of that group gets the
+  group's profile.
+- **§9, F-12-7 (org_admin, device user; decision 94).** Given two WireGuard profiles created within the same
+  second and a device in the audience of both, when the device applied its bundle, then `nmcli -g
+  connection.interface-name connection show` gives two different names for the two connections and both can be
+  active at once.
+- **§9, F-12-8 (org_admin; decision 96).** Given a WireGuard profile form, when an `org_admin` saves it with the
+  DNS server `fd00::53`, then the API answers 422 `invalid_request` with `dns: "fd00::53" is not an IPv4 address`
+  and the portal shows the refusal at the form; with `10.0.0.1` the device's keyfile has `dns=10.0.0.1;`.
+- **§11 (stop conditions).** `current_setting('paddock.org_id')` is not set in the transaction that runs the
+  network use cases; a test vector of this amendment does not reproduce.
+- **§12 (open points).** (1) `peer.allowed_ips` still accepts IPv6 CIDRs, and the `autoconnect` rule of decision 27
+  names `::/0`, although the tunnel is IPv4 only and installs no IPv6 route. Default: unchanged in alpha.13, because
+  a refusal would also reject the common `0.0.0.0/0, ::/0` pair that administrators copy from `wg-quick` files; the
+  runbook `network-profiles.md` states that IPv6 destinations do not go through the tunnel. (2) An IPv6 tunnel
+  address (option b of decision 96) is not planned; it needs a maintainer decision and an amendment of ADR 0066.
