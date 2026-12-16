@@ -1843,11 +1843,11 @@ bug fix that MUST merge before PDK-1346 starts. PDK-1187a MUST merge before the 
 
 ## Amendment 2026-12-16 d (decision 72: a unit name never starts with `-`; display managers of decision 71)
 
-Author: architect. Source: PDK-1377 (pull request #900, written against `8dac33d1` before the merge; merged as `f584a05b`) and the PDK-1184 review, which found that `policy.ValidateUnit` accepted a name starting with
-`-`. The decisions below apply from the moment #900 is merged. Decision numbers continue after Amendment
-2026-12-15 d (87–93), Amendment 2026-12-16 a (91a–91c) and Amendment 2026-12-16 b (94–97); this amendment adds
-98–100. Where it contradicts decision
-72, this amendment wins; nothing else changes.
+Author: architect. Source: PDK-1377 (pull request #900, written against `8dac33d1` before the merge; merged as
+`f584a05b`) and the PDK-1184 review, which found that `policy.ValidateUnit` accepted a name starting with `-`. The
+decisions below apply from the moment #900 is merged. Decision numbers continue after Amendment 2026-12-15 d (87–93),
+Amendment 2026-12-16 a (91a–91c) and Amendment 2026-12-16 b (94–97); this amendment adds 98–100. Where it contradicts
+decision 72, this amendment wins; nothing else changes.
 
 98. **`policy.ValidateUnit` refuses a name that starts with `-`** (`ErrUnitNotAllowed`). This is the one exception to
     "`policy.ValidateUnit` itself MUST NOT change" of decision 72. Reason: the name is passed to `systemctl` as an
