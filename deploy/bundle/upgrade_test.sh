@@ -42,6 +42,7 @@ case "$1" in
       *" config --images "*) printf '%s\n' ghcr.io/x/a:1@sha256:0000 docker.io/x/b:2@sha256:1111 ;;
       *" admin upgrade-check "*) printf '%s\n' "${FIXTURE_NEW_REPORT-PASS  migrations  00104 = 00104}" ;;
       *" run --rm --no-deps -T pgbackrest stanza-upgrade "*) exit "${FIXTURE_STANZA_EXIT:-0}" ;;
+      *" backup status "*) printf '%b' "${FIXTURE_BACKUP_STATUS:-}" ;;
       # The new major's pgBackRest refuses a segment of the old cluster left in the spool, and every segment behind it
       # waits: the backup on the new major times out on its WAL (exit 82, plan M23 amendment 2026-12-16 b, fix b).
       *" backup now --label post-upgrade-"*) [[ -z "$(ls -A "${FIXTURE_SPOOL:-/nonexistent}" 2>/dev/null)" ]] || exit 82 ;;
@@ -99,6 +100,8 @@ case "${1:-}" in
         ;;
       *" ps -q --status running postgres") [[ -e "$(dirname "$0")/.fake-down" ]] || echo c ;;
       *" psql "*"datlocprovider"*) echo c ;;
+      *" psql "*"pg_control_system"*) printf '%s\n' "${FIXTURE_SYSID-7451284569873654321}" ;;
+      *" psql "*"backup_target"*) echo 1 ;;
       *" psql "*) echo "postgres en_US.utf8 UTF8 on" ;;
       *" paddock-backup backup manifest /backup-repo")
         printf 'key_id=bk-20261101-0a0b0c0d\nstanzas=authentik,paddock\n'
@@ -937,13 +940,22 @@ before "the post-upgrade backup before the post-checks" "$POSTBACKUP" '^docker c
 not_called "Authentik's cluster is not touched" 'authentik-postgres-data:/var/lib/postgresql|exec -T authentik-postgres'
 if grep -qx 'cluster=postgres volume=postgres-data database=paddock old=18 new=19 superuser=postgres locale=en_US.utf8 encoding=UTF8 checksums=on' "$pgrec" &&
   [[ "$(grep -oE '^step=[0-9]+' "$pgrec" | paste -sd ' ' -)" == "step=1 step=2 step=3 step=4 step=5 step=6 step=7 step=8" ]] &&
-  grep -qE '^stanza=19 at=' "$pgrec" &&
-  ! grep -qvE '^(cluster=.*|(step=[1-8]|stanza=19) at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$' "$pgrec"; then
-  pass ".pg-upgrade holds the cluster's settings, steps 1 to 8 and the stanza's move to 19"
+  grep -qE '^stanza=19 at=' "$pgrec" && grep -qx 'system-identifier=7451284569873654321' "$pgrec" &&
+  ! grep -qvE '^(cluster=.*|system-identifier=[0-9]+|(step=[1-8]|stanza=19) at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$' "$pgrec"; then
+  pass ".pg-upgrade holds the cluster's settings, the old system identifier, steps 1 to 8 and the stanza's move to 19"
 else fail ".pg-upgrade: $(cat "$pgrec" 2>&1)"; fi
 has "the plan names the PostgreSQL steps" 'pg-upgrade +paddock-pg-upgrade upgrade per cluster: PostgreSQL 18 → 19'
 has "the plan names the post-upgrade backup" 'pg-stanza +pgBackRest stanza-upgrade of paddock, then \./paddock backup now --label post-upgrade-0\.1\.0-alpha\.10'
 has "the run completes" 'upgrade: 0\.1\.0-alpha\.9 → 0\.1\.0-alpha\.10 completed'
+
+# Decision 25 of plan M23 amendment 2026-12-16 c: the old cluster's system identifier cannot be read: step 2 fails,
+# nothing stops, the old release keeps running.
+pg_setup controlplane
+FIXTURE_SYSID='' run 1 "an unreadable system identifier" "$work/t/old" --yes
+has "the failure names the identity" 'cannot read the system identifier of postgres'
+not_called "nothing goes down" "$OLDDOWN"
+has "the old release still runs unchanged" 'Nothing changed on the running stack: 0\.1\.0-alpha\.9 still runs'
+if [[ ! -e "$work/t/new/.pg-upgrade" ]]; then pass "no record is left"; else fail ".pg-upgrade: $(cat "$work/t/new/.pg-upgrade")"; fi
 
 # Step 3: a failed check starts the old release again; nothing was upgraded.
 pg_setup controlplane
@@ -1008,6 +1020,24 @@ not_called "the old release is not started again" '^old up$'
 has "the failure says the new release runs on 19" 'The new release 0\.1\.0-alpha\.10 runs on PostgreSQL 19'
 has "the failure names the rollback onto the kept clusters" "\./paddock rollback $work/t/old: 0\.1\.0-alpha\.9 on the kept clusters"
 hasnt "completed is not printed" 'completed on this host'
+
+# Decision 27 of plan M23 amendment 2026-12-16 c: after the post-upgrade backup every enabled target is listed with
+# "mirrored", its error class or "not mirrored yet"; an error class ends the summary WITH WARNINGS, the exit code
+# stays 0. The times of the fixture lie after (2999) or before (2000) the backup.
+STATUS_HEAD='key  bk-1\n\nTARGET    TYPE   ENABLED  HOST STATE  KIND      LAST SUCCESS          ERROR        ERROR AT\n'
+pg_setup controlplane
+FIXTURE_BACKUP_STATUS="${STATUS_HEAD}nas       smb    true     mounted     postgres  2999-01-01T00:00:00Z  -            -\noffsite   s3     true     n/a         postgres  2000-01-01T00:00:00Z  foreign_set  2999-01-01T00:00:01Z\nold       local  false    n/a         postgres  -                     -            -\n" \
+  run 0 "an upgrade whose post-upgrade backup a target refuses" "$work/t/old" --yes
+has "a mirrored target is listed" '^  nas +mirrored$'
+has "a refusing target is listed with its class" '^  offsite +foreign_set$'
+hasnt "a disabled target is not listed" '^  old '
+has "the summary ends WITH WARNINGS" 'completed WITH WARNINGS on this host: a backup target did not take the post-upgrade backup \(\./paddock backup status'
+before "the targets are read after the post-upgrade backup" "$POSTBACKUP" '^docker compose .* paddock-backup backup status$'
+pg_setup controlplane
+FIXTURE_BACKUP_STATUS="${STATUS_HEAD}nas       smb    true     mounted     postgres  2000-01-01T00:00:00Z  dial         2000-01-01T00:00:01Z\n" \
+  PADDOCK_UPGRADE_TARGET_WAIT_S=0 run 0 "an upgrade whose target has not mirrored yet" "$work/t/old" --yes
+has "an older error is no warning: not mirrored yet" '^  nas +not mirrored yet$'
+has "without an error class the upgrade completes" 'upgrade: 0\.1\.0-alpha\.9 → 0\.1\.0-alpha\.10 completed on this host\.'
 
 # The audit host: its audit index, no pgBackRest.
 pg_setup audit

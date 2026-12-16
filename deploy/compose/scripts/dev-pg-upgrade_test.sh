@@ -38,6 +38,7 @@ case "$1 $2" in
     case " $* " in
       *" _ flush "*) exit "${FIXTURE_FLUSH_EXIT:-0}" ;;
       *" ps -q --status running postgres "*) [[ -n "${FIXTURE_STOPPED:-}" ]] || echo c ;;
+      *pg_control_system*) echo "${FIXTURE_SYSID-7451284569873654321}" ;;
       *" pgbackrest stanza-upgrade "*) exit "${FIXTURE_STANZA_EXIT:-0}" ;;
     esac
     ;;
@@ -57,6 +58,7 @@ up() {
   [[ "${1:-}" != -- ]] || shift
   printf 'PADDOCK_ENV=%s\nPADDOCK_PROJECT=t\n%b' "$env" "${DOTENV_EXTRA:-}" >"$work/c/.env"
   : >"$calls"
+  rm -f "$work/c/.pg-upgrade"
   rc=0
   out="$(env -u PADDOCK_INSTANCE -u POSTGRES_IMAGE -u AUTHENTIK_POSTGRES_IMAGE -u PADDOCK_PROJECT -u BACKUP "${args[@]}" \
     bash "$work/c/scripts/dev-pg-upgrade.sh" "$@" 2>&1)" || rc=$?
@@ -88,6 +90,15 @@ check "every cluster is checked before any is upgraded" \
 check "the tool gets the image defaults and the control file's checksums" \
   "$(grep -q 'paddock-pg-upgrade:dev upgrade --old 18 --new 19 --superuser postgres --locale en_US.utf8 --encoding UTF8 --checksums on$' "$calls" && echo 0 || echo 1)"
 check "nothing is taken down or removed, Authentik's volume is not read" "$(never "$SAFE")"
+# Plan M23 amendment 2026-12-16 c, decision 25: the running old cluster's system identifier is recorded for the backup
+# role (lib.sh exports it from .pg-upgrade), before the stack stops.
+check "the old system identifier is recorded in .pg-upgrade" \
+  "$(grep -qx 'system-identifier=7451284569873654321' "$work/c/.pg-upgrade" && echo 0 || echo 1)"
+check "... before the stack stops" "$(before 'pg_control_system' "--profile \\* stop -t 300$")"
+# shellcheck disable=SC2016 # expanded by the inner shell
+check "lib.sh hands it to the backup role" \
+  "$(env -u PADDOCK_INSTANCE -u POSTGRES_IMAGE -u AUTHENTIK_POSTGRES_IMAGE bash -c '. "$1/scripts/lib.sh" && echo "$PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER"' _ "$work/c" | grep -qx 7451284569873654321 && echo 0 || echo 1)"
+rm -f "$work/c/.pg-upgrade"
 
 up development FIXTURE_postgres_data='18/docker\n' FIXTURE_CHECKSUM=0
 check "without backups no spool push (exit $rc)" "$([[ $rc == 0 ]] && echo 0 || echo 1)$(never ' _ flush$')"
@@ -116,6 +127,10 @@ check "... and postgres starts again" "$(grep -q 'compose .* start postgres$' "$
 # Review 2: a stack that is already stopped has no backup role, so no key: nothing to push, no flush.
 up development BACKUP=1 FIXTURE_STOPPED=1 FIXTURE_postgres_data='18/docker\n'
 check "a stopped stack with backups is upgraded without a push (exit $rc)" "$([[ $rc == 0 ]] && echo 0 || echo 1)$(never ' _ flush$')"
+check "... and records no system identifier it cannot read" "$([[ ! -e $work/c/.pg-upgrade ]] && echo 0 || echo 1)"
+up development FIXTURE_SYSID=oops FIXTURE_postgres_data='18/docker\n'
+check "an unreadable system identifier stops before the stack stops (exit $rc)" \
+  "$([[ $rc == 1 ]] && echo 0 || echo 1)$(never "--profile \\* stop")"
 
 DOTENV_EXTRA='PADDOCK_PG_UPGRADE_IMAGE=paddock-pg-upgrade:dev-3\n' \
   up development PADDOCK_PG_UPGRADE_IMAGE=paddock-pg-upgrade:explicit FIXTURE_postgres_data='18/docker\n'

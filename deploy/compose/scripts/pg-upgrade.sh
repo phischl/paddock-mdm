@@ -196,10 +196,42 @@ pgu_check_items() {
   local secs=$((total * 20 / 1073741824))
   ((secs >= 120)) || secs=120
   uc_add pg-major-downtime INFO "estimate: about $((secs / 60)) min with the stack down for pg_upgrade ($(pgu_human "$total") × 20 s/GiB, at least 2 min)"
+  if pgu_clusters "$host" | grep -q '^postgres '; then pgu_identity_item "$old" "$project" "$image"; fi
   if ((${#leftovers[@]} > 0)); then
     uc_add pg-major-leftovers INFO "kept below /var/lib/postgresql (removed by a later release): ${leftovers[*]}"
   else
     uc_add pg-major-leftovers INFO "nothing below /var/lib/postgresql but the cluster"
+  fi
+}
+
+# pgu_identity_item <old dir> <project> <old postgres image>: the row "backup identity" (plan M23 amendment 2026-12-16 c,
+# decision 26). pg_upgrade gives the cluster a new system identifier; the backup set keeps its identity through the
+# local manifest.json, else through the old cluster's system identifier, which the upgrade records while the old
+# release runs. Without either the backups would start a new identity, which every configured target refuses as
+# foreign_set.
+pgu_identity_item() {
+  local old="$1" project="$2" image="$3" targets sysid manifest=no
+  if pgu_volume_exists "${project}_backup-repo" &&
+    docker run --rm --pull never --network none -v "${project}_backup-repo:/v:ro" --entrypoint sh "$image" \
+      -c 'test -f /v/manifest.json' </dev/null >/dev/null 2>&1; then
+    manifest=yes
+  fi
+  if [[ "$manifest" == yes ]]; then
+    uc_add "backup identity" PASS "carried by the local manifest.json across the upgrade"
+    return
+  fi
+  sysid="$("$old/paddock" compose exec -T postgres psql -U postgres -d paddock -Atc \
+    'select system_identifier from pg_control_system()' </dev/null 2>/dev/null)" || sysid=""
+  if [[ "$sysid" =~ ^-?[0-9]{1,20}$ ]]; then
+    uc_add "backup identity" PASS "carried by the old cluster's system identifier, which the upgrade records (no local manifest.json)"
+    return
+  fi
+  targets="$("$old/paddock" compose exec -T postgres psql -U postgres -d paddock -Atc 'select count(*) from backup_target' \
+    </dev/null 2>/dev/null)" || targets=""
+  if [[ "$targets" == 0 ]]; then
+    uc_add "backup identity" WARN "no local manifest.json and the old cluster's system identifier cannot be read: the backups start a new identity (no backup target is configured)"
+  else
+    uc_add "backup identity" FAIL "no local manifest.json and the old cluster's system identifier cannot be read: every backup target (${targets:-count unknown}) would refuse the set as foreign_set. Start the old release's database ($old/paddock up) or take a backup first ($old/paddock backup now --wait)"
   fi
 }
 
@@ -262,8 +294,31 @@ pgu_settings_step() {
     printf 'cluster=%s volume=%s database=%s old=%s new=%s superuser=%s locale=%s encoding=%s checksums=%s\n' "$svc" "$vol" \
       "$db" "$UG_PG_OLD" "$UG_PG_NEW" "$superuser" "$locale" "$encoding" "$checksums" >>"$tmp"
   done < <(pgu_clusters "$UG_HOST")
+  if pgu_clusters "$UG_HOST" | grep -q '^postgres '; then
+    pgu_record_system_identifier "$tmp" "$UG_OLD/paddock" compose || {
+      rm -f "$tmp"
+      return 1
+    }
+  fi
   printf 'step=2 at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$tmp"
   mv -T "$tmp" "$UG_NEW/.pg-upgrade"
+}
+
+# pgu_record_system_identifier <record file> <compose command…>: the old cluster postgres's system identifier as the
+# line system-identifier=<decimal> (plan M23 amendment 2026-12-16 c, decision 25). lib.sh hands it to the backup role
+# as PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER: the source of the backup set's identity when no local manifest.json
+# carries it. Fails when the running cluster does not answer with a decimal integer.
+pgu_record_system_identifier() {
+  local record="$1" id
+  shift
+  echo "+ old release: compose exec -T postgres psql (the system identifier of the old cluster, the backup set's identity)"
+  id="$("$@" exec -T postgres psql -U postgres -d paddock -Atc 'select system_identifier from pg_control_system()' \
+    </dev/null)" || id=""
+  if [[ ! "$id" =~ ^-?[0-9]{1,20}$ ]]; then
+    echo "upgrade: cannot read the system identifier of postgres ('$id'); it carries the backup set's identity" >&2
+    return 1
+  fi
+  printf 'system-identifier=%s\n' "$id" >>"$record"
 }
 
 # PGU_STOP_S: how long a cluster may take to shut down before Docker kills it. A killed cluster is "in production",
@@ -365,11 +420,55 @@ pgu_stanza_step() {
     sleep 5
   done
   ((rc == 0)) || return 1
+  local before
+  before="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # The rollback moves the stanza back only when this line says it moved (decision 13).
   grep -q '^stanza=' "$UG_NEW/.pg-upgrade" ||
     printf 'stanza=%s at=%s\n' "$UG_PG_NEW" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$UG_NEW/.pg-upgrade"
   ug_show "$UG_NEW/paddock" backup now --label "post-upgrade-$UG_NEW_VERSION" --wait </dev/null || return 1
+  pgu_target_summary "$before"
   pgu_record_step 7
+}
+
+# PGU_TARGET_WAIT_S and PGU_TARGET_POLL_S: how long the summary waits for every target's mirror of the post-upgrade
+# backup, and how often it reads the status (decision 27). PADDOCK_UPGRADE_TARGET_WAIT_S exists for the tests only.
+PGU_TARGET_WAIT_S="${PADDOCK_UPGRADE_TARGET_WAIT_S:-120}"
+PGU_TARGET_POLL_S=10
+
+# pgu_target_summary <time before the post-upgrade backup>: one line per enabled target into PGU_TARGET_LINES (name,
+# a tab, the state), read from ./paddock backup status (plan M23 amendment 2026-12-16 c, decision 27): its error class
+# when its last error of the Paddock database's kind came after the time, "mirrored" when its last success did, else
+# "not mirrored yet" once PGU_TARGET_WAIT_S passed. The mirror runs in the target's lane after the backup, so the
+# summary polls; an error never fails the upgrade: the local backup is whole.
+pgu_target_summary() {
+  local at="$1" deadline=$((SECONDS + PGU_TARGET_WAIT_S)) out lines=""
+  while :; do
+    out="$("$UG_NEW/paddock" backup status </dev/null 2>/dev/null)" || out=""
+    lines="$(awk -F '  +' -v at="$at" '
+      /^TARGET  / { seen = 1; next }
+      seen && NF >= 8 && $3 == "true" && ($5 == "postgres" || $5 == "-") {
+        if ($7 != "-" && $8 >= at) state = $7
+        else if ($6 != "-" && $6 >= at) state = "mirrored"
+        else state = "not mirrored yet"
+        print $1 "\t" state
+      }' <<<"$out")"
+    if ! grep -q $'\tnot mirrored yet$' <<<"$lines" || ((SECONDS >= deadline)); then break; fi
+    sleep "$PGU_TARGET_POLL_S"
+  done
+  PGU_TARGET_LINES="$lines"
+}
+
+# pgu_target_report: the summary block of decision 27, last before the end of the upgrade; fails when a target has an
+# error class, which ends the summary WITH WARNINGS (the exit code stays 0).
+pgu_target_report() {
+  local name state warn=0
+  [[ -n "${PGU_TARGET_LINES:-}" ]] || return 0
+  echo "Backup targets after the post-upgrade backup:"
+  while IFS=$'\t' read -r name state; do
+    printf '  %-24s %s\n' "$name" "$state"
+    [[ "$state" == mirrored || "$state" == "not mirrored yet" ]] || warn=1
+  done <<<"$PGU_TARGET_LINES"
+  ((warn == 0))
 }
 
 # --- rollback (decision 13); runs inside rollback.sh with lib.sh, after ./paddock upgrade finished step 4 ---------------

@@ -99,6 +99,15 @@ for entry in "${todo[@]}"; do
   lines+=("cluster=$svc volume=$vol database=$db old=$OLD new=$NEW superuser=postgres locale=en_US.utf8 encoding=UTF8 checksums=$checksums")
 done
 
+# The old cluster's system identifier for the backup role (PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER through lib.sh), read
+# while it runs: the identity of the backup set when no local manifest.json carries it (plan M23 amendment 2026-12-16 c,
+# decision 25). A stopped stack has nothing to read; its backups left a manifest.json, if any.
+if [[ " ${todo[*]} " == *" postgres "* && -n "$(compose ps -q --status running postgres </dev/null 2>/dev/null)" ]]; then
+  rm -f "$COMPOSE_DIR/.pg-upgrade.tmp"
+  pgu_record_system_identifier "$COMPOSE_DIR/.pg-upgrade.tmp" compose || die "nothing was changed"
+  mv -T "$COMPOSE_DIR/.pg-upgrade.tmp" "$COMPOSE_DIR/.pg-upgrade"
+fi
+
 # With backups, the old cluster stops first (archiving its last segments) and the running backup role's pgBackRest
 # pushes the spool empty: a segment of the old cluster left there would block the new major's archive after
 # stanza-upgrade (plan M23 amendment 2026-12-16 b, fix b). The push needs the running backup role's key; a cluster that

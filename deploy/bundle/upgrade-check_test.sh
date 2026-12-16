@@ -29,7 +29,12 @@ case "$1" in
   info) printf '%s\n' "$FIXTURE_ROOT" ;;
   volume) [[ -z "${FIXTURE_NO_VOLUME:-}" ]] || exit 1 ;;
   # The read-only inspection of a cluster's volume (pg-upgrade.sh): its answer, and the call for the test to read.
-  run) printf '%s\n' "$*" >>"${FIXTURE_COMPOSE_LOG:-/dev/null}"; printf '%b\n' "${FIXTURE_INSPECT:-}" ;;
+  run)
+    printf '%s\n' "$*" >>"${FIXTURE_COMPOSE_LOG:-/dev/null}"
+    # The local repository's manifest.json (the row "backup identity"): present unless FIXTURE_NO_MANIFEST.
+    if [[ "$*" == *"backup-repo:/v:ro"* ]]; then [[ -z "${FIXTURE_NO_MANIFEST:-}" ]]; exit; fi
+    printf '%b\n' "${FIXTURE_INSPECT:-}"
+    ;;
   *) exit 1 ;;
 esac
 STUB
@@ -242,7 +247,12 @@ case "${1:-}" in
   ps) printf '%s\n' paddock-api\|running\|healthy\|0 postgres\|running\|healthy\|0 ;;
   compose)
     printf '%s\n' "$*" >>"${FIXTURE_COMPOSE_LOG:-/dev/null}"
-    if [[ "$*" == *" psql "* ]]; then printf '%s\n' "${FIXTURE_PROVIDER-c}"; else printf '%s\n' "${FIXTURE_REPORT:-}"; fi
+    case "$*" in
+      *pg_control_system*) printf '%s\n' "${FIXTURE_SYSID-7451284569873654321}" ;;
+      *backup_target*) printf '%s\n' "${FIXTURE_TARGETS-1}" ;;
+      *" psql "*) printf '%s\n' "${FIXTURE_PROVIDER-c}" ;;
+      *) printf '%s\n' "${FIXTURE_REPORT:-}" ;;
+    esac
     ;;
 esac
 FAKE
@@ -264,6 +274,7 @@ pgrun() {
 : >"$work/compose.log"
 pgrun 0 "major 18 → 19 with room"
 has "pg-major-step PASS" '^PASS +pg-major-step +PostgreSQL 18 → 19'
+has "backup identity PASS through the local manifest" '^PASS +backup identity +carried by the local manifest.json'
 has "pg-major-space PASS at 2 GiB free for 1 GiB" '^PASS +pg-major-space +free space .* \(postgres 1\.0 GiB\)'
 has "pg-major-target-empty PASS" '^PASS +pg-major-target-empty '
 has "pg-major-locale-provider PASS" '^PASS +pg-major-locale-provider +template0 uses the libc'
@@ -284,6 +295,12 @@ FIXTURE_PROVIDER='' pgrun 0 "the provider cannot be read"
 has "pg-major-locale-provider WARN" '^WARN +pg-major-locale-provider +postgres \(not running'
 FIXTURE_NO_VOLUME=1 pgrun 0 "no volume"
 has "pg-major-space WARN without the volume" '^WARN +pg-major-space +not measured: postgres \(no volume pgtest_postgres-data\)'
+FIXTURE_NO_MANIFEST=1 pgrun 0 "no local manifest, a readable system identifier"
+has "backup identity PASS through the system identifier" '^PASS +backup identity +carried by the old cluster.s system identifier'
+FIXTURE_NO_MANIFEST=1 FIXTURE_SYSID='' pgrun 1 "no manifest, no system identifier, a target"
+has "backup identity FAIL names foreign_set and the remedy" '^FAIL +backup identity +.*every backup target \(1\) would refuse the set as foreign_set\. Start the old release.s database'
+FIXTURE_NO_MANIFEST=1 FIXTURE_SYSID='' FIXTURE_TARGETS=0 pgrun 0 "no manifest, no system identifier, no target"
+has "backup identity WARN without a target" '^WARN +backup identity +.*a new identity \(no backup target is configured\)'
 pgrun 0 "--json with the major rows" --json
 for row in pg-major-space pg-major-target-empty pg-major-step pg-major-locale-provider pg-major-downtime pg-major-leftovers; do
   if grep -q "\"name\":\"$row\"" <<<"$out"; then pass "--json has $row"; else fail "--json lacks $row: $out"; fi

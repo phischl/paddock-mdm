@@ -600,6 +600,11 @@ upgrade_main() {
   ug_step post-checks ug_post_checks_step
   if [[ -n "$UG_PG_NEW" ]]; then pgu_record_step 8; fi
   rm -f "$UG_STATE"
+  if ! pgu_target_report; then
+    echo "upgrade: $UG_OLD_VERSION → $UG_NEW_VERSION completed WITH WARNINGS on this host: a backup target did not take the post-upgrade backup (./paddock backup status; the local backup is whole)."
+    echo "Keep $UG_OLD until the next upgrade: it is the rollback (./paddock rollback $UG_OLD)."
+    return 0
+  fi
   echo "upgrade: $UG_OLD_VERSION → $UG_NEW_VERSION completed on this host."
   echo "Keep $UG_OLD until the next upgrade: it is the rollback (./paddock rollback $UG_OLD)."
 }

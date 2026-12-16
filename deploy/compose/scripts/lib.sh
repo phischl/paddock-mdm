@@ -499,6 +499,13 @@ AUTHENTIK_PG_MAJOR="$(pg_major_of "${AUTHENTIK_POSTGRES_IMAGE:-}")" ||
   { echo "versions.env: AUTHENTIK_POSTGRES_IMAGE has no PostgreSQL major" >&2; exit 2; }
 export PADDOCK_PG_MAJOR AUTHENTIK_PG_MAJOR
 
+# The system identifier of the Paddock cluster before a PostgreSQL major upgrade, which ./paddock upgrade (and make
+# pg-upgrade) record in .pg-upgrade: compose.backup.yaml hands it to the backup role, which derives the backup set's
+# identity from it when no local manifest.json carries one (plan M23 amendment 2026-12-16 c, decision 25). Empty
+# without the record.
+PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER="$(sed -n 's/^system-identifier=//p' "$COMPOSE_DIR/.pg-upgrade" 2>/dev/null | tail -n 1 || true)"
+export PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER
+
 # Compose prefers the process environment over its env files, and the line above has just exported versions.env; so
 # an operator's .env override of the Paddock images (a mirrored registry, plan M7b decision 12) is applied here.
 for _image_var in PADDOCK_IMAGE PADDOCK_COMPILER_IMAGE PADDOCK_PGBACKREST_IMAGE PADDOCK_PG_UPGRADE_IMAGE; do

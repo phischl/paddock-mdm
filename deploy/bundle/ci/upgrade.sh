@@ -22,7 +22,8 @@
 #    7  probes on the previous release: the pre-upgrade set;
 #       After a candidate that moves POSTGRES_IMAGE to the next major (plan M23 decision 15): 4.4 both Paddock clusters
 #       on it and Authentik's on its pin, 7.4 the previous release on the kept clusters with the new major's
-#       rolled-back directory and one backup of its own, 8.5 the new major again beside that directory.
+#       rolled-back directory and one backup of its own, 8.5 the new major again beside that directory; in 4.4, 7.4
+#       and 8.5 the local backup target of step 2.1 mirrors without an error and keeps its installation_id.
 #    8  ./paddock upgrade --yes again from the same directories: after a rollback it starts again at the check, copies
 #       .env and .secrets/ again, carries the raised high-water file into the bundle-seq/ its release handed to uid 999
 #       (PDK-980) and takes its own pre-upgrade backup (rollback.sh); the object store is planted again (the rollback
@@ -288,6 +289,26 @@ device_checks_in() { probe_env "$1" checkin --state "$W/seed/device.json" --want
 
 # local_target: the directory the local backup target mirrors to (step 10).
 local_target=/srv/paddock-backup/ci
+# target_identity <want|"">: waits up to 3 minutes until the local target ci-local holds a manifest.json and shows no
+# error in ./paddock backup status, and prints the manifest's installation_id; with <want>, until it is that one (plan
+# M23 amendment 2026-12-16 c, decision 23: the identity of the backup set survives the major upgrade, the rollback and
+# the second upgrade).
+target_identity() {
+  local m id="" err="" i
+  for ((i = 0; i < 36; i++)); do
+    m="$(sudo find "$local_target" -maxdepth 3 -name manifest.json -path '*/paddock-backup/*' 2>/dev/null | head -1 || true)"
+    id=""
+    if [[ -n "$m" ]]; then id="$(sudo cat "$m" | sed -n 's/.*"installation_id": *"\([^"]*\)".*/\1/p' | head -1)"; fi
+    err="$(cp_paddock backup status </dev/null | awk -F '  +' '$1 == "ci-local" && NF >= 7 && $7 != "-" { print $7; exit }' || true)"
+    if [[ -n "$id" && -z "$err" && (-z "$1" || "$id" == "$1") ]]; then
+      echo "$id"
+      return 0
+    fi
+    sleep 5
+  done
+  fail "backup target ci-local: installation_id ${id:-none} (want ${1:-any}), error ${err:-none}"
+}
+
 # db_sql <service> <user> <database> <sql>: one statement through psql in the service's container, unaligned.
 db_sql() { cp_paddock compose exec -T "$1" psql -U "$2" -d "$3" -Atc "$4" </dev/null; }
 
@@ -502,6 +523,16 @@ start_unsealer
 step "2 seed"
 CP_OVERLAY="$CP_OVERLAY" "$here/seed.sh" "$W" "$CP_DIR" "$W/bin/upgradesim-prev"
 probe_env "$UPGRADEPROBE" backup-key --state "$W/seed" --key-out "$W/seed/backup.key"
+# The local directory target of backup-key mirrors on the previous release already: its manifest's installation_id
+# is the identity every later step must keep (plan M23 amendment 2026-12-16 c, decision 23).
+step "2.1 seed: the local backup target mirrors on v$prev_version"
+sudo install -d -m 0755 -o root -g root /srv/paddock-backup
+sudo install -d -m 0750 -o 999 -g 999 "$local_target"
+cp_paddock backup-target apply
+cp_paddock up
+cp_paddock backup now --label ci-previous --wait </dev/null
+ci_installation="$(target_identity "")"
+echo "backup set installation_id $ci_installation"
 
 # --- 3 upgrade-check -------------------------------------------------------------------------------------------------
 step "3 upgrade-check"
@@ -531,6 +562,8 @@ if [[ "$pg_prev" != "$pg_cand" ]]; then
   if ! grep -q '^step=7 ' "$W/cand/cp/.pg-upgrade" || ! grep -q '^step=8 ' "$W/cand/cp/.pg-upgrade"; then
     fail "the control plane's .pg-upgrade records no post-upgrade backup before the end: $(cat "$W/cand/cp/.pg-upgrade" 2>&1)"
   fi
+  cp_paddock backup now --label ci-upgraded --wait </dev/null
+  target_identity "$ci_installation" >/dev/null
 fi
 
 # --- 5 probes --------------------------------------------------------------------------------------------------------
@@ -557,6 +590,7 @@ if [[ "$pg_prev" != "$pg_cand" ]]; then
   pg_majors_are "$pg_prev" "$pg_authentik"
   pg_rolled_back_kept "$pg_cand"
   cp_paddock backup now --label ci-after-rollback --wait </dev/null
+  target_identity "$ci_installation" >/dev/null
 fi
 
 # --- 8 upgrade again -------------------------------------------------------------------------------------------------
@@ -568,6 +602,8 @@ if [[ "$pg_prev" != "$pg_cand" ]]; then
   step "8.5 upgrade-again: PostgreSQL $pg_cand beside the rolled-back directory"
   pg_majors_are "$pg_cand" "$pg_authentik"
   pg_rolled_back_kept "$pg_cand"
+  cp_paddock backup now --label ci-upgraded-again --wait </dev/null
+  target_identity "$ci_installation" >/dev/null
 fi
 
 # --- 9 probes after the upgrade again --------------------------------------------------------------------------------

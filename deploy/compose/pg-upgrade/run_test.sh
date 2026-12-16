@@ -41,6 +41,9 @@ if ((new != old + 1)); then
 fi
 
 org1=0193a1b2-0000-7000-8000-000000000001
+# The backup set's installation identity (plan M23 amendment 2026-12-16 c): a row of a platform table, which must
+# survive pg_upgrade and stay in the kept cluster.
+installation=6f1c2d3e-4a5b-5c6d-8e7f-0a1b2c3d4e5f
 org2=0193a1b2-0000-7000-8000-000000000002
 
 # start <volume> <image>: a server on the volume; waits until it accepts TCP connections, which the official entry
@@ -76,6 +79,9 @@ grant select on device to paddock_api;
 insert into device (organization_id, name) select '$org1', 'd' || g from generate_series(1, 300) g;
 insert into device (organization_id, name) select '$org2', 'd' || g from generate_series(1, 200) g;
 alter system set work_mem = '8MB';
+create table backup_installation (id boolean primary key default true check (id), installation_id uuid not null,
+  source text not null, recorded_at timestamptz not null default now());
+insert into backup_installation (installation_id, source) values ('$installation', 'system_identifier');
 SQL
   seed_dump="$(dump_sum)"
   stop
@@ -153,6 +159,12 @@ check "as paddock_api without paddock.org_id the query fails closed" \
   "$(sql -c 'set role paddock_api; select count(*) from device' >/dev/null 2>&1 && echo 1 || echo 0)"
 check "uuidv7() works on the new cluster" "$(ok test "$(sql -c 'select uuid_extract_version(uuidv7())')" = 7)"
 check "ALTER SYSTEM's setting is carried over (work_mem 8MB)" "$(ok test "$(sql -c 'show work_mem')" = 8MB)"
+check "the backup set's installation identity is in the new cluster" \
+  "$(ok test "$(sql -c 'select installation_id from backup_installation')" = "$installation")"
+stop
+start "$id-a" "$old_pg"
+check "... and in the kept cluster on PostgreSQL $old" \
+  "$(ok test "$(sql -c 'select installation_id from backup_installation')" = "$installation")"
 stop
 check "the old cluster still starts on PostgreSQL $old with the same roles, schema and rows (pg_dumpall)" \
   "$(ok test "$(old_dump_sum "$id-a")" = "$a_dump")"
