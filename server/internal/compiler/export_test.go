@@ -132,7 +132,7 @@ const SecretsAgent = secretsAgent
 func (c *Compiler) SetSecretUses(uses func(device uuid.UUID) map[string][]uuid.UUID, dropped func(device uuid.UUID, resource string),
 	carried func(device uuid.UUID, resource string, prev json.RawMessage),
 ) {
-	c.secretUses = func(device uuid.UUID, _ *bundle.Bundle) []secretUse {
+	c.secretUses = func(device uuid.UUID, _ *bundle.Bundle, _ map[string][]string) []secretUse {
 		var out []secretUse
 		for resource, ids := range uses(device) {
 			spec, err := json.Marshal(map[string]any{"resource": resource, "secrets": ids})
