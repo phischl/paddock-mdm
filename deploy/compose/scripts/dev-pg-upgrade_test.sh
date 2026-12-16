@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Test (`make test`, plan M23 amendment 2026-12-16 b, decisions-alpha13 §M32) of dev-pg-upgrade.sh, the in-place
+# PostgreSQL major upgrade of a development stack (`make pg-upgrade`). It refuses outside development; it never takes the
+# stack down or removes a volume (OpenBao and the other volumes stay); with backups the old cluster stops and the spool is
+# pushed before the stack stops; every cluster is checked before any is upgraded; a failed check changes nothing and a
+# failed upgrade removes the new directories again; a volume on the pinned major is left alone; Authentik's is never read;
+# --after-up runs vacuumdb and, with backups, stanza-upgrade. docker is a stub on PATH that answers from
+# FIXTURE_<volume> (the <major>/docker directories it holds) and logs every call.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+failures=0
+check() { # check <name> <condition results, 0 or 1 each: all must be 0>
+  if [[ "$2" =~ ^0+$ ]]; then echo "ok   $1"; else echo "FAIL $1"; failures=$((failures + 1)); fi
+}
+
+mkdir -p "$work/bin" "$work/c/scripts"
+cat >"$work/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf 'docker %s\n' "${*//$'\n'/ }" >>"$FIXTURE_CALLS"
+var() { local v="${1#t_}"; v="${v%%:*}"; v="${v//-/_}"; echo "FIXTURE_${v}"; }
+case "$1 $2" in
+  "volume inspect") n="$(var "$3")"; [[ -n "${!n+set}" ]] ;;
+  "run "*)
+    vol=""
+    for a in "$@"; do case "$a" in t_*:/var/lib/postgresql) vol="${a%%:*}" ;; esac; done
+    case " $* " in
+      *"for d in /var/lib/postgresql/*/docker"*) n="$(var "$vol")"; printf '%b' "${!n:-}" ;;
+      *pg_controldata*) echo "Data page checksum version:           ${FIXTURE_CHECKSUM:-1}" ;;
+      *" check --old "*) exit "${FIXTURE_CHECK_EXIT:-0}" ;;
+      *" upgrade --old "*) [[ "$vol" != "${FIXTURE_UPGRADE_FAIL:-none}" ]] ;;
+    esac
+    ;;
+  "compose "*)
+    case " $* " in
+      *" pgbackrest flush "*) exit "${FIXTURE_FLUSH_EXIT:-0}" ;;
+      *" pgbackrest stanza-upgrade "*) exit "${FIXTURE_STANZA_EXIT:-0}" ;;
+    esac
+    ;;
+esac
+STUB
+chmod +x "$work/bin/docker"
+cp "$here/lib.sh" "$here/pg-upgrade.sh" "$here/dev-pg-upgrade.sh" "$work/c/scripts/"
+printf 'POSTGRES_IMAGE=postgres:19.0@sha256:aa\nAUTHENTIK_POSTGRES_IMAGE=postgres:18.7@sha256:bb\n' >"$work/c/versions.env"
+export PATH="$work/bin:$PATH" FIXTURE_CALLS="$work/calls"
+calls="$work/calls"
+
+# up <PADDOCK_ENV> <assignments…> [-- <arguments>]: runs the script; output in $out, status in $rc.
+up() {
+  local env="$1" args=()
+  shift
+  while (($#)) && [[ "$1" != -- ]]; do args+=("$1"); shift; done
+  [[ "${1:-}" != -- ]] || shift
+  printf 'PADDOCK_ENV=%s\nPADDOCK_PROJECT=t\n' "$env" >"$work/c/.env"
+  : >"$calls"
+  rc=0
+  out="$(env -u PADDOCK_INSTANCE -u POSTGRES_IMAGE -u AUTHENTIK_POSTGRES_IMAGE -u PADDOCK_PROJECT -u BACKUP "${args[@]}" \
+    bash "$work/c/scripts/dev-pg-upgrade.sh" "$@" 2>&1)" || rc=$?
+}
+line_of() { grep -nE -- "$1" "$calls" | head -n 1 | cut -d: -f1; }
+before() { # before <a> <b>: 0 when the first call matching a comes before the first matching b
+  local a b
+  a="$(line_of "$1")" b="$(line_of "$2")"
+  [[ -n "$a" && -n "$b" ]] && ((a < b)) && echo 0 || echo 1
+}
+never() { if grep -qE -- "$1" "$calls"; then echo 1; else echo 0; fi; }
+SAFE=' down| rm -v| volume rm| -v$| --volumes|authentik-postgres-data'
+
+up production FIXTURE_postgres_data='18/docker\n'
+check "refused outside development (exit $rc)" "$([[ $rc == 1 ]] && grep -q 'refusing to run' <<<"$out" && echo 0 || echo 1)"
+check "... before any docker call" "$([[ ! -s $calls ]] && echo 0 || echo 1)"
+
+up development BACKUP=1 FIXTURE_postgres_data='18/docker\n' FIXTURE_audit_postgres_data='18/docker\n' \
+  FIXTURE_pgbackrest_spool_paddock=
+check "both Paddock clusters are upgraded (exit $rc)" "$([[ $rc == 0 ]] && grep -q 'upgraded to PostgreSQL 19: postgres audit-postgres' <<<"$out" && echo 0 || echo 1)"
+check "with backups the old cluster stops before the spool is pushed" \
+  "$(before 'compose .* stop -t 300 postgres$' 'compose .* run --rm --no-deps -T -e PADDOCK_PG_MAJOR=18 pgbackrest flush$')"
+check "the spool is pushed before the stack stops" "$(before 'pgbackrest flush$' "compose .* --profile \\* stop -t 300$")"
+check "the stack stops before the first check" "$(before "--profile \\* stop -t 300$" 't_postgres-data:/var/lib/postgresql paddock-pg-upgrade:dev check ')"
+check "every cluster is checked before any is upgraded" \
+  "$(before 't_audit-postgres-data:/var/lib/postgresql paddock-pg-upgrade:dev check ' 't_postgres-data:/var/lib/postgresql paddock-pg-upgrade:dev upgrade ')"
+check "the tool gets the image defaults and the control file's checksums" \
+  "$(grep -q 'paddock-pg-upgrade:dev upgrade --old 18 --new 19 --superuser postgres --locale en_US.utf8 --encoding UTF8 --checksums on$' "$calls" && echo 0 || echo 1)"
+check "nothing is taken down or removed, Authentik's volume is not read" "$(never "$SAFE")"
+
+up development FIXTURE_postgres_data='18/docker\n' FIXTURE_CHECKSUM=0
+check "without backups no spool push (exit $rc)" "$([[ $rc == 0 ]] && echo 0 || echo 1)$(never 'pgbackrest flush')"
+check "a cluster without checksums keeps them off" "$(grep -q -- '--checksums off$' "$calls" && echo 0 || echo 1)"
+
+up development FIXTURE_postgres_data='18/docker\n19/docker\n' FIXTURE_audit_postgres_data='19/docker\n'
+check "volumes on the pinned major are left alone (exit $rc)" \
+  "$([[ $rc == 0 ]] && grep -q 'nothing to upgrade' <<<"$out" && echo 0 || echo 1)$(never ' stop | check --old | upgrade --old ')"
+
+up development FIXTURE_postgres_data='17/docker\n'
+check "two majors back are refused (exit $rc)" "$([[ $rc == 1 ]] && grep -q 'one major at a time' <<<"$out" && echo 0 || echo 1)$(never ' stop ')"
+
+up development FIXTURE_postgres_data='18/docker\n' FIXTURE_audit_postgres_data='18/docker\n' FIXTURE_CHECK_EXIT=1
+check "a failed check upgrades nothing (exit $rc)" \
+  "$([[ $rc == 1 ]] && grep -q 'clusters are unchanged' <<<"$out" && echo 0 || echo 1)$(never ' upgrade --old ')"
+
+up development FIXTURE_postgres_data='18/docker\n' FIXTURE_audit_postgres_data='18/docker\n' FIXTURE_UPGRADE_FAIL=t_audit-postgres-data
+check "a failed upgrade of the second cluster removes the first one's new directory (exit $rc)" \
+  "$([[ $rc == 1 ]] && grep -q 't_postgres-data:/var/lib/postgresql --entrypoint rm paddock-pg-upgrade:dev -rf /var/lib/postgresql/19/docker$' "$calls" && echo 0 || echo 1)"
+
+up development BACKUP=1 FIXTURE_postgres_data='18/docker\n' FIXTURE_FLUSH_EXIT=3
+check "a spool that cannot be pushed stops before the stack stops (exit $rc)" \
+  "$([[ $rc == 1 ]] && grep -q 'nothing was changed' <<<"$out" && echo 0 || echo 1)$(never "--profile \\* stop|check --old")"
+check "... and postgres starts again" "$(grep -q 'compose .* start postgres$' "$calls" && echo 0 || echo 1)"
+
+up development BACKUP=1 FIXTURE_postgres_data='19/docker\n' FIXTURE_audit_postgres_data='19/docker\n' -- --after-up
+check "--after-up runs vacuumdb in both clusters and stanza-upgrade with backups (exit $rc)" \
+  "$([[ $rc == 0 ]] && grep -q 'exec -T postgres vacuumdb -U postgres --all --analyze-in-stages --missing-stats-only$' "$calls" &&
+    grep -q 'exec -T audit-postgres vacuumdb ' "$calls" && grep -q 'run --rm --no-deps -T pgbackrest stanza-upgrade$' "$calls" && echo 0 || echo 1)"
+up development FIXTURE_postgres_data='19/docker\n' -- --after-up
+check "--after-up without backups runs no stanza-upgrade (exit $rc)" "$([[ $rc == 0 ]] && echo 0 || echo 1)$(never 'stanza-upgrade')"
+
+if ((failures > 0)); then
+  echo "dev-pg-upgrade: $failures check(s) failed"
+  exit 1
+fi
+echo "dev-pg-upgrade: all checks passed"

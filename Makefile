@@ -305,6 +305,7 @@ test: ## Unit and integration tests (requires Docker)
 	bash $(COMPOSE_DIR)/scripts/dev-instance_test.sh
 	bash $(COMPOSE_DIR)/scripts/pg-major_test.sh
 	bash $(COMPOSE_DIR)/scripts/pg-major-guard_test.sh
+	bash $(COMPOSE_DIR)/scripts/dev-pg-upgrade_test.sh
 	bash test/vms/virtualbox/lib_test.sh
 	bash packaging/release_test.sh
 	bash packaging/maintainer-scripts_test.sh
@@ -503,6 +504,14 @@ authentik-blueprints-test: ## Cold start of the pinned Authentik, then the seria
 .PHONY: down
 down: ## Stop the stack (pass V=1 to delete volumes)
 	$(COMPOSE) --profile paddock --profile observability down $(if $(V),-v,)
+
+# The development stack's PostgreSQL volumes move to the pinned major in place (plan M23 amendment 2026-12-16 b,
+# decisions-alpha13 §M32): never wiped, nothing but the two Paddock clusters changes. Pass BACKUP=1 as for make up.
+.PHONY: pg-upgrade
+pg-upgrade: dev-secrets image-pg-upgrade ## Development stack: upgrade its PostgreSQL volumes to the pinned major in place, then make up (BACKUP=1: with backups)
+	PADDOCK_PG_UPGRADE_IMAGE=$(PG_UPGRADE_IMAGE) $(COMPOSE_DIR)/scripts/dev-pg-upgrade.sh
+	$(MAKE) --no-print-directory up
+	PADDOCK_PG_UPGRADE_IMAGE=$(PG_UPGRADE_IMAGE) $(COMPOSE_DIR)/scripts/dev-pg-upgrade.sh --after-up
 
 .PHONY: restore-drill
 restore-drill: ## Restore drill on the development stack (started with make up BACKUP=1): backup, loss, restore, RTO; destroys the databases' volumes

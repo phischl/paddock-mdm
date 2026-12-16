@@ -45,7 +45,7 @@ done
 ((refused)) || exit 0
 
 if [[ "$(env_value PADDOCK_ENV)" == development ]]; then
-  echo "Development stack: start again on fresh volumes with make down V=1 (the data is lost), or check out the commit that pins the volume's major." >&2
+  echo "Development stack: upgrade its volumes in place with make pg-upgrade (BACKUP=1 when it runs with backups); never wipe them." >&2
 elif compgen -G "$COMPOSE_DIR/.pg-upgrade.rolled-back-*" >/dev/null; then
   old="$(sed -n 's/^old=//p' "$COMPOSE_DIR/.upgrade-state" 2>/dev/null | tail -n 1)"
   record="$(basename "$(compgen -G "$COMPOSE_DIR/.pg-upgrade.rolled-back-*" | tail -n 1)")"

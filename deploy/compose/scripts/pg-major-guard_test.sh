@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test (`make test`, plan M23 amendment 2026-12-16 b) of pg-major-guard.sh, which ./paddock up and make up run first:
 # a PostgreSQL volume holding a cluster of another major but none of the pinned one refuses the start, naming
-# ./paddock upgrade, the rollback's previous release or, on a development stack, make down V=1; a missing volume, an
+# ./paddock upgrade, the rollback's previous release or, on a development stack, make pg-upgrade; a missing volume, an
 # empty one and a volume with the pinned major beside the old one pass; Authentik's volume is compared with its own pin.
 # docker is a stub on PATH that answers from FIXTURE_<volume> (the <major>/docker directories it holds).
 set -euo pipefail
@@ -88,8 +88,8 @@ rm -f "$work/c/.pg-upgrade.rolled-back-"* "$work/c/.upgrade-state"
 
 rc=0
 guard development FIXTURE_postgres_data='18/docker\n' || rc=$?
-check "on a development stack the refusal names make down V=1 (exit $rc)" \
-  "$([[ $rc == 1 ]] && grep -q 'make down V=1' <<<"$out" && echo 0 || echo 1)"
+check "on a development stack the refusal names make pg-upgrade, never a wipe (exit $rc)" \
+  "$([[ $rc == 1 ]] && grep -q 'make pg-upgrade' <<<"$out" && ! grep -q 'down V=1' <<<"$out" && echo 0 || echo 1)"
 
 if ((failures > 0)); then
   echo "pg-major-guard: $failures check(s) failed"
