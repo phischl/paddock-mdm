@@ -118,8 +118,11 @@ func TestUnenrollRelease(t *testing.T) {
 			Reason: release.ReasonExpired, Checks: []string{"signature"}},
 	} {
 		d := testUnenrollDeps("")
+		answered := make(chan struct{})
+		holdClockUntil(&d, answered)
 		go func() {
-			for range 10000 {
+			defer close(answered)
+			for deadline := time.Now().Add(pollerDeadline); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 				// The fake clock of the command side: the request carries its time, and the wall clock would make it stale.
 				req, err := release.Claim(layout, d.now())
 				if err != nil || req != nil {
@@ -131,7 +134,6 @@ func TestUnenrollRelease(t *testing.T) {
 					_ = release.Answer(layout, answer)
 					return
 				}
-				time.Sleep(time.Millisecond)
 			}
 		}()
 		out.Reset()
@@ -183,6 +185,24 @@ func testUnenrollDeps(unit string) unenrollDeps {
 		unitState: func(context.Context) string { return unit },
 	}
 }
+
+// holdClockUntil makes the fake clock of d stand still until done is closed. The hand-off withdraws an unclaimed
+// request once Pickup has passed on that clock, which the fake sleep reaches within a few hundred real milliseconds,
+// so an agent-side poller starved that long under host load found nothing (PDK-1410, PDK-1412).
+func holdClockUntil(d *unenrollDeps, done <-chan struct{}) {
+	advance := d.sleep
+	d.sleep = func(ctx context.Context, dur time.Duration) error {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return advance(ctx, dur)
+	}
+}
+
+// pollerDeadline bounds an agent-side poller in real time; with the clock held it only has to see the placed request.
+const pollerDeadline = time.Minute
 
 // TestUnenrollReportsLocalRemoval (review 4 finding 1): when no agent answers (the helper stops the supervisor first)
 // or the agent refuses the file, the command checks the device before it claims anything: a running or failed
@@ -240,14 +260,16 @@ func TestUnenrollReportsLocalRemoval(t *testing.T) {
 		}
 		d := testUnenrollDeps(tc.unit)
 		if tc.answer != nil {
+			answered := make(chan struct{})
+			holdClockUntil(&d, answered)
 			go func(answer release.Response) {
-				for range 2000 {
+				defer close(answered)
+				for deadline := time.Now().Add(pollerDeadline); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 					if req, err := release.Claim(layout, d.now()); err == nil && req != nil {
 						answer.Nonce, answer.State = req.Nonce, release.StateDone
 						_ = release.Answer(layout, answer)
 						return
 					}
-					time.Sleep(time.Millisecond)
 				}
 			}(*tc.answer)
 		}
@@ -294,15 +316,15 @@ func TestUnenrollOutcomeUnknown(t *testing.T) {
 		layout := paths.Layout{Root: t.TempDir()}
 		d := testUnenrollDeps("")
 		claimed := make(chan struct{})
+		holdClockUntil(&d, claimed)
 		go func() {
 			defer close(claimed)
-			for range 5000 {
+			for deadline := time.Now().Add(pollerDeadline); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 				// The fake clock, not the wall clock: the request carries its time, and a stale one is never claimed.
 				if req, err := release.Claim(layout, d.now()); err == nil && req != nil {
 					_ = release.Answer(layout, release.Response{Nonce: req.Nonce, State: release.StateRunning})
 					return
 				}
-				time.Sleep(time.Millisecond)
 			}
 		}()
 		if interrupted {
@@ -342,21 +364,10 @@ func TestUnenrollStaleRequestStillRefused(t *testing.T) {
 	d := testUnenrollDeps("")
 	refused := make(chan error, 1)
 	polled := make(chan struct{})
-	advance := d.sleep
-	// The hand-off withdraws an unclaimed request once Pickup has passed on the fake clock, which the fake sleep
-	// reaches within a few hundred real milliseconds; a poller starved that long under host load then found nothing
-	// (PDK-1410). The fake clock therefore stands still until the poller has its answer.
-	d.sleep = func(ctx context.Context, dur time.Duration) error {
-		select {
-		case <-polled:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		return advance(ctx, dur)
-	}
+	holdClockUntil(&d, polled)
 	go func() {
 		defer close(polled)
-		for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		for deadline := time.Now().Add(pollerDeadline); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 			// A literal ten minutes, not release.Stale: the test must fail if the stale bound is ever raised.
 			req, err := release.Claim(layout, d.now().Add(10*time.Minute+time.Second))
 			if err != nil || req != nil {
