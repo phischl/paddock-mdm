@@ -1,0 +1,21 @@
+title: Paddock service cycle during package activity
+id: b566418f-3367-4796-9cd1-3ba2905f5b5a
+status: experimental
+description: A managed device found a protected service (the login daemon or a watched unit) stopped and started again during package activity that it could not attribute to the transaction (no changed package ships the service's binary or a library it uses, and needrestart did not name it).
+references:
+  - https://github.com/phischl/paddock-mdm/blob/main/docs/operations/siem.md
+author: Paddock
+date: 2026-12-16
+tags:
+  - paddock.wazuh_100917
+logsource:
+  product: paddock
+  service: audit
+detection:
+  selection:
+    code: 'device.tamper_service_stopped'
+    params.reason: 'cycle_during_package_activity'
+  condition: selection
+falsepositives:
+  - A package whose maintainer scripts restart other services than their own; check the device's dpkg log for the time of the event.
+level: medium

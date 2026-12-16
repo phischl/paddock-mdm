@@ -263,7 +263,8 @@ func runUpdates(ctx context.Context, layout paths.Layout, args []string) int {
 	// hold of himmelblaud, with the agent's marker, timer and maximum hold, serialized with the agent's holds by the
 	// shield lock. The shield waits for the dpkg lock as long as apt does; the agent emits the records it leaves.
 	shield := &reconcile.NSSShield{Sys: sys, Events: reconcile.NSSShieldRecorder(sys), LockWait: osupdates.LockWait,
-		LockFile: layout.Join(reconcile.NSSShieldLock), DpkgBusy: reconcile.FrontendLockBusy(layout.Join(reconcile.DpkgFrontendLock))}
+		LockFile: layout.Join(reconcile.NSSShieldLock), DpkgBusy: reconcile.FrontendLockBusy(layout.Join(reconcile.DpkgFrontendLock)),
+		Actions: &reconcile.UnitActions{Sys: sys, LockFile: layout.Join(reconcile.UnitActionsLock)}}
 	agent.ApplyDevShieldDurations(shield)
 	r := osupdates.RunRegular(ctx, sys.AptGetWithin, sys.DpkgWithin, shield.Run, time.Now,
 		func() bool { return osupdates.RebootRequired(layout) })
