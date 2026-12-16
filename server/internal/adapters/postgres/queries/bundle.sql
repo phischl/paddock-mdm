@@ -61,9 +61,10 @@ UPDATE device SET compiled_arch = @arch, compiled_os_id = @os_id, compiled_os_ve
 WHERE id = @id AND bundle_seq = @bundle_seq AND (compiled_arch, compiled_os_id, compiled_os_version_id, compiled_agent_version)
   IS DISTINCT FROM (@arch::text, @os_id::text, @os_version_id::text, @agent_version::text);
 
--- Optimistic: a concurrent compile of the same device makes this update no row.
+-- Optimistic: a concurrent compile of the same device makes this update no row. A new bundle_seq clears the warning
+-- write stamp, which orders writes of one bundle_seq only (PDK-923).
 -- name: SetDeviceBundleSeq :execrows
-UPDATE device SET bundle_seq = @new_seq WHERE id = @id AND bundle_seq = @old_seq;
+UPDATE device SET bundle_seq = @new_seq, compile_warnings_read_at = NULL WHERE id = @id AND bundle_seq = @old_seq;
 
 -- name: InsertBundle :exec
 INSERT INTO bundle (device_id, version, organization_id, content_sha256, envelope_sha256, object_key, schema_version,

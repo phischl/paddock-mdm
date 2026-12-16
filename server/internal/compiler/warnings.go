@@ -69,13 +69,16 @@ type deviceWarnings struct {
 	// tooLarge: the compile refused the device's bundle; warnings is only its bundle_too_large, which joins the rows
 	// of the current bundle instead of replacing them.
 	tooLarge bool
+	// readAt is the stamp of the compile's snapshot read (CompileReadAt), which orders writes at the same seq.
+	readAt time.Time
 }
 
 // recordWarnings replaces the stored warnings of every device in warnings with those of its latest compile, so the
 // table holds the current state only. A device missing from warnings keeps its rows: its bundle was blocked or not
 // published, and the device keeps its previous bundle with its warnings. A device whose bundle_seq moved on since the
 // compile keeps its rows too: a concurrent compile published a newer bundle and owns its warnings, which an outdated
-// compile must neither overwrite nor delete.
+// compile must neither overwrite nor delete. So does a device whose rows a compile with a newer snapshot wrote at the
+// same bundle_seq (PDK-923).
 func (c *Compiler) recordWarnings(ctx context.Context, org uuid.UUID, warnings map[uuid.UUID]deviceWarnings) error {
 	// Row locks in id order, the order of ListCompileTargets that recordPlatform and recordDenialLocks follow, so two
 	// compiles cannot deadlock.
@@ -96,15 +99,26 @@ func (c *Compiler) recordWarnings(ctx context.Context, org uuid.UUID, warnings m
 	return nil
 }
 
-// recordDeviceWarnings replaces the stored warnings of device with dw unless its bundle_seq moved on. A refused bundle
-// (dw.tooLarge) keeps the rows of the current bundle and only updates or inserts its bundle_too_large row.
+// recordDeviceWarnings replaces the stored warnings of device with dw unless its bundle_seq moved on or a compile with
+// a newer snapshot already wrote them at this bundle_seq. A refused bundle (dw.tooLarge) keeps the rows of the current
+// bundle and only updates or inserts its bundle_too_large row.
 func recordDeviceWarnings(ctx context.Context, q *pgstore.Queries, org, device uuid.UUID, dw deviceWarnings) error {
-	seq, err := q.LockDeviceBundleSeq(ctx, device)
-	if db.IsNoRows(err) || (err == nil && seq != dw.seq) {
+	locked, err := q.LockDeviceBundleSeq(ctx, device)
+	if db.IsNoRows(err) || (err == nil && locked.BundleSeq != dw.seq) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("lock device bundle seq: %w", err)
+	}
+	// An unchanged bundle keeps its seq while its warnings change (an audience shrinks, a configuration outgrows
+	// MaxEnvelopeBytes), so the seq alone cannot tell an outdated compile from a current one; the snapshot stamp can.
+	// Skipping here covers the bundle_too_large row and the created_at carry of secrets_carried alike (plan M22
+	// decision 91).
+	if locked.CompileWarningsReadAt != nil && locked.CompileWarningsReadAt.After(dw.readAt) {
+		return nil
+	}
+	if err := q.SetCompileWarningsReadAt(ctx, pgstore.SetCompileWarningsReadAtParams{ID: device, ReadAt: &dw.readAt}); err != nil {
+		return fmt.Errorf("set compile warnings read at: %w", err)
 	}
 	if dw.tooLarge {
 		return recordTooLarge(ctx, q, org, device, dw.warnings)

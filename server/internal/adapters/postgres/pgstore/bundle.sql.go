@@ -436,7 +436,7 @@ func (q *Queries) MarkBundleObjectSuperseded(ctx context.Context, arg MarkBundle
 }
 
 const setDeviceBundleSeq = `-- name: SetDeviceBundleSeq :execrows
-UPDATE device SET bundle_seq = $1 WHERE id = $2 AND bundle_seq = $3
+UPDATE device SET bundle_seq = $1, compile_warnings_read_at = NULL WHERE id = $2 AND bundle_seq = $3
 `
 
 type SetDeviceBundleSeqParams struct {
@@ -445,7 +445,8 @@ type SetDeviceBundleSeqParams struct {
 	OldSeq int64
 }
 
-// Optimistic: a concurrent compile of the same device makes this update no row.
+// Optimistic: a concurrent compile of the same device makes this update no row. A new bundle_seq clears the warning
+// write stamp, which orders writes of one bundle_seq only (PDK-923).
 func (q *Queries) SetDeviceBundleSeq(ctx context.Context, arg SetDeviceBundleSeqParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setDeviceBundleSeq, arg.NewSeq, arg.ID, arg.OldSeq)
 	if err != nil {

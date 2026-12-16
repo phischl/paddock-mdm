@@ -256,3 +256,73 @@ func TestPublishRefusesOversizedEnvelope(t *testing.T) {
 		t.Fatalf("oversized envelope committed: seq %d", w.bundleSeq(d))
 	}
 }
+
+// outdatedRace runs an organization compile of a second compiler whose snapshot is read before change and whose writes
+// follow a full compile of the first compiler after change, as an outdated compile at the same bundle_seq would
+// (PDK-923). Both compilers run with guardLimit.
+func (w *world) outdatedRace(change func()) {
+	w.t.Helper()
+	ctx := context.Background()
+	compNew := w.comp
+	w.restart(func(c *compiler.Config) { c.MaxEnvelopeBytes = guardLimit })
+	compOld := w.comp
+	events := []statechange.Event{{OrganizationID: w.org, Scope: statechange.ScopeOrg, ID: w.org}}
+	read, release := pauseOnce(compOld)
+	done := make(chan error, 1)
+	go func() { done <- compOld.Compile(ctx, events) }()
+	<-read
+	change()
+	newErr := compNew.Compile(ctx, events)
+	release()
+	if err := <-done; err != nil {
+		w.t.Fatalf("the outdated compile: %v", err)
+	}
+	if newErr != nil {
+		w.t.Fatalf("the newer compile: %v", newErr)
+	}
+}
+
+// TestBundleTooLargeSurvivesOutdatedUnchangedCompile (PDK-923): an outdated compile renders the unchanged bundle and
+// writes after a newer compile refused the grown one at the same bundle_seq; the bundle_too_large row and its attention
+// condition stay.
+func TestBundleTooLargeSurvivesOutdatedUnchangedCompile(t *testing.T) {
+	w := newWorldConfig(t, func(c *compiler.Config) { c.MaxEnvelopeBytes = guardLimit })
+	w.managedFile("/etc/acme/small.conf", "small")
+	d := w.v2Device("{1,2}")
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	seq := w.bundleSeq(d)
+
+	w.outdatedRace(func() { w.managedFile("/etc/acme/big.conf", strings.Repeat("x", bigFile)) })
+	if got := w.bundleSeq(d); got != seq {
+		t.Fatalf("seq %d, want the unchanged %d", got, seq)
+	}
+	if got := w.tooLarge(d); len(got) != 1 || got[0].bytes <= guardLimit {
+		t.Fatalf("bundle_too_large %+v after the outdated compile, want the newer compile's row", got)
+	}
+	if w.attentionSince(d) == nil {
+		t.Fatal("the device lost its bundle_too_large attention condition")
+	}
+}
+
+// TestOutdatedBundleTooLargeIsNotRecorded (PDK-923): an outdated compile refuses a grown bundle and writes after a
+// newer compile found the configuration shrunk back to the unchanged bundle at the same bundle_seq; no bundle_too_large
+// row and no attention condition appear.
+func TestOutdatedBundleTooLargeIsNotRecorded(t *testing.T) {
+	w := newWorldConfig(t, func(c *compiler.Config) { c.MaxEnvelopeBytes = guardLimit })
+	w.managedFile("/etc/acme/small.conf", "small")
+	d := w.v2Device("{1,2}")
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	seq := w.bundleSeq(d)
+	big := w.managedFile("/etc/acme/big.conf", strings.Repeat("x", bigFile))
+
+	w.outdatedRace(func() { w.exec("DELETE FROM managed_file WHERE id = $1", big) })
+	if got := w.bundleSeq(d); got != seq {
+		t.Fatalf("seq %d, want the unchanged %d", got, seq)
+	}
+	if got := w.tooLarge(d); len(got) != 0 {
+		t.Fatalf("an outdated compile recorded bundle_too_large %+v", got)
+	}
+	if s := w.attentionSince(d); s != nil {
+		t.Fatalf("false bundle_too_large attention condition since %v", s)
+	}
+}
