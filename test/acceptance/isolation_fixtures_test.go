@@ -392,6 +392,7 @@ func seedGlobexIdentity(t *testing.T, w *isolationWorld) {
 	expectStatus(t, res, http.StatusCreated, "")
 	w.globexAssignment = createdID(w.top, w.carol, "/api/v1/profile-assignments", res)
 	seedGlobexOffboarding(t, w, w.globexUser, username)
+	w.globexIDs = append(w.globexIDs, w.globexUser, w.globexUserGroup, w.globexProfile, w.globexAssignment)
 }
 
 // seedGlobexOffboarding offboards a globex user, touching nothing in the identity provider: the user has no
