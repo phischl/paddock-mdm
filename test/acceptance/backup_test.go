@@ -427,6 +427,22 @@ func newestFull(t *testing.T, service string) (time.Time, string, bool) {
 	return newest, strings.TrimSpace(path), !newest.IsZero()
 }
 
+// lastFullEnd returns the end of the newest full backup of service, from the state file run.sh decides the next
+// scheduled full by; ok is false while the file is missing or unreadable.
+func lastFullEnd(t *testing.T, service string) (time.Time, bool) {
+	t.Helper()
+	ctx := testContext(t, time.Minute)
+	out, err := stack.ComposeBackup(ctx, nil, "exec", "-T", service, "cat", "/var/lib/pgbackrest/last-full")
+	if err != nil {
+		return time.Time{}, false
+	}
+	sec, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil || sec <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(sec, 0), true
+}
+
 // TestBackupRotation is gate B4: a second confirmed key retires the first, pgBackRest takes a full backup in the new
 // key's repository path at once (a new path makes a full due, whatever the schedule's interval), and the old path
 // stays.
@@ -445,12 +461,51 @@ func TestBackupRotation(t *testing.T) {
 
 	// A fresh full in the old path right before the switch: a switch that waited for the schedule would then come a
 	// whole full interval (20 min) after it, far outside the bound below, whatever the stack's age (PDK-885 review 1).
+	// A requested full forces the checkpoint (run.sh passes --start-fast for requests, decisions-alpha13 M25), so the
+	// window is one backup-role round (15 s) and one pgbackrest loop pause (10 s) until the request is taken, the full
+	// with its verify of the development databases (90 s, as the bound below) and 1 minute of margin for host load.
+	// A request is answered only by a full that starts after it (decisions-alpha9 item 89), so a scheduled full running
+	// at the request would add its own time: no scheduled full may fall due inside the window.
+	const (
+		preSwitchWindow = 15*time.Second + 10*time.Second + 90*time.Second + time.Minute
+		fullInterval    = 20 * time.Minute // PADDOCK_BACKUP_FULL_INTERVAL_S of compose.backup.dev.yaml
+	)
+	// run.sh decides that a scheduled full is due from last-full, the END of the newest full (full_due), not from the
+	// label's start: a service whose last-full is older than fullInterval - preSwitchWindow gets its scheduled full
+	// inside the window, so the test waits for it first. Such a full is overdue or starts within preSwitchWindow, and takes
+	// a pgbackrest loop pause (10 s), the checkpoint wait it does not skip (checkpoint_timeout 5 min) and a full with its
+	// verify (90 s); the minute is margin. A wait of one service can age the other, so the pass repeats until one whole
+	// pass waited for nothing: then every last-full is at most fullInterval - preSwitchWindow old and stays below
+	// fullInterval for the window after it. The pre-wait as a whole is bounded by two such waits per service.
+	const scheduledFull = preSwitchWindow + 10*time.Second + 5*time.Minute + 90*time.Second + time.Minute
+	services := []string{"pgbackrest", "pgbackrest-authentik"}
+	preWaitEnd := time.Now().Add(time.Duration(2*len(services)) * scheduledFull)
+	for waited := true; waited; {
+		waited = false
+		for _, service := range services {
+			last, ok := lastFullEnd(t, service)
+			if ok && time.Since(last) <= fullInterval-preSwitchWindow {
+				continue
+			}
+			waited = true
+			for {
+				if now, ok := lastFullEnd(t, service); ok && now.After(last) {
+					break
+				}
+				if time.Now().After(preWaitEnd) {
+					t.Fatalf("%s: no scheduled full finished before the b4 request within the pre-wait (last-full %s, interval %s)",
+						service, last, fullInterval)
+				}
+				time.Sleep(time.Second)
+			}
+		}
+	}
 	fresh, _ := requestBackupRuns(t, a, []string{"postgres", "authentik"}, "b4 before the switch")
 	var freshIDs []string
 	for _, r := range fresh {
 		freshIDs = append(freshIDs, r.ID)
 	}
-	for id, r := range waitBackupRuns(t, a.Portal, freshIDs, 5*time.Minute) {
+	for id, r := range waitBackupRuns(t, a.Portal, freshIDs, preSwitchWindow) {
 		if r.Outcome == nil || *r.Outcome != "succeeded" {
 			t.Fatalf("full before the switch %s: outcome %v, error %v", id, r.Outcome, r.ErrorClass)
 		}
@@ -506,10 +561,38 @@ func TestBackupRotation(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 	}
-	waitTargetManifest(t, client, 3*time.Minute, "the new key's path with a full of both stanzas", func(m backupManifest) bool {
-		return m.KeyID == g.KeyID && m.Contents.PgBackRest.Path == newPath && m.lastFull("paddock").After(after) &&
-			m.lastFull("authentik").After(after)
-	})
+	// The manifest names the new path once the first mirror round that copies it ended; nothing exposes a round's start
+	// or end, so the wait follows the copy itself: it fails when the bytes of the new path on the target stop growing
+	// for mirrorStall (2 minutes, the role's own bound for a stalled mirror, backuprole.mirrorStall; the role counts bytes
+	// read, this check counts the bytes of the files already finished on S3), or when the copy
+	// outlasts the role's per-round budget (mirrorBudget, 10 minutes: the round stops there and the next one, about
+	// 40 s later, continues) plus that round and a minute of margin. The first round after a switch copies the whole new
+	// path (373 s on the devstack, window 4, PDK-1380), so a fixed number would be one run's measurement.
+	const (
+		mirrorStall  = 2 * time.Minute
+		mirrorBudget = 10 * time.Minute
+		mirrorCap    = mirrorBudget + 40*time.Second + time.Minute
+	)
+	mirrorStart, progressAt := time.Now(), time.Now()
+	var seen int64 = -1
+	for {
+		if m, ok := targetManifest(t, client); ok && m.KeyID == g.KeyID && m.Contents.PgBackRest.Path == newPath &&
+			m.lastFull("paddock").After(after) && m.lastFull("authentik").After(after) {
+			break
+		}
+		if n := targetBytes(t, client, newPath+"/"); n != seen {
+			seen, progressAt = n, time.Now()
+		}
+		if time.Since(progressAt) > mirrorStall {
+			t.Fatalf("the S3 target's copy of %s made no progress for %s (%d bytes) and its manifest does not show both fulls",
+				newPath, mirrorStall, seen)
+		}
+		if time.Since(mirrorStart) > mirrorCap {
+			t.Fatalf("the S3 target's manifest did not show both fulls of %s within %s of the fulls (%d bytes copied)", newPath,
+				mirrorCap, seen)
+		}
+		time.Sleep(time.Second)
+	}
 	if n := targetObjects(t, client, oldPath+"/"); n == 0 {
 		t.Fatalf("the S3 target lost the retired key's path %s before its expire", oldPath)
 	}

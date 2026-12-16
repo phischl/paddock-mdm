@@ -107,6 +107,7 @@ export function attentionStatus(kind: AttentionKind): StatusView {
     case 'fleetd_silent':
     case 'agent_binary_changed':
     case 'reboot_overdue':
+    case 'bundle_too_large':
       return { status: 'warn', label }
     case 'revocation_pending':
     case 'report_only':

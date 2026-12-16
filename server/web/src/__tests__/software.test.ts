@@ -4,6 +4,7 @@ import {
   stagingRollout, validateAssignment, validateEntry, validateSource, type SourceInput,
 } from '../lib/software'
 import type { SoftwareAssignment } from '../api/client'
+import { createPortalI18n } from '../i18n'
 
 const fp = 'ABCDEF0123456789ABCD'.repeat(2)
 const source: SourceInput = {
@@ -123,6 +124,17 @@ describe('validateAssignment and the icon', () => {
     expect(compileWarningMessage({ code: 'flatpak_forbidden', params: { flatpak_ref: 'org.gimp.GIMP' } }))
       .toEqual({ key: 'software.compileWarnings.text.flatpak_forbidden', args: { code: 'flatpak_forbidden', flatpak_ref: 'org.gimp.GIMP' } })
     expect(compileWarningMessage({ code: 'something_new', params: {} }).key).toBe('software.compileWarnings.text.unknown')
+  })
+
+  it('names a refused oversized bundle in English and German (PDK-1183b)', () => {
+    const m = compileWarningMessage({ code: 'bundle_too_large', params: { bytes: 13000000, limit: 12582912 } })
+    expect(m.key).toBe('software.compileWarnings.text.bundle_too_large')
+    const en = createPortalI18n('en').global
+    expect(en.t(m.key, m.args)).toContain('13,000,000 bytes, more than the 12,582,912 bytes')
+    expect(en.t('software.compileWarnings.codes.bundle_too_large')).toBe('Configuration too large')
+    const de = createPortalI18n('de').global
+    expect(de.t(m.key, m.args)).toContain('13.000.000 Byte groß, mehr als die 12.582.912 Byte')
+    expect(de.t('software.compileWarnings.codes.bundle_too_large')).toBe('Konfiguration zu groß')
   })
 
   it('refuses anything but a PNG of at most 64 KiB', () => {

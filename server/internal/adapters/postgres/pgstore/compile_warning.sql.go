@@ -61,8 +61,9 @@ func (q *Queries) DeleteCompileWarnings(ctx context.Context, deviceID uuid.UUID)
 }
 
 const insertCompileWarning = `-- name: InsertCompileWarning :exec
-INSERT INTO compile_warning (organization_id, device_id, assignment_id, catalog_entry_id, code, params)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO compile_warning (organization_id, device_id, assignment_id, catalog_entry_id, code, params, created_at)
+VALUES ($1, $2, $3, $4, $5, $6,
+        coalesce($7::timestamptz, now()))
 `
 
 type InsertCompileWarningParams struct {
@@ -72,8 +73,10 @@ type InsertCompileWarningParams struct {
 	CatalogEntryID uuid.NullUUID
 	Code           string
 	Params         json.RawMessage
+	CreatedAt      *time.Time
 }
 
+// created_at defaults to now(); a carried resource keeps the time its carry started (plan M22 decision 91).
 func (q *Queries) InsertCompileWarning(ctx context.Context, arg InsertCompileWarningParams) error {
 	_, err := q.db.Exec(ctx, insertCompileWarning,
 		arg.OrganizationID,
@@ -82,8 +85,40 @@ func (q *Queries) InsertCompileWarning(ctx context.Context, arg InsertCompileWar
 		arg.CatalogEntryID,
 		arg.Code,
 		arg.Params,
+		arg.CreatedAt,
 	)
 	return err
+}
+
+const listCarriedWarningsSince = `-- name: ListCarriedWarningsSince :many
+SELECT (params ->> 'resource_id')::text AS resource_id, created_at FROM compile_warning
+WHERE device_id = $1 AND code = 'secrets_carried'
+`
+
+type ListCarriedWarningsSinceRow struct {
+	ResourceID string
+	CreatedAt  time.Time
+}
+
+// When each resource a device carries forward started to be carried (plan M22 decision 91), kept across its compiles.
+func (q *Queries) ListCarriedWarningsSince(ctx context.Context, deviceID uuid.UUID) ([]ListCarriedWarningsSinceRow, error) {
+	rows, err := q.db.Query(ctx, listCarriedWarningsSince, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCarriedWarningsSinceRow{}
+	for rows.Next() {
+		var i ListCarriedWarningsSinceRow
+		if err := rows.Scan(&i.ResourceID, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listCompileWarnings = `-- name: ListCompileWarnings :many
@@ -178,4 +213,24 @@ func (q *Queries) LockDeviceBundleSeq(ctx context.Context, id uuid.UUID) (int64,
 	var bundle_seq int64
 	err := row.Scan(&bundle_seq)
 	return bundle_seq, err
+}
+
+const updateCompileWarningParams = `-- name: UpdateCompileWarningParams :execrows
+UPDATE compile_warning SET params = $1 WHERE device_id = $2 AND code = $3
+`
+
+type UpdateCompileWarningParamsParams struct {
+	Params   json.RawMessage
+	DeviceID uuid.UUID
+	Code     string
+}
+
+// The compiler updates the bundle_too_large row of a device whose bundle it refused again; created_at stays the first
+// refusal (plan M22 decision 67).
+func (q *Queries) UpdateCompileWarningParams(ctx context.Context, arg UpdateCompileWarningParamsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateCompileWarningParams, arg.Params, arg.DeviceID, arg.Code)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

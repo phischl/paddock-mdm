@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -236,4 +237,139 @@ func TestConfigSecretsRules(t *testing.T) {
 		t.Fatalf("a refused write changed the secret: version %d", v)
 	}
 	w.leaks(t)
+}
+
+// publish records that a device of org, named hostname, published a resource naming the secrets ids (plan M22
+// decision 89), and returns the device.
+func (w configSecretWorld) publish(t *testing.T, org uuid.UUID, hostname string, ids ...uuid.UUID) uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	dev := uuid.Must(uuid.NewV7())
+	if _, err := w.super.Exec(ctx, "INSERT INTO device (id, organization_id, hostname, state) VALUES ($1, $2, $3, 'active')",
+		dev, org, hostname); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.super.Exec(ctx, `INSERT INTO device_published_secret_use (organization_id, device_id, resource_id, spec, secret_ids)
+		VALUES ($1, $2, 'network:wifi:office', '{}', $3)`, org, dev, ids); err != nil {
+		t.Fatal(err)
+	}
+	return dev
+}
+
+// TestConfigSecretsDeletePublished is plan M22 decision 89a with the main addendum of 2026-12-15: a secret a device's
+// published bundle still names is not deleted. The 409 in_use counts the devices, names the first, gives the device
+// list filter that lists them all and the way out; replacing the value stays allowed, and the delete succeeds once the
+// devices were compiled without it. Another organization's rows never block, and another organization's secret is
+// not_found.
+func TestConfigSecretsDeletePublished(t *testing.T) {
+	w := newConfigSecretWorld(t)
+	admin := stepped(w.org, principal.RoleOrgAdmin)
+	s, err := w.s.Create(admin, "office-wifi", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var devs []uuid.UUID
+	for _, h := range []string{"pub-f", "pub-e", "pub-d", "pub-c", "pub-b", "pub-a"} {
+		devs = append(devs, w.publish(t, w.org, h, s.ID))
+	}
+	err = w.s.Delete(admin, s.ID)
+	var p *problem.Error
+	if !errors.As(err, &p) || p.Code != "in_use" {
+		t.Fatalf("delete of a published secret: %v", err)
+	}
+	for _, want := range []string{"6 devices", "pub-a, pub-b, pub-c, pub-d, pub-e and 1 more",
+		"/api/v1/devices?config_secret_id=" + s.ID.String(), "secrets_carried", "encryption key", "audience"} {
+		if !strings.Contains(p.Detail, want) {
+			t.Errorf("the detail does not say %q: %s", want, p.Detail)
+		}
+	}
+	listed, err := app.NewDevices(w.runner, w.orgPool, nil).List(stepped(w.org, principal.RoleOrgAuditor),
+		app.DeviceQuery{Page: app.ListPage{Sort: "hostname", Limit: 25}, ConfigSecretID: &s.ID})
+	if err != nil || listed.Count != 6 || listed.Items[0].Device.Hostname != "pub-a" {
+		t.Fatalf("the device list filter: %d devices, %v", listed.Count, err)
+	}
+	if _, err := w.s.Rotate(admin, s.ID, []byte("y")); err != nil {
+		t.Fatalf("a replacement was refused: %v", err)
+	}
+
+	// The devices were compiled without the secret: their copies no longer name it.
+	if _, err := w.super.Exec(context.Background(), "DELETE FROM device_published_secret_use WHERE device_id = ANY($1)", devs); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.s.Delete(admin, s.ID); err != nil {
+		t.Fatalf("delete after the recompile: %v", err)
+	}
+
+	// Another organization's copy naming this organization's secret ID never blocks, and a filter by it lists nothing
+	// of the other organization.
+	other := w.otherOrg(t)
+	mine, err := w.s.Create(admin, "guest-wifi", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.publish(t, other, "foreign-host", mine.ID)
+	listed, err = app.NewDevices(w.runner, w.orgPool, nil).List(stepped(w.org, principal.RoleOrgAuditor),
+		app.DeviceQuery{Page: app.ListPage{Sort: "hostname", Limit: 25}, ConfigSecretID: &mine.ID})
+	if err != nil || listed.Count != 0 {
+		t.Fatalf("the filter crossed organizations: %d devices, %v", listed.Count, err)
+	}
+	if err := w.s.Delete(admin, mine.ID); err != nil {
+		t.Fatalf("another organization's copy blocked the delete: %v", err)
+	}
+	// The other organization's published secret is not_found here, not in_use.
+	foreign := stepped(other, principal.RoleOrgAdmin)
+	theirs, err := w.s.Create(foreign, "their-wifi", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.publish(t, other, "their-host", theirs.ID)
+	if err := w.s.Delete(admin, theirs.ID); !errors.Is(err, problem.NotFound) {
+		t.Fatalf("delete of another organization's published secret: %v", err)
+	}
+	if err := w.s.Delete(foreign, theirs.ID); !errors.Is(err, problem.InUse) {
+		t.Fatalf("the other organization's own delete: %v", err)
+	}
+}
+
+// TestConfigSecretsDeleteWaitsForPublish (PDK-1186 review 4): a compile that is committing a bundle with the secret
+// holds its shared lock (LockConfigSecretsForPublish); the deletion waits for that commit and then refuses with
+// in_use, because it sees the bundle's copy.
+func TestConfigSecretsDeleteWaitsForPublish(t *testing.T) {
+	ctx := context.Background()
+	w := newConfigSecretWorld(t)
+	admin := stepped(w.org, principal.RoleOrgAdmin)
+	s, err := w.s.Create(admin, "office-wifi", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := w.super.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended('config_secret:' || CAST($1::uuid AS text), 0))", s.ID); err != nil {
+		t.Fatal(err)
+	}
+	dev := uuid.Must(uuid.NewV7())
+	if _, err := tx.Exec(ctx, "INSERT INTO device (id, organization_id, hostname, state) VALUES ($1, $2, 'committing', 'active')",
+		dev, w.org); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO device_published_secret_use (organization_id, device_id, resource_id, spec, secret_ids)
+		VALUES ($1, $2, 'network:wifi:office', '{}', $3)`, w.org, dev, []uuid.UUID{s.ID}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- w.s.Delete(admin, s.ID) }()
+	select {
+	case err := <-done:
+		t.Fatalf("the deletion did not wait for the publishing compile: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, problem.InUse) {
+		t.Fatalf("the deletion after the publish: %v", err)
+	}
 }

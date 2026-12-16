@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -15,6 +16,16 @@ import (
 
 // MetricPruned exposes the prune counter so a test can read its deltas.
 var MetricPruned = metricPruned
+
+// MetricBundles exposes the bundle counter so a test can read its deltas.
+var MetricBundles = metricBundles
+
+// PublishPayload signs and publishes payload as the next bundle of device at bundle seq, bypassing render and its size
+// guard, so a test reaches the defensive check in publish.
+func (c *Compiler) PublishPayload(ctx context.Context, org, device uuid.UUID, seq int64, payload []byte) (committed []uuid.UUID, err error) {
+	committed, _, err = c.publish(systemContext(ctx, org), org, []rendered{{device: device, oldSeq: seq, schema: 2, payload: payload}})
+	return committed, err
+}
 
 // RecordWarningsAt records warnings with codes for device as a compile that saw bundle seq would, so a test can
 // replay an outdated compile's write after a newer one.
@@ -93,21 +104,52 @@ func (c *Compiler) SetLadderRecheck(fn func(ctx context.Context, org uuid.UUID) 
 const SecretsAgent = secretsAgent
 
 // SetSecretUses makes every rendered bundle name the secrets uses returns for its device, as resource IDs with the
-// secret IDs each names, so a test exercises sealing before a section references a secret; a resource ID starting
-// with "hold:" holds. dropped receives the resource IDs the compiler left out.
-func (c *Compiler) SetSecretUses(uses func(device uuid.UUID) map[string][]uuid.UUID, dropped func(device uuid.UUID, resource string)) {
-	c.secretUses = func(device uuid.UUID, _ *bundle.Bundle) []secretUse {
+// secret IDs each names, so a test exercises sealing before a section references a secret. The spec of each use is
+// {"resource": <ID>, "secrets": [<IDs>]}. A resource ID starting with "carry:" carries: carried receives the stored copy
+// it is carried with. dropped receives the resource IDs the compiler left out.
+func (c *Compiler) SetSecretUses(uses func(device uuid.UUID) map[string][]uuid.UUID, dropped func(device uuid.UUID, resource string),
+	carried func(device uuid.UUID, resource string, prev json.RawMessage),
+) {
+	c.secretUses = func(device uuid.UUID, _ *bundle.Bundle, _ map[string][]string) []secretUse {
 		var out []secretUse
 		for resource, ids := range uses(device) {
-			out = append(out, secretUse{resource: resource, secrets: ids, drop: func() { dropped(device, resource) },
-				hold: strings.HasPrefix(resource, "hold:")})
+			spec, err := json.Marshal(map[string]any{"resource": resource, "secrets": ids})
+			if err != nil {
+				panic(err)
+			}
+			u := secretUse{resource: resource, secrets: ids, spec: spec, drop: func() { dropped(device, resource) }}
+			if strings.HasPrefix(resource, "carry:") {
+				u.carry = func(prev json.RawMessage) error {
+					carried(device, resource, prev)
+					return nil
+				}
+			}
+			out = append(out, u)
 		}
 		return out
 	}
 }
 
-// Process runs one batch through the consumer's processing with a fresh failure streak.
-func (c *Compiler) Process(ctx context.Context, batch []amqp.Delivery) error {
-	var r retryState
-	return c.process(ctx, batch, &r)
+// ConsumerState is a queue consumer's state between batches, on a clock a test controls.
+type ConsumerState struct{ s *consumerState }
+
+// NewConsumerState creates the state of one queue's consumer with the clock now.
+func NewConsumerState(now func() time.Time) *ConsumerState {
+	return &ConsumerState{s: newConsumerState(now)}
 }
+
+// Process runs one batch through the consumer's processing with the state st.
+func (c *Compiler) Process(ctx context.Context, st *ConsumerState, batch []amqp.Delivery) error {
+	return c.process(ctx, batch, st.s)
+}
+
+// ProcessDue recompiles the dirty organizations whose pause ended, as the consumer's loop does, and returns how many
+// there were.
+func (c *Compiler) ProcessDue(ctx context.Context, st *ConsumerState) int {
+	due := st.s.due()
+	c.compileDirty(ctx, due, st.s)
+	return len(due)
+}
+
+// Dirty is the number of dirty organizations the consumer keeps.
+func (st *ConsumerState) Dirty() int { return len(st.s.dirty) }

@@ -173,11 +173,30 @@ describe('Approval detail', () => {
     expect(byId('approval-result')?.textContent).toContain('The change was carried out.')
   })
 
+  for (const role of ['org_admin', 'org_auditor']) {
+    it(`shows ${role} the chip of a request whose outcome is unknown in the list`, async () => {
+      const item = request({ state: 'failed', result_code: 'outcome_unknown', decided_by_name: 'Bob Admin' })
+      lib.listApprovals.mockReturnValue(() => Promise.resolve({ items: [item], page: 1, page_size: 25, total: 1, total_capped: false, sort: '-requested_at' }))
+      await mountAt(role === 'org_admin' ? '/approvals?view=all' : '/approvals', role)
+      expect(byId('approval-list')?.textContent).toContain('Outcome unknown')
+    })
+
+    it(`shows ${role} a warning instead of the failure for a request whose outcome is unknown`, async () => {
+      lib.getApproval.mockResolvedValue(request({ state: 'failed', result_code: 'outcome_unknown', decided_by_name: 'Bob Admin' }))
+      await mountAt('/approvals/r1', role)
+      const result = byId('approval-result')
+      expect(result?.textContent).toContain('its outcome was not recorded: it may be in effect')
+      expect(result?.textContent).not.toContain('approved but not carried out')
+      expect(text()).toContain('Outcome unknown')
+    })
+  }
+
   it('shows the code of a failed change', async () => {
     lib.getApproval.mockResolvedValue(request({ state: 'failed', result_code: 'stale_request' }))
     await mountAt('/approvals/r1', 'org_admin')
     expect(byId('approval-result')?.textContent).toContain('stale_request')
     expect(byId('approval-result')?.textContent).toContain('The target changed after the request was made')
+    expect(byId('approval-result')?.textContent).toContain('approved but not carried out')
   })
 
   it('goes through the step-up when the server asks for it, keeping the typed reason', async () => {

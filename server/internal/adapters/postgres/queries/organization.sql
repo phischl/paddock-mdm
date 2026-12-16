@@ -188,6 +188,14 @@ SET offboarding_error_code = @error_code, updated_at = now(),
 WHERE id = @id AND status = 'deleting' AND offboarding_step = @step
 RETURNING *;
 
+-- A failed attempt that removed nothing: stores the error code only when the stored one differs, read at failure time
+-- (a saved page or batch of this attempt may have cleared it), so a repeated failure stays visible and an unchanged
+-- one writes nothing.
+-- name: StoreOrganizationOffboardingErrorCode :execrows
+UPDATE organization SET offboarding_error_code = @error_code, updated_at = now()
+WHERE id = @id AND status = 'deleting' AND offboarding_step = @step
+  AND offboarding_error_code IS DISTINCT FROM @error_code::text;
+
 -- Progress of the database step, stored per batch with the delete_order it reached (plan M17 amendment 2026-11-16 q
 -- point 6), so neither a crash nor a yield at the round budget loses the count of what is gone or where the step
 -- continues; a NULL position starts at the first registered table. A stored batch is progress, so it clears the error
@@ -210,6 +218,18 @@ SET offboarding_error_code = NULL,
       coalesce((offboarding_counts ->> @step::text)::bigint, 0) + @added::bigint),
     offboarding_cursor = sqlc.narg(cursor)::text
 WHERE id = @id AND status = 'deleting' AND offboarding_step = @step;
+
+-- One finished page of the step fleet: the hosts it deleted, the references it skipped because they name no Fleet host
+-- and the position after the page, in one statement, so a retried page never counts a host twice (plan M17 amendment
+-- 2026-12-15 ac).
+-- name: SaveOrganizationOffboardingFleetPage :exec
+UPDATE organization
+SET offboarding_error_code = NULL,
+    offboarding_counts = offboarding_counts || jsonb_build_object(
+      'fleet', coalesce((offboarding_counts ->> 'fleet')::bigint, 0) + @hosts::bigint,
+      'fleet.refs_invalid', coalesce((offboarding_counts ->> 'fleet.refs_invalid')::bigint, 0) + @refs_invalid::bigint),
+    offboarding_cursor = @cursor::text
+WHERE id = @id AND status = 'deleting' AND offboarding_step = 'fleet';
 
 -- The error code whose organization.deletion_step_failed the deletion records, at most once per code (main §32,
 -- amendment 2026-11-16 s point 3); 0 rows when it was recorded already.

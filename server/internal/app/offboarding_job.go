@@ -221,6 +221,9 @@ func (o *Offboarding) AdvanceWithin(ctx context.Context, org uuid.UUID, deadline
 		totals = map[string]string{"uninstalls_reissued": countUninstallsReissued, "disarms_issued": countDisarmsIssued}
 	} else {
 		count, err = o.run(ctx, row, step, until)
+		if step == offboarding.StepFleet {
+			totals = map[string]string{"fleet_refs_invalid": countFleetRefsInvalid}
+		}
 	}
 	var yield OffboardingYield
 	if errors.Is(err, ErrOffboardingWaiting) || errors.Is(err, ErrOffboardingPolling) || errors.As(err, &yield) {
@@ -340,6 +343,10 @@ const (
 	countPendingDropped     = "devices.pending_dropped"
 	countDisarmsIssued      = "devices.disarms_issued"
 )
+
+// countFleetRefsInvalid is the key in offboarding_counts of the inventory references the step fleet skipped because
+// they name no Fleet host (plan M17 amendment 2026-12-15 ac).
+const countFleetRefsInvalid = "fleet.refs_invalid"
 
 // devices hands every device of the organization that may still contact the server over to offboarded_device (plan
 // M17 decision 15, amendments e point 10, m point 2 and n) and returns how many it recorded and has not stored yet.
@@ -654,7 +661,9 @@ func (o *Offboarding) RecordAuditFinal(ctx context.Context, ack offboarding.Audi
 // fleet deletes the Fleet hosts of the organization's devices unless a device of another organization uses them
 // (plan M17 decision 11, the rule of device.inventory_purged), one page of hosts per unit after the host in the step's
 // cursor (amendment 2026-11-16 s point 1.3); each host is listed once, whichever devices reference it. A host that
-// Fleet no longer knows counts as deleted. It returns how many hosts it deleted and has not stored yet.
+// Fleet no longer knows counts as deleted; a reference that names no Fleet host is skipped and counted, while Fleet's
+// refusal of a host fails the step with fleet_host_refused and is never skipped (amendment 2026-12-15 ac). The step
+// stores every finished page with its position itself, so it always returns 0 and a retried page counts no host twice.
 func (o *Offboarding) fleet(ctx context.Context, row pgstore.Organization, until time.Time) (int, error) {
 	after := ""
 	if row.OffboardingCursor != nil {
@@ -671,33 +680,49 @@ func (o *Offboarding) fleet(ctx context.Context, row pgstore.Organization, until
 		if err != nil {
 			return 0, stepError(offboarding.ErrorDatabase, fmt.Errorf("list the inventory references: %w", err))
 		}
-		deleted := 0
+		deleted, invalid := 0, 0
 		for _, r := range refs {
 			use, err := o.deps.Platform.FleetHostInUseOutside(offboardingSystem(ctx), row.ID, r.ExternalID)
 			if err != nil {
-				return deleted, stepError(offboarding.ErrorDatabase, err)
+				return 0, stepError(offboarding.ErrorDatabase, err)
 			}
 			if use != db.FleetHostUnused {
 				slog.InfoContext(ctx, "organization deletion keeps a Fleet host another device uses", "organization", row.ID,
 					"device", r.DeviceID, "fleet_host_in_use", use)
 				continue
 			}
-			if err := o.deps.Inventory.DeleteHost(ctx, ports.HostRef(r.ExternalID)); err != nil {
-				return deleted, stepError(offboarding.ErrorFleetUnavailable, fmt.Errorf("delete Fleet host of device %s: %w", r.DeviceID, err))
+			err = o.deps.Inventory.DeleteHost(ctx, ports.HostRef(r.ExternalID))
+			switch {
+			case err == nil:
+				deleted++
+			// Checked before the refusal: an invalid reference also wraps problem.InvalidState.
+			case errors.Is(err, ports.ErrHostRefInvalid):
+				invalid++
+				slog.WarnContext(ctx, "organization deletion skips an inventory reference that names no Fleet host",
+					"organization", row.ID, "device", r.DeviceID, "reference", r.ExternalID)
+			case errors.Is(err, problem.InvalidState):
+				return 0, stepError(offboarding.ErrorFleetHostRefused, fmt.Errorf("delete Fleet host of device %s: %w", r.DeviceID, err))
+			default:
+				return 0, stepError(offboarding.ErrorFleetUnavailable, fmt.Errorf("delete Fleet host of device %s: %w", r.DeviceID, err))
 			}
-			deleted++
+		}
+		if len(refs) > 0 {
+			next := refs[len(refs)-1].ExternalID
+			err := o.deps.Platform.InPlatform(offboardingSystem(ctx), func(ctx context.Context, q *pgstore.Queries) error {
+				return q.SaveOrganizationOffboardingFleetPage(ctx, pgstore.SaveOrganizationOffboardingFleetPageParams{
+					ID: row.ID, Hosts: int64(deleted), RefsInvalid: int64(invalid), Cursor: next})
+			})
+			if err != nil {
+				return 0, stepError(offboarding.ErrorDatabase, fmt.Errorf("store a page of step fleet: %w", err))
+			}
+			after = next
 		}
 		if len(refs) < offboardingFleetPage {
-			return deleted, nil
-		}
-		next := refs[len(refs)-1].ExternalID
-		if err := o.saveProgress(ctx, row.ID, offboarding.StepFleet, deleted, &next); err != nil {
-			return deleted, err
+			return 0, nil
 		}
 		if o.yieldDue(until) {
 			return 0, OffboardingYield{Step: offboarding.StepFleet}
 		}
-		after = next
 	}
 }
 
@@ -951,10 +976,17 @@ func (o *Offboarding) fail(ctx context.Context, row pgstore.Organization, step s
 	}
 	sys := offboardingSystem(ctx)
 	if slices.Contains(row.OffboardingFailuresRecorded, code) {
-		if count == 0 && row.OffboardingErrorCode != nil && *row.OffboardingErrorCode == code {
-			return stepErr
+		// The stored code is compared at failure time: a page or batch saved in this attempt cleared it, so the value
+		// read at the attempt's start would hide a repeated failure until the next attempt.
+		store := write
+		if count == 0 {
+			store = func(ctx context.Context, q *pgstore.Queries) error {
+				_, err := q.StoreOrganizationOffboardingErrorCode(ctx, pgstore.StoreOrganizationOffboardingErrorCodeParams{
+					ID: row.ID, Step: &step, ErrorCode: &code})
+				return err
+			}
 		}
-		if err := o.deps.Platform.InPlatform(sys, write); err != nil {
+		if err := o.deps.Platform.InPlatform(sys, store); err != nil {
 			slog.WarnContext(ctx, "storing the progress of a failed organization deletion step failed", "organization", row.ID,
 				"step", step, "error", err)
 			return errors.Join(stepErr, fmt.Errorf("store the step's progress: %w", err))
@@ -1029,7 +1061,8 @@ func (o *Offboarding) recordDeleted(ctx context.Context, row pgstore.Organizatio
 			"slug": row.Slug, "devices_offboarded": c[offboarding.StepDevices], "devices_pending_dropped": c[countPendingDropped],
 			"rows_deleted":    c[offboarding.StepDatabase],
 			"objects_deleted": c[offboarding.StepObjects], "authentik_objects_deleted": c[offboarding.StepAuthentik],
-			"fleet_hosts_deleted": c[offboarding.StepFleet], "audit_final_outcome": deref(row.AuditFinalOutcome, "")}},
+			"fleet_hosts_deleted": c[offboarding.StepFleet], "fleet_refs_invalid": c[countFleetRefsInvalid],
+			"audit_final_outcome": deref(row.AuditFinalOutcome, "")}},
 	}
 	_, err := o.deps.Runner.RecordAllOnce(offboardingSystem(ctx), ScopePlatform, specs,
 		func(ctx context.Context, q *pgstore.Queries) (bool, error) {

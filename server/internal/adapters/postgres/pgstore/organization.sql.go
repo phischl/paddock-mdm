@@ -1250,6 +1250,36 @@ func (q *Queries) SaveOrganizationOffboardingDatabaseBatch(ctx context.Context, 
 	return err
 }
 
+const saveOrganizationOffboardingFleetPage = `-- name: SaveOrganizationOffboardingFleetPage :exec
+UPDATE organization
+SET offboarding_error_code = NULL,
+    offboarding_counts = offboarding_counts || jsonb_build_object(
+      'fleet', coalesce((offboarding_counts ->> 'fleet')::bigint, 0) + $1::bigint,
+      'fleet.refs_invalid', coalesce((offboarding_counts ->> 'fleet.refs_invalid')::bigint, 0) + $2::bigint),
+    offboarding_cursor = $3::text
+WHERE id = $4 AND status = 'deleting' AND offboarding_step = 'fleet'
+`
+
+type SaveOrganizationOffboardingFleetPageParams struct {
+	Hosts       int64
+	RefsInvalid int64
+	Cursor      string
+	ID          uuid.UUID
+}
+
+// One finished page of the step fleet: the hosts it deleted, the references it skipped because they name no Fleet host
+// and the position after the page, in one statement, so a retried page never counts a host twice (plan M17 amendment
+// 2026-12-15 ac).
+func (q *Queries) SaveOrganizationOffboardingFleetPage(ctx context.Context, arg SaveOrganizationOffboardingFleetPageParams) error {
+	_, err := q.db.Exec(ctx, saveOrganizationOffboardingFleetPage,
+		arg.Hosts,
+		arg.RefsInvalid,
+		arg.Cursor,
+		arg.ID,
+	)
+	return err
+}
+
 const saveOrganizationOffboardingProgress = `-- name: SaveOrganizationOffboardingProgress :exec
 UPDATE organization
 SET offboarding_error_code = NULL,
@@ -1403,6 +1433,29 @@ func (q *Queries) StartOrganizationDeletion(ctx context.Context, arg StartOrgani
 		&i.DeletionIssueCursor,
 	)
 	return i, err
+}
+
+const storeOrganizationOffboardingErrorCode = `-- name: StoreOrganizationOffboardingErrorCode :execrows
+UPDATE organization SET offboarding_error_code = $1, updated_at = now()
+WHERE id = $2 AND status = 'deleting' AND offboarding_step = $3
+  AND offboarding_error_code IS DISTINCT FROM $1::text
+`
+
+type StoreOrganizationOffboardingErrorCodeParams struct {
+	ErrorCode *string
+	ID        uuid.UUID
+	Step      *string
+}
+
+// A failed attempt that removed nothing: stores the error code only when the stored one differs, read at failure time
+// (a saved page or batch of this attempt may have cleared it), so a repeated failure stays visible and an unchanged
+// one writes nothing.
+func (q *Queries) StoreOrganizationOffboardingErrorCode(ctx context.Context, arg StoreOrganizationOffboardingErrorCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, storeOrganizationOffboardingErrorCode, arg.ErrorCode, arg.ID, arg.Step)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const tombstoneOrganization = `-- name: TombstoneOrganization :one

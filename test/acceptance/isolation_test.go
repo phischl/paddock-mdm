@@ -44,6 +44,7 @@ func TestOrganizationIsolation(t *testing.T) {
 	seedGlobexRollout(t, w)
 	seedGlobexNotification(t, w)
 	seedGlobexSoftwareSource(t, w)
+	seedGlobexConfigSecret(t, w)
 	seedGlobexNetwork(t, w)
 	seedGlobexSoftwareCatalog(t, w)
 	seedGlobexSoftwareRequest(t, w)

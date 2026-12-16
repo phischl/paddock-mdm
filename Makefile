@@ -30,6 +30,15 @@ LIB_SH    := $(COMPOSE_DIR)/scripts/lib.sh
 lib_files  = $(shell sed -n 's/^$(1)="\(.*\)"$$/\1/p' $(LIB_SH))
 unexport SECRETS_DIR
 
+# The majors of the PostgreSQL pins (plan M23 decision 2), derived by lib.sh from versions.env as for ./paddock and
+# exported to every recipe: compose.backup.yaml hands them to pgBackRest. The instance guard of lib.sh is the stack
+# targets' business (dev_instance_guard), not this one's.
+PG_MAJORS          := $(shell env -u PADDOCK_INSTANCE bash -c '. $(LIB_SH) && echo "$$PADDOCK_PG_MAJOR $$AUTHENTIK_PG_MAJOR"')
+PADDOCK_PG_MAJOR   := $(word 1,$(PG_MAJORS))
+AUTHENTIK_PG_MAJOR := $(word 2,$(PG_MAJORS))
+$(if $(AUTHENTIK_PG_MAJOR),,$(error cannot derive PADDOCK_PG_MAJOR and AUTHENTIK_PG_MAJOR from $(COMPOSE_DIR)/versions.env))
+unexport PG_MAJORS
+
 # BACKUP=1 adds the backups (plan M15; compose.backup.yaml with the development wiring of compose.backup.dev.yaml).
 BACKUP_FILES := $(if $(BACKUP),$(call lib_files,DEV_BACKUP_FILES),)
 
@@ -294,6 +303,7 @@ test: ## Unit and integration tests (requires Docker)
 	bash $(COMPOSE_DIR)/scripts/fleet-bootstrap_test.sh
 	bash $(COMPOSE_DIR)/scripts/rabbitmq-definitions_test.sh
 	bash $(COMPOSE_DIR)/scripts/dev-instance_test.sh
+	bash $(COMPOSE_DIR)/scripts/pg-major_test.sh
 	bash test/vms/virtualbox/lib_test.sh
 	bash packaging/release_test.sh
 	bash packaging/maintainer-scripts_test.sh
@@ -357,7 +367,7 @@ dev-release-key: ## Generate the password-less development agent and revocation 
 	@mkdir -p $(RELEASE_KEY_DIR) && chmod 700 $(RELEASE_KEY_DIR)
 	@for key in minisign revoke-minisign; do \
 		if [ -f $(RELEASE_KEY_DIR)/$$key.pub ]; then echo "release key exists: $(RELEASE_KEY_DIR)/$$key.pub"; else \
-			($(MINISIGN) -G -W -p $(CURDIR)/$(RELEASE_KEY_DIR)/$$key.pub -s $(CURDIR)/$(RELEASE_KEY_DIR)/$$key.key </dev/null >/dev/null) && \
+			($(MINISIGN) -G -E -W -p $(CURDIR)/$(RELEASE_KEY_DIR)/$$key.pub -s $(CURDIR)/$(RELEASE_KEY_DIR)/$$key.key </dev/null >/dev/null) && \
 			chmod 644 $(RELEASE_KEY_DIR)/$$key.pub && chmod 600 $(RELEASE_KEY_DIR)/$$key.key && \
 			echo "created development release key $(RELEASE_KEY_DIR)/$$key.pub" || exit 1; fi; \
 	done
@@ -788,7 +798,8 @@ release-images: release-check ## Build and push the three images for RELEASE_PLA
 		case $$key in \
 			server) desc="Paddock server with the embedded portal: every role but the compiler, prod-check and the admin commands" ;; \
 			compiler) desc="Paddock compiler role: the server binary on Debian with visudo"; target="--target compiler" ;; \
-			pgbackrest) desc="pgBackRest for the backups of the Paddock databases"; dockerfile=$(COMPOSE_DIR)/pgbackrest/Dockerfile; set -- ;; \
+			pgbackrest) desc="pgBackRest for the backups of the Paddock databases"; dockerfile=$(COMPOSE_DIR)/pgbackrest/Dockerfile; \
+				set -- --build-arg PGBACKREST_VERSION=$(PGBACKREST_VERSION) ;; \
 		esac; \
 		tags=; for t in $(RELEASE_TAGS); do tags="$$tags -t $$repo:$$t"; done; \
 		run docker buildx build --platform $(RELEASE_PLATFORMS) --push $$target -f $$dockerfile "$$@" $(RELEASE_BUILDX_FLAGS) \
@@ -1245,7 +1256,8 @@ image-compiler: ## Build the compiler container image
 
 image-pgbackrest: ## Build the pgBackRest image of the backups (compose.backup.yaml)
 	docker build -f $(COMPOSE_DIR)/pgbackrest/Dockerfile \
-		--build-arg COMPILER_RUNTIME_IMAGE=$(COMPILER_RUNTIME_IMAGE) -t $(PGBACKREST_IMAGE) .
+		--build-arg COMPILER_RUNTIME_IMAGE=$(COMPILER_RUNTIME_IMAGE) --build-arg PGBACKREST_VERSION=$(PGBACKREST_VERSION) \
+		-t $(PGBACKREST_IMAGE) .
 
 scan-images: image image-compiler image-pgbackrest ## trivy: OS packages and Go binaries in the built images
 	mkdir -p $(TRIVY_CACHE)

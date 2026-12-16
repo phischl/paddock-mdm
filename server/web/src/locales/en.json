@@ -352,6 +352,7 @@
     "unsupported_compression": "The package's control archive uses a compression Paddock does not read. Build it with dpkg-deb -Zgzip or -Zzstd.",
     "repository_not_ready": "The repository's signing key is still being generated. Try again in a minute.",
     "in_use": "This item is still in use. Remove what uses it first.",
+    "limit_reached": "The organization has reached the limit for this kind of item. Remove one first.",
     "path_not_allowed": "This path is not allowed. Use a path below /etc/, /usr/local/etc/ or /opt/ outside the denied paths.",
     "unit_not_allowed": "This unit is not allowed. Units of Paddock, Himmelblau, Fleet, SSH, GDM and systemd itself are protected.",
     "fingerprint_mismatch": "The key's fingerprint does not match the one you entered.",
@@ -493,7 +494,9 @@
       "maintenance_window_changed": "{actor} set the maintenance window of the device group {name}",
       "maintenance_window_removed": "{actor} removed the maintenance window of the device group {name}",
       "reboot_policy_changed": "{actor} set the restart policy of the device group {name}: {mode, select, off {nothing happens} notify {users are told} other {devices restart after {deadline_days, number} days}}",
-      "reboot_policy_removed": "{actor} removed the restart policy of the device group {name}"
+      "reboot_policy_removed": "{actor} removed the restart policy of the device group {name}",
+      "desktop_policy_changed": "{actor} set the desktop policy of the device group {name}",
+      "desktop_policy_removed": "{actor} removed the desktop policy of the device group {name}"
     },
     "enrollment_token": {
       "created": "{actor} created the enrollment token {name}",
@@ -732,6 +735,7 @@
       "login_changed": "{actor} changed the login settings",
       "dms_changed": "{actor} {enabled, select, true {turned on the dead man's switch with a period of {period_days, number} days} other {turned off the dead man's switch}}",
       "reboot_changed": "{actor} changed the restart policy: {mode, select, off {nothing happens} notify {users are told} other {devices restart after {deadline_days, number} days}} when a restart is pending",
+      "desktop_changed": "{actor} changed the desktop policy",
       "updates_changed": "{actor} changed the update settings",
       "managed_files_changed": "{actor} changed the operator roots of the managed files",
       "watched_units_changed": "{actor} changed the watched units of the presence policy",
@@ -844,7 +848,8 @@
       "approved": "{actor} approved the change request of {requested_by} for {operation}",
       "rejected": "{actor} rejected the change request of {requested_by} for {operation}: {decision_reason}",
       "cancelled": "{actor} cancelled the change request for {operation}",
-      "expired": "{interrupted, select, true {The approved change request of {requested_by} for {operation} was interrupted before its change was executed} other {The change request of {requested_by} for {operation} expired without a decision}}"
+      "expired": "{interrupted, select, true {The approved change request of {requested_by} for {operation} was interrupted before its change was executed} other {The change request of {requested_by} for {operation} expired without a decision}}",
+      "outcome_unknown": "The outcome of the change request of {requested_by} for {operation}, approved by {approved_by}, was not recorded; the change may be in effect"
     }
   },
   "organizations": {
@@ -1003,6 +1008,7 @@
       "imported": "Agent {version} is published. Start its rollout from the release page.",
       "openRelease": "Open agent {version}",
       "problems": {
+        "invalid_request": "The release was refused. If the cause is a signature file, note that only Ed25519 minisign keys are supported and signature files are at most 4 KiB: create a key with `minisign -G -E` (Go tool v0.4+) or the reference minisign `-G`, and sign the release again.",
         "upstream_unavailable": "The artifact store did not answer. Nothing was rolled out; try the import again."
       }
     }
@@ -2928,7 +2934,8 @@
       "baseline_failed": "Baseline check failing",
       "fleetd_silent": "fleetd silent",
       "agent_binary_changed": "Agent binary unknown",
-      "reboot_overdue": "Restart overdue"
+      "reboot_overdue": "Restart overdue",
+      "bundle_too_large": "Configuration too large"
     },
     "action": {
       "stale_warning": "Open device",
@@ -2954,7 +2961,8 @@
       "baseline_failed": "Open device",
       "fleetd_silent": "Open device",
       "agent_binary_changed": "Open device",
-      "reboot_overdue": "Open device"
+      "reboot_overdue": "Open device",
+      "bundle_too_large": "Open device"
     },
     "more": "+{count}",
     "empty": {
@@ -4166,12 +4174,14 @@
       "codes": {
         "audience_truncated": "Too many users offered",
         "flatpak_forbidden": "Flatpak forbidden",
-        "flatpak_users_truncated": "Too many users targeted"
+        "flatpak_users_truncated": "Too many users targeted",
+        "bundle_too_large": "Configuration too large"
       },
       "text": {
         "audience_truncated": "The application is offered to {users} users on this device; the configuration carries the first {kept} by user name, so the others are not offered it.",
         "flatpak_forbidden": "{flatpak_ref} is left out on this device because an assignment forbids or uninstalls Flatpak there.",
         "flatpak_users_truncated": "{flatpak_ref} targets {users} users on this device; the configuration carries the first {kept} by user name.",
+        "bundle_too_large": "The next configuration of this device would be {bytes, number} bytes, more than the {limit, number} bytes the server publishes. It was not published: the device keeps its previous configuration until the managed files of the device are reduced.",
         "unknown": "The server shortened the configuration of this device ({code})."
       },
       "empty": {
@@ -4457,7 +4467,9 @@
     },
     "result": {
       "executed": "The change was carried out.",
-      "failed": "The change was approved but not carried out ({code})."
+      "failed": "The change was approved but not carried out ({code}).",
+      "outcomeUnknownChip": "Outcome unknown",
+      "outcomeUnknown": "The change was approved, but its outcome was not recorded: it may be in effect. Check the target before you request the change again."
     }
   },
   "approvalSettings": {

@@ -185,6 +185,30 @@ uc_item_env() {
   fi
 }
 
+# uc_item_authentik <new dir> <files>: Authentik 2026.11 refuses to start without a base URL (system setting, filled at
+# the upgrade only from AUTHENTIK_WEB__BASE_URL), so a Compose file set that leaves it empty would crash-loop an existing
+# installation. The audit host runs no Authentik; a bundle that pins an older Authentik needs no item.
+uc_item_authentik() {
+  local new="$1" files="$2" ref ver major minor f effective="" paths=()
+  ref="$(uc_versions_ref "$new" AUTHENTIK_IMAGE)"
+  ver="${ref#*:}"
+  [[ -n "$files" && "$ref" == *:* && "$ver" =~ ^([0-9]+)\.([0-9]+)\. ]] || return 0
+  major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}"
+  ((major > 2026 || (major == 2026 && minor >= 11))) || return 0
+  for f in $files; do paths+=("$new/$f"); done
+  grep -qE '^ *authentik-server:' "${paths[@]}" 2>/dev/null || return 0
+  for f in $files; do
+    # Compose merges the files in order and a later definition wins, an empty one included.
+    grep -qE '^ *AUTHENTIK_WEB__BASE_URL:' "$new/$f" || continue
+    effective="$(sed -n -E 's/^ *AUTHENTIK_WEB__BASE_URL: *//p' "$new/$f" | tail -n 1 | tr -d "\"'")"
+  done
+  if [[ -z "$effective" ]]; then
+    uc_add authentik FAIL "Authentik ${ver%%@*} needs a base URL and the Compose files of this bundle leave AUTHENTIK_WEB__BASE_URL empty: the server would not start; use the Compose files of the release that sets it"
+  else
+    uc_add authentik PASS "AUTHENTIK_WEB__BASE_URL is set by the Compose files of this bundle (Authentik ${ver%%@*} requires a base URL)"
+  fi
+}
+
 # uc_secret_paths <new dir> <files>: the effective .secrets/ path of every top-level secret; a later file overrides an
 # earlier one by name, as Compose merges them (compose.prod.yaml replaces the development release keys).
 uc_secret_paths() {
@@ -449,6 +473,7 @@ upgrade_check() {
   uc_item_notes "$new"
   uc_item_env "$new" "$old" "$files"
   uc_item_secrets "$new" "$old" "$files"
+  uc_item_authentik "$new" "$files"
   if [[ -n "$files" ]]; then
     while IFS= read -r ref; do [[ -z "$ref" ]] || refs+=("$ref"); done < <(uc_image_refs "$new" "$files")
   fi

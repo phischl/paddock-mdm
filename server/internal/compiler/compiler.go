@@ -45,7 +45,7 @@ import (
 
 var (
 	metricBundles = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "paddock_compiler_bundles_total", Help: "Compiled devices by result (new, unchanged, forced, failed, conflict, held).",
+		Name: "paddock_compiler_bundles_total", Help: "Compiled devices by result (new, unchanged, forced, failed, conflict, too_large).",
 	}, []string{"result"})
 	metricLatency = promauto.NewHistogram(prometheus.HistogramOpts{
 		Name: "paddock_compiler_latency_seconds", Help: "Time from the oldest state change of a batch to its published bundles.",
@@ -55,6 +55,14 @@ var (
 
 // CheckinIntervalS is the check-in interval written into every bundle.
 const CheckinIntervalS = 300
+
+// MaxEnvelopeBytes is the largest bundle envelope the compiler publishes (plan M22 decision 66): 4 MiB below the
+// agent's 16 MiB maxBundle, for what a rendered payload does not show (a second signature in a key rotation, future
+// envelope fields, the agent's memory peak).
+const MaxEnvelopeBytes = 12 << 20
+
+// envelopeOverhead bounds what dsse.Envelope.Encode adds to the base64 payload: payloadType, key ID and one signature.
+const envelopeOverhead = 1024
 
 // Signer signs with a Transit key (bao.Client).
 type Signer interface {
@@ -97,6 +105,9 @@ type Config struct {
 	// TicketLadder is the grid and keyring of pre-signed time tickets (ADR 0065); zero grid means production, nil
 	// keyring means no ladder is written.
 	TicketLadder devicecache.TicketLadder
+	// MaxEnvelopeBytes replaces MaxEnvelopeBytes when positive; only tests set it (plan M22 decision 66: never an
+	// environment variable).
+	MaxEnvelopeBytes int
 	// Secrets decrypts configuration secrets (Transit key config-secrets, plan M22 decision 19) to seal them to each
 	// device's key; nil fails every compile of a device whose resources name a secret not in its sealing cache.
 	Secrets CredentialDecrypter
@@ -124,6 +135,14 @@ type Compiler struct {
 	// keysDigest is the digest of the keys object and the revocation section the last complete reconcile saw (owned
 	// by RunReconcile).
 	keysDigest [32]byte
+	// recompileDue are the organizations whose org-scope recompile for the current keysDigest has not succeeded yet
+	// (owned by RunReconcile).
+	recompileDue map[uuid.UUID]bool
+	// handedOverMu guards handedOver: the dirty organizations of consumer sessions that ended (a reconnect, a broker
+	// restart, a handover to another consumer). Their state changes were acknowledged, so the next reconcile round
+	// recompiles them (decisions-alpha13 §M24, PDK-1186 review 4).
+	handedOverMu sync.Mutex
+	handedOver   map[uuid.UUID]bool
 	// iconsMu guards iconsStored, the object keys of the catalog icons this process knows are in the bucket.
 	iconsMu     sync.Mutex
 	iconsStored map[string]bool
@@ -150,7 +169,7 @@ type Compiler struct {
 	ladderRecheck func(ctx context.Context, org uuid.UUID) (laddered bool, err error)
 	// secretUses names the configuration secrets of a rendered bundle (bundleSecretUses); tests replace it to reference
 	// secrets before a section does.
-	secretUses func(device uuid.UUID, b *bundle.Bundle) []secretUse
+	secretUses func(device uuid.UUID, b *bundle.Bundle, shadowedWiFi map[string][]string) []secretUse
 }
 
 // New creates a compiler.
@@ -158,6 +177,9 @@ func New(pool *db.OrgPool, signer Signer, store Store, cache *devicecache.Cache,
 	cfg.AuthentikURL = strings.TrimRight(cfg.AuthentikURL, "/")
 	if cfg.TicketLadder.Grid <= 0 {
 		cfg.TicketLadder = devicecache.LadderFor(false, cfg.TicketLadder.Keyring)
+	}
+	if cfg.MaxEnvelopeBytes <= 0 {
+		cfg.MaxEnvelopeBytes = MaxEnvelopeBytes
 	}
 	c := &Compiler{pool: pool, signer: signer, store: store, cache: cache, cfg: cfg, now: time.Now, iconsStored: map[string]bool{},
 		approvalAgent: approvalAgent, writeBatch: writeBatchSize,
@@ -239,6 +261,9 @@ type rendered struct {
 	warnings []compileWarning
 	// icons are the catalog icons the bundle names, by entry ID (architect decision A10-14).
 	icons map[string]catalogIcon
+	// tooLarge: the bundle exceeded MaxEnvelopeBytes and is not published; warnings holds only bundle_too_large
+	// (plan M22 decisions 66 and 67).
+	tooLarge bool
 	// sealed are the bundle's configuration secrets with the sealing cache rows to write when it is committed.
 	sealed sealedSecrets
 }
@@ -321,6 +346,9 @@ func (c *Compiler) readInputs(ctx context.Context, org uuid.UUID, events []state
 			return err
 		}
 		if in.keys.Reboot, err = loadReboot(ctx, q); err != nil {
+			return err
+		}
+		if in.keys.Desktop, err = loadDesktop(ctx, q); err != nil {
 			return err
 		}
 		if in.keys.Disk, err = loadDisk(ctx, q); err != nil {
@@ -459,7 +487,7 @@ func (c *Compiler) compileOrgOnce(ctx context.Context, org uuid.UUID, events []s
 		if failure != nil {
 			failures = append(failures, *failure)
 		} else {
-			warnings[t.id] = deviceWarnings{seq: t.seq, warnings: r.warnings}
+			warnings[t.id] = deviceWarnings{seq: t.seq, warnings: r.warnings, tooLarge: r.tooLarge}
 		}
 		// A blocked device is recorded too: its compile was attempted with these values, and the failure is
 		// recorded once, not on every reconcile round.
@@ -669,7 +697,8 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 			keys.Software = overlay.applySoftware(keys.Software)
 		}
 	}
-	resources, err := managedconfig.Resources(defs.Resolve(groups))
+	effective, fileWarnings := gateFiles(defs.Resolve(groups), t.agent)
+	resources, err := managedconfig.Resources(effective)
 	if err != nil {
 		return rendered{}, false, nil, err
 	}
@@ -679,8 +708,10 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 	var updatesSection *bundle.UpdatesSpec
 	var diskSection *bundle.DiskSpec
 	var rebootSection *bundle.Reboot
+	var desktopSection *bundle.Desktop
 	var softwareSection *bundle.SoftwareSpec
 	var networkSection *bundle.Network
+	var shadowedWiFi map[string][]string
 	var warnings []compileWarning
 	agent := bundle.AgentCfg{CheckinIntervalS: CheckinIntervalS}
 	if t.v2 {
@@ -723,18 +754,26 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 			windows = keys.Software.deviceWindows(ctx, t.id, groups)
 		}
 		rebootSection = keys.Reboot.section(groups, t.agent, windows)
-		// The section names configuration secrets, so only an agent that reads them gets it (plan M22 decision 29).
-		if !buildinfo.OlderRelease(t.agent, secretsAgent) {
-			var networkWarnings []compileWarning
-			networkSection, networkWarnings, err = keys.Network.section(t.id, groups)
-			warnings = append(warnings, networkWarnings...)
+		desktopSection = keys.Desktop.section(groups, t.agent)
+		var networkWarnings []compileWarning
+		networkSection, shadowedWiFi, networkWarnings, err = keys.Network.section(t.id, groups)
+		switch {
+		case buildinfo.OlderRelease(t.agent, secretsAgent):
+			// The section names configuration secrets, so only an agent that reads them gets it (plan M22 decision 29).
+			// Its uses still reach sealSecrets, which drops each with secrets_unsupported and never carries it, so the
+			// device shows why it has none (decisions 23 and 87); the section itself is removed after sealing.
 			if err != nil {
-				return rendered{}, false, &renderFailure{device: t.id, reason: err.Error() +
-					"; the device keeps its previous bundle until the network profiles are fixed"}, nil
+				networkSection, shadowedWiFi = nil, nil
 			}
+		case err != nil:
+			return rendered{}, false, &renderFailure{device: t.id, reason: err.Error() +
+				"; the device keeps its previous bundle until the network profiles are fixed"}, nil
+		default:
+			warnings = append(warnings, networkWarnings...)
 		}
 		bundle.SortResources(resources)
 	}
+	warnings = append(fileWarnings, warnings...)
 	b := bundle.Bundle{
 		SchemaVersion: schema, BundleVersion: t.seq + 1, DeviceID: t.id.String(),
 		OrganizationID: org.String(), IssuedAt: c.now().UTC().Truncate(time.Second),
@@ -749,18 +788,17 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		b.Watch = v2.Watch
 		b.Software = softwareSection
 		b.Reboot = rebootSection
+		b.Desktop = desktopSection
 		b.Network = networkSection
 	}
-	sealed, err := c.sealSecrets(ctx, org, t, c.secretUses(t.id, &b), secrets)
+	sealed, err := c.sealSecrets(ctx, org, t, c.secretUses(t.id, &b, shadowedWiFi), secrets)
 	if err != nil {
 		return rendered{}, false, nil, err
 	}
-	warnings = append(warnings, sealed.warnings...)
-	if len(sealed.held) > 0 {
-		// The device keeps its current bundle: publishing would remove a resource it must not lose (secretUse.hold).
-		metricBundles.WithLabelValues("held").Inc()
-		return rendered{device: t.id, warnings: append(warnings, sealed.held...)}, false, nil, nil
+	if buildinfo.OlderRelease(t.agent, secretsAgent) {
+		b.Network = nil
 	}
+	warnings = append(warnings, sealed.warnings...)
 	b.Secrets = sealed.list
 	content, err := bundle.ContentSHA256(b)
 	if err != nil {
@@ -774,6 +812,15 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 	payload, err := bundle.Encode(b)
 	if err != nil {
 		return rendered{}, false, nil, err
+	}
+	// The guard runs only here, after the unchanged-hash skip: a bundle the device already holds passed it when it was
+	// published (plan M22 decision 67). The other warnings are dropped: they describe a bundle no device holds.
+	if bound := base64.StdEncoding.EncodedLen(len(payload)) + envelopeOverhead; bound > c.cfg.MaxEnvelopeBytes {
+		metricBundles.WithLabelValues("too_large").Inc()
+		slog.WarnContext(ctx, "bundle exceeds the publishable size; the device keeps its previous bundle", "organization_id", org,
+			"device_id", t.id, "bytes", bound, "limit", c.cfg.MaxEnvelopeBytes)
+		return rendered{device: t.id, tooLarge: true, warnings: []compileWarning{{code: WarningBundleTooLarge,
+			params: map[string]any{"bytes": bound, "limit": c.cfg.MaxEnvelopeBytes}}}}, false, nil, nil
 	}
 	return rendered{device: t.id, oldSeq: t.seq, schema: schema, content: content, payload: payload, omitted: omitted,
 		forced: unchanged, rollout: rollout, warnings: warnings, icons: keys.Software.bundleIcons(b.Software), sealed: sealed}, true, nil, nil
@@ -794,6 +841,8 @@ type v2Trust struct {
 	Updates *orgUpdates `json:"-"`
 	// Reboot is the organization's reboot policy and its groups' overrides (ADR 0058), not part of the digest.
 	Reboot *orgReboot `json:"-"`
+	// Desktop is the organization's desktop policy and its groups' overrides (ADR 0062), not part of the digest.
+	Desktop *orgDesktop `json:"-"`
 	// Disk is the organization's disk unlock mode and its groups' overrides (plan M8d decision 46), not part of the
 	// digest.
 	Disk *orgDisk `json:"-"`
@@ -857,6 +906,9 @@ func (c *Compiler) publish(ctx context.Context, org uuid.UUID, todo []rendered) 
 		env, err := dsse.New(bundle.PayloadType, r.payload, dsse.Signature{
 			KeyID: bundlesign.KeyID(sigs[i].KeyVersion), Sig: base64.StdEncoding.EncodeToString(sigs[i].Value),
 		}).Encode()
+		if err == nil && len(env) > c.cfg.MaxEnvelopeBytes {
+			err = fmt.Errorf("envelope of %d bytes exceeds the limit of %d", len(env), c.cfg.MaxEnvelopeBytes)
+		}
 		for _, ic := range r.icons {
 			if err == nil {
 				err = iconErrs[ic.sha256]
@@ -957,7 +1009,7 @@ func (c *Compiler) commit(ctx context.Context, org uuid.UUID, r rendered, envelo
 		}); err != nil {
 			return err
 		}
-		if err := recordSealed(ctx, q, r); err != nil {
+		if err := recordSealed(ctx, q, org, r); err != nil {
 			return err
 		}
 		// The upload stays inside the transaction: the row lock on bundle_seq is what keeps a concurrent compile from

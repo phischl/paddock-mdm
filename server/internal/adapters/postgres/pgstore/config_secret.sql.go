@@ -7,6 +7,7 @@ package pgstore
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,6 +33,30 @@ func (q *Queries) CountConfigSecrets(ctx context.Context, arg CountConfigSecrets
 	return count, err
 }
 
+const countConfigSecretsPresent = `-- name: CountConfigSecretsPresent :one
+SELECT count(*) FROM config_secret WHERE id = ANY($1::uuid[])
+`
+
+// How many of the secrets still exist, read after LockConfigSecretsForPublish.
+func (q *Queries) CountConfigSecretsPresent(ctx context.Context, ids []uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countConfigSecretsPresent, ids)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countDevicesPublishingSecret = `-- name: CountDevicesPublishingSecret :one
+SELECT count(DISTINCT device_id) FROM device_published_secret_use WHERE secret_ids @> ARRAY[$1::uuid]
+`
+
+// The devices whose published bundle still names the secret (plan M22 decision 89a).
+func (q *Queries) CountDevicesPublishingSecret(ctx context.Context, secretID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countDevicesPublishingSecret, secretID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteConfigSecret = `-- name: DeleteConfigSecret :execrows
 DELETE FROM config_secret WHERE id = $1
 `
@@ -42,6 +67,21 @@ func (q *Queries) DeleteConfigSecret(ctx context.Context, id uuid.UUID) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteDevicePublishedSecretUsesExcept = `-- name: DeleteDevicePublishedSecretUsesExcept :exec
+DELETE FROM device_published_secret_use WHERE device_id = $1 AND NOT (resource_id = ANY($2::text[]))
+`
+
+type DeleteDevicePublishedSecretUsesExceptParams struct {
+	DeviceID uuid.UUID
+	Keep     []string
+}
+
+// Removes the copies of the resources a device's new bundle no longer contains.
+func (q *Queries) DeleteDevicePublishedSecretUsesExcept(ctx context.Context, arg DeleteDevicePublishedSecretUsesExceptParams) error {
+	_, err := q.db.Exec(ctx, deleteDevicePublishedSecretUsesExcept, arg.DeviceID, arg.Keep)
+	return err
 }
 
 const deleteDeviceSealedSecretsExcept = `-- name: DeleteDeviceSealedSecretsExcept :exec
@@ -248,6 +288,46 @@ func (q *Queries) ListConfigSecretsForCompile(ctx context.Context) ([]ListConfig
 	return items, nil
 }
 
+const listDevicePublishedSecretUses = `-- name: ListDevicePublishedSecretUses :many
+
+SELECT device_id, resource_id, spec, secret_ids FROM device_published_secret_use
+WHERE device_id = ANY($1::uuid[]) ORDER BY device_id, resource_id
+`
+
+type ListDevicePublishedSecretUsesRow struct {
+	DeviceID   uuid.UUID
+	ResourceID string
+	Spec       json.RawMessage
+	SecretIds  []uuid.UUID
+}
+
+// The copies of the published resources that name a secret (plan M22 decision 89).
+// The copies of the devices a compile renders, read in its one snapshot.
+func (q *Queries) ListDevicePublishedSecretUses(ctx context.Context, ids []uuid.UUID) ([]ListDevicePublishedSecretUsesRow, error) {
+	rows, err := q.db.Query(ctx, listDevicePublishedSecretUses, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDevicePublishedSecretUsesRow{}
+	for rows.Next() {
+		var i ListDevicePublishedSecretUsesRow
+		if err := rows.Scan(
+			&i.DeviceID,
+			&i.ResourceID,
+			&i.Spec,
+			&i.SecretIds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDeviceSealedSecrets = `-- name: ListDeviceSealedSecrets :many
 SELECT device_id, secret_id, secret_version, device_key_sha256, enc, ciphertext FROM device_sealed_secret
 WHERE device_id = ANY($1::uuid[]) ORDER BY device_id, secret_id
@@ -290,6 +370,70 @@ func (q *Queries) ListDeviceSealedSecrets(ctx context.Context, ids []uuid.UUID) 
 	return items, nil
 }
 
+const listDevicesPublishingSecret = `-- name: ListDevicesPublishingSecret :many
+SELECT d.id, d.hostname FROM device d
+WHERE EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND u.secret_ids @> ARRAY[$1::uuid])
+ORDER BY d.hostname, d.id
+LIMIT $2
+`
+
+type ListDevicesPublishingSecretParams struct {
+	SecretID uuid.UUID
+	MaxRows  int32
+}
+
+type ListDevicesPublishingSecretRow struct {
+	ID       uuid.UUID
+	Hostname string
+}
+
+// The first devices by hostname whose published bundle still names the secret, for the problem detail of a refused
+// deletion.
+func (q *Queries) ListDevicesPublishingSecret(ctx context.Context, arg ListDevicesPublishingSecretParams) ([]ListDevicesPublishingSecretRow, error) {
+	rows, err := q.db.Query(ctx, listDevicesPublishingSecret, arg.SecretID, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDevicesPublishingSecretRow{}
+	for rows.Next() {
+		var i ListDevicesPublishingSecretRow
+		if err := rows.Scan(&i.ID, &i.Hostname); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockConfigSecretForDelete = `-- name: LockConfigSecretForDelete :exec
+SELECT pg_advisory_xact_lock(hashtextextended('config_secret:' || CAST($1::uuid AS text), 0))
+`
+
+// The exclusive lock conflicts with the shared ones of LockConfigSecretsForPublish, so a deletion and a compile that
+// publishes the secret serialize: the deletion sees the copies the compile committed, or the compile sees the secret
+// gone (PDK-1186 review 4). An advisory lock, because a row lock would need UPDATE on config_secret, which the
+// compiler must not hold.
+func (q *Queries) LockConfigSecretForDelete(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockConfigSecretForDelete, id)
+	return err
+}
+
+const lockConfigSecretsForPublish = `-- name: LockConfigSecretsForPublish :exec
+SELECT count(pg_advisory_xact_lock_shared(hashtextextended('config_secret:' || CAST(i AS text), 0)))
+FROM (SELECT i FROM unnest($1::uuid[]) AS i ORDER BY i) ordered
+`
+
+// Locks the secrets a bundle about to be committed carries against their deletion until the commit (shared, in ID
+// order).
+func (q *Queries) LockConfigSecretsForPublish(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockConfigSecretsForPublish, ids)
+	return err
+}
+
 const replaceConfigSecretValue = `-- name: ReplaceConfigSecretValue :one
 UPDATE config_secret SET ciphertext = $1, version = version + 1, updated_at = now()
 WHERE id = $2
@@ -320,6 +464,31 @@ func (q *Queries) ReplaceConfigSecretValue(ctx context.Context, arg ReplaceConfi
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const upsertDevicePublishedSecretUse = `-- name: UpsertDevicePublishedSecretUse :exec
+INSERT INTO device_published_secret_use (organization_id, device_id, resource_id, spec, secret_ids)
+VALUES ($1, $2, $3, $4, $5::uuid[])
+ON CONFLICT (device_id, resource_id) DO UPDATE SET spec = excluded.spec, secret_ids = excluded.secret_ids
+`
+
+type UpsertDevicePublishedSecretUseParams struct {
+	OrganizationID uuid.UUID
+	DeviceID       uuid.UUID
+	ResourceID     string
+	Spec           json.RawMessage
+	SecretIds      []uuid.UUID
+}
+
+func (q *Queries) UpsertDevicePublishedSecretUse(ctx context.Context, arg UpsertDevicePublishedSecretUseParams) error {
+	_, err := q.db.Exec(ctx, upsertDevicePublishedSecretUse,
+		arg.OrganizationID,
+		arg.DeviceID,
+		arg.ResourceID,
+		arg.Spec,
+		arg.SecretIds,
+	)
+	return err
 }
 
 const upsertDeviceSealedSecret = `-- name: UpsertDeviceSealedSecret :exec

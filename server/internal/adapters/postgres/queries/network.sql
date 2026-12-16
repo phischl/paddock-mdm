@@ -25,6 +25,19 @@ DELETE FROM network_ca_certificate WHERE id = @id;
 -- The Wi-Fi profiles whose EAP settings name the CA certificate; the CA cannot be deleted while there are any.
 SELECT count(*) FROM network_wifi_profile WHERE eap->>'ca_certificate_id' = @ca_certificate_id::text;
 
+-- name: CountDevicesPublishingCA :one
+-- The devices whose published bundle still carries the CA certificate in the stored copy of a Wi-Fi profile (plan M22
+-- decision 89); the CA cannot be deleted while there are any.
+SELECT count(DISTINCT device_id) FROM device_published_secret_use WHERE spec -> 'ca' ->> 'id' = @ca_certificate_id::text;
+
+-- name: ListDevicesPublishingCA :many
+-- The first devices by hostname whose published bundle still carries the CA certificate, for the problem detail of a
+-- refused deletion.
+SELECT d.id, d.hostname FROM device d
+WHERE EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND u.spec -> 'ca' ->> 'id' = @ca_certificate_id::text)
+ORDER BY d.hostname, d.id
+LIMIT @max_rows;
+
 -- name: InsertNetworkWiFiProfile :one
 INSERT INTO network_wifi_profile (id, organization_id, device_group_id, name, ssid, hidden, autoconnect, security,
   psk_secret_id, eap, updated_by)

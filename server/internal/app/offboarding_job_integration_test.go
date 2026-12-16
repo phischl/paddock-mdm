@@ -53,16 +53,20 @@ func (f *fakeOffboardIdentity) DeleteOrganization(_ context.Context, slug string
 	return ports.OrgIdentityDeletion{Groups: n}, nil
 }
 
-// fakeOffboardFleet is Fleet's host deletion.
+// fakeOffboardFleet is Fleet's host deletion; errs answers a reference with its error instead of deleting the host.
 type fakeOffboardFleet struct {
 	mu      sync.Mutex
 	hosts   map[string]bool
 	deleted []string
+	errs    map[string]error
 }
 
 func (f *fakeOffboardFleet) DeleteHost(_ context.Context, ref ports.HostRef) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.errs[string(ref)]; err != nil {
+		return err
+	}
 	delete(f.hosts, string(ref))
 	f.deleted = append(f.deleted, string(ref))
 	return nil

@@ -200,7 +200,15 @@
         "mode": { "type": "string", "pattern": "^0[0-7]{3}$", "default": "0644" },
         "owner": { "type": "string", "default": "root" },
         "group": { "type": "string", "default": "root" },
-        "content": { "type": "string", "description": "UTF-8 text, at most 64 KiB." }
+        "content": { "type": "string", "description": "UTF-8 text, at most 64 KiB (content_encoding text), or the standard base64 of at most 512 KiB without line breaks (base64)." },
+        "content_encoding": { "type": "string", "enum": ["text", "base64"], "default": "text", "description": "How content holds the file; base64 content is sensitive, at most 512 KiB decoded per file, 32 such files and 4 MiB decoded in total per organization." },
+        "triggers": {
+          "description": "Reactions the agent runs when the file changes, each once: systemd_daemon_reload, update_ca_certificates, dconf_update, reload_unit:<unit>, restart_unit:<unit>; same rules as the managed file endpoints. A file with triggers is sensitive.",
+          "type": "array",
+          "maxItems": 4,
+          "items": { "type": "string" },
+          "default": []
+        }
       }
     },
     "managedUnit": {

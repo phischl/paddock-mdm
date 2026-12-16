@@ -6,7 +6,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -341,8 +344,17 @@ func TestConfigSecretsKey(t *testing.T) {
 	if _, err := compiler.DecryptContext(ctx, key, org, bao.ConfigSecretField(uuid.New()), ct); !errors.Is(err, bao.ErrRefused) {
 		t.Fatalf("the ciphertext under another secret's ID: %v, want ErrRefused", err)
 	}
-	if _, err := api.DecryptContext(ctx, key, org, bao.ConfigSecretField(id), ct); !errors.Is(err, bao.ErrRefused) {
-		t.Fatalf("the api's decrypt: %v, want ErrRefused", err)
+	// A 403 is not permanent: it may be a revoked token or a policy being rewritten (fix round 3).
+	if _, err := api.DecryptContext(ctx, key, org, bao.ConfigSecretField(id), ct); err == nil || errors.Is(err, bao.ErrRefused) {
+		t.Fatalf("the api's decrypt: %v, want a transient error", err)
+	}
+	// A missing Transit key: OpenBao answers 400 "encryption key not found", which is an operator's omission (transient).
+	root, err := bao.NewWithToken(b.Addr, "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.DecryptContext(ctx, "no-such-key", org, bao.ConfigSecretField(id), ct); err == nil || errors.Is(err, bao.ErrRefused) {
+		t.Fatalf("a missing key: %v, want a transient error", err)
 	}
 	unreachable, err := bao.NewWithToken("http://127.0.0.1:1", "t")
 	if err != nil {
@@ -361,5 +373,74 @@ func TestConfigSecretField(t *testing.T) {
 	id := uuid.MustParse("{7D0A3C1E-ABCD-4000-8000-00000000000A}")
 	if got := bao.ConfigSecretField(id); got != "config_secret:7d0a3c1e-abcd-4000-8000-00000000000a" {
 		t.Fatalf("field %q", got)
+	}
+}
+
+// TestDecryptContextStatus (PDK-1186 fix rounds 3 and 3b): only a 400 is ErrRefused, unless it says the Transit key
+// does not exist (an operator's omission, transient); a 403 logs in again and retries once, and
+// a 403 that persists, a 412, a 429, a 404 and a 5xx are transient errors. The OpenBao client itself retries 412,
+// 429 and 5xx twice (api.DefaultConfig MaxRetries), hence three requests for those.
+func TestDecryptContextStatus(t *testing.T) {
+	plain := base64.StdEncoding.EncodeToString([]byte("v"))
+	for name, tc := range map[string]struct {
+		statuses   []int // answers of transit/decrypt in order; 200 answers the plaintext
+		keyMissing bool  // the 400 says the Transit key does not exist
+		refused    bool
+		ok         bool
+		logins     int
+		decryption int
+	}{
+		"400":             {statuses: []int{400}, refused: true, logins: 1, decryption: 1},
+		"400 key missing": {statuses: []int{400}, keyMissing: true, logins: 1, decryption: 1},
+		"403 then 200":    {statuses: []int{403, 200}, ok: true, logins: 2, decryption: 2},
+		"403 twice":       {statuses: []int{403, 403}, logins: 2, decryption: 2},
+		"412":             {statuses: []int{412}, logins: 1, decryption: 3},
+		"429":             {statuses: []int{429}, logins: 1, decryption: 3},
+		"404":             {statuses: []int{404}, logins: 1, decryption: 1},
+		"503 (sealed)":    {statuses: []int{503}, logins: 1, decryption: 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			logins, decryptions := 0, 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/v1/auth/approle/login":
+					logins++
+					fmt.Fprintf(w, `{"auth":{"client_token":"t%d","lease_duration":3600}}`, logins)
+				case "/v1/transit/decrypt/config-secrets":
+					status := tc.statuses[min(decryptions, len(tc.statuses)-1)]
+					decryptions++
+					if status != http.StatusOK {
+						w.WriteHeader(status)
+						if tc.keyMissing {
+							fmt.Fprint(w, `{"errors":["encryption key not found"]}`)
+						} else {
+							fmt.Fprint(w, `{"errors":["no"]}`)
+						}
+						return
+					}
+					fmt.Fprintf(w, `{"data":{"plaintext":%q}}`, plain)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			c, err := bao.New(srv.URL, "role", "id")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.DecryptContext(context.Background(), "config-secrets", uuid.New(), bao.ConfigSecretField(uuid.New()), "vault:v1:x")
+			if tc.ok != (err == nil) || tc.refused != errors.Is(err, bao.ErrRefused) {
+				t.Fatalf("err %v, want ok %t refused %t", err, tc.ok, tc.refused)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if logins != tc.logins || decryptions != tc.decryption {
+				t.Fatalf("%d logins and %d decryptions, want %d and %d", logins, decryptions, tc.logins, tc.decryption)
+			}
+		})
 	}
 }

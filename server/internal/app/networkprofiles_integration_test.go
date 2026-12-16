@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"strings"
@@ -281,4 +282,90 @@ func TestNetworkProfileReferences(t *testing.T) {
 	if err := w.groups.Delete(w.admin, group); err != nil {
 		t.Fatalf("delete an unnamed group: %v", err)
 	}
+}
+
+// carryCA records that a device of org, named hostname, published a Wi-Fi copy that names the CA certificate ca (plan
+// M22 decision 89), and returns the device.
+func (w networkWorld) carryCA(t *testing.T, org uuid.UUID, hostname string, ca uuid.UUID) uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	dev := uuid.Must(uuid.NewV7())
+	if _, err := w.super.Exec(ctx, "INSERT INTO device (id, organization_id, hostname, state) VALUES ($1, $2, $3, 'active')",
+		dev, org, hostname); err != nil {
+		t.Fatal(err)
+	}
+	spec := fmt.Sprintf(`{"id":%q,"name":"corp","ca":{"id":%q,"name":"corp-ca","pem":"x"}}`, uuid.NewString(), ca.String())
+	if _, err := w.super.Exec(ctx, `INSERT INTO device_published_secret_use (organization_id, device_id, resource_id, spec, secret_ids)
+		VALUES ($1, $2, $3, $4::jsonb, '{}')`, org, dev, "network:wifi:"+uuid.NewString(), spec); err != nil {
+		t.Fatal(err)
+	}
+	return dev
+}
+
+// TestNetworkCADeletePublished is plan M22 decision 89 with the main addendum of 2026-12-15: a CA certificate that a
+// device's published Wi-Fi copy still carries is not deleted, also once no Wi-Fi profile names it. The 409 in_use counts
+// the devices, names the first, gives the device list filter and the way out; the delete succeeds once the devices were
+// compiled without it. Another organization's copy naming the ID never blocks, and another organization's CA is
+// not_found.
+func TestNetworkCADeletePublished(t *testing.T) {
+	w := newNetworkWorld(t)
+	ca, err := w.n.CreateCACertificate(w.admin, app.CAInput{Name: "corp-ca", PEM: caPEM(t, true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var devs []uuid.UUID
+	for _, h := range []string{"ca-f", "ca-e", "ca-d", "ca-c", "ca-b", "ca-a"} {
+		devs = append(devs, w.carryCA(t, w.org, h, ca.ID))
+	}
+	err = w.n.DeleteCACertificate(w.admin, ca.ID)
+	expectNetworkProblem(t, "delete a carried CA", err, "in_use", http.StatusConflict)
+	var p *problem.Error
+	if errors.As(err, &p) {
+		for _, want := range []string{"6 devices", "ca-a, ca-b, ca-c, ca-d, ca-e and 1 more",
+			"/api/v1/devices?ca_certificate_id=" + ca.ID.String(), "secrets_carried", "encryption key", "audience"} {
+			if !strings.Contains(p.Detail, want) {
+				t.Errorf("the detail does not say %q: %s", want, p.Detail)
+			}
+		}
+	}
+	listed, err := app.NewDevices(w.runner, w.orgPool, nil).List(stepped(w.org, principal.RoleOrgAuditor),
+		app.DeviceQuery{Page: app.ListPage{Sort: "hostname", Limit: 25}, CACertificateID: &ca.ID})
+	if err != nil || listed.Count != 6 || listed.Items[0].Device.Hostname != "ca-a" {
+		t.Fatalf("the device list filter: %d devices, %v", listed.Count, err)
+	}
+	if got, err := w.n.GetCACertificate(w.admin, ca.ID); err != nil || got.ID != ca.ID {
+		t.Fatalf("the CA after the refused delete: %+v, %v", got, err)
+	}
+
+	if _, err := w.super.Exec(context.Background(), "DELETE FROM device_published_secret_use WHERE device_id = ANY($1)", devs); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.n.DeleteCACertificate(w.admin, ca.ID); err != nil {
+		t.Fatalf("delete after the recompile: %v", err)
+	}
+
+	other := w.otherOrg(t)
+	mine, err := w.n.CreateCACertificate(w.admin, app.CAInput{Name: "guest-ca", PEM: caPEM(t, true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.carryCA(t, other, "foreign-host", mine.ID)
+	listed, err = app.NewDevices(w.runner, w.orgPool, nil).List(stepped(w.org, principal.RoleOrgAuditor),
+		app.DeviceQuery{Page: app.ListPage{Sort: "hostname", Limit: 25}, CACertificateID: &mine.ID})
+	if err != nil || listed.Count != 0 {
+		t.Fatalf("the filter crossed organizations: %d devices, %v", listed.Count, err)
+	}
+	if err := w.n.DeleteCACertificate(w.admin, mine.ID); err != nil {
+		t.Fatalf("another organization's copy blocked the delete: %v", err)
+	}
+	foreign := stepped(other, principal.RoleOrgAdmin)
+	theirs, err := w.n.CreateCACertificate(foreign, app.CAInput{Name: "their-ca", PEM: caPEM(t, true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.carryCA(t, other, "their-host", theirs.ID)
+	err = w.n.DeleteCACertificate(w.admin, theirs.ID)
+	expectNetworkProblem(t, "delete another organization's CA", err, "not_found", http.StatusNotFound)
+	err = w.n.DeleteCACertificate(foreign, theirs.ID)
+	expectNetworkProblem(t, "the other organization's own delete", err, "in_use", http.StatusConflict)
 }

@@ -82,3 +82,6 @@ var ComplianceMetricsIn = complianceMetricsIn
 
 // SetClock replaces the clock of the compliance dashboard.
 func (c *ComplianceDashboard) SetClock(now func() time.Time) { c.now = now }
+
+// SetEnrichBatch shortens the devices of one enrichment transaction for tests with more devices than one batch.
+func (o *OSV) SetEnrichBatch(n int32) { o.batch = n }

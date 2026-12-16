@@ -417,6 +417,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/device-groups/{id}/desktop-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. The group's desktop policy override (ADR 0062). 404 not_found when the group has none, is unknown or is another organization's. */
+        get: operations["getDeviceGroupDesktopPolicy"];
+        /**
+         * @description Roles: org_admin, org_operator. Sets or replaces the group's desktop policy (ADR 0062, plan M22 decision 37). A
+         *     device takes the strictest value of the organization's row and the rows of its groups: the smallest
+         *     idle_lock_minutes and every restriction that any enabled row sets. A row that is not enabled counts for nothing.
+         *     Ranges as in PUT /api/v1/settings/desktop; a group row without idle_lock_minutes leaves the idle lock to the
+         *     other rows. An unknown group or another organization's is 404 not_found. The group's devices are recompiled.
+         */
+        put: operations["setDeviceGroupDesktopPolicy"];
+        post?: never;
+        /** @description Roles: org_admin, org_operator. Removes the group's desktop policy: its devices follow the organization's settings and their other groups again. 404 not_found when the group has none. */
+        delete: operations["deleteDeviceGroupDesktopPolicy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/audit-events": {
         parameters: {
             query?: never;
@@ -1641,8 +1668,12 @@ export interface paths {
         get: operations["listManagedFiles"];
         put?: never;
         /**
-         * @description Roles: org_admin, org_operator. A file on a sensitive path needs org_admin (403 forbidden) and a step-up
-         *     (403 step_up_required); a denied path is 422 path_not_allowed (see ManagedFileCreate.path).
+         * @description Roles: org_admin, org_operator. A file on a sensitive path, with triggers or with base64 content needs org_admin
+         *     (403 forbidden) and a step-up (403 step_up_required); a denied path is 422 path_not_allowed (see
+         *     ManagedFileCreate.path); invalid base64 content, triggers or CA certificates are 422 invalid_request; a 33rd
+         *     file with base64 content in the organization, or one that brings the organization's base64 files above 4 MiB
+         *     decoded in total, is 409 limit_reached. The request body may be up to 1 MiB (base64 content decodes to at
+         *     most 512 KiB).
          */
         post: operations["createManagedFile"];
         delete?: never;
@@ -1669,9 +1700,11 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * @description Roles: org_admin, org_operator. The scope (device_group_id) cannot be changed. A file on a sensitive path
-         *     afterwards, or any change of a file that was on one, needs org_admin (403 forbidden) and a step-up (403
-         *     step_up_required).
+         * @description Roles: org_admin, org_operator. The scope (device_group_id) cannot be changed. A file that is sensitive
+         *     afterwards (path, triggers or base64 content), or any change of a file that was, needs org_admin (403
+         *     forbidden) and a step-up (403 step_up_required). The rules of ManagedFileCreate apply to content,
+         *     content_encoding and triggers (422 invalid_request, 409 limit_reached). The request body may be up to 1 MiB
+         *     (base64 content decodes to at most 512 KiB).
          */
         patch: operations["updateManagedFile"];
         trace?: never;
@@ -2240,7 +2273,9 @@ export interface paths {
         post?: never;
         /**
          * @description Roles: org_admin. Deletes a configuration secret and the values sealed from it. 409 in_use while a
-         *     configuration references it. Needs a step-up within the last 5 minutes (403 step_up_required). 404 not_found
+         *     configuration references it, and while a device's published configuration still names it (plan M22
+         *     decision 89a): the detail then gives the number of those devices, the first of them, the device list filter
+         *     config_secret_id that lists them all and the way out. Replacing the value stays possible. Needs a step-up within the last 5 minutes (403 step_up_required). 404 not_found
          *     when the secret is unknown or another organization's.
          */
         delete: operations["deleteConfigSecret"];
@@ -2291,8 +2326,12 @@ export interface paths {
         put: operations["updateNetworkCACertificate"];
         post?: never;
         /**
-         * @description Roles: org_admin. Deletes the profile; its devices remove it with their next bundle. 409 in_use while a Wi-Fi profile names it. Needs a step-up
-         *     within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
+         * @description Roles: org_admin. Deletes the CA certificate; its devices remove it with their next bundle. 409 in_use while a
+         *     Wi-Fi profile names it, and while a device's published configuration still carries it with a Wi-Fi profile
+         *     kept in its earlier version (plan M22 decision 89): the detail then gives the number of those devices, the
+         *     first of them, the device list filter ca_certificate_id that lists them all and the way out. Replacing a
+         *     profile's CA stays possible. Needs a step-up within the last 5 minutes (403 step_up_required). 404 not_found
+         *     when it is unknown or another organization's.
          */
         delete: operations["deleteNetworkCACertificate"];
         options?: never;
@@ -2504,6 +2543,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/desktop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. The organization's GNOME desktop policy (ADR 0062); switched off with every restriction off (and lock_on_suspend on) until changed. */
+        get: operations["getDesktopSettings"];
+        /**
+         * @description Roles: org_admin, org_operator. Replaces the organization's GNOME desktop policy (ADR 0062): screen lock after
+         *     idle time, lock on suspend, hidden lock-screen notifications, no automount of removable media, read-only
+         *     removable media, no location services, no telemetry reports and a hidden user list on the login screen.
+         *     idle_lock_minutes is 1 to 60; anything else is 422 invalid_request. Switching the policy on (no stored row, or a
+         *     stored row that was off) without idle_lock_minutes sets the default of 10 minutes; while it stays on, an absent
+         *     or null value leaves the idle lock unmanaged. A device takes the strictest value of this row and the rows of its
+         *     device groups. Devices with agents before 0.1.0-alpha.13 and devices without an enabled policy get no desktop
+         *     section. A setting takes effect at the user's next sign-in. Every device is recompiled.
+         */
+        put: operations["updateDesktopSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/rollout": {
         parameters: {
             query?: never;
@@ -2642,7 +2708,8 @@ export interface paths {
          *     approval: operation is the operation ID of the admin API, path_params its path parameters, body its request
          *     body, decoded strictly with the operation's own request type. 409 invalid_state while four-eyes is off; 422
          *     invalid_request for an operation that cannot be requested, a body the operation refuses, a reason outside 2 to
-         *     500 or a change_ref above 200 characters. The request expires after 7 days.
+         *     500 or a change_ref above 200 characters. The request expires after 7 days. The request body may be up to
+         *     1 MiB, so a managed file with base64 content of up to 512 KiB decoded fits.
          */
         post: operations["createChangeRequest"];
         delete?: never;
@@ -2685,7 +2752,11 @@ export interface paths {
          * @description Roles: org_admin other than the requester (403 self_approval), with a step-up within the last 300 s (403
          *     step_up_required). 409 invalid_state unless the request is open. Approval executes the stored operation at
          *     once under the caller's session: the answer is the request with state executed, or failed with result_code
-         *     stale_request when the target changed since the request, or with the problem code of the operation.
+         *     stale_request when the target changed since the request, outcome_unknown when the change of an operation with
+         *     an identity provider step committed but its end could not be recorded (the change may be in effect; recorded as
+         *     change_request.outcome_unknown), or with the problem code of the operation. A request whose execution was
+         *     interrupted ends failed an hour after the approval, with interrupted when its change did not commit and with
+         *     outcome_unknown when it may have.
          */
         post: operations["approveChangeRequest"];
         delete?: never;
@@ -3308,19 +3379,28 @@ export interface paths {
          *     an available package named more users than a bundle carries; params users, kept) and flatpak_forbidden (an
          *     entry forbids or uninstalls the flatpak package on the device, so its required or available Flatpak
          *     application is left out; params flatpak_ref) and flatpak_users_truncated (a user-scope Flatpak application
-         *     targeted more users on the device than a bundle carries; params users, kept, flatpak_ref). A resource that
-         *     names a configuration secret is left out with secrets_unsupported when the device has reported no encryption
-         *     key or runs an agent before 0.1.0-alpha.13, with secrets_key_invalid when the secret cannot be sealed to the
+         *     targeted more users on the device than a bundle carries; params users, kept, flatpak_ref) and agent_too_old
+         *     (the device's agent is older than a configuration item needs, so the item is left out; params resource, the
+         *     bundle resource ID such as file:<path>, and required_version) and bundle_too_large (the device's next bundle
+         *     would exceed the size the compiler publishes, so it was not published and the device keeps its previous
+         *     bundle; params bytes, the bound of the refused envelope, and limit; it is kept next to the warnings of the
+         *     current bundle and its created_at is when the first refused compile of the current series happened). A
+         *     resource that names a configuration secret is left out with secrets_unsupported when the device has reported
+         *     no encryption key or runs an agent before 0.1.0-alpha.13, with secrets_key_invalid when the secret cannot be sealed to the
          *     key the device reported, with secrets_unavailable when the secret could not be read for sealing, and with
          *     secrets_truncated when the device's resources name more secrets than a bundle carries (params resource_id;
-         *     plan M22 decision 23). A resource the device must not lose that way (a network profile) is not left out:
-         *     the device keeps its current bundle with secrets_held (params resource_id and reason, one of the four codes)
-         *     until the cause is fixed. The network section records address_pool_exhausted (a WireGuard profile's pool has
-         *     no free address for the device; the profile is delivered without an address; params profile_id),
-         *     network_profile_conflict (several of the device's groups define a CA certificate or Wi-Fi profile of one
-         *     name; the smallest ID applies; params kind, resource_id, losers) and network_ca_missing (a Wi-Fi profile names
-         *     a CA certificate that does not apply to the device and is left out; params resource_id, ca_certificate_id). A
-         *     software warning names the assignment and catalog entry it concerns.
+         *     plan M22 decision 23). A resource the device must not lose that way (a network profile) that its published
+         *     bundle already contains is carried in that published version instead, with secrets_carried (params
+         *     resource_id and reason: secrets_unsupported for a missing key, secrets_key_invalid, secrets_unavailable, or
+         *     key_changed when the carried value was sealed to a key the device has since replaced and cannot be opened),
+         *     while the rest of the bundle stays current; it is never carried for secrets_truncated or an agent before
+         *     0.1.0-alpha.13 (plan M22 decisions 87 and 91). The network section records address_pool_exhausted (a
+         *     WireGuard profile's pool has no free address for the device; the profile is delivered without an address;
+         *     params profile_id), network_profile_conflict (several of the device's groups define a CA certificate or Wi-Fi
+         *     profile of one name; the smallest ID applies; params kind, resource_id, losers) and network_ca_missing (a
+         *     Wi-Fi profile names a CA certificate that does not apply to the device and is left out; params resource_id,
+         *     ca_certificate_id). A warning names the assignment and catalog entry it concerns, or none when it concerns
+         *     the device only.
          *     The search matches the hostname and the code. A device, assignment or entry of another organization matches
          *     nothing.
          */
@@ -8325,6 +8405,72 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        /** @description The server checks the ranges and answers a violation with 422 invalid_request. Booleans left out are false, except lock_on_suspend, which is true. */
+        DesktopSettingsInput: {
+            /** @description A row that is not enabled counts for nothing. */
+            enabled: boolean;
+            /** @description Minutes of idle time until the screen locks; absent or null leaves the idle lock to the other rows (see the default of the organization settings). */
+            idle_lock_minutes?: number | null;
+            /** @description Lock the screen when the device suspends (default true). */
+            lock_on_suspend?: boolean;
+            /** @description No notification content on the lock screen. */
+            hide_lock_screen_notifications?: boolean;
+            /** @description Removable media is not mounted or opened automatically and nothing autoruns. */
+            disable_automount?: boolean;
+            /** @description Removable storage is mounted read-only. */
+            removable_media_read_only?: boolean;
+            /** @description Location services are off. */
+            disable_location?: boolean;
+            /** @description GNOME problem and usage reports are off. */
+            disable_telemetry?: boolean;
+            /** @description The login screen shows no list of users. */
+            hide_user_list?: boolean;
+        };
+        DesktopSettings: {
+            enabled: boolean;
+            idle_lock_minutes: number | null;
+            /** @description Lock the screen when the device suspends (default true). */
+            lock_on_suspend: boolean;
+            /** @description No notification content on the lock screen. */
+            hide_lock_screen_notifications: boolean;
+            /** @description Removable media is not mounted or opened automatically and nothing autoruns. */
+            disable_automount: boolean;
+            /** @description Removable storage is mounted read-only. */
+            removable_media_read_only: boolean;
+            /** @description Location services are off. */
+            disable_location: boolean;
+            /** @description GNOME problem and usage reports are off. */
+            disable_telemetry: boolean;
+            /** @description The login screen shows no list of users. */
+            hide_user_list: boolean;
+            /**
+             * Format: date-time
+             * @description Absent until the settings were changed.
+             */
+            updated_at?: string;
+        };
+        GroupDesktopPolicy: {
+            /** Format: uuid */
+            device_group_id: string;
+            enabled: boolean;
+            idle_lock_minutes: number | null;
+            /** @description Lock the screen when the device suspends (default true). */
+            lock_on_suspend: boolean;
+            /** @description No notification content on the lock screen. */
+            hide_lock_screen_notifications: boolean;
+            /** @description Removable media is not mounted or opened automatically and nothing autoruns. */
+            disable_automount: boolean;
+            /** @description Removable storage is mounted read-only. */
+            removable_media_read_only: boolean;
+            /** @description Location services are off. */
+            disable_location: boolean;
+            /** @description GNOME problem and usage reports are off. */
+            disable_telemetry: boolean;
+            /** @description The login screen shows no list of users. */
+            hide_user_list: boolean;
+            /** Format: date-time */
+            updated_at: string;
+        };
         RolloutSettings: {
             /** @description Staged configuration rollouts are off by default. */
             enabled: boolean;
@@ -8991,9 +9137,9 @@ export interface components {
              * @description The catalog entry of that assignment.
              */
             catalog_entry_id: string | null;
-            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated, secrets_held, address_pool_exhausted, network_profile_conflict or network_ca_missing; the list of codes may grow. */
+            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated, agent_too_old, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated, secrets_carried, bundle_too_large, address_pool_exhausted, network_profile_conflict or network_ca_missing; the list of codes may grow. */
             code: string;
-            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, the secrets_ codes resource_id, secrets_held also reason, address_pool_exhausted profile_id, network_profile_conflict kind, resource_id and losers, network_ca_missing resource_id and ca_certificate_id); never user names or secret values. */
+            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version, the secrets_ codes resource_id, secrets_carried also reason, bundle_too_large bytes and limit, address_pool_exhausted profile_id, network_profile_conflict kind, resource_id and losers, network_ca_missing resource_id and ca_certificate_id); never user names or secret values. */
             params: {
                 [key: string]: unknown;
             };
@@ -9344,7 +9490,7 @@ export interface components {
             conflicts: components["schemas"]["DeviceUpdateConflict"][];
         };
         /** @enum {string} */
-        AttentionKind: "stale_warning" | "stale_critical" | "presumed_lost" | "quarantined" | "disk_not_compliant" | "agent_outdated" | "login_apply_failed" | "sudo_apply_failed" | "revocation_pending" | "revocation_expired" | "agent_rollback_pending" | "agent_not_running" | "uninstall_pending" | "config_behind" | "disk_conversion_failed" | "clock_drift" | "event_gap" | "report_only" | "software_requests_open" | "patch_sla_breached" | "baseline_failed" | "fleetd_silent" | "agent_binary_changed" | "reboot_overdue";
+        AttentionKind: "stale_warning" | "stale_critical" | "presumed_lost" | "quarantined" | "disk_not_compliant" | "agent_outdated" | "login_apply_failed" | "sudo_apply_failed" | "revocation_pending" | "revocation_expired" | "agent_rollback_pending" | "agent_not_running" | "uninstall_pending" | "config_behind" | "disk_conversion_failed" | "clock_drift" | "event_gap" | "report_only" | "software_requests_open" | "patch_sla_breached" | "baseline_failed" | "fleetd_silent" | "agent_binary_changed" | "reboot_overdue" | "bundle_too_large";
         Attention: {
             /** @description The live finding of the condition (plan M9 decision 34); null until the findings round created it. */
             finding: components["schemas"]["AttentionFinding"] | null;
@@ -9356,10 +9502,10 @@ export interface components {
             hostname: string;
             /**
              * Format: date-time
-             * @description When the condition began (for disk and agent the last contact; for a pending rollback the first rollback_failed report; for agent_not_running when the stopped agent was reported; for config_behind when the newest bundle was compiled; for clock_drift when the drift was first measured; for event_gap when the gap was reported; for report_only when the device enrolled; for software_requests_open when the oldest open request was made; for patch_sla_breached when the first of the device's findings exceeded its severity's SLA; for baseline_failed when the first of the device's baseline results had failed for 24 hours; for fleetd_silent when the silence of fleetd was reported; for agent_binary_changed when the unknown agent binary was reported).
+             * @description When the condition began (for disk and agent the last contact; for a pending rollback the first rollback_failed report; for agent_not_running when the stopped agent was reported; for config_behind when the newest bundle was compiled; for clock_drift when the drift was first measured; for event_gap when the gap was reported; for report_only when the device enrolled; for software_requests_open when the oldest open request was made; for patch_sla_breached when the first of the device's findings exceeded its severity's SLA; for baseline_failed when the first of the device's baseline results had failed for 24 hours; for fleetd_silent when the silence of fleetd was reported; for agent_binary_changed when the unknown agent binary was reported; for bundle_too_large when the compiler first refused the device's next bundle as too large).
              */
             since: string;
-            /** @description disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as "<applied> < <newest>"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as "<seconds> s" (server time minus device time); event_gap: the missing event sequence numbers as "<from>-<to>"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; baseline_failed: the number of the device's baseline checks failing for more than 24 hours; reboot_overdue: the whole days the restart has been pending (since: when it crossed the device's resolved deadline_days); otherwise empty. */
+            /** @description disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as "<applied> < <newest>"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as "<seconds> s" (server time minus device time); event_gap: the missing event sequence numbers as "<from>-<to>"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; baseline_failed: the number of the device's baseline checks failing for more than 24 hours; reboot_overdue: the whole days the restart has been pending (since: when it crossed the device's resolved deadline_days); bundle_too_large: the size bound in bytes of the refused bundle envelope; otherwise empty. */
             detail: string;
         };
         /** @enum {string} */
@@ -10730,7 +10876,7 @@ export interface components {
             /** Format: date-time */
             decided_at: string | null;
             decision_reason: string | null;
-            /** @description Of a failed request: stale_request when the target changed since the request, otherwise the problem code of the executed operation. */
+            /** @description Of a failed request: stale_request when the target changed since the request; interrupted when its execution was interrupted before its change committed; outcome_unknown when the change of an operation with an identity provider step committed but its end was not recorded, so the change may be in effect (check the target before requesting it again); otherwise the problem code of the executed operation. */
             result_code: string | null;
             /**
              * Format: uuid
@@ -10981,7 +11127,14 @@ export interface components {
             mode: string;
             owner: string;
             group: string;
+            /**
+             * @description The file itself (content_encoding text) or the standard base64 of its bytes (base64): at most 512 KiB
+             *     decoded per file, 32 base64 files and 4 MiB decoded in total per organization.
+             */
             content: string;
+            content_encoding: components["schemas"]["ManagedFileContentEncoding"];
+            /** @description The reactions the agent runs when the file changes (see ManagedFileCreate.triggers). */
+            triggers: string[];
             tier: components["schemas"]["ManagedFileTier"];
             /**
              * Format: date-time
@@ -11000,12 +11153,16 @@ export interface components {
              */
             device_group_id?: string;
             /**
-             * @description Below /etc/, /usr/local/etc/ or /opt/. The path falls into one of three tiers: denied paths (the protected
-             *     areas, the loader, boot, kernel and identity configuration, the units of Paddock and its components) are
-             *     refused with 422 path_not_allowed; a path below an operator root of the organization (GET
+             * @description Below /etc/, /usr/local/etc/, /opt/ or /usr/local/share/ca-certificates/paddock/. The path falls into one of
+             *     three tiers: denied paths (the protected areas, the loader, boot, kernel and identity configuration, the
+             *     units of Paddock and its components, the files of the desktop policy and the network profiles) are refused
+             *     with 422 path_not_allowed; a path below an operator root of the organization (GET
              *     /api/v1/settings/managed-files) is ordinary unless it has an execute bit, a script or shared-object suffix
              *     or a .d directory component; every other path is sensitive and needs the org_admin role (403 forbidden
-             *     otherwise) and a step-up (403 step_up_required; API tokens cannot satisfy it).
+             *     otherwise) and a step-up (403 step_up_required; API tokens cannot satisfy it). Below
+             *     /usr/local/share/ca-certificates/paddock/ only <name>.crt files (lower-case letters, digits and hyphens, not
+             *     starting with net-) with mode 0644, owner and group root are allowed; they are sensitive and must contain
+             *     one or more PEM CERTIFICATE blocks (422 invalid_request otherwise).
              */
             path: string;
             /** @default 0644 */
@@ -11014,8 +11171,20 @@ export interface components {
             owner: string;
             /** @default root */
             group: string;
-            /** @description UTF-8 text, at most 64 KiB. */
+            /** @description UTF-8 text, at most 64 KiB (content_encoding text), or the standard base64 of at most 512 KiB without line breaks (base64). */
             content: string;
+            content_encoding?: components["schemas"]["ManagedFileContentEncoding"];
+            /**
+             * @description Reactions the agent runs once after the file was created, changed or removed, each at most once per file:
+             *     systemd_daemon_reload, update_ca_certificates, dconf_update, reload_unit:<unit>, restart_unit:<unit>. The
+             *     unit must be a .service unit Paddock may control and not session- or system-critical (not dbus*, including
+             *     the dbus-org.* aliases, display-manager, gdm, lightdm, sddm, user@*, user-runtime-dir@*, the getty units,
+             *     emergency or rescue); reload_unit:ssh.service, restart_unit:systemd-resolved.service and
+             *     restart_unit:systemd-timesyncd.service are allowed as well. A file with triggers is sensitive. Devices
+             *     with an agent before 0.1.0-alpha.13 do not get a file with triggers, base64 content or below the CA root
+             *     (compile warning agent_too_old). Default none.
+             */
+            triggers?: string[];
         };
         ManagedFileUpdate: {
             path?: string;
@@ -11023,7 +11192,18 @@ export interface components {
             owner?: string;
             group?: string;
             content?: string;
+            content_encoding?: components["schemas"]["ManagedFileContentEncoding"];
+            /** @description See ManagedFileCreate.triggers; an empty list removes every trigger. */
+            triggers?: string[];
         };
+        /**
+         * @description How content holds the file (plan M22 decisions 5 and 65). base64 content is sensitive: at most 512 KiB decoded
+         *     per file, at most 32 such files per organization, and at most 4 MiB decoded in total per organization (409
+         *     limit_reached otherwise).
+         * @default text
+         * @enum {string}
+         */
+        ManagedFileContentEncoding: "text" | "base64";
         ManagedFilePage: {
             items: components["schemas"]["ManagedFile"][];
             page: number;
@@ -12439,6 +12619,93 @@ export interface operations {
             409: components["responses"]["Problem"];
         };
     };
+    getDeviceGroupDesktopPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The device group's desktop policy. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupDesktopPolicy"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    setDeviceGroupDesktopPolicy: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DesktopSettingsInput"];
+            };
+        };
+        responses: {
+            /** @description The policy as stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupDesktopPolicy"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    deleteDeviceGroupDesktopPolicy: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+        };
+    };
     listAuditEvents: {
         parameters: {
             query?: {
@@ -13465,6 +13732,10 @@ export interface operations {
                 config_mode?: components["schemas"]["ConfigMode"][];
                 /** @description true lists the devices that wait for a restart (since when they wait is reboot_pending_since), false the others (plan M20 decision 19). */
                 reboot_pending?: boolean;
+                /** @description Only devices whose published configuration still names this configuration secret, freshly or in a network profile carried in its earlier version (plan M22 decision 89a). These are the devices that keep the secret from being deleted. A secret of another organization matches nothing. */
+                config_secret_id?: string;
+                /** @description Only devices whose published configuration still carries this CA certificate with a Wi-Fi profile kept in its earlier version (plan M22 decision 89). These are the devices that keep the CA certificate from being deleted once no Wi-Fi profile names it. A CA certificate of another organization matches nothing. */
+                ca_certificate_id?: string;
             };
             header?: never;
             path?: never;
@@ -16259,6 +16530,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RebootSettings"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    getDesktopSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The desktop settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DesktopSettings"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    updateDesktopSettings: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DesktopSettingsInput"];
+            };
+        };
+        responses: {
+            /** @description Updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DesktopSettings"];
                 };
             };
             400: components["responses"]["Problem"];

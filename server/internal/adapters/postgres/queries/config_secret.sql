@@ -12,6 +12,13 @@ SELECT id, name, version, created_at, updated_at FROM config_secret WHERE id = @
 -- name: GetConfigSecretForUpdate :one
 SELECT id, name, version, created_at, updated_at FROM config_secret WHERE id = @id FOR NO KEY UPDATE;
 
+-- name: LockConfigSecretForDelete :exec
+-- The exclusive lock conflicts with the shared ones of LockConfigSecretsForPublish, so a deletion and a compile that
+-- publishes the secret serialize: the deletion sees the copies the compile committed, or the compile sees the secret
+-- gone (PDK-1186 review 4). An advisory lock, because a row lock would need UPDATE on config_secret, which the
+-- compiler must not hold.
+SELECT pg_advisory_xact_lock(hashtextextended('config_secret:' || CAST(@id::uuid AS text), 0));
+
 -- name: ReplaceConfigSecretValue :one
 UPDATE config_secret SET ciphertext = @ciphertext, version = version + 1, updated_at = now()
 WHERE id = @id
@@ -53,6 +60,16 @@ SELECT id, version, ciphertext FROM config_secret ORDER BY id;
 SELECT device_id, secret_id, secret_version, device_key_sha256, enc, ciphertext FROM device_sealed_secret
 WHERE device_id = ANY(@ids::uuid[]) ORDER BY device_id, secret_id;
 
+-- name: LockConfigSecretsForPublish :exec
+-- Locks the secrets a bundle about to be committed carries against their deletion until the commit (shared, in ID
+-- order).
+SELECT count(pg_advisory_xact_lock_shared(hashtextextended('config_secret:' || CAST(i AS text), 0)))
+FROM (SELECT i FROM unnest(@ids::uuid[]) AS i ORDER BY i) ordered;
+
+-- name: CountConfigSecretsPresent :one
+-- How many of the secrets still exist, read after LockConfigSecretsForPublish.
+SELECT count(*) FROM config_secret WHERE id = ANY(@ids::uuid[]);
+
 -- name: UpsertDeviceSealedSecret :exec
 INSERT INTO device_sealed_secret (device_id, secret_id, organization_id, secret_version, device_key_sha256, enc, ciphertext)
 VALUES (@device_id, @secret_id, @organization_id, @secret_version, @device_key_sha256, @enc, @ciphertext)
@@ -62,3 +79,31 @@ ON CONFLICT (device_id, secret_id) DO UPDATE SET secret_version = excluded.secre
 -- name: DeleteDeviceSealedSecretsExcept :exec
 -- Removes the sealed values of the secrets a device's new bundle no longer carries.
 DELETE FROM device_sealed_secret WHERE device_id = @device_id AND NOT (secret_id = ANY(@keep::uuid[]));
+
+-- The copies of the published resources that name a secret (plan M22 decision 89).
+
+-- name: ListDevicePublishedSecretUses :many
+-- The copies of the devices a compile renders, read in its one snapshot.
+SELECT device_id, resource_id, spec, secret_ids FROM device_published_secret_use
+WHERE device_id = ANY(@ids::uuid[]) ORDER BY device_id, resource_id;
+
+-- name: UpsertDevicePublishedSecretUse :exec
+INSERT INTO device_published_secret_use (organization_id, device_id, resource_id, spec, secret_ids)
+VALUES (@organization_id, @device_id, @resource_id, @spec, @secret_ids::uuid[])
+ON CONFLICT (device_id, resource_id) DO UPDATE SET spec = excluded.spec, secret_ids = excluded.secret_ids;
+
+-- name: DeleteDevicePublishedSecretUsesExcept :exec
+-- Removes the copies of the resources a device's new bundle no longer contains.
+DELETE FROM device_published_secret_use WHERE device_id = @device_id AND NOT (resource_id = ANY(@keep::text[]));
+
+-- name: CountDevicesPublishingSecret :one
+-- The devices whose published bundle still names the secret (plan M22 decision 89a).
+SELECT count(DISTINCT device_id) FROM device_published_secret_use WHERE secret_ids @> ARRAY[@secret_id::uuid];
+
+-- name: ListDevicesPublishingSecret :many
+-- The first devices by hostname whose published bundle still names the secret, for the problem detail of a refused
+-- deletion.
+SELECT d.id, d.hostname FROM device d
+WHERE EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND u.secret_ids @> ARRAY[@secret_id::uuid])
+ORDER BY d.hostname, d.id
+LIMIT @max_rows;

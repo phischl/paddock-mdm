@@ -64,6 +64,7 @@ services:
     environment:
       PADDOCK_ENV: production
       PADDOCK_PUBLIC_ADMIN_URL: https://admin.${PADDOCK_DOMAIN}
+      AUTHENTIK_WEB__BASE_URL: https://auth.${PADDOCK_DOMAIN}
 
   authentik-worker: *authentik-prod
 

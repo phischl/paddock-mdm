@@ -120,7 +120,9 @@ type System struct {
 	FailWrite string
 	// FailWriteErr replaces the errno of the FailWrite failure (default EROFS).
 	FailWriteErr syscall.Errno
-	failWrites   int
+	// FailRemove is a path whose Remove fails with EBUSY.
+	FailRemove string
+	failWrites int
 }
 
 // OutputReply is a scripted Output answer: Data with Exit (non-zero: a *reconcile.ExitError), or Err.
@@ -223,6 +225,9 @@ func (s *System) Remove(path string) error {
 	if _, ok := s.Files[path]; !ok {
 		return fs.ErrNotExist
 	}
+	if path == s.FailRemove {
+		return &fs.PathError{Op: "remove", Path: path, Err: syscall.EBUSY}
+	}
 	s.Calls = append(s.Calls, "remove "+path)
 	delete(s.Files, path)
 	return nil
@@ -282,7 +287,8 @@ func unitShow(u *Unit) string {
 	return "LoadState=" + load + "\nActiveState=" + active + "\nSubState=" + sub + "\n"
 }
 
-// Systemctl implements reconcile.System for is-enabled, is-active, enable, disable, start and stop.
+// Systemctl implements reconcile.System for is-enabled, is-active, enable, disable, start, stop, reload and
+// try-restart.
 func (s *System) Systemctl(_ context.Context, args ...string) (string, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -346,7 +352,7 @@ func (s *System) Systemctl(_ context.Context, args ...string) (string, int, erro
 		u.Active = true
 	case "stop":
 		u.Active = false
-	case "reset-failed":
+	case "reset-failed", "reload", "try-restart":
 	default:
 		return "", 1, fmt.Errorf("fake systemctl: unsupported %v", args)
 	}
@@ -746,6 +752,23 @@ func (s *System) Dconf(_ context.Context, args ...string) (string, int, error) {
 	cmd := "dconf " + strings.Join(args, " ")
 	s.Calls = append(s.Calls, cmd)
 	if cmd == s.FailCmd {
+		return "error\n", 1, nil
+	}
+	if cmd == "dconf update" {
+		for _, db := range []string{"/etc/dconf/db/local", "/etc/dconf/db/gdm"} {
+			s.Files[db] = &File{Data: []byte("compiled"), Mode: 0o644, ModTime: time.Now()}
+		}
+	}
+	return "", 0, nil
+}
+
+// UpdateCACertificates implements reconcile.System: the call is logged; FailCmd "update-ca-certificates" makes it
+// fail.
+func (s *System) UpdateCACertificates(context.Context) (string, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Calls = append(s.Calls, "update-ca-certificates")
+	if s.FailCmd == "update-ca-certificates" {
 		return "error\n", 1, nil
 	}
 	return "", 0, nil

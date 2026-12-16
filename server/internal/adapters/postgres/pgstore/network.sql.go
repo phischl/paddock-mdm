@@ -14,6 +14,19 @@ import (
 	"github.com/google/uuid"
 )
 
+const countDevicesPublishingCA = `-- name: CountDevicesPublishingCA :one
+SELECT count(DISTINCT device_id) FROM device_published_secret_use WHERE spec -> 'ca' ->> 'id' = $1::text
+`
+
+// The devices whose published bundle still carries the CA certificate in the stored copy of a Wi-Fi profile (plan M22
+// decision 89); the CA cannot be deleted while there are any.
+func (q *Queries) CountDevicesPublishingCA(ctx context.Context, caCertificateID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countDevicesPublishingCA, caCertificateID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countNetworkCACertificates = `-- name: CountNetworkCACertificates :one
 SELECT count(*) FROM (
   SELECT 1 FROM network_ca_certificate
@@ -461,6 +474,45 @@ func (q *Queries) InsertNetworkWireGuardProfile(ctx context.Context, arg InsertN
 		&i.UpdatedBy,
 	)
 	return i, err
+}
+
+const listDevicesPublishingCA = `-- name: ListDevicesPublishingCA :many
+SELECT d.id, d.hostname FROM device d
+WHERE EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND u.spec -> 'ca' ->> 'id' = $1::text)
+ORDER BY d.hostname, d.id
+LIMIT $2
+`
+
+type ListDevicesPublishingCAParams struct {
+	CaCertificateID string
+	MaxRows         int32
+}
+
+type ListDevicesPublishingCARow struct {
+	ID       uuid.UUID
+	Hostname string
+}
+
+// The first devices by hostname whose published bundle still carries the CA certificate, for the problem detail of a
+// refused deletion.
+func (q *Queries) ListDevicesPublishingCA(ctx context.Context, arg ListDevicesPublishingCAParams) ([]ListDevicesPublishingCARow, error) {
+	rows, err := q.db.Query(ctx, listDevicesPublishingCA, arg.CaCertificateID, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDevicesPublishingCARow{}
+	for rows.Next() {
+		var i ListDevicesPublishingCARow
+		if err := rows.Scan(&i.ID, &i.Hostname); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listNetworkCACertificates = `-- name: ListNetworkCACertificates :many

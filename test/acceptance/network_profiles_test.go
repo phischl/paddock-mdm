@@ -9,8 +9,10 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"maps"
 	"math/big"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -193,7 +195,8 @@ var networkAuditCases = map[string][]auditCase{
 // the default-route rule, the immutable device group and pool of a WireGuard profile, the roles, the organization
 // boundary, the in_use refusals of a named device group and configuration secret, and the network section a device
 // receives: profiles with secret IDs, the passphrase sealed so that only the device's own key opens it, a WireGuard
-// entry with key_epoch 1 and no address, nothing for a device outside the audience.
+// entry with key_epoch 1 and no address, nothing for a device outside the audience; a profile whose passphrase can no
+// longer be sealed for the device is kept as published with secrets_carried (plan M22 decisions 87 to 89a).
 func TestNetworkProfiles(t *testing.T) {
 	u := adminUser(t, "net-admin")
 	admin := adminStepper(u)
@@ -243,8 +246,9 @@ func TestNetworkProfiles(t *testing.T) {
 	scoped := wireGuardBody("scoped")
 	scoped["device_group_id"] = group
 	wg := createNetwork(t, admin, networkWireGuard, scoped)
-	wifi := createNetwork(t, admin, networkWiFi, map[string]any{"name": networkName("office"), "ssid": "Office",
-		"security": "wpa_psk", "psk_secret_id": secret, "device_group_id": group})
+	wifiBody := map[string]any{"name": networkName("office"), "ssid": "Office", "security": "wpa_psk", "psk_secret_id": secret,
+		"device_group_id": group}
+	wifi := createNetwork(t, admin, networkWiFi, wifiBody)
 
 	t.Run("immutable device group and pool", func(t *testing.T) {
 		for field, value := range map[string]any{"device_group_id": other, "address_pool": "10.78.0.0/24"} {
@@ -327,6 +331,60 @@ func TestNetworkProfiles(t *testing.T) {
 			if len(ob.Network.WiFi) != 0 {
 				t.Fatal("a device outside the audience got the Wi-Fi profile")
 			}
+		}
+
+		// Plan M22 decisions 87 to 89a: the member reports a key the passphrase cannot be sealed to, and the profile's
+		// SSID changes. The member keeps the Wi-Fi profile as published (SSID Office) with secrets_carried, and the
+		// secret cannot be deleted while its published configuration names it; its own key ends the carry.
+		member.SecretsPublicKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+		if _, res, err := member.Checkin(testContext(t, time.Minute)); err != nil || res.Status != http.StatusOK {
+			t.Fatalf("check-in with the unusable key: %v %d", err, res.Status)
+		}
+		moved := maps.Clone(wifiBody)
+		moved["ssid"] = "Moved"
+		admin.stepUp(t)
+		expectStatus(t, call(t, admin.Portal, http.MethodPut, wifi, moved), http.StatusOK, "")
+		wifiID := wifi[strings.LastIndex(wifi, "/")+1:]
+		query := url.Values{"device_id": {member.DeviceID}, "code": {"secrets_carried"}, "page_size": {"100"}}.Encode()
+		var carried []struct {
+			Params map[string]any `json:"params"`
+		}
+		for deadline := time.Now().Add(2 * time.Minute); len(carried) == 0 && time.Now().Before(deadline); time.Sleep(time.Second) {
+			res := call(t, admin.Portal, http.MethodGet, "/api/v1/compile-warnings?"+query, nil)
+			expectStatus(t, res, http.StatusOK, "")
+			var page struct {
+				Items []struct {
+					Params map[string]any `json:"params"`
+				} `json:"items"`
+			}
+			if err := res.JSON(&page); err != nil {
+				t.Fatal(err)
+			}
+			carried = page.Items
+		}
+		if len(carried) != 1 || carried[0].Params["resource_id"] != "network:wifi:"+wifiID || carried[0].Params["reason"] != "key_changed" {
+			t.Fatalf("secrets_carried warnings %+v", carried)
+		}
+		if b := latestBundle(t, member, time.Minute, func(*bundle.Bundle) bool { return true }); b.Network == nil ||
+			len(b.Network.WiFi) != 1 || b.Network.WiFi[0].SSID != "Office" {
+			t.Fatalf("the carried profile: %+v", b.Network)
+		}
+		admin.stepUp(t)
+		res := call(t, admin.Portal, http.MethodDelete, "/api/v1/config-secrets/"+secret, nil)
+		expectStatus(t, res, http.StatusConflict, "in_use")
+		if d := problemDetail(t, res); !strings.Contains(d, "/api/v1/devices?config_secret_id="+secret) {
+			t.Fatalf("the refusal does not name the device list: %s", d)
+		}
+
+		member.SecretsPublicKey = base64.StdEncoding.EncodeToString(public)
+		if _, res, err := member.Checkin(testContext(t, time.Minute)); err != nil || res.Status != http.StatusOK {
+			t.Fatalf("check-in with the device's key: %v %d", err, res.Status)
+		}
+		b = latestBundle(t, member, 2*time.Minute, func(b *bundle.Bundle) bool {
+			return b.Network != nil && len(b.Network.WiFi) == 1 && b.Network.WiFi[0].SSID == "Moved"
+		})
+		if v, err := bundle.OpenSecret(b, private, secret); err != nil || string(v) != "net-gate-passphrase" {
+			t.Fatalf("after the carry: %q, %v", v, err)
 		}
 	})
 }

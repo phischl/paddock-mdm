@@ -51,6 +51,8 @@ type isolationWorld struct {
 	globexRevocation string
 	// globexChangeRequest is an open four-eyes change request of globex (seedGlobexChangeRequest).
 	globexChangeRequest string
+	// globexCfgItem is a configuration secret of globex (seedGlobexConfigSecret).
+	globexCfgItem string
 	// Globex network profiles (seedGlobexNetwork).
 	globexNetworkCA, globexWiFi, globexWireGuard string
 	// globexCVE is a vulnerability found on globexDevice only (seedGlobexDevices).
@@ -264,6 +266,15 @@ func seedGlobexSoftwareSource(t *testing.T, w *isolationWorld) {
 	w.globexSource = responseID(t, res).String()
 	w.globexIDs = append(w.globexIDs, w.globexSource)
 	deleteSourceOnCleanup(w.top, w.carol, renew, softwareSources+"/"+w.globexSource)
+}
+
+// seedGlobexConfigSecret creates a configuration secret of globex named globex-iso-*; it is deleted when the gate ends.
+func seedGlobexConfigSecret(t *testing.T, w *isolationWorld) {
+	t.Helper()
+	carol := stepper{Portal: w.carol, stepUp: func(t *testing.T) { stepUp(t, w.carol, env.Carol, true) }}
+	path := createCfgItem(w.top, carol, "globex-iso")
+	w.globexCfgItem = strings.TrimPrefix(path, cfgItems+"/")
+	w.globexIDs = append(w.globexIDs, w.globexCfgItem)
 }
 
 // seedGlobexNetwork creates a CA certificate, an EAP Wi-Fi profile naming it and a WireGuard profile of globex, all
@@ -561,6 +572,15 @@ func globexGroup(t *testing.T, w *isolationWorld) string {
 // isolationFixtures maps every operation of api/openapi/admin.yaml below /api/v1/ ("METHOD path"). The gate
 // fails when the contract has an operation without an entry here.
 var isolationFixtures = map[string]isolationFixture{
+	"GET /api/v1/config-secrets": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
+		return cfgItems + "?page_size=100", nil
+	}},
+	"POST /api/v1/config-secrets": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return cfgItems, cfgCreateBody("acme-iso")
+	}},
+	"GET /api/v1/config-secrets/{id}":    itemFixture(func(w *isolationWorld) string { return cfgItems + "/" + w.globexCfgItem }, nil),
+	"PUT /api/v1/config-secrets/{id}":    itemFixture(func(w *isolationWorld) string { return cfgItems + "/" + w.globexCfgItem }, map[string]any{"value": cfgPayload()}),
+	"DELETE /api/v1/config-secrets/{id}": itemFixture(func(w *isolationWorld) string { return cfgItems + "/" + w.globexCfgItem }, nil),
 	"GET /api/v1/me": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/me", nil
 	}},
@@ -1171,6 +1191,21 @@ var isolationFixtures = map[string]isolationFixture{
 	"DELETE /api/v1/device-groups/{id}/reboot-policy": itemFixture(func(w *isolationWorld) string {
 		return rebootGroupPath(w.globexRequestGroup)
 	}, nil),
+	"GET /api/v1/settings/desktop": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return desktopSettingsPath, nil
+	}},
+	"PUT /api/v1/settings/desktop": {kind: isoOwn, request: func(t *testing.T, w *isolationWorld) (string, any) {
+		return desktopSettingsPath, currentDesktopSettings(t, w.alice)
+	}},
+	"GET /api/v1/device-groups/{id}/desktop-policy": itemFixture(func(w *isolationWorld) string {
+		return desktopGroupPath(w.globexRequestGroup)
+	}, nil),
+	"PUT /api/v1/device-groups/{id}/desktop-policy": itemFixture(func(w *isolationWorld) string {
+		return desktopGroupPath(w.globexRequestGroup)
+	}, desktopBody(5)),
+	"DELETE /api/v1/device-groups/{id}/desktop-policy": itemFixture(func(w *isolationWorld) string {
+		return desktopGroupPath(w.globexRequestGroup)
+	}, nil),
 	"GET /api/v1/settings/rollout": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/settings/rollout", nil
 	}},
@@ -1288,6 +1323,7 @@ func fixtureKey(method, path string) string { return strings.ToUpper(method) + "
 // when carol runs them; alice running them must never see it (plan M0.2 step 2, AC5). The gate fails when the
 // contract has a collection GET without an entry here.
 var listIsolationQueries = map[string][]url.Values{
+	"/api/v1/config-secrets": {{"q": {"globex-iso"}}, {"sort": {"-updated_at"}, "page_size": {"100"}}},
 	"/api/v1/device-groups": {
 		{"q": {"globex isolation"}},
 		{"q": {"isolation"}, "sort": {"-created_at"}, "page_size": {"100"}},

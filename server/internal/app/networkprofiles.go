@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -192,6 +193,9 @@ func (n *NetworkProfiles) DeleteCACertificate(ctx context.Context, id uuid.UUID)
 		}
 		if used > 0 {
 			return problem.InUse.WithDetail("a Wi-Fi profile uses this CA certificate; change or delete the profile first")
+		}
+		if err := caPublished(ctx, q, old.Name, id); err != nil {
+			return err
 		}
 		if _, err := q.DeleteNetworkCACertificate(ctx, id); err != nil {
 			return err
@@ -502,3 +506,33 @@ func profileNameTaken(err error) error {
 }
 
 func nullBy(id uuid.UUID) uuid.NullUUID { return uuid.NullUUID{UUID: id, Valid: id != uuid.Nil} }
+
+// caPublished returns the 409 in_use of deleting a CA certificate that published bundles still carry with a Wi-Fi
+// profile kept in its earlier version (plan M22 decision 89), nil when none does. Like secretPublished it counts the
+// devices, names the first and says how to list and free them.
+func caPublished(ctx context.Context, q *pgstore.Queries, name string, id uuid.UUID) error {
+	count, err := q.CountDevicesPublishingCA(ctx, id.String())
+	if err != nil {
+		return fmt.Errorf("count devices publishing CA certificate %s: %w", id, err)
+	}
+	if count == 0 {
+		return nil
+	}
+	rows, err := q.ListDevicesPublishingCA(ctx, pgstore.ListDevicesPublishingCAParams{CaCertificateID: id.String(), MaxRows: maxNamedPublishers})
+	if err != nil {
+		return fmt.Errorf("list devices publishing CA certificate %s: %w", id, err)
+	}
+	named := make([]string, 0, len(rows))
+	for _, r := range rows {
+		named = append(named, r.Hostname)
+	}
+	list := strings.Join(named, ", ")
+	if more := int(count) - len(named); more > 0 {
+		list += fmt.Sprintf(" and %d more", more)
+	}
+	return problem.InUse.WithDetail(fmt.Sprintf("CA certificate %q is still in the published configuration of %d devices "+
+		"(%s); list them with GET /api/v1/devices?ca_certificate_id=%s. A device keeps a Wi-Fi profile in its earlier "+
+		"version, with the CA certificate it named, while the current one cannot be sealed for it (compile warning "+
+		"secrets_carried): fix those devices (their encryption key or agent), or remove the profile or take the devices "+
+		"out of its audience. Once they were compiled without the CA certificate it can be deleted", name, count, list, id))
+}

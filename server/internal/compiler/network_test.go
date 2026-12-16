@@ -10,7 +10,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -291,8 +293,10 @@ func TestNetworkWarnings(t *testing.T) {
 	}
 }
 
-// TestCompilerRevocationColumns is the grant of plan M22 §6.3: the compiler role reads the five granted columns of
-// revocation_request of its own organization and is refused the envelope.
+// TestCompilerRevocationColumns is the grant of plan M22 §6.3 and main §M27: the compiler role reads the five granted
+// columns of revocation_request of its own organization only, fails closed without an organization context, is refused
+// every other column (the envelope among them) and any write, and cannot read the step-up tokens of
+// revocation_approval.
 func TestCompilerRevocationColumns(t *testing.T) {
 	w := newNetworkWorld(t)
 	d := w.device("active")
@@ -309,8 +313,10 @@ func TestCompilerRevocationColumns(t *testing.T) {
 			return 0, err
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := tx.Exec(ctx, "SELECT set_config('paddock.org_id', $1, true)", org.String()); err != nil {
-			return 0, err
+		if org != uuid.Nil {
+			if _, err := tx.Exec(ctx, "SELECT set_config('paddock.org_id', $1, true)", org.String()); err != nil {
+				return 0, err
+			}
 		}
 		rows, err := tx.Query(ctx, sql)
 		if err != nil {
@@ -330,77 +336,351 @@ func TestCompilerRevocationColumns(t *testing.T) {
 	if n, err := query(uuid.New(), five); err != nil || n != 0 {
 		t.Fatalf("another organization: %d rows, %v", n, err)
 	}
-	for _, column := range []string{"envelope", "reason", "rejection", "id"} {
-		_, err := query(w.org, "SELECT "+column+" FROM revocation_request")
+	if _, err := query(uuid.Nil, five); err == nil {
+		t.Fatal("read without an organization context, want the policy to fail closed")
+	}
+	refused := func(what, sql string) {
+		t.Helper()
+		_, err := query(w.org, sql)
 		var pg *pgconn.PgError
 		if !errors.As(err, &pg) || pg.Code != "42501" {
-			t.Errorf("%s: %v, want permission denied", column, err)
+			t.Errorf("%s: %v, want permission denied", what, err)
 		}
 	}
+	for _, column := range []string{"envelope", "reason", "rejection", "id", "requested_by", "result", "volumes", "expires_at"} {
+		refused(column, "SELECT "+column+" FROM revocation_request")
+	}
+	refused("update", "UPDATE revocation_request SET status = 'cancelled'")
+	refused("delete", "DELETE FROM revocation_request")
+	refused("insert", fmt.Sprintf(`INSERT INTO revocation_request (id, organization_id, device_id, action, status)
+		VALUES ('%s', '%s', '%s', 'lock', 'requested')`, uuid.New(), w.org, d))
+	refused("step-up token", "SELECT stepup_id_token FROM revocation_approval")
+	refused("step-up jti", "SELECT stepup_jti FROM revocation_approval")
 }
 
-func (w *secretsWorld) pskWiFi(name string, group any, secret uuid.UUID) {
+func (w *secretsWorld) pskWiFi(name string, group any, secret uuid.UUID) uuid.UUID {
 	w.t.Helper()
+	id := uuid.Must(uuid.NewV7())
 	w.exec(`INSERT INTO network_wifi_profile (id, organization_id, device_group_id, name, ssid, security, psk_secret_id)
-		VALUES ($1, $2, $3, $4, 'Office', 'wpa_psk', $5)`, uuid.Must(uuid.NewV7()), w.org, group, name, secret)
+		VALUES ($1, $2, $3, $4, 'Office', 'wpa_psk', $5)`, id, w.org, group, name, secret)
+	return id
 }
 
-// expectHeld fails unless dev kept bundle version seq without Wi-Fi profiles and has a secrets_held warning for reason.
-func (w *secretsWorld) expectHeld(dev uuid.UUID, seq int64, reason string) {
+func (w *secretsWorld) join(dev, group uuid.UUID) {
 	w.t.Helper()
-	if got := w.version(dev); got != seq {
-		w.t.Fatalf("%s: bundle %d published, want %d kept", reason, got, seq)
-	}
-	if b := w.fetch(dev); b.Network == nil || len(b.Network.WiFi) != 0 || len(b.Network.CACertificates) != 1 {
-		w.t.Fatalf("%s: network %+v", reason, b.Network)
-	}
-	for _, x := range w.warnings(dev) {
-		if x.code == compiler.WarningSecretsHeld && x.params["reason"] == reason && strings.HasPrefix(fmt.Sprint(x.params["resource_id"]), "wifi:") {
-			return
-		}
-	}
-	w.t.Fatalf("%s: warnings %+v, want secrets_held", reason, w.warnings(dev))
+	w.exec("INSERT INTO device_group_member (organization_id, device_group_id, device_id) VALUES ($1, $2, $3)", w.org, group, dev)
 }
 
-// TestNetworkSecretsHold is the ticket addendum of PDK-1187 (design contract point 8): a network profile whose secret
-// cannot be sealed for a device never leaves the device; the device keeps its current bundle with secrets_held, for
-// each reason: no encryption key, a key the value cannot be sealed to, a secret Transit refuses, more secrets than a
-// bundle carries.
-func TestNetworkSecretsHold(t *testing.T) {
-	w := newNetworkWorld(t)
-	w.ca("corp-ca", nil)
-	noKey, _ := w.keyedDevice(compiler.SecretsAgent)
-	w.exec("UPDATE device SET secrets_public_key = NULL WHERE id = $1", noKey)
-	badKey, _ := w.keyedDevice(compiler.SecretsAgent)
-	w.exec("UPDATE device SET secrets_public_key = $2 WHERE id = $1", badKey, make([]byte, 32))
-	refusedFor, _ := w.keyedDevice(compiler.SecretsAgent)
-	w.exec("INSERT INTO device_group_member (organization_id, device_group_id, device_id) VALUES ($1, $2, $3)", w.org, w.g1, refusedFor)
-	w.mustCompile(statechange.ScopeOrg, w.org)
-	seqs := map[uuid.UUID]int64{noKey: w.version(noKey), badKey: w.version(badKey), refusedFor: w.version(refusedFor)}
+func wifiRes(id uuid.UUID) string { return "network:wifi:" + id.String() }
 
-	sid, refused := uuid.New(), uuid.New()
-	w.store(sid, 1, "office-passphrase")
-	w.exec(`INSERT INTO config_secret (id, organization_id, name, ciphertext) VALUES ($1, $2, 'refused', 'vault:v1:not-for-this-context')`,
-		refused, w.org)
-	w.pskWiFi("office", nil, sid)
-	w.pskWiFi("office", w.g1, refused)
-	w.mustCompile(statechange.ScopeOrg, w.org)
-	w.expectHeld(noKey, seqs[noKey], compiler.WarningSecretsUnsupported)
-	w.expectHeld(badKey, seqs[badKey], compiler.WarningSecretsKeyInvalid)
-	w.expectHeld(refusedFor, seqs[refusedFor], compiler.WarningSecretsUnavailable)
+func wireGuardRes(id uuid.UUID) string { return "network:wireguard:" + id.String() }
 
-	t.Run("more secrets than a bundle carries", func(t *testing.T) {
+// carriedWarnings maps the resource_id of dev's secrets_carried warnings to their reason, and the other warnings' codes
+// to their resource_id.
+func (w *secretsWorld) secretWarnings(dev uuid.UUID) (carried map[string]string, other map[string]string) {
+	w.t.Helper()
+	carried, other = map[string]string{}, map[string]string{}
+	for _, x := range w.warnings(dev) {
+		res := fmt.Sprint(x.params["resource_id"])
+		if x.code == compiler.WarningSecretsCarried {
+			carried[res] = fmt.Sprint(x.params["reason"])
+		} else if strings.HasPrefix(x.code, "secrets_") {
+			other[res] = x.code
+		}
+	}
+	return carried, other
+}
+
+// networkCarry is a world with a group-scoped Wi-Fi profile and a WireGuard profile that both name secret sid, a device
+// had in the group that published both, and a device never outside the group with no network entry.
+type networkCarry struct {
+	*secretsWorld
+	sid, wifi, wg uuid.UUID
+	had, never    uuid.UUID
+	seq           int64
+	oldWiFi       bundle.NetworkWiFi
+	oldWireGuard  bundle.NetworkWireGuard
+	oldSecrets    []bundle.Secret
+	hadPrivate    []byte
+}
+
+func newNetworkCarry(t *testing.T) *networkCarry {
+	t.Helper()
+	w := &networkCarry{secretsWorld: newNetworkWorld(t), sid: uuid.New()}
+	w.store(w.sid, 1, "office-passphrase-marker")
+	w.wifi = w.pskWiFi("office", w.g1, w.sid)
+	w.wg = w.wireguard("vpn", "10.20.0.0/22", w.g1)
+	w.exec("UPDATE network_wireguard_profile SET preshared_key_secret_id = $2 WHERE id = $1", w.wg, w.sid)
+	w.had, w.hadPrivate = w.keyedDevice(compiler.SecretsAgent)
+	w.join(w.had, w.g1)
+	w.never, _ = w.keyedDevice(compiler.SecretsAgent)
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	b := w.fetch(w.had)
+	if b.Network == nil || len(b.Network.WiFi) != 1 || len(b.Network.WireGuard) != 1 || len(b.Secrets) != 1 {
+		t.Fatalf("first publish: network %+v, secrets %+v", b.Network, b.Secrets)
+	}
+	w.seq, w.oldWiFi, w.oldWireGuard, w.oldSecrets = w.version(w.had), b.Network.WiFi[0], b.Network.WireGuard[0], b.Secrets
+	if _, _, ok := w.copyOf(w.had, wifiRes(w.wifi)); !ok {
+		t.Fatal("no copy of the published Wi-Fi profile")
+	}
+	if _, _, ok := w.copyOf(w.had, wireGuardRes(w.wg)); !ok {
+		t.Fatal("no copy of the published WireGuard profile")
+	}
+	if nb := w.fetch(w.never); nb.Network != nil {
+		t.Fatalf("a device outside the group got %+v", nb.Network)
+	}
+	return w
+}
+
+// refuse makes sid a secret Transit refuses to decrypt (secrets_unavailable).
+func (w *networkCarry) refuse() {
+	w.exec("UPDATE config_secret SET version = 2, ciphertext = 'vault:v1:refused' WHERE id = $1", w.sid)
+}
+
+// expectCarried fails unless had published a new bundle with its new managed host name (the concurrent change) and whose
+// Wi-Fi and WireGuard entries and secrets are exactly those of the first publish, with secrets_carried for reason.
+func (w *networkCarry) expectCarried(reason string) {
+	t := w.t
+	t.Helper()
+	b := w.fetch(w.had)
+	if got := w.version(w.had); got <= w.seq {
+		t.Fatalf("the bundle was held: seq %d, warnings %+v", got, w.warnings(w.had))
+	}
+	if b.Hostname == nil || b.Hostname.Name != "carrying-host" {
+		t.Fatalf("the concurrent host name change was not published: %+v", b.Hostname)
+	}
+	if b.Network == nil || len(b.Network.WiFi) != 1 || len(b.Network.WireGuard) != 1 ||
+		!reflect.DeepEqual(b.Network.WiFi[0], w.oldWiFi) || !reflect.DeepEqual(b.Network.WireGuard[0], w.oldWireGuard) {
+		t.Fatalf("network %+v, want the published Wi-Fi %+v and WireGuard %+v", b.Network, w.oldWiFi, w.oldWireGuard)
+	}
+	if !slices.Equal(b.Secrets, w.oldSecrets) {
+		t.Fatalf("secrets %+v, want the published %+v", b.Secrets, w.oldSecrets)
+	}
+	carried, other := w.secretWarnings(w.had)
+	want := map[string]string{wifiRes(w.wifi): reason, wireGuardRes(w.wg): reason}
+	if !maps.Equal(carried, want) || len(other) != 0 {
+		t.Fatalf("carried %v (want %v), other secret warnings %v", carried, want, other)
+	}
+}
+
+// expectLeftOut fails unless dev has neither network profile and the warning code for each.
+func (w *networkCarry) expectLeftOut(dev uuid.UUID, code string) {
+	t := w.t
+	t.Helper()
+	if b := w.fetch(dev); b.Network != nil && len(b.Network.WiFi)+len(b.Network.WireGuard) != 0 {
+		t.Fatalf("network %+v", b.Network)
+	}
+	carried, other := w.secretWarnings(dev)
+	want := map[string]string{wifiRes(w.wifi): code, wireGuardRes(w.wg): code}
+	if len(carried) != 0 || !maps.Equal(other, want) {
+		t.Fatalf("carried %v, other %v (want %v)", carried, other, want)
+	}
+	if _, _, ok := w.copyOf(dev, wifiRes(w.wifi)); ok {
+		t.Fatal("a copy of a profile the device did not get")
+	}
+}
+
+// TestNetworkSecretsCarry is plan M22 decisions 87, 88 and 91 for every carryable reason: a device whose last
+// published bundle has the Wi-Fi and WireGuard profiles keeps them exactly as published (also after their SSID and
+// endpoint changed) with secrets_carried while a concurrent change of the device's managed host name is published; a device that never had
+// them gets neither, with the reason's warning. A key the value cannot be sealed to is a key the device replaced, so
+// its carry reason is key_changed (PDK-1186). Once the secret can be sealed again the current version is published.
+func TestNetworkSecretsCarry(t *testing.T) {
+	for _, tc := range []struct {
+		name, code, reason string
+		cause              func(w *networkCarry)
+	}{
+		{"unsupported", compiler.WarningSecretsUnsupported, compiler.WarningSecretsUnsupported, func(w *networkCarry) {
+			w.exec("UPDATE device SET secrets_public_key = NULL WHERE id = ANY($1)", []uuid.UUID{w.had, w.never})
+		}},
+		{"key invalid", compiler.WarningSecretsKeyInvalid, "key_changed", func(w *networkCarry) {
+			w.exec("UPDATE device SET secrets_public_key = $2 WHERE id = ANY($1)", []uuid.UUID{w.had, w.never}, make([]byte, 32))
+		}},
+		{"unavailable", compiler.WarningSecretsUnavailable, compiler.WarningSecretsUnavailable, func(w *networkCarry) { w.refuse() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newNetworkCarry(t)
+			tc.cause(w)
+			w.join(w.never, w.g1)
+			w.exec("UPDATE device SET name = 'carrying-host' WHERE id = $1", w.had)
+			w.exec("UPDATE network_wifi_profile SET ssid = 'Moved' WHERE id = $1", w.wifi)
+			w.exec("UPDATE network_wireguard_profile SET peer_endpoint = 'vpn2.example.org:51820' WHERE id = $1", w.wg)
+			w.mustCompile(statechange.ScopeOrg, w.org)
+			w.expectCarried(tc.reason)
+			w.expectLeftOut(w.never, tc.code)
+		})
+	}
+
+	t.Run("fixed", func(t *testing.T) {
+		w := newNetworkCarry(t)
+		w.refuse()
+		w.exec("UPDATE network_wifi_profile SET ssid = 'Moved' WHERE id = $1", w.wifi)
+		w.mustCompile(statechange.ScopeOrg, w.org)
+		if b := w.fetch(w.had); b.Network == nil || len(b.Network.WiFi) != 1 || b.Network.WiFi[0].SSID != "Office" {
+			t.Fatalf("carried: %+v", b.Network)
+		}
+		w.store(w.sid, 3, "new-passphrase-marker")
+		w.mustCompile(statechange.ScopeOrg, w.org)
+		b := w.fetch(w.had)
+		if b.Network == nil || len(b.Network.WiFi) != 1 || b.Network.WiFi[0].SSID != "Moved" {
+			t.Fatalf("after the fix: %+v", b.Network)
+		}
+		if v, err := open(t, b, w.hadPrivate, w.sid); err != nil || v != "new-passphrase-marker" {
+			t.Fatalf("after the fix: %q, %v", v, err)
+		}
+		if carried, other := w.secretWarnings(w.had); len(carried)+len(other) != 0 {
+			t.Fatalf("after the fix: carried %v, other %v", carried, other)
+		}
+	})
+}
+
+// TestNetworkNeverCarried is plan M22 decisions 87 and 90: an agent older than secretsAgent gets no profile that names a
+// secret, with secrets_unsupported, even with a copy; a deleted profile, a device taken out of the audience, a revoked
+// WireGuard peer and a Lock request remove the entries of a device that carries them, never carried.
+func TestNetworkNeverCarried(t *testing.T) {
+	t.Run("older agent", func(t *testing.T) {
+		w := newNetworkCarry(t)
+		w.exec("UPDATE device_status SET agent_version = '0.1.0-alpha.12' WHERE device_id = $1", w.had)
+		w.mustCompile(statechange.ScopeOrg, w.org)
+		b := w.fetch(w.had)
+		if b.Network != nil || len(b.Secrets) != 0 {
+			t.Fatalf("an older agent got %+v, %d secrets", b.Network, len(b.Secrets))
+		}
+		carried, other := w.secretWarnings(w.had)
+		want := map[string]string{wifiRes(w.wifi): compiler.WarningSecretsUnsupported, wireGuardRes(w.wg): compiler.WarningSecretsUnsupported}
+		if len(carried) != 0 || !maps.Equal(other, want) {
+			t.Fatalf("carried %v, other %v", carried, other)
+		}
+		if _, _, ok := w.copyOf(w.had, wifiRes(w.wifi)); ok {
+			t.Fatal("the copy outlived the publish without the profile")
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		remove  func(w *networkCarry)
+		wifiToo bool
+	}{
+		{"deleted profiles", func(w *networkCarry) {
+			w.exec("DELETE FROM network_wifi_profile WHERE id = $1", w.wifi)
+			w.exec("DELETE FROM network_wireguard_profile WHERE id = $1", w.wg)
+		}, true},
+		{"out of the audience", func(w *networkCarry) {
+			w.exec("DELETE FROM device_group_member WHERE device_id = $1", w.had)
+		}, true},
+		{"revoked peer", func(w *networkCarry) {
+			w.peer(w.wg, w.had, "10.20.0.9", deviceWGPublic, 1)
+			w.exec("UPDATE network_wireguard_peer SET admin_revoked_at = now() WHERE device_id = $1", w.had)
+		}, false},
+		{"lock", func(w *networkCarry) { w.revocation(w.had, "lock", "requested", time.Now()) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newNetworkCarry(t)
+			w.refuse()
+			w.mustCompile(statechange.ScopeOrg, w.org)
+			if carried, _ := w.secretWarnings(w.had); len(carried) != 2 {
+				t.Fatalf("not carrying: %v", carried)
+			}
+			tc.remove(w)
+			w.mustCompile(statechange.ScopeOrg, w.org)
+			b := w.fetch(w.had)
+			if b.Network != nil && len(b.Network.WireGuard) != 0 {
+				t.Fatalf("the WireGuard entry was carried: %+v", b.Network)
+			}
+			if _, _, ok := w.copyOf(w.had, wireGuardRes(w.wg)); ok {
+				t.Fatal("the WireGuard copy outlived the removal")
+			}
+			carried, _ := w.secretWarnings(w.had)
+			if _, ok := carried[wireGuardRes(w.wg)]; ok {
+				t.Fatalf("secrets_carried for the removed WireGuard entry: %v", carried)
+			}
+			if !tc.wifiToo {
+				return
+			}
+			if b.Network != nil {
+				t.Fatalf("the Wi-Fi entry was carried: %+v", b.Network)
+			}
+			if len(carried) != 0 {
+				t.Fatalf("secrets_carried for removed entries: %v", carried)
+			}
+		})
+	}
+
+	// 257 profiles, the first two sharing a secret, fill a bundle's 256 secrets. When the first gets a secret of its
+	// own, the copies need 257: the last profile, which the device has, is dropped with secrets_truncated.
+	t.Run("truncated", func(t *testing.T) {
 		w := newNetworkWorld(t)
-		w.ca("corp-ca", nil)
+		shared := uuid.New()
+		w.store(shared, 1, "shared-marker")
 		d, _ := w.keyedDevice(compiler.SecretsAgent)
-		w.mustCompile(statechange.ScopeDevice, d)
-		seq := w.version(d)
-		for i := range bundle.MaxSecrets + 1 {
-			id := uuid.New()
-			w.store(id, 1, fmt.Sprintf("value-%d", i))
-			w.pskWiFi(fmt.Sprintf("wifi-%03d", i), nil, id)
+		ids := []uuid.UUID{w.pskWiFi("wifi-000", nil, shared), w.pskWiFi("wifi-001", nil, shared)}
+		for i := 2; i <= bundle.MaxSecrets; i++ {
+			sid := uuid.New()
+			w.store(sid, 1, fmt.Sprintf("value-%d", i))
+			ids = append(ids, w.pskWiFi(fmt.Sprintf("wifi-%03d", i), nil, sid))
 		}
 		w.mustCompile(statechange.ScopeDevice, d)
-		w.expectHeld(d, seq, compiler.WarningSecretsTruncated)
+		if b := w.fetch(d); b.Network == nil || len(b.Network.WiFi) != bundle.MaxSecrets+1 || len(b.Secrets) != bundle.MaxSecrets {
+			t.Fatalf("first publish: %d secrets", len(w.fetch(d).Secrets))
+		}
+		own := uuid.New()
+		w.store(own, 1, "own-marker")
+		w.exec("UPDATE network_wifi_profile SET psk_secret_id = $2 WHERE id = $1", ids[0], own)
+		w.mustCompile(statechange.ScopeDevice, d)
+		last := ids[len(ids)-1]
+		b := w.fetch(d)
+		if len(b.Network.WiFi) != bundle.MaxSecrets || slices.ContainsFunc(b.Network.WiFi, func(x bundle.NetworkWiFi) bool { return x.ID == last.String() }) {
+			t.Fatalf("%d Wi-Fi entries, the last one present", len(b.Network.WiFi))
+		}
+		carried, other := w.secretWarnings(d)
+		if len(carried) != 0 || !maps.Equal(other, map[string]string{wifiRes(last): compiler.WarningSecretsTruncated}) {
+			t.Fatalf("carried %v, other %v", carried, other)
+		}
 	})
+}
+
+// TestNetworkResolutionSwitch is plan M22 decision 88: a device-group Wi-Fi profile of the same name takes over from
+// the organization's; while it cannot be sealed, a device that has the organization's profile keeps it with
+// secrets_carried under the old resource ID and the new one is left out with its reason, a device that had neither
+// gets none; once the new one seals it replaces the old one.
+func TestNetworkResolutionSwitch(t *testing.T) {
+	w := newNetworkWorld(t)
+	sid := uuid.New()
+	w.store(sid, 1, "org-marker")
+	orgWiFi := w.pskWiFi("office", nil, sid)
+	had, _ := w.keyedDevice(compiler.SecretsAgent)
+	w.join(had, w.g1)
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	old := w.fetch(had).Network.WiFi[0]
+
+	refused := w.refusedSecret()
+	groupWiFi := w.pskWiFi("office", w.g1, refused)
+	fresh, _ := w.keyedDevice(compiler.SecretsAgent)
+	w.join(fresh, w.g1)
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	b := w.fetch(had)
+	if b.Network == nil || len(b.Network.WiFi) != 1 || !reflect.DeepEqual(b.Network.WiFi[0], old) {
+		t.Fatalf("switch: network %+v, want the organization's %+v", b.Network, old)
+	}
+	carried, other := w.secretWarnings(had)
+	if !maps.Equal(carried, map[string]string{wifiRes(orgWiFi): compiler.WarningSecretsUnavailable}) ||
+		!maps.Equal(other, map[string]string{wifiRes(groupWiFi): compiler.WarningSecretsUnavailable}) {
+		t.Fatalf("switch: carried %v, other %v", carried, other)
+	}
+	if fb := w.fetch(fresh); fb.Network != nil {
+		t.Fatalf("a device that had neither got %+v", fb.Network)
+	}
+
+	w.store(refused, 2, "group-marker")
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	b = w.fetch(had)
+	if b.Network == nil || len(b.Network.WiFi) != 1 || b.Network.WiFi[0].ID != groupWiFi.String() {
+		t.Fatalf("after the seal: network %+v", b.Network)
+	}
+	if carried, other := w.secretWarnings(had); len(carried)+len(other) != 0 {
+		t.Fatalf("after the seal: carried %v, other %v", carried, other)
+	}
+	if _, _, ok := w.copyOf(had, wifiRes(orgWiFi)); ok {
+		t.Fatal("the copy of the replaced profile outlived it")
+	}
 }

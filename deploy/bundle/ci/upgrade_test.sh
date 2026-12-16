@@ -331,10 +331,14 @@ if out="$(lib ladder_key_generated 2>&1)"; then failed "44 characters pass: $out
   pass "44 characters fail without printing the key"
 else failed "ladder_key_generated, 44 characters: $out"; fi
 printf '%s\n' "$token" >"$key"
-: >"$work/w/prev/cp/.secrets/time_ticket_ladder_key"
-if out="$(lib ladder_key_generated 2>&1)"; then failed "a key in the previous directory passes: $out"; else
-  pass "a key in the previous release's directory fails"
-fi
+cp -p "$key" "$work/w/prev/cp/.secrets/time_ticket_ladder_key"
+if out="$(lib ladder_key_generated 2>&1)" && [[ "$out" == *"ladder key kept"* && "$out" != *"$token"* ]]; then
+  pass "the previous release's key kept unchanged passes"
+else failed "ladder_key_generated, kept: $out"; fi
+printf '%s\n' "${token%E}F" >"$work/w/prev/cp/.secrets/time_ticket_ladder_key"
+if out="$(lib ladder_key_generated 2>&1)"; then failed "a replaced key passes: $out"; elif [[ "$out" == *"replaced"* && "$out" != *"$token"* ]]; then
+  pass "a key that differs from the previous release's fails without printing it"
+else failed "ladder_key_generated, replaced: $out"; fi
 rm "$work/w/prev/cp/.secrets/time_ticket_ladder_key" "$key"
 if out="$(lib ladder_key_generated 2>&1)"; then failed "a missing key passes: $out"; else pass "a missing key fails"; fi
 

@@ -133,7 +133,8 @@ func (h *handlers) ListDevices(ctx context.Context, req adminapi.ListDevicesRequ
 	res, err := h.devices.List(ctx, app.DeviceQuery{Page: params.ListPage(), States: states, GroupID: req.Params.DeviceGroupId,
 		DiskStates: diskStates, Contacts: contacts, SecurityOverdue: len(overdue) > 0, OwnerID: req.Params.OwnerId,
 		ComponentOutdated: req.Params.ComponentOutdated, EnrollmentMethods: methods, ConfigModes: modes,
-		RebootPending: req.Params.RebootPending})
+		RebootPending: req.Params.RebootPending, ConfigSecretID: req.Params.ConfigSecretId,
+		CACertificateID: req.Params.CaCertificateId})
 	if err != nil {
 		return nil, err
 	}

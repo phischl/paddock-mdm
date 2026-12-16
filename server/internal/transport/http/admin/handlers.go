@@ -74,6 +74,7 @@ type handlers struct {
 	configStatus    *app.ConfigStatus
 	updates         *app.Updates
 	reboot          *app.RebootPolicies
+	desktop         *app.DesktopPolicies
 	handovers       *app.DeviceHandovers
 	rolloutSettings *app.RolloutSettings
 	configRollouts  *app.ConfigRollouts

@@ -38,13 +38,17 @@
         "fleetdm/fleet",
         "fleetdm/fleetctl",
         "himmelblau-idm/himmelblau",
+        // pgBackRest writes and restores every backup: a bump needs the backup gates (make restore-drill, the backup
+        // acceptance gates).
+        "pgbackrest",
       ],
       "automerge": false,
       "groupName": null,
       "addLabels": ["gated-pin"],
     },
-    // One pin serves the Paddock, Authentik and audit clusters; a major needs the pg_upgrade step of ADR 0064
-    // (decision 8), so 19 stays out until PDK-1130b ships it.
+    // Matches POSTGRES_IMAGE (Paddock and audit clusters) and AUTHENTIK_POSTGRES_IMAGE (Authentik's own pin, ADR 0064
+    // amendment 2026-12-10 point 5). A major needs the pg_upgrade step of ADR 0064 (decision 8), so 19 stays out until
+    // PDK-1347 moves POSTGRES_IMAGE; Authentik's pin stays below 19.
     {
       "matchPackageNames": ["postgres"],
       "allowedVersions": "<19",
@@ -71,9 +75,20 @@
       "customType": "regex",
       "managerFilePatterns": ["/^deploy/compose/versions\\.env$/"],
       "matchStrings": [
-        "^(?<depName>[A-Z0-9_]+)_IMAGE=(?<packageName>[^:@\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})$",
+        "(?m)^(?<depName>[A-Z0-9_]+)_IMAGE=(?<packageName>[^:@\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})$",
       ],
       "datasourceTemplate": "docker",
+    },
+    // pgBackRest of the image paddock-pgbackrest: the exact package of the PGDG apt suite the Dockerfile installs from
+    // (plan M23 decisions 4 and 5).
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^deploy/compose/versions\\.env$/"],
+      "matchStrings": ["(?m)^PGBACKREST_VERSION=(?<currentValue>\\S+)$"],
+      "datasourceTemplate": "deb",
+      "versioningTemplate": "deb",
+      "depNameTemplate": "pgbackrest",
+      "registryUrlTemplate": "https://apt.postgresql.org/pub/repos/apt?suite=trixie-pgdg&components=main&binaryArch=amd64",
     },
     {
       "customType": "regex",
@@ -86,8 +101,8 @@
       "customType": "regex",
       "managerFilePatterns": ["/^deploy/compose/versions\\.env$/"],
       "matchStrings": [
-        "^FLEET_CPE_DATABASE_URL=https://github\\.com/fleetdm/nvd/releases/download/(?<currentValue>[0-9]+)/",
-        "^FLEET_CPE_TRANSLATIONS_URL=https://github\\.com/fleetdm/nvd/releases/download/(?<currentValue>[0-9]+)/",
+        "(?m)^FLEET_CPE_DATABASE_URL=https://github\\.com/fleetdm/nvd/releases/download/(?<currentValue>[0-9]+)/",
+        "(?m)^FLEET_CPE_TRANSLATIONS_URL=https://github\\.com/fleetdm/nvd/releases/download/(?<currentValue>[0-9]+)/",
       ],
       "datasourceTemplate": "github-releases",
       "depNameTemplate": "fleetdm/nvd",

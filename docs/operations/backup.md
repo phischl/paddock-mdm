@@ -82,7 +82,9 @@ printed copy in a safe.
 3. *Rotate.* A new key confirmed while one is active retires the old one (it stays decryptable for old sets). pgBackRest
    cannot change the cipher pass of an existing repository, so a rotation opens a new repository path
    `pgbackrest/<new key_id>/` and takes a full backup at once; the old path stays until its retention has passed
-   (below).
+   (below). Right after a rotation the first copy to the backup targets takes several minutes longer than a normal round (373 s
+   measured on the development stack), because it copies the whole new repository path, so the targets lag behind
+   then.
 
 The stored key is encrypted with the Transit key `backup-wrap`: the api may only encrypt, the backup role alone
 decrypts. The confirmation proves six characters, not a safe place (residual risk RR-100).

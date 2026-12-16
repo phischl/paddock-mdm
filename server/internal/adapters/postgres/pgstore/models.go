@@ -302,6 +302,7 @@ type ChangeRequest struct {
 	DecisionReason  *string
 	ResultCode      *string
 	ExecutedEventID uuid.NullUUID
+	AttemptActionID uuid.NullUUID
 }
 
 type ChangeSet struct {
@@ -566,6 +567,22 @@ type DeviceGroup struct {
 	DiskUnlockMode     *string
 }
 
+type DeviceGroupDesktopPolicy struct {
+	DeviceGroupID               uuid.UUID
+	OrganizationID              uuid.UUID
+	Enabled                     bool
+	IdleLockMinutes             *int32
+	LockOnSuspend               bool
+	HideLockScreenNotifications bool
+	DisableAutomount            bool
+	RemovableMediaReadOnly      bool
+	DisableLocation             bool
+	DisableTelemetry            bool
+	HideUserList                bool
+	UpdatedAt                   time.Time
+	UpdatedBy                   uuid.NullUUID
+}
+
 type DeviceGroupMaintenanceWindow struct {
 	OrganizationID  uuid.UUID
 	DeviceGroupID   uuid.UUID
@@ -688,6 +705,14 @@ type DeviceOwner struct {
 	UserID         uuid.UUID
 	AssignedAt     time.Time
 	AssignedBy     uuid.NullUUID
+}
+
+type DevicePublishedSecretUse struct {
+	OrganizationID uuid.UUID
+	DeviceID       uuid.UUID
+	ResourceID     string
+	Spec           json.RawMessage
+	SecretIds      []uuid.UUID
 }
 
 type DeviceReleaseFile struct {
@@ -885,6 +910,8 @@ type ManagedFile struct {
 	UpdatedAt            time.Time
 	SensitiveConfirmedAt *time.Time
 	SensitiveConfirmedBy uuid.NullUUID
+	ContentEncoding      string
+	Triggers             []string
 }
 
 type ManagedUnit struct {
@@ -1152,6 +1179,21 @@ type OrganizationBaselineException struct {
 	Reason         string
 	CreatedAt      time.Time
 	CreatedBy      uuid.NullUUID
+}
+
+type OrganizationDesktopPolicy struct {
+	OrganizationID              uuid.UUID
+	Enabled                     bool
+	IdleLockMinutes             *int32
+	LockOnSuspend               bool
+	HideLockScreenNotifications bool
+	DisableAutomount            bool
+	RemovableMediaReadOnly      bool
+	DisableLocation             bool
+	DisableTelemetry            bool
+	HideUserList                bool
+	UpdatedAt                   time.Time
+	UpdatedBy                   uuid.NullUUID
 }
 
 type OrganizationDmsSetting struct {
