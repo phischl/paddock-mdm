@@ -2110,49 +2110,79 @@ from the new file; (d) like (c), but only after the check-in that reported the n
 gap of point 7 by at most one check-in interval and ties the reconciler to the check-in loop, rejected for M22.
 
 99. **Reactivation of an active WireGuard connection.**
-    1. **When.** In an apply pass or a drift pass, before its first write, the reconciler reads the active
-       connections once (`nmcli -t -f UUID connection show --active`). A WireGuard profile is *due* when its
-       keyfile is rewritten in this pass (the file existed in the record and its content changes — a new key
-       epoch or any other field) **and** its connection UUID was in that list. A connection that was not active
-       is never brought up: for it the reload is enough, and NetworkManager's own autoconnect decides. A keyfile
-       written for the first time is never due. Wi-Fi is never due.
-    2. **Order (binding).** Record the profile as pending (point 4) and save the record → write the key file and
-       the keyfile → `nmcli connection reload` → for each due profile `nmcli --wait 30 connection up uuid
-       <connection uuid>`. The agent MUST NOT run `nmcli connection down` for a due profile, before or after;
-       the only teardown is the one NetworkManager makes itself when it replaces the activation. When the reload
-       failed, no `up` is run in this pass and the profile stays pending.
+    1. **When.** In an apply pass or a drift pass the reconciler reads the active connections twice with `nmcli
+       -t -f UUID connection show --active`: once before its first write (the *first list*) and once directly
+       after `connection reload` (the *second list*). A WireGuard profile is *due* when its keyfile is rewritten
+       in this pass (the file existed in the record and its content changes — a new key epoch or any other
+       field) **and** its connection UUID is in **both** lists. A connection that the user or NetworkManager
+       ended between the two reads is not due. A connection that was not active is never brought up: for it the
+       reload is enough, and NetworkManager's own autoconnect decides. A keyfile written for the first time is
+       never due. Wi-Fi is never due. The second read is made only when the first list contains a profile whose
+       keyfile is rewritten or a pending profile.
+    2. **Order (binding).** First list → record the candidates as pending (point 4) and save the record → write
+       the key file and the keyfile → `nmcli connection reload` → second list → for each due profile, one after
+       the other, `nmcli --wait 30 connection up uuid <connection uuid>`. The agent MUST NOT run `nmcli
+       connection down` for a due profile, before or after; the only teardown is the one NetworkManager makes
+       itself when it replaces the activation. When the reload failed, no `up` is run in this pass and the
+       profile stays pending.
     3. **Bound.** `--wait 30`: NetworkManager gets 30 seconds per connection; the call itself stays under the
-       existing 2-minute limit of `System.Nmcli`. An `up` for a WireGuard connection does not wait for a
+       existing 2-minute limit of `System.Nmcli`. The calls run one after the other, so a pass with n due
+       profiles can take up to n × 30 seconds longer; accepted, because a device has few VPN profiles and the
+       pass blocks nothing but the agent's own loop. An `up` for a WireGuard connection does not wait for a
        handshake, so success means "activated with the new file", not "the gateway answered".
-    4. **State.** `wireGuardRecord` in `/var/lib/paddock/network/state.json` gains
-       `reactivate_attempts int` (`json:"reactivate_attempts,omitempty"`) and `reactivate_not_before` (RFC 3339
-       time, `omitempty`). Pending = `reactivate_not_before` is set. It is set, with `reactivate_attempts = 0`
-       and the current time, before the keyfile is written, so a crash between the write and the `up` is
-       completed by the next pass.
-    5. **Failure and retry.** A failed `up` (error, non-zero exit or the wait running out) makes the resource
-       `network` report `failed` with the problem `reactivate_failed: <profile id>`; the other profiles of the
-       pass are applied normally. `reactivate_attempts` is raised and `reactivate_not_before` set to now + 60 s
-       after the first failure, + 300 s after the second, + 900 s after the third. Every later apply or drift
-       pass at or after that time runs the `up` again — also when the connection is no longer active, because a
-       failed replacement leaves it down. A pass before that time reports the same problem and runs nothing.
+    4. **State.** `wireGuardRecord` in `/var/lib/paddock/network/state.json` gains `reactivate_not_before` (RFC
+       3339 time), `reactivate_attempts int` and `reactivate_left_down bool` (all `omitempty`). Pending =
+       `reactivate_not_before` is set. It is set, with the current time, `reactivate_attempts = 0` and
+       `reactivate_left_down = false`, before the keyfile is written.
+    5. **Failure and retry — the user's disconnect wins.** A failed `up` (error, non-zero exit or the wait
+       running out) makes the resource `network` report `failed` with the problem `reactivate_failed: <profile
+       id>`; the other profiles of the pass are applied normally. Directly after the failed call the agent reads
+       the active list once more and stores `reactivate_left_down = true` when the UUID is not in it (the failed
+       replacement itself left the connection down), else `false`. `reactivate_attempts` is raised and
+       `reactivate_not_before` set to now + 60 s after the first failure, + 300 s after the second, + 900 s
+       after the third. A pass before that time reports the same problem and runs nothing. An apply or drift
+       pass at or after that time reads the active list and then, the first rule that matches:
+       - the UUID is active → `up` (the old activation still runs with the old file);
+       - the UUID is not active and `reactivate_left_down` is true → `up` (the agent's own failed attempt took
+         it down; nothing else brings it back);
+       - otherwise → **no `up`**, the pending state is cleared and the pass reports nothing for the profile:
+         the connection was ended by the user or by NetworkManager after the agent last saw it active, and the
+         next activation uses the new file anyway.
+       **Crash case.** A pass that finds a pending profile with `reactivate_attempts = 0` (the agent stopped
+       between saving the record and the result of its first `up`) follows the same three rules; since
+       `reactivate_left_down` is false, it runs `up` only when the connection is active now. If the interrupted
+       `up` itself left the connection down, the agent does not bring it up: it cannot tell that from a user's
+       disconnect, and not connecting is the safe side.
        After the **fourth** failure the pending state is cleared and that pass reports the failure once more;
-       later passes report nothing and the agent does not bring the connection up again (it would otherwise keep
-       starting a VPN the user may have switched off). A success clears the pending state; the pass reports
-       `changed`.
-    6. **What ends a pending state without an `up`.** The profile leaves the bundle or its `address` becomes
-       empty (the removal of decision 31 applies, with its `connection down`); the profile is held with
+       later passes report nothing and the agent does not try again. A success clears the pending state; the
+       pass reports `changed`.
+    6. **What else ends a pending state without an `up`.** The profile leaves the bundle or its `address`
+       becomes empty (the removal of decision 31 applies, with its `connection down`); the profile is held with
        `name_conflict` (decision 94); a guard series of PDK-1346 is open for the profile (the guard took the
-       connection down on purpose; decision 61 decides when it comes back). In each case the two fields are
-       cleared. The agent never runs `up` for a connection that is not in its record, and never for a
-       connection it did not find active in point 1.
-    7. **The gateway's fetch interval.** The device switches to the new key in the pass that receives the new
-       epoch; the gateway knows the new key only after the device's next check-in reported it (decision 50) and
-       the gateway fetched the list (decision 51). In between the tunnel does not handshake. The gap is at most
-       one check-in interval plus the gateway's fetch interval, for both rotation forms of decision 54 (with
-       `immediate` the gateway drops the old key at its next fetch anyway). It ends by itself: WireGuard repeats
-       the handshake while the connection is active, so nothing more is needed from the agent or the user. The
-       guard (decisions 59–62) is not triggered by this gap unless Paddock's server is reached only through the
-       tunnel, which ADR 0066 decision 11 excludes. Without this decision the order would be reversed and
+       connection down on purpose; decision 61 decides when it comes back). In each case the three fields are
+       cleared. The agent never runs `up` for a connection that is not in its record. Points 5 and 6 together
+       are complete: an `up` is run only for a recorded profile that is active at that moment, or that the
+       agent's own last failed `up` left down.
+    7. **The gateway's fetch interval, and how the tunnel comes back.** The device switches to the new key in
+       the pass that receives the new epoch; the gateway knows the new key only after the device's next check-in
+       reported it (decision 50) and the gateway fetched the list (decision 51). In between no handshake
+       succeeds. The gap is at most one check-in interval plus the gateway's fetch interval, for both rotation
+       forms of decision 54 (with `immediate` the gateway drops the old key at its next fetch anyway).
+       WireGuard does **not** keep trying on its own: the device repeats a handshake every 5 seconds for about
+       90 seconds after a packet was queued for the peer and then stops until the next outgoing packet. Only the
+       device can start the handshake, because after the fetch the gateway holds the new key without an endpoint
+       for it. So the tunnel comes back with the **device's first outgoing packet** after the gateway's fetch:
+       - `persistent-keepalive=<n>` with n > 0: the device sends a keepalive every n seconds, each of which
+         starts a handshake; the tunnel is back at most about n + 5 seconds after the fetch, also on an idle
+         device.
+       - `persistent-keepalive=0` (the default of a profile; PDK-1188 always writes the line with the profile's
+         value, §6.5): an idle device stays unreachable **from the gateway's side** until it sends something
+         into the tunnel itself; traffic the user starts works after one handshake (up to about 5 seconds).
+         Profiles whose devices must be reachable from the network behind the gateway need a keepalive; the
+         runbook recommends 25 and the portal's field hint says so (PDK-1191 message key
+         `network.wireguard.keepaliveHint`).
+       The guard (decisions 59–62) is not triggered by this gap unless Paddock's server is reached only through
+       the tunnel, which ADR 0066 decision 11 excludes. Without this decision the order would be reversed and
        permanent: the tunnel works until the gateway's fetch and is dead from then on.
     8. **Decision 92 (held profiles).** A profile held for an unreadable secret or a missing CA gets no new key
        and no keyfile write (PDK-1188 review 1 note 2), so it is never due and no `up` is run for it: its
@@ -2166,36 +2196,51 @@ gap of point 7 by at most one check-in interval and ties the reconciler to the c
 
 ### Additions to §8, §9, §11 and §12
 
-- **§8 unit (PDK-1188, `fakesys`, fake clock).** (1) New epoch, connection active → call log in this order:
-  active list, write key file, write keyfile, `connection reload`, `--wait 30 connection up uuid <u>`; no
-  `connection down`; status `changed`; no pending state afterwards. (2) New epoch, connection not active → no
-  `up`. (3) Changed endpoint, connection active → `up`. (4) First keyfile of a profile → no `up`. (5) A Wi-Fi
-  keyfile rewritten while active → no `up`. (6) `up` fails → `failed` with `reactivate_failed: <id>`, a second
-  profile of the pass is applied; a pass after 30 s runs no `up` and reports the problem; a pass after 60 s runs
-  it; failures two and three wait 300 s and 900 s; after the fourth failure the state is cleared and the next pass
-  is `ok` without an `up`. (7) Reload fails → no `up`, pending kept, the next pass (after the reload succeeded)
-  runs it. (8) The record has a pending profile and the pass starts (crash case) → `up` without a keyfile write.
-  (9) Pending and the profile leaves the bundle → `connection down` and removal as today, no `up`. (10) Held
-  profile with a different epoch in the bundle (unreadable preshared key) → no key creation, no write, no `up`.
-  (11) Another active connection `paddock-x` of type WireGuard that is not in the record, and a foreign one →
-  never in an `up` or `down` call. (12) Report-only → the plan line, no call.
-- **§8 gates (PDK-1192, `TestNetworkGates`, both VMs).** *Rotation while the tunnel is up:* with the tunnel
-  active and a ping through it answering, request `rotate-key` (once without and once with `immediate`); after
-  the VM applied the new bundle, `wg show <interface> public-key` on the VM is the new key without any action on
-  the VM; after the VM's check-in and one sync of the test gateway from the export, a ping through the tunnel
-  answers within **90 seconds** and the gateway's `latest-handshakes` for the new key is newer than the sync. The
-  connection's UUID and its `autoconnect` value are what they were.
+- **§8 unit (PDK-1188, `fakesys`, fake clock).** (1) New epoch, connection active in both lists → call log in
+  this order: active list, write key file, write keyfile, `connection reload`, active list, `--wait 30 connection
+  up uuid <u>`; no `connection down`; status `changed`; no pending state afterwards. (2) New epoch, connection not
+  active → no `up`, no second read. (2a) Active in the first list, not in the second → no `up`, pending cleared,
+  status `changed`. (3) Changed endpoint, connection active → `up`. (4) First keyfile of a profile → no `up`. (5)
+  A Wi-Fi keyfile rewritten while active → no `up`. (6) `up` fails and the connection is not active afterwards →
+  `failed` with `reactivate_failed: <id>`, `reactivate_left_down` true, a second profile of the pass is applied;
+  a pass after 30 s runs no `up` and reports the problem; a pass after 60 s runs it although the connection is
+  inactive; failures two and three wait 300 s and 900 s; after the fourth failure the state is cleared and the
+  next pass is `ok` without an `up`. (6a) `up` fails and the connection is still active afterwards
+  (`reactivate_left_down` false); before the retry the connection becomes inactive (the user disconnected) → the
+  retry pass runs no `up`, clears the state and reports no problem. (6b) The same, still active at the retry →
+  `up`. (7) Reload fails → no `up`, pending kept, the next pass (after the reload succeeded) runs it when the
+  connection is active. (8) Crash case: the record has a pending profile with `reactivate_attempts` 0 and the
+  keyfile is as wanted: connection active → `up` without a keyfile write; connection not active → no `up`, state
+  cleared. (9) Pending and the profile leaves the bundle → `connection down` and removal as today, no `up`. (10)
+  Held profile with a different epoch in the bundle (unreadable preshared key) → no key creation, no write, no
+  `up`. (11) Another active connection `paddock-x` of type WireGuard that is not in the record, and a foreign one
+  → never in an `up` or `down` call. (12) Report-only → the plan line, no call. (13) Two due profiles → two `up`
+  calls one after the other, each with `--wait 30`.
+- **§8 gates (PDK-1192, `TestNetworkGates`, both VMs).** *Rotation while the tunnel is up,* on a profile with
+  `persistent_keepalive: 0`: with the tunnel active and a ping **sent from the VM** through it answering, request
+  `rotate-key` (once without and once with `immediate`); after the VM applied the new bundle, `wg show
+  <interface> public-key` on the VM is the new key without any action on the VM, and the interface name, the
+  connection's UUID and its `autoconnect` value are what they were (`nmcli -g
+  connection.interface-name,connection.uuid,connection.autoconnect`), with exactly one interface of that name;
+  after the VM's check-in and one sync of the test gateway from the export, a ping **from the VM** through the
+  tunnel answers within **90 seconds** and the gateway's `latest-handshakes` for the new key is newer than the
+  sync. *Keepalive:* the same on a profile with `persistent_keepalive: 25` and no traffic from the VM: the
+  gateway's `latest-handshakes` for the new key is newer than the sync within 60 seconds. *Probe, once, recorded
+  in the result document, not a pass criterion:* on one VM, after a keyfile change with the tunnel up, whether
+  `nmcli device reapply <interface>` alone takes over the new private key (`wg show <interface> public-key`); the
+  answer is input for a later revision and does not change this decision.
 - **§9, F-12-12 (device user, org_admin; decision 99).** Given a device with an active Paddock VPN connection,
   when an `org_admin` requests a new key for it, then the device's connection uses the new key after its next
-  bundle without the user doing anything, VPN traffic flows again within 90 seconds after the gateway fetched the
-  new peer list, and the `org_admin` sees the device as `active` with the new key time in the peer list. If the
+  bundle without the user doing anything, traffic the device sends into the VPN flows again within 90 seconds
+  after the gateway fetched the new peer list (an idle device with keepalive 0 is reachable from the other side
+  only after it sent something itself), and the `org_admin` sees the device as `active` with the new key time in the peer list. If the
   reactivation fails, the `org_admin` sees the device's `network` resource as failed with `reactivate_failed` in
   the device's configuration status.
 - **§11 (stop conditions).** On a test VM `nmcli connection up` for an active WireGuard connection does not take
   over the new private key (`wg show <interface> public-key` still shows the old one), or it changes the
   interface name or leaves a second interface.
 - **§12 (risks).** (1) Replacing the activation interrupts the tunnel for the moment of the switch, also for a
-  change that is not a rotation; accepted, the change is the administrator's. (2) After a failed first attempt a
-  retry can bring up a connection the user switched off in between; bounded by three retries within about 21
-  minutes. (3) The gap of point 7 depends on the gateway's fetch interval, which Paddock does not control; the
-  runbook says so and recommends an interval of at most 5 minutes.
+  change that is not a rotation; accepted, the change is the administrator's. (2) A retry brings a connection up while it is not active only when the agent's own failed `up` left it down;
+  a user who then decides to stay disconnected is overridden by at most three retries within about 21 minutes.
+  A connection the user ended while it was still active is never brought up (decision 99 point 5). (3) The gap of point 7 depends on the gateway's fetch interval, which Paddock does not control; the
+  runbook says so and recommends an interval of at most 5 minutes. (4) A pass with n due profiles can block up to n × 30 seconds (point 3); accepted.
