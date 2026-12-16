@@ -20,6 +20,7 @@ mkdir -p "$work/bin" "$work/c/scripts"
 cat >"$work/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 printf 'docker %s\n' "${*//$'\n'/ }" >>"$FIXTURE_CALLS"
+[[ -z "${PADDOCK_PG_KEPT_MAJOR:-}" ]] || echo "kept-major=$PADDOCK_PG_KEPT_MAJOR" >>"$FIXTURE_CALLS"
 var() { local v="${1#t_}"; v="${v%%:*}"; v="${v//-/_}"; echo "FIXTURE_${v}"; }
 case "$1 $2" in
   "volume inspect") n="$(var "$3")"; [[ -n "${!n+set}" ]] ;;
@@ -35,7 +36,7 @@ case "$1 $2" in
     ;;
   "compose "*)
     case " $* " in
-      *" pgbackrest flush "*) exit "${FIXTURE_FLUSH_EXIT:-0}" ;;
+      *" _ flush "*) exit "${FIXTURE_FLUSH_EXIT:-0}" ;;
       *" ps -q --status running postgres "*) [[ -n "${FIXTURE_STOPPED:-}" ]] || echo c ;;
       *" pgbackrest stanza-upgrade "*) exit "${FIXTURE_STANZA_EXIT:-0}" ;;
     esac
@@ -77,8 +78,10 @@ up development BACKUP=1 FIXTURE_postgres_data='18/docker\n' FIXTURE_audit_postgr
   FIXTURE_pgbackrest_spool_paddock=
 check "both Paddock clusters are upgraded (exit $rc)" "$([[ $rc == 0 ]] && grep -q 'upgraded to PostgreSQL 19: postgres audit-postgres' <<<"$out" && echo 0 || echo 1)"
 check "with backups the old cluster stops before the spool is pushed" \
-  "$(before 'compose .* stop -t 300 postgres$' 'compose .* run --rm --no-deps -T -e PADDOCK_PG_MAJOR=18 pgbackrest flush$')"
-check "the spool is pushed before the stack stops" "$(before 'pgbackrest flush$' "compose .* --profile \\* stop -t 300$")"
+  "$(before 'compose .* stop -t 300 postgres$' 'compose .* run --rm --no-deps -T --entrypoint bash -e PADDOCK_PG_KEPT_MAJOR pgbackrest -c .* _ flush$')"
+check "the old major reaches the push by name, with the value 18" \
+  "$(grep -qx 'kept-major=18' "$calls" && ! grep -qE -- '-e [A-Z_]+=[0-9]' "$calls" && echo 0 || echo 1)"
+check "the spool is pushed before the stack stops" "$(before ' _ flush$' "compose .* --profile \\* stop -t 300$")"
 check "the stack stops before the first check" "$(before "--profile \\* stop -t 300$" 't_postgres-data:/var/lib/postgresql paddock-pg-upgrade:dev check ')"
 check "every cluster is checked before any is upgraded" \
   "$(before 't_audit-postgres-data:/var/lib/postgresql paddock-pg-upgrade:dev check ' 't_postgres-data:/var/lib/postgresql paddock-pg-upgrade:dev upgrade ')"
@@ -87,7 +90,7 @@ check "the tool gets the image defaults and the control file's checksums" \
 check "nothing is taken down or removed, Authentik's volume is not read" "$(never "$SAFE")"
 
 up development FIXTURE_postgres_data='18/docker\n' FIXTURE_CHECKSUM=0
-check "without backups no spool push (exit $rc)" "$([[ $rc == 0 ]] && echo 0 || echo 1)$(never 'pgbackrest flush')"
+check "without backups no spool push (exit $rc)" "$([[ $rc == 0 ]] && echo 0 || echo 1)$(never ' _ flush$')"
 check "a cluster without checksums keeps them off" "$(grep -q -- '--checksums off$' "$calls" && echo 0 || echo 1)"
 
 up development FIXTURE_postgres_data='18/docker\n19/docker\n' FIXTURE_audit_postgres_data='19/docker\n'
@@ -112,7 +115,7 @@ check "... and postgres starts again" "$(grep -q 'compose .* start postgres$' "$
 
 # Review 2: a stack that is already stopped has no backup role, so no key: nothing to push, no flush.
 up development BACKUP=1 FIXTURE_STOPPED=1 FIXTURE_postgres_data='18/docker\n'
-check "a stopped stack with backups is upgraded without a push (exit $rc)" "$([[ $rc == 0 ]] && echo 0 || echo 1)$(never 'pgbackrest flush')"
+check "a stopped stack with backups is upgraded without a push (exit $rc)" "$([[ $rc == 0 ]] && echo 0 || echo 1)$(never ' _ flush$')"
 
 DOTENV_EXTRA='PADDOCK_PG_UPGRADE_IMAGE=paddock-pg-upgrade:dev-3\n' \
   up development PADDOCK_PG_UPGRADE_IMAGE=paddock-pg-upgrade:explicit FIXTURE_postgres_data='18/docker\n'

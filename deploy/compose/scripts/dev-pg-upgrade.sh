@@ -106,7 +106,8 @@ done
 if backups && [[ -n "$(compose ps -q --status running postgres </dev/null 2>/dev/null)" ]]; then
   echo "+ compose stop -t $PGU_STOP_S postgres; pgbackrest flush (major $OLD)"
   compose stop -t "$PGU_STOP_S" postgres </dev/null || die "cannot stop postgres; nothing was changed"
-  compose run --rm --no-deps -T -e "PADDOCK_PG_MAJOR=$OLD" pgbackrest flush </dev/null || {
+  PADDOCK_PG_KEPT_MAJOR="$OLD" compose run --rm --no-deps -T --entrypoint bash -e PADDOCK_PG_KEPT_MAJOR pgbackrest \
+    -c "$PGU_KEPT_ENTRY" _ flush </dev/null || {
     compose start postgres </dev/null || true
     die "the spool of stanza paddock could not be pushed (does the backup role run? start the stack as it was, then make pg-upgrade again); nothing was changed"
   }

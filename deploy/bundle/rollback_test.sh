@@ -24,13 +24,15 @@ mkdir -p "$work/bin"
 cat >"$work/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 echo "docker $*" >>"$FIXTURE_CALLS"
+# The kept major reaches a one-off by name only (secrets-argv_test.sh): the value the command runs with.
+[[ -z "${PADDOCK_PG_KEPT_MAJOR:-}" ]] || echo "kept-major=$PADDOCK_PG_KEPT_MAJOR" >>"$FIXTURE_CALLS"
 case "$1 $*" in
   "compose "*" ps -q") [[ -z "$FIXTURE_RUNNING" ]] || sed 's/.*/c/' <<<"$FIXTURE_RUNNING" ;;
   "compose "*" exec -T postgres psql "*"max(bundle_seq)"*) [[ -n "${FIXTURE_STACK_MAX:-}" ]] && echo "$FIXTURE_STACK_MAX" ;;
   inspect*) printf '%s\n' "$FIXTURE_RUNNING" ;;
   # The PostgreSQL major rollback (pg-upgrade.sh): the read-only check of the kept clusters and stanza-upgrade.
   "run "*"PG_VERSION"*) exit "${FIXTURE_PG_KEPT_EXIT:-0}" ;;
-  "compose "*" run --rm --no-deps -T -e PADDOCK_PG_MAJOR="*" stanza-upgrade") exit "${FIXTURE_STANZA_EXIT:-0}" ;;
+  "compose "*" -e PADDOCK_PG_KEPT_MAJOR -e PGBACKREST_ONLINE=n pgbackrest -c "*" _ stanza-upgrade") exit "${FIXTURE_STANZA_EXIT:-0}" ;;
 esac
 exit 0
 STUB
@@ -814,9 +816,9 @@ AUDITLINE='cluster=audit-postgres volume=audit-postgres-data database=paddock_au
 KEPT='^docker run .*_postgres-data:/var/lib/postgresql --entrypoint sh paddock-pg-upgrade:dev -c .*PG_VERSION.* _ 18$'
 PGSTOP='^docker compose .*/t/new/.* stop -t 300 postgres pgbackrest$'
 # The one-off's script spans lines in the log: its first line, and its last with the arguments.
-PGKEYSTANZA='^docker compose .*/t/new/.* run --rm --no-deps -T --entrypoint bash -e PADDOCK_PG_MAJOR=18 -e PGBACKREST_ONLINE=n -e PADDOCK_BACKUP_RUNTIME_DIR=/tmp/rollback-runtime pgbackrest -c set -euo pipefail$'
+PGKEYSTANZA='^docker compose .*/t/new/.* run --rm --no-deps -T --entrypoint bash -e PADDOCK_PG_KEPT_MAJOR -e PGBACKREST_ONLINE=n -e PADDOCK_BACKUP_RUNTIME_DIR=/tmp/rollback-runtime pgbackrest -c set -euo pipefail$'
 PGKEYARGS='^exec /usr/local/bin/paddock-pgbackrest stanza-upgrade stanza-upgrade pgbackrest/bk-20261101-0a0b0c0d$'
-PGSTANZA='^docker compose .*/t/new/.* run --rm --no-deps -T -e PADDOCK_PG_MAJOR=18 -e PGBACKREST_ONLINE=n pgbackrest stanza-upgrade$'
+PGSTANZA='^docker compose .*/t/new/.* run --rm --no-deps -T --entrypoint bash -e PADDOCK_PG_KEPT_MAJOR -e PGBACKREST_ONLINE=n pgbackrest -c export PADDOCK_PG_MAJOR=.* _ stanza-upgrade$'
 PGMV='^docker run .*_postgres-data:/var/lib/postgresql --entrypoint sh paddock-pg-upgrade:dev -c .*mv docker .* _ 19 [0-9]{8}T[0-9]{6}Z$'
 PGSPOOL='^docker run .*_pgbackrest-spool-paddock:/spool --entrypoint find paddock-pg-upgrade:dev /spool -maxdepth 1 -type f -delete$'
 setup controlplane "Schema: migrations 00105–00106 (control-plane database); audit unchanged"
@@ -825,6 +827,8 @@ run 0 "rollback after a PostgreSQL major upgrade" "$work/t/old" --yes
 before "the kept cluster is checked before anything stops" "$KEPT" "$PGSTOP"
 before "the new major's server and pgBackRest stop before stanza-upgrade" "$PGSTOP" "$PGSTANZA"
 before "stanza-upgrade with this release's pgBackRest and the old major, before down" "$PGSTANZA" "$DOWN"
+called "the old major reaches it by name, with the value 18" '^kept-major=18$'
+not_called "no value on a docker command line" '^docker .* -e [A-Z_]+=[0-9]'
 before "the new directory is set aside after down" "$DOWN" "$PGMV"
 before "the new major's WAL leaves the spool after down" "$DOWN" "$PGSPOOL"
 before "and before the old release's restore" "$PGMV" '^restore_run '

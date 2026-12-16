@@ -406,11 +406,18 @@ pgu_rb_preflight() {
   done < <(pgu_record_clusters "$1")
 }
 
+# PGU_KEPT_ENTRY: the entry of a pgBackRest one-off for the kept cluster's major. Values never go on a docker command
+# line (secrets-argv_test.sh): the major arrives by name as PADDOCK_PG_KEPT_MAJOR, because ./paddock derives
+# PADDOCK_PG_MAJOR from its own pin and would replace a value passed under that name.
+# shellcheck disable=SC2016 # expanded by the container's shell
+PGU_KEPT_ENTRY='export PADDOCK_PG_MAJOR="$PADDOCK_PG_KEPT_MAJOR"; exec /usr/local/bin/paddock-pgbackrest "$@"'
+
 # PGU_RB_KEY_SCRIPT: stanza-upgrade in a one-off pgBackRest container with the key on stdin, for a rollback whose
 # backup role does not run: the key lives in the container's tmpfs only, as in a restore's one-off; $1 is the
 # repository path of the stanza.
 # shellcheck disable=SC2016 # expanded by the container's shell
 PGU_RB_KEY_SCRIPT='set -euo pipefail
+export PADDOCK_PG_MAJOR="$PADDOCK_PG_KEPT_MAJOR"
 umask 077
 mkdir -p "$PADDOCK_BACKUP_RUNTIME_DIR"
 cat >"$PADDOCK_BACKUP_RUNTIME_DIR/key"
@@ -437,14 +444,14 @@ pgu_rb_before_down() {
   old="$(pgu_field "$(pgu_record_clusters "$new" | grep '^cluster=postgres ')" old)"
   echo "+ ./paddock compose stop -t $PGU_STOP_S postgres pgbackrest"
   "$new/paddock" compose stop -t "$PGU_STOP_S" postgres pgbackrest </dev/null || return 1
-  echo "+ ./paddock compose run --rm --no-deps -T -e PADDOCK_PG_MAJOR=$old -e PGBACKREST_ONLINE=n pgbackrest stanza-upgrade"
-  "$new/paddock" compose run --rm --no-deps -T -e "PADDOCK_PG_MAJOR=$old" -e PGBACKREST_ONLINE=n pgbackrest stanza-upgrade \
-    </dev/null || rc=$?
+  echo "+ PADDOCK_PG_KEPT_MAJOR=$old ./paddock compose run --rm --no-deps -T --entrypoint bash -e PADDOCK_PG_KEPT_MAJOR -e PGBACKREST_ONLINE=n pgbackrest stanza-upgrade"
+  PADDOCK_PG_KEPT_MAJOR="$old" "$new/paddock" compose run --rm --no-deps -T --entrypoint bash -e PADDOCK_PG_KEPT_MAJOR \
+    -e PGBACKREST_ONLINE=n pgbackrest -c "$PGU_KEPT_ENTRY" _ stanza-upgrade </dev/null || rc=$?
   if ((rc == 3)) && [[ -n "$key" && -f "$key" ]]; then
     echo "rollback: the backup role holds no key (it does not run); stanza-upgrade with the backup key entered above"
-    echo "+ ./paddock compose run --rm --no-deps -T --entrypoint bash -e PADDOCK_PG_MAJOR=$old -e PGBACKREST_ONLINE=n pgbackrest (key on stdin)"
+    echo "+ PADDOCK_PG_KEPT_MAJOR=$old ./paddock compose run --rm --no-deps -T --entrypoint bash -e PADDOCK_PG_KEPT_MAJOR -e PGBACKREST_ONLINE=n pgbackrest (key on stdin)"
     rc=0
-    "$new/paddock" compose run --rm --no-deps -T --entrypoint bash -e "PADDOCK_PG_MAJOR=$old" -e PGBACKREST_ONLINE=n \
+    PADDOCK_PG_KEPT_MAJOR="$old" "$new/paddock" compose run --rm --no-deps -T --entrypoint bash -e PADDOCK_PG_KEPT_MAJOR -e PGBACKREST_ONLINE=n \
       -e PADDOCK_BACKUP_RUNTIME_DIR=/tmp/rollback-runtime pgbackrest -c "$PGU_RB_KEY_SCRIPT" stanza-upgrade "$repo" <"$key" || rc=$?
   fi
   if ((rc != 0)); then
