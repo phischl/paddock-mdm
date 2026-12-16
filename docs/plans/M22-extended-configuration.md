@@ -2090,3 +2090,45 @@ reinstate that ends a Lock block, read this amendment.
 - **§12.** The open point of the first form of this amendment (a device without a peer row could not be
   reinstated) is closed by point 3. Accepted: a clear is all-or-nothing for a device; an administrator who wants
   the device back in one profile only revokes its peers in the others.
+
+## Amendment 2026-12-16 d (decision 72: a unit name never starts with `-`; display managers of decision 71)
+
+Author: architect. Source: PDK-1377 (pull request #900, written against `8dac33d1` before the merge; merged as
+`f584a05b`) and the PDK-1184 review, which found that `policy.ValidateUnit` accepted a name starting with `-`. The
+decisions below apply from the moment #900 is merged. Decision numbers of this plan are reserved by lane (main §M41):
+the feature lane continues with 99–119, the maintenance lane starts at 120. PDK-1377 is in the maintenance lane, so
+this amendment adds 120–122; the numbers 99–119 are not used here. Where it contradicts decision 72, this amendment
+wins; nothing else changes.
+
+120. **`policy.ValidateUnit` refuses a name that starts with `-`** (`ErrUnitNotAllowed`). This is the one exception to
+     "`policy.ValidateUnit` itself MUST NOT change" of decision 72. Reason: the name is passed to `systemctl` as an
+     argument, and a name starting with `-` is read as an option (option injection); no exploit was found, the check
+     closes the path for every caller. No valid name is lost: the pattern admits only `.service`, `.timer`, `.socket`
+     and `.path` units, and systemd's own names that start with `-` are `-.mount` and `-.slice`. The refusal reaches
+     every caller of `ValidateUnit`: managed units (through `ValidateManagedUnit`), the unit of `reload_unit:` and
+     `restart_unit:` (through `ValidateTrigger`) and watched units. The agent's watch resource has refused such a name
+     since plan M9 (`agent/internal/reconcile/watch.go`); the server now answers 422 `unit_not_allowed` for it as
+     well.
+121. **Everything else of decision 72 stands.** `ValidateUnit` gains no entry of `policy.triggerRefusedUnits`:
+     a watched-unit list MAY name `display-manager.service`, `dbus.service` and every other unit of that list, on the
+     server and in the agent's watch spec; only `ValidateManagedUnit` and `ValidateTrigger` refuse them. A change to
+     `ValidateUnit` beyond decision 120 needs an architect decision.
+122. **`greetd`, `lxdm` and `xdm` are added to the closed list of decision 71** (`policy.triggerRefusedUnits`), each
+     for the reason `lightdm` and `sddm` were: it is a display manager, and stopping or restarting it ends every
+     graphical session.
+     - `greetd`: added.
+     - `lxdm`: added.
+     - `xdm`: added.
+     The addition is **not part of PDK-1377 or #900**; it is a follow-up ticket of its own. As for every entry, it
+     applies to triggers, to managed units and, through `policy.deniedPrefixes`, to the paths
+     `/etc/systemd/system/greetd`, `/etc/systemd/system/lxdm` and `/etc/systemd/system/xdm`; a stored managed unit or
+     file that becomes refused is treated as decisions 72 and 3 state (left out with a compile warning). Watched
+     units are not affected (decision 121). The alias `display-manager.service` was refused already; the entries
+     close the direct names. `slim` and `ly` are not added: the entries are prefixes, so `slim` would also refuse
+     unrelated units whose name starts with it (`slimserver.service`) and `ly` would refuse `lynis.service`; adding
+     either needs its own decision with an exact-name rule.
+
+**Known limit of decision 120 (follow-up ticket, not part of #900).** A watched unit or a file trigger stored with a
+leading `-` before #900 is still compiled into the bundle. The agent then refuses the whole watch spec, or the file
+resource, as it did before #900. The compiler SHOULD leave such an entry out with a compile warning, as it does for
+managed units (`unit_refused`); until then an administrator removes the entry. No such entry is known.
