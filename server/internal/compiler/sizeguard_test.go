@@ -326,3 +326,23 @@ func TestOutdatedBundleTooLargeIsNotRecorded(t *testing.T) {
 		t.Fatalf("false bundle_too_large attention condition since %v", s)
 	}
 }
+
+// TestOutdatedPublishAfterNewerTooLargeCompile (PDK-923a, order 1): an outdated compile renders a changed bundle below
+// the limit and publishes after a newer compile refused the grown one at the same bundle_seq. The publish finds the
+// newer judgement stamp, commits nothing and recompiles; the device keeps its bundle_seq and its bundle_too_large row.
+func TestOutdatedPublishAfterNewerTooLargeCompile(t *testing.T) {
+	w := newWorldConfig(t, func(c *compiler.Config) { c.MaxEnvelopeBytes = guardLimit })
+	w.managedFile("/etc/acme/small.conf", "small")
+	d := w.v2Device("{1,2}")
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	seq := w.bundleSeq(d)
+	w.managedFile("/etc/acme/other.conf", "other")
+
+	w.outdatedRace(func() { w.managedFile("/etc/acme/big.conf", strings.Repeat("x", bigFile)) })
+	if got := w.bundleSeq(d); got != seq || w.bundleRows(d) != 1 {
+		t.Fatalf("seq %d (want the kept %d), %d bundle rows: the outdated compile published", got, seq, w.bundleRows(d))
+	}
+	if got := w.tooLarge(d); len(got) != 1 || got[0].bytes <= guardLimit {
+		t.Fatalf("bundle_too_large %+v, want the newer compile's row", got)
+	}
+}
