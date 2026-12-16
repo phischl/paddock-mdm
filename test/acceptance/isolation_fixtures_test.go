@@ -391,8 +391,17 @@ func seedGlobexIdentity(t *testing.T, w *isolationWorld) {
 	})
 	expectStatus(t, res, http.StatusCreated, "")
 	w.globexAssignment = createdID(w.top, w.carol, "/api/v1/profile-assignments", res)
-	// An offboarding that touches nothing in the identity provider: the user has no administrator account.
-	res = call(t, w.carol, http.MethodPost, "/api/v1/users/"+w.globexUser+"/offboard", map[string]any{
+	seedGlobexOffboarding(t, w, w.globexUser, username)
+	w.globexIDs = append(w.globexIDs, w.globexUser, w.globexUserGroup, w.globexProfile, w.globexAssignment)
+}
+
+// seedGlobexOffboarding offboards a globex user, touching nothing in the identity provider: the user has no
+// administrator account. It also runs right before the user-offboardings list is checked (listSeeds): the development
+// stack counts the retention days in seconds, so a finished record seeded with the other fixtures is purged before a
+// long gate reaches the route.
+func seedGlobexOffboarding(t *testing.T, w *isolationWorld, userID, username string) {
+	t.Helper()
+	res := call(t, w.carol, http.MethodPost, "/api/v1/users/"+userID+"/offboard", map[string]any{
 		"steps": []string{"revoke_api_tokens"}, "reason": "isolation gate", "confirm_username": username,
 	})
 	expectStatus(t, res, http.StatusOK, "")
@@ -403,7 +412,29 @@ func seedGlobexIdentity(t *testing.T, w *isolationWorld) {
 		t.Fatal(err)
 	}
 	w.globexOffboarding = offboarding.ID
-	w.globexIDs = append(w.globexIDs, w.globexUser, w.globexUserGroup, w.globexProfile, w.globexAssignment, w.globexOffboarding)
+	w.globexIDs = append(w.globexIDs, w.globexOffboarding)
+}
+
+// seedGlobexFreshOffboarding creates a further globex user and offboards it, so the offboarding list has a record
+// that the retention has not reached yet.
+func seedGlobexFreshOffboarding(t *testing.T, w *isolationWorld) {
+	t.Helper()
+	username := "globex-iso-" + uniqueSuffix() + "@globex.test"
+	res := call(t, w.carol, http.MethodPost, "/api/v1/users", map[string]string{
+		"username": username, "display_name": "globex-iso user",
+	})
+	expectStatus(t, res, http.StatusCreated, "")
+	var created struct {
+		User struct {
+			ID string `json:"id"`
+		} `json:"user"`
+	}
+	if err := res.JSON(&created); err != nil {
+		t.Fatal(err)
+	}
+	deleteOnCleanup(w.top, w.carol, "/api/v1/users/"+created.User.ID)
+	w.globexIDs = append(w.globexIDs, created.User.ID)
+	seedGlobexOffboarding(t, w, created.User.ID, username)
 }
 
 // seedGlobexOwnersAndLogins makes, as carol, globexUser the owner of globexDevice and switches login history on
@@ -1474,6 +1505,7 @@ func currentPrivacySettings(t *testing.T, p *env.Portal) map[string]any {
 // retention purges within minutes.
 var listSeeds = map[string]func(t *testing.T, w *isolationWorld){
 	"/api/v1/devices/{id}/logins":      seedGlobexLogin,
+	"/api/v1/user-offboardings":        seedGlobexFreshOffboarding,
 	"/api/v1/devices/{id}/bundles":     seedGlobexBundleVersion,
 	"/api/v1/audit/verification-runs":  seedGlobexVerificationRun,
 	"/api/v1/audit/manifests":          seedGlobexManifest,
