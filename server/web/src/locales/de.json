@@ -690,6 +690,11 @@
       "completed": "Das Konfigurations-Rollout wurde abgeschlossen",
       "stalled": "Die aktuelle Welle des Konfigurations-Rollouts kommt seit {stall_warning_hours, number} Stunden nicht voran: {waiting, number} Geräte warten auf ihr Wartungsfenster, {awaiting_retry, number} auf eine erfolgreiche Wiederholung"
     },
+    "config_secret": {
+      "created": "{actor} hat das Konfigurationsgeheimnis {name} gespeichert",
+      "rotated": "{actor} hat den Wert des Konfigurationsgeheimnisses {name} ersetzt (Version {version})",
+      "deleted": "{actor} hat das Konfigurationsgeheimnis {name} gelöscht"
+    },
     "managed_file": {
       "created": "{actor} hat die verwaltete Datei {path} definiert",
       "updated": "{actor} hat die verwaltete Datei {path} geändert",
@@ -998,6 +1003,7 @@
       "imported": "Agent {version} ist veröffentlicht. Starten Sie seinen Rollout auf der Release-Seite.",
       "openRelease": "Agent {version} öffnen",
       "problems": {
+        "invalid_request": "Das Release wurde abgelehnt. Liegt es an einer Signaturdatei: Es werden nur Ed25519-minisign-Schlüssel unterstützt und Signaturdateien dürfen höchstens 4 KiB groß sein. Erzeugen Sie einen Schlüssel mit `minisign -G -E` (Go-Tool ab v0.4) oder dem Referenz-minisign `-G` und signieren Sie das Release erneut.",
         "upstream_unavailable": "Der Artefaktspeicher hat nicht geantwortet. Es wurde nichts ausgerollt; versuchen Sie den Import erneut."
       }
     }

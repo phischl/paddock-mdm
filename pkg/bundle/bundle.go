@@ -52,6 +52,8 @@ const (
 	TypeWatch = "watch"
 	// TypeSoftware is the type and ID of the resource the agent makes of the software section (ADR 0042 decision 2).
 	TypeSoftware = "software"
+	// TypeDesktop is the type and ID of the resource the agent makes of the desktop section (ADR 0062).
+	TypeDesktop = "desktop"
 )
 
 // Bundle is the desired state of one device.
@@ -96,6 +98,10 @@ type Bundle struct {
 	// Reboot is the device's reboot policy (schema v2 only, ADR 0058). Agents that do not know the section ignore it;
 	// a device whose resolved mode is off has no section.
 	Reboot *Reboot `json:"reboot,omitempty"`
+	// Secrets are the configuration secrets the resources name, sealed to the device's encryption key and sorted by ID
+	// (plan M22 decision 22). Agents that do not know the field ignore it; the compiler renders no resource that names
+	// a secret for them (decision 23).
+	Secrets []Secret `json:"secrets,omitempty"`
 	// Desktop is the device's GNOME desktop policy (schema v2 only, ADR 0062). Agents that do not know the section
 	// ignore it; a device without an enabled policy has no section.
 	Desktop *Desktop `json:"desktop,omitempty"`
@@ -1103,8 +1109,9 @@ var (
 )
 
 // Verify checks, in this order, the DSSE signature against any trusted key and the payload type, device and
-// organization, version > minVersion and the schema version (SchemaVersion). It returns the decoded bundle or one of
-// ErrSignature, ErrWrongDevice, ErrDowngrade, ErrSchema.
+// organization, version > minVersion, the schema version (SchemaVersion) and the secrets list (a dangling secret
+// reference is ErrSchema). It returns the decoded bundle or one of ErrSignature, ErrWrongDevice, ErrDowngrade,
+// ErrSchema.
 func Verify(envelope []byte, trust Trust, deviceID, orgID string, minVersion int64) (*Bundle, error) {
 	return VerifyVersions(envelope, trust, deviceID, orgID, minVersion, []int{SchemaVersion})
 }
@@ -1137,6 +1144,9 @@ func VerifyVersions(envelope []byte, trust Trust, deviceID, orgID string, minVer
 	}
 	if b.Mode != ModeEnforce && b.Mode != ModeReportOnly {
 		return nil, fmt.Errorf("%w: mode %q", ErrSchema, b.Mode)
+	}
+	if err := validateSecrets(&b); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrSchema, err)
 	}
 	return &b, nil
 }

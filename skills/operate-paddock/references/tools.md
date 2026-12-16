@@ -245,6 +245,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | Tool | Class | Destructive | Summary |
 | --- | --- | --- | --- |
 | `getBaselineSettings` | read | no | Whether the organization uses the compliance baseline and the checks that do not apply to it, with their reasons (plan M21 decisions 6 and 7). |
+| `getConfigSecret` | read | no | A configuration secret without its value. |
 | `getDMSSettings` | read | no | The dead man's switch; off with the defaults until changed. |
 | `getDesktopSettings` | read | no | The organization's GNOME desktop policy (ADR 0062); switched off with every restriction off (and lock_on_suspend on) until changed. |
 | `getLoginSettings` | read | no | GET /api/v1/settings/login |
@@ -255,6 +256,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `getRolloutSettings` | read | no | The settings of staged configuration rollouts (plan M11 decision 24); the defaults (rollouts off) until changed. |
 | `getUpdateSettings` | read | no | The update settings (plan M5b decisions 1 and 9); the defaults until changed. |
 | `getWatchedUnits` | read | no | The third-party systemd services of the presence policy: the agents report when one of them stops. |
+| `listConfigSecrets` | read | no | The organization's configuration secrets (plan M22 decision 20, ADR 0063 decision 2): Wi-Fi passphrases and VPN preshared keys that configurations name by ID. |
 | `updateBaselineSettings` | write | no | Replaces the selection: enabled and the exceptions, each a check_key of the baseline catalog with a reason of 2 to 500 characters (listed once). |
 | `updateDMSSettings` | write | no | Replaces the dead man's switch settings (plan M4c decision 15): period_days 7–365 (the portal warns below 30), distinct warn_days below the period. |
 | `updateDesktopSettings` | write | no | Replaces the organization's GNOME desktop policy (ADR 0062): screen lock after idle time, lock on suspend, hidden lock-screen notifications, no automount of removable media, read-only removable media, no location services, no telemetry reports and a hidden user list on the login screen. |
@@ -350,6 +352,7 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `createBackupRestorePlan` | platform | Approves a restore plan, which the host executes within 24 hours with ./paddock restore --plan <id> (host_command). |
 | `createBackupTarget` | platform | Adds a target. |
 | `createChangeRequest` | approvals | Stores an operation that four-eyes approval refused (409 approval_required) for a second administrator's approval: operation is the operation ID of the admin API, path_params its path parameters, body its request body, decoded strictly with the operation's own request type. |
+| `createConfigSecret` | settings | Stores a configuration secret at version 1. |
 | `createDeletedOrganizationAuditExport` | platform | Requests the signed evidence package of a deleted organization for its auditors, with the body, checks and answers of POST /api/v1/audit/exports; the package verifies offline with paddockctl audit verify-export. |
 | `createIpAllowlistEntry` | platform | Adds a range. |
 | `createNotificationDestination` | notifications | Creates a destination. |
@@ -357,6 +360,7 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `createSoftwareSource` | software | Adds a package source with its signing key: an APT repository (kind apt, the default) or a Flatpak remote (kind flatpak: exactly one URI, the remote's URL, and no suites, components or architectures, else 400 invalid_request; the signing key is the remote's GPG key). |
 | `createUserEnrolmentLink` | users | A one-time sign-in setup link for the user (ADR 0053 decision 1), valid 24 hours: the account sets up a passkey if it has none, and a password only if Paddock created the account and it has none. |
 | `deleteBackupTarget` | platform | Deletes the target; the backup sets already on it stay. |
+| `deleteConfigSecret` | settings | Deletes a configuration secret and the values sealed from it. |
 | `deleteIpAllowlistEntry` | platform | Removes the entry. |
 | `deleteNotificationDestination` | notifications | Deletes the destination with its delivery state and history. |
 | `deleteOrganization` | platform | Starts the deletion of the organization (ADR 0052): it stays active and usable until deletion.delete_after, then the worker deletes its data and leaves a tombstone in status deleted. |
@@ -382,6 +386,7 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `lockDevice` | revocation | POST /api/v1/devices/{id}/lock |
 | `putBackupSchedule` | platform | Replaces the schedule; every field is required and checked against its range (400 invalid_request naming the field). |
 | `rejectRevocationRequest` | revocation | POST /api/v1/revocation-requests/{id}/reject |
+| `replaceConfigSecretValue` | settings | Replaces the value of a configuration secret; its version rises by one and every device that carries the secret gets it sealed anew with its next bundle. |
 | `replayNotificationDestination` | notifications | Asks the notifier to send the destination's stored batches and checkpoints again from from_forward_seq on, with their original delivery IDs and forward sequence numbers, before it continues at the cursor; the receiver sees the same numbers again and must deduplicate. |
 | `replayPlatformNotificationDestination` | platform | Asks the notifier to send the destination's stored batches and checkpoints again from from_forward_seq on, with their original delivery IDs and forward sequence numbers, before it continues at the cursor; the receiver sees the same numbers again and must deduplicate. |
 | `requestBackupRun` | platform | Backs up now: one run in state requested per kind (kinds absent, null or empty: every kind), which the backup role runs in its next round. |

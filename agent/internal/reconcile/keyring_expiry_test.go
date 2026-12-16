@@ -20,6 +20,7 @@ const keyExpiryBound = 270 * 24 * time.Hour
 // the repository root; adding a key file is one line here (docs/operations/supply-chain.md, "Embedded repository keys").
 var embeddedKeyFiles = []string{
 	"agent/internal/reconcile/himmelblau.gpg",
+	"deploy/compose/pgbackrest/pgdg.asc",
 }
 
 // exemptKeyFiles are key files that are not shipped to devices or operators. A prefix ending in "/" exempts a

@@ -281,6 +281,11 @@ const (
 	// Replay of a push destination (plan M12 decision 21, §6.4).
 	CodeNotificationReplayRequested Code = "notification.replay_requested"
 
+	// Configuration secrets (plan M22 decision 20, ADR 0063 decision 2).
+	CodeConfigSecretCreated Code = "config_secret.created" //nolint:gosec // an audit code, not a credential
+	CodeConfigSecretRotated Code = "config_secret.rotated" //nolint:gosec // an audit code, not a credential
+	CodeConfigSecretDeleted Code = "config_secret.deleted" //nolint:gosec // an audit code, not a credential
+
 	// Privacy settings per organization (ADR 0032 §2, plan M10 §6.4).
 	CodeSettingsPrivacyChanged Code = "settings.privacy_changed"
 
@@ -963,7 +968,9 @@ var registry = map[Code]Definition{
 			"for longer than a fixed bound, and file names the path that blocks the check. reason baseline_reset: the agent's " +
 			"baseline of its own components was corrupt or missing and was recorded anew, and file names the baseline file. " +
 			"reason update_result_unstaged: an update result named no release the agent staged, the agent kept its baseline " +
-			"of its slots, and file names the update result.",
+			"of its slots, and file names the update result. reason key_file_insecure: a private key file of the device was a " +
+			"symlink, belonged to another user or was readable by others, and file names it; the agent repaired a loose mode. " +
+			"It does not use an encryption key that is a symlink or belongs to another user; the signing key is reported and stays in use.",
 		Params:   deviceEventParams,
 		Outcomes: []Outcome{OutcomeSuccess},
 	},
@@ -2058,6 +2065,27 @@ var registry = map[Code]Definition{
 		Outcomes:    adminOutcomes,
 		Note:        "to_forward_seq is the destination's last forward sequence number at the request. Denied with step_up_required without a fresh step-up (API tokens never have one); failure with invalid_request when from_forward_seq is below 1 or above to_forward_seq, invalid_state while a batch is being retried or a replay of the destination runs.",
 	},
+	CodeConfigSecretCreated: {
+		Code: CodeConfigSecretCreated, Emitted: true,
+		Description: "An administrator stored a new configuration secret (a Wi-Fi passphrase or a VPN preshared key) after a step-up. The value is kept only as Transit ciphertext of config-secrets and never shown again.",
+		Params:      []string{"name", "version"},
+		Outcomes:    adminOutcomes,
+		Note:        "The value is never recorded, and neither is a name that fails validation (it could be a value pasted into the wrong field). Denied with step_up_required without a fresh step-up (API tokens never have one); failure with invalid_request for a name or value out of bounds, name_taken for a name the organization uses.",
+	},
+	CodeConfigSecretRotated: {
+		Code: CodeConfigSecretRotated, Emitted: true,
+		Description: "An administrator replaced the value of a configuration secret after a step-up; its version rose by one and every device that carries it gets it sealed anew.",
+		Params:      []string{"name", "version"},
+		Outcomes:    adminOutcomes,
+		Note:        "version is the new version; the value is never recorded. Denied with step_up_required without a fresh step-up; failure with invalid_request for a value out of bounds, not_found for an unknown secret.",
+	},
+	CodeConfigSecretDeleted: {
+		Code: CodeConfigSecretDeleted, Emitted: true,
+		Description: "An administrator deleted a configuration secret after a step-up, together with the values sealed from it for devices.",
+		Params:      []string{"name", "version"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with in_use while a configuration references the secret, not_found for an unknown secret; denied with step_up_required without a fresh step-up.",
+	},
 	CodeNotificationReplayed: {
 		Code: CodeNotificationReplayed, Emitted: true,
 		Description: "The notifier re-sent a stored batch or checkpoint of a push destination after a replay request, with its original delivery ID (original_delivery_id) and forward sequence numbers.",
@@ -2519,16 +2547,16 @@ var registry = map[Code]Definition{
 	CodeOrganizationDeletionStepCompleted: {
 		Code: CodeOrganizationDeletionStepCompleted, Emitted: true,
 		Description: "The worker completed one step of an organization's deletion (actor: system).",
-		Params:      []string{"slug", "step", "count", "uninstalls_reissued", "disarms_issued"},
+		Params:      []string{"slug", "step", "count", "uninstalls_reissued", "disarms_issued", "fleet_refs_invalid"},
 		Outcomes:    []Outcome{OutcomeSuccess},
-		Note:        "Platform pseudo-organization. step is sessions, devices, outbox, authentik, fleet, objects, valkey, audit_final, database or tombstone; count is what the step removed or recorded over all its attempts; the database step stores it after each batch in a transaction of its own, the other steps per attempt, so a worker that stops between a database batch and its stored count, or inside one call to Authentik, Fleet, the object store or Valkey, can undercount that batch or call (a lower bound, never too high). For step devices, count is the devices recorded as offboarded (each once, however often the step runs), uninstalls_reissued counts the devices that got a fresh uninstall because they had none they could still act on, or whose pending uninstall would have expired within the retention and was replaced with the same mode (plan M17 amendments e point 10 and m point 2), and disarms_issued counts the delete_self_lock commands that disarm the devices' dead man's switch (amendment n); both are totals over all attempts of the step.",
+		Note:        "Platform pseudo-organization. step is sessions, devices, outbox, authentik, fleet, objects, valkey, audit_final, database or tombstone; count is what the step removed or recorded over all its attempts; the database step stores it after each batch in a transaction of its own, the other steps per attempt, so a worker that stops between a database batch and its stored count, or inside one call to Authentik, the object store or Valkey, can undercount that batch or call (a lower bound, never too high). The fleet step stores each finished page of hosts together with its position, so its count names each host once, however often a page is retried. For step devices, count is the devices recorded as offboarded (each once, however often the step runs), uninstalls_reissued counts the devices that got a fresh uninstall because they had none they could still act on, or whose pending uninstall would have expired within the retention and was replaced with the same mode (plan M17 amendments e point 10 and m point 2), and disarms_issued counts the delete_self_lock commands that disarm the devices' dead man's switch (amendment n); both are totals over all attempts of the step. For step fleet, fleet_refs_invalid counts the inventory references that cannot name a Fleet host (anything but Fleet's numeric host ID) and were skipped, each once (plan M17 amendment 2026-12-15 ac).",
 	},
 	CodeOrganizationDeletionStepFailed: {
 		Code: CodeOrganizationDeletionStepFailed, Emitted: true,
 		Description: "A step of an organization's deletion failed and is retried in the next round (actor: system).",
 		Params:      []string{"slug", "step", "error_code"},
 		Outcomes:    []Outcome{OutcomeFailure},
-		Note:        "Platform pseudo-organization; recorded once per step and error code until the step succeeds (the worker metric paddock_offboarding_step_failing shows a failure for as long as it lasts). error_code is authentik_unavailable, fleet_unavailable, object_store_unavailable, object_retained (Object Lock keeps objects of the organization), valkey_unavailable, outbox_pending (unpublished outbox rows of the organization), audit_writer_pending (step audit_final: the audit writer has not acknowledged the final verification more than one hour after the request), database_error, signing_unavailable (step devices: the uninstall commands could not be signed) or finalize_waiting (step devices or tombstone, after more than one hour waiting for organization transactions that were open when the deletion started). step uninstalls: the worker's issue of the deletion's uninstalls while the deletion is pending (plan M17 amendment x).",
+		Note:        "Platform pseudo-organization; recorded once per step and error code until the step succeeds (the worker metric paddock_offboarding_step_failing shows a failure for as long as it lasts). error_code is authentik_unavailable, fleet_unavailable, fleet_host_refused (step fleet: Fleet refused to delete one host of the organization; the step does not skip it), object_store_unavailable, object_retained (Object Lock keeps objects of the organization), valkey_unavailable, outbox_pending (unpublished outbox rows of the organization), audit_writer_pending (step audit_final: the audit writer has not acknowledged the final verification more than one hour after the request), database_error, signing_unavailable (step devices: the uninstall commands could not be signed) or finalize_waiting (step devices or tombstone, after more than one hour waiting for organization transactions that were open when the deletion started). step uninstalls: the worker's issue of the deletion's uninstalls while the deletion is pending (plan M17 amendment x).",
 	},
 	CodeOrganizationDeletionUninstallsIssued: {
 		Code: CodeOrganizationDeletionUninstallsIssued, Emitted: true,
@@ -2540,9 +2568,9 @@ var registry = map[Code]Definition{
 	CodeOrganizationDeleted: {
 		Code: CodeOrganizationDeleted, Emitted: true,
 		Description: "The worker deleted an organization's data and left its tombstone in status deleted (actor: system).",
-		Params:      []string{"slug", "devices_offboarded", "devices_pending_dropped", "rows_deleted", "objects_deleted", "authentik_objects_deleted", "fleet_hosts_deleted", "audit_final_outcome"},
+		Params:      []string{"slug", "devices_offboarded", "devices_pending_dropped", "rows_deleted", "objects_deleted", "authentik_objects_deleted", "fleet_hosts_deleted", "fleet_refs_invalid", "audit_final_outcome"},
 		Outcomes:    []Outcome{OutcomeSuccess},
-		Note:        "Platform pseudo-organization. The audit evidence of the organization is kept until its retention ends. The counts are the sums of the steps' counts (organization.deletion_step_completed), lower bounds when a worker stopped inside a step. audit_final_outcome is verified or failed, the outcome of the final verification of the organization's audit chain (ADR 0052 decision 6); failed does not stop the deletion and raises PaddockAuditFinalVerificationFailed. devices_pending_dropped counts the devices still pending approval that were deleted without an uninstall: they never received a bundle and cannot verify one (plan M17 amendment m point 1).",
+		Note:        "Platform pseudo-organization. The audit evidence of the organization is kept until its retention ends. The counts are the sums of the steps' counts (organization.deletion_step_completed), lower bounds when a worker stopped inside a step. audit_final_outcome is verified or failed, the outcome of the final verification of the organization's audit chain (ADR 0052 decision 6); failed does not stop the deletion and raises PaddockAuditFinalVerificationFailed. devices_pending_dropped counts the devices still pending approval that were deleted without an uninstall: they never received a bundle and cannot verify one (plan M17 amendment m point 1). fleet_refs_invalid counts the inventory references that cannot name a Fleet host and were skipped by the step fleet (plan M17 amendment 2026-12-15 ac).",
 	},
 	CodePlatformOffboardedDeviceUninstalled: {
 		Code: CodePlatformOffboardedDeviceUninstalled, Emitted: true,

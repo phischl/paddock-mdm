@@ -379,6 +379,9 @@ its devices from one form.
     notices" help text; the device-group form gains the override. Device apply status shows `network` and
     `desktop` like every resource.
 
+(Decision 42 is extended by decision 42a in "Amendment 2026-12-15 b": the form pre-selects `update_ca_certificates`
+for files below the CA root and warns when it is unselected.)
+
 ### 3.10 Gates and documents (PDK-1192)
 
 45. Gates of §8; runbooks `docs/operations/managed-files.md` (triggers, binary files), `network-profiles.md`
@@ -725,7 +728,9 @@ disable-user-list=true
 | 12 | PDK-1192 | §3.10 gates and documents | all | high |
 
 Chains: {1183 → 1184}, {1185 → 1186 → 1187 → (1345 ‖ 1188 → 1346)}, {1189 → 1190} are independent until 1188 and
-1191. Critical path: 1185 → 1186 → 1187 → 1188 → 1346 → 1192. PDK-1188 and PDK-1346 MUST reach a release together:
+1191. PDK-1183b, PDK-1184c and PDK-1346 each replace the attention function `paddock_attention_conditions()`: they
+MUST merge one at a time, each rebased on the previous one's migration, and the last to land takes the next free
+migration number (decision 78, Amendment 2026-12-15 b). Critical path: 1185 → 1186 → 1187 → 1188 → 1346 → 1192. PDK-1188 and PDK-1346 MUST reach a release together:
 a WireGuard reconciler without the guard MUST NOT ship (PDK-1192's gate `TestNetworkGates` proves the guard).
 Independent review: every ticket with risk high gets the external review; PDK-1185, PDK-1186, PDK-1345 and
 PDK-1346 additionally a security review against the threat model of ADR 0066 and ADR 0063. No ticket touches the
@@ -1040,3 +1045,501 @@ A typical organization is below 0.3 MiB of payload.
 - §12: a bundle refused by the guard leaves the device on its previous configuration until an administrator
   reduces it; the attention list and its finding are the signal. Repeated renders of a refused device cost one
   encode per compile; acceptable because decision 65 makes the state rare.
+
+## Amendment 2026-12-15 b (PDK-1184 review)
+
+Trigger: external review 1 of PDK-1184, stated deviations (c) and (d) and minor finding 2. Revised the same day
+after the review of this amendment (#868) and the maintainer's three conditions relayed by the orchestrator: a
+failing removal trigger is retried and not dropped by an unrelated change (condition accepted: retried until it
+exits 0 or its path or trigger is named again), retries back off, a failing trigger is listed on the attention page,
+and a later bundle that ships the file again ends the retry cleanly. This amendment replaces the text of decision
+14, changes the "once" of decision 12 for removed files, adds to decision 42 and adds decisions 73–83; it changes no
+other earlier decision. Agent work: PDK-1184 (fix round 1; stub PDK-1184a is folded into it). Server and portal work
+for the attention kind: new ticket PDK-1184c. Form work: PDK-1191. ADR 0062 decision 4 ("pending triggers are …
+retried at the next drift pass; a failed trigger fails the files that named it") stays true and is not amended:
+this amendment bounds the frequency of the retry and ends it only for triggers nobody names any more.
+
+### Decision 14, replaced
+
+14. Removing **any** managed file below the CA root (`policy.CARoot`) makes `update_ca_certificates` pending like a
+    change, whether or not the file named it (`reconcile.File.RemovalTriggers`, as implemented in PDK-1184). Reason:
+    a withdrawn certificate MUST NOT stay trusted because the removed file did not name the trigger or because
+    another CA file is still managed; an extra run of `update-ca-certificates` has no side effect. Creating or
+    changing a CA file runs `update_ca_certificates` only when the file names it (F-11-1); the portal pre-selects it
+    (decision 42 addition below).
+
+### Exit condition, backoff and visibility of pending triggers (amends decision 12; PDK-1184)
+
+73. **Named set.** In every pass that runs triggers (apply and drift, enforce mode), the *named set* is the union of
+    (a) the triggers of every `file` resource of the bundle of this pass, read with `reconcile.File.Triggers(r)`
+    (all file resources of the bundle, also those filtered out by the pass or failed in it), and (b) the triggers of
+    every *removal record* (decision 74). A pending trigger outside the named set is *orphaned*. Binding
+    consequences: a trigger named by two files stays pending while at least one of them is in the bundle and names
+    it; a file that stays in the bundle but no longer names a trigger stops keeping it; a stale file that Paddock
+    forgets without removing it (`left_modified_file`, denied path) keeps nothing. **Reload replaced by restart:** an
+    orphaned `reload_unit:X` for which the named set holds `restart_unit:X` is not dropped but replaced in
+    `PendingTriggers` by `restart_unit:X` (the owed reload is delivered by the restart, which decision 10 already
+    prefers over a reload of the same unit).
+74. **Removal records.** `reconcile.Managed` gains `Removed map[string][]string` (`removed_triggers` in
+    `managed.json`, omitempty): removed file path → its removal triggers that have not exited 0 (sorted, no
+    duplicates). `reconcile.File.Remove` MUST write the record and make the triggers pending in **one** save
+    (`Managed.AddRemoval`), in both branches that make removal triggers pending today (file deleted by Paddock; file
+    already deleted locally); a second removal of the same path merges the trigger lists. A record ends only so:
+    (i) a trigger that exits 0 is removed from `PendingTriggers` and from every record; (ii) **named again** — at the
+    start of the trigger pass, the record of path P is deleted when the bundle of the pass has the resource
+    `file:P`, and a trigger t is removed from every record when a bundle file names t (from then on the named rule of
+    decision 73 keeps or drops it); (iii) a trigger the policy refuses (tampered `managed.json`) is removed from
+    pending and from every record; (iv) **unit absent** — a `reload_unit` or `restart_unit` trigger whose unit no
+    longer exists counts as done (decision 82); (v) **retries exhausted** — a removal-record trigger outside the
+    security set of decision 83 is dropped after its `TriggerRemovalMaxFailures`-th consecutive failure (decision
+    83). A record without triggers is deleted. There is no expiry by time or by bundle version, and a trigger of the
+    security set is never dropped by (iv) or (v): it ends only by (i)–(iii), so a withdrawn certificate is never left
+    trusted by an unrelated change of the bundle or by a number of failures (decision 14).
+75. **Backoff (persisted).** `reconcile.Managed` gains `Retry map[string]TriggerRetry` (`trigger_retry`, omitempty),
+    keyed by pending trigger. After a failed run of a trigger: `Failures++`, `NextAttempt = now +
+    min(apply.TriggerRetryBase × 2^(Failures−1), apply.TriggerRetryMax)` with `TriggerRetryBase = 5 * time.Minute`
+    and `TriggerRetryMax = 24 * time.Hour` (constants in `agent/internal/apply/trigger.go`), i.e. 5, 10, 20, 40,
+    80, 160, 320, 640, 1280 minutes, then every 24 h. Exit 0, drop or refusal deletes the entry. Which steps run: in
+    an **apply pass** (`Applier.Apply`, a bundle arrived) every pending step runs regardless of `NextAttempt`; in a
+    **drift pass** a step runs only when every trigger it covers has no entry or `NextAttempt <= now`.
+    `Applier.TriggersPending()` is replaced by `Applier.TriggersDue() bool` (some pending trigger is due), which the
+    drift loop (`agent/internal/agent/bundles.go::drift`) uses instead. The clock is injected with
+    `Applier.WithClock(now func() time.Time) *Applier` (default `time.Now`; the agent passes `a.d.Now`). The entry
+    survives an agent restart, so a restart does not reset the backoff. **Clock jumps:** `NextAttempt` is wall-clock
+    time; a step also counts as due when `NextAttempt > now + TriggerRetryMax` (the clock went back), so no retry
+    waits longer than 24 h because of a clock change. The backoff covers named triggers as well as removal records.
+76. **When the drop happens.** At the start of `apply.Applier.runTriggers`, before the refused-trigger check and
+    before `OrderTriggers`, in one save (`Managed.PruneTriggers`): first records end by rule (ii) of decision 74,
+    then reloads are replaced (decision 73), then every orphaned pending trigger is removed from `PendingTriggers`
+    and `Retry`. A dropped trigger is not run in this pass or any later pass. Report-only passes return before this
+    point (decision 13) and change nothing in `managed.json`. Because the named set changes only with a new bundle,
+    a drop happens in an apply pass, except for a pending trigger without any source (tampered or hand-edited
+    `managed.json`), which a drift pass also drops.
+77. **Reporting (replaces the "once" of decision 12 for removed files).** All through the existing per-resource
+    outcomes of `bundle.applied` and `config.drift_corrected`; no new audit code, no new event type.
+    - **Failure of a removal trigger:** in every pass, `file:P` reports `failed` with `trigger_failed: <trigger>` for
+      every record of P that names a trigger that failed in this pass. Since an apply pass runs every pending step
+      (decision 75), every apply report carries the failure while it persists, and the server keeps the row
+      `failed` (it deletes only rows missing from a newer report). Failures of named triggers are reported as
+      decision 12 says (every file resource of the bundle naming it).
+    - **Success in a drift pass:** when a trigger exits 0 in a drift pass, every resource ID that reports
+      `trigger_failed` for it (the file resources of the bundle naming it and `file:P` of every record that named it
+      before rule (i) removed it) is added to `Report.ChangedIDs`, so the agent sends `config.drift_corrected` and the
+      server sets those rows to `drift_corrected`. Without this a fixed trigger would stay `failed` on the server
+      until the next bundle.
+    - **Failure in a drift pass:** logged as today (`bundles.go::drift`), not sent; the row of the last apply pass
+      stays `failed`, so the failure stays visible.
+    - **Drop (orphaned trigger, decision 76):** an administrator caused it by taking the trigger or its file out of
+      the configuration, so it is reported as information, not as a failure: a note `trigger_dropped: <t1>, <t2>`
+      (sorted, joined by `", "`) on the outcome `file:P` of each file P whose trigger list in `managed.json` **at the
+      start of the pass** (snapshot taken in `Applier.apply` before the first resource) named the dropped trigger,
+      or whose removal record at the start of the pass held it (a path shipped again, decision 81), when that
+      outcome is `applied`; an empty message becomes the note, a non-empty one gets `"; "` and the note
+      appended; a note never changes the status, `Report.Errors` or `Report.Changed`. Every drop is also logged:
+      `slog.WarnContext(ctx, "pending trigger dropped; no managed file names it", "trigger", t)`. The note is best
+      effort: a drop without a source or in a drift pass is only logged, and the server keeps only the first 1024 bytes of a
+      message (`configstatus_ingest.go::boundText`), so the message's beginning (`trigger_failed: …` or the
+      resource's own message) always survives and a long note can lose its tail. A drop never removes a removal
+      trigger (decision 74), so no withdrawn certificate is dropped silently.
+78. **Attention (ticket PDK-1184c, server and portal; new kind, unavoidable).** No existing attention kind lists
+    failed resources (`login_apply_failed` and `sudo_apply_failed` read `device_status.login_state`, not
+    `device_resource_status`). One new branch of `paddock_attention_conditions()`:
+    `SELECT 'trigger_failed', d.id, d.hostname, min(r.occurred_at), count(*)::text, 'trigger_failed:' || d.id::text
+    FROM device_resource_status r JOIN d ON d.id = r.device_id WHERE d.state = 'active' AND r.status = 'failed' AND
+    r.message LIKE 'trigger_failed:%' GROUP BY d.id, d.hostname` (detail: the number of the device's resources
+    failing with a trigger; since: the oldest `occurred_at` among them, which every apply report upserts — so it is
+    the **last reported** time, not the first failure; the OpenAPI `since` text for this kind MUST say "when the
+    device last reported the failing trigger", and the portal shows it under that meaning). The migration MUST add the partial index
+    `device_resource_status_trigger_failed ON device_resource_status (organization_id, device_id) WHERE status =
+    'failed' AND message LIKE 'trigger_failed:%'` and MUST replace the function with its newest body plus this
+    branch and no other change; `paddock_api` and `paddock_worker` already read `device_resource_status` under
+    the policy `tenant` (migration 00090), so no grant changes. OpenAPI `AttentionKind` gains `trigger_failed`
+    (additive) with the detail and since texts above; the portal gains `trigger_failed` in both locales (label
+    "Change trigger failed" / "Änderungsauslöser fehlgeschlagen", action "Open device" like `config_behind`) with
+    severity `warn`; the findings worker turns the kind into an attention finding like every kind (plan M9
+    decisions 30–34). Performance rule as decision 68: `planning_test.go` seeds failed `trigger_failed` rows in the
+    large organization, the plan-boundedness tests stay green, the result document contains `EXPLAIN (ANALYZE)` of
+    the function in the three statistics states; if the branch changes the measured plans, §11 applies (stop).
+    Order: decision 69 extends to PDK-1184c — PDK-1183b, PDK-1346 and PDK-1184c each replace the attention
+    function, so they MUST merge one at a time; each rebases its function body on the migrations already merged,
+    keeps every branch, and takes the next free migration number at that moment (the last to land renumbers its
+    migration if needed). Unit-absent and retries-exhausted drops (decisions 82, 83) never leave a `failed` row,
+    so they never produce an attention row. The row leaves the attention page when the
+    trigger succeeds (decision 77, drift-corrected or the next apply report) or is dropped (next apply report).
+79. **Delivery semantics: at least once.** A trigger runs at least once after each change that made it pending,
+    unless decision 76 drops it before it ran because no file names it any more; a removal trigger is never dropped
+    that way. Decisions 82 and 83 end a trigger only after it ran (and failed) at least once. It MAY run more than once: a stop of the agent after the command exited 0 and before `RemovePending`
+    saved runs it again at the next pass; a stop after the trigger was made pending and before the file write runs
+    it although the file did not change. Every trigger kind is idempotent (daemon-reload, rebuild of the CA store,
+    dconf compile, reload, try-restart); a repeat costs at most one more reload or restart of the named service. The
+    changelog fragment MUST say "an agent restart does not lose it; a trigger interrupted by a restart runs again",
+    never "neither loses nor repeats it".
+80. **Compatibility and A/B rollback.** `removed_triggers` and `trigger_retry` are additive in `managed.json`. After
+    an A/B rollback the older agent ignores both and drops them at its next save; its pending triggers then follow
+    the old rule of decision 12 (retried at every drift pass, no backoff, no exit condition) until the newer agent
+    returns; that agent starts without records or backoff for the triggers still pending, so those are kept only
+    while a bundle file names them. Accepted for alpha (agents roll back rarely, the CA rule of decision 14 does not
+    depend on the record). A newer agent reading a file without the fields gets nil maps. No migration of
+    `managed.json`, no bundle change.
+81. **A later bundle that ships the file again** ends a failing removal trigger cleanly (rule (ii) of decision 74):
+    the record of the path is deleted in the first pass of that bundle; if the file names the trigger, the trigger
+    stays pending, runs in that apply pass and, on exit 0, leaves `PendingTriggers` and `Retry`; if it does not name
+    it, it is dropped with the note of decision 77. No `file:P` failure remains in the report.
+82. **Unit absent counts as done (maintainer §M18).** When a step `reload_unit:X` or `restart_unit:X` fails, the
+    applier asks systemd once whether the unit exists: `reconcile.UnitAbsent(ctx, sys, unit) (bool, error)`,
+    implemented with the existing `watchState` query (`systemctl show -p LoadState -p ActiveState -p SubState --
+    <unit>`, fixed argv through `System.Systemctl`, under a context with `TriggerTimeout`; `systemctl` forks no
+    long-running children, so the plain `command` path is acceptable). It returns true only when the answer is
+    systemd's own `LoadState=not-found` (`WatchMissing`); a failed query, a non-zero exit, an incomplete answer or any
+    other state (`loaded`, `masked`, `bad-setting`, `error`) returns false or an error and the step takes the normal
+    failure path (decision 12, backoff of decision 75). When true, every trigger the step covers counts as done:
+    it leaves `PendingTriggers`, `Retry` and every record in one save (`RemovePending`), no failure is attributed,
+    no `Failed` is recorded, and in a drift pass the IDs that reported `trigger_failed` for it go into `ChangedIDs`
+    as on success (decision 77). The report is the note path of decision 77 with the text `trigger_dropped:
+    unit_absent: <t1>, <t2>`: on each file resource of the bundle that names a covered trigger and whose outcome is
+    `applied`, and on `file:P` of each record that held it (an outcome `file:P` with status `applied` is added when
+    the report has none). Applies to named triggers as well: a file whose unit is not installed is written, and the
+    unit reads it when it appears. systemd answers `not-found` only after a daemon-reload: when a unit file is
+    removed without `systemd_daemon_reload` pending in the same pass (decision 10 runs it before every unit
+    trigger), `show` still reports the cached `loaded` state, the step takes the failure path, and a removal-record
+    trigger ends by the cap of decision 83 instead. Logged as `slog.InfoContext(ctx, "unit trigger dropped; the unit does not exist",
+    "trigger", t)`.
+83. **Security set and retry cap (maintainer §M18).** Retries without a limit (backoff up to 24 h) apply to a
+    removal record only for the closed set {`systemd_daemon_reload`, `update_ca_certificates`, `dconf_update`}
+    (`apply.IsSecurityTrigger`); an addition needs an architect decision. Reasons: `update_ca_certificates` rebuilds the trust
+    store (a withdrawn CA must not stay trusted); `dconf_update` compiles the database that enforces the desktop
+    policy, including its lock files, so a removed or replaced setting or lock that is not compiled leaves the
+    device out of its configured policy; `systemd_daemon_reload` loads unit files and drop-ins that carry `User=`,
+    capabilities and sandboxing, so a removed drop-in that stays loaded keeps its permissions in force. The
+    remaining kinds (`reload_unit`, `restart_unit`) act on one service: in a removal record they are dropped after
+    `apply.TriggerRemovalMaxFailures = 10` consecutive failures counted from the removal: `Managed.AddRemoval` MUST
+    reset `Retry[t].Failures` to 0 (and `NextAttempt` to zero) for every trigger it adds to a record, so failures
+    collected while the trigger was still named do not count toward the cap (about 42 h of backed-off attempts), in the pass of
+    the 10th failure, with the note `trigger_dropped: retries_exhausted: <t>` on `file:P` (outcome `applied`, added
+    when absent) in an apply pass; in a drift pass the drop is logged and `file:P` goes into `ChangedIDs`, so the
+    server row leaves `failed`. A **named** trigger (a bundle file names it) is not capped, whatever its kind: the
+    failure stays on the file and on the attention page, and the administrator ends it by changing the file or its
+    triggers; the backoff of decision 75 bounds the cost.
+
+### Addition to decision 42 (PDK-1191)
+
+42a. The managed-file form pre-selects `update_ca_certificates` in the trigger picker when the path lies below
+     `/usr/local/share/ca-certificates/paddock/` (on create, and on edit when the path is changed into the CA root),
+     and shows an inline warning alert while a file below the CA root has the trigger unselected: the certificate
+     is written but not trusted until the trust store is rebuilt. The warning does not block saving.
+
+### Interfaces (binding)
+
+```go
+// agent/internal/reconcile/managed.go — Managed gains:
+//   Removed map[string][]string     `json:"removed_triggers,omitempty"` // path → removal triggers not yet exited 0
+//   Retry   map[string]TriggerRetry `json:"trigger_retry,omitempty"`    // pending trigger → backoff
+
+// TriggerRetry is the backoff of a pending trigger that failed (plan M22 decision 75).
+type TriggerRetry struct {
+	Failures    int       `json:"failures"`
+	NextAttempt time.Time `json:"next_attempt"`
+}
+
+// AddRemoval makes triggers pending and records them for path, merged with an existing record, in one save; it
+// returns the triggers that were not pending before (for the rollback of a failed deletion).
+func (m *Managed) AddRemoval(path string, triggers []string) ([]string, error)
+
+// PruneTriggers applies decision 76 in one save: it ends the records of the paths in bundlePaths and removes from
+// every record the triggers in named, replaces orphaned reloads whose unit has a named restart, and removes every
+// remaining orphan from PendingTriggers and Retry. It returns the dropped triggers, sorted.
+func (m *Managed) PruneTriggers(named []string, bundlePaths []string) (dropped []string, err error)
+
+// Failed records a failed run of t at now with the backoff of decision 75 and saves.
+func (m *Managed) Failed(t string, now time.Time, base, max time.Duration) error
+
+// RemovePending (existing) additionally removes the triggers from every record and from Retry, deleting empty
+// records, in the same save.
+
+// agent/internal/apply/trigger.go
+const (
+	TriggerRetryBase           = 5 * time.Minute
+	TriggerRetryMax            = 24 * time.Hour
+	TriggerRemovalMaxFailures  = 10
+)
+
+// IsSecurityTrigger reports whether t is in the closed set of decision 83 (policy.TriggerSystemdDaemonReload,
+// policy.TriggerUpdateCACertificates, policy.TriggerDconfUpdate): unlimited retries in a removal record.
+// A function with a switch, not a package variable (no global variables).
+func IsSecurityTrigger(t string) bool
+
+// agent/internal/reconcile/trigger.go
+// UnitAbsent reports whether systemd answers LoadState=not-found for unit (decision 82), via watchState.
+func UnitAbsent(ctx context.Context, sys System, unit string) (bool, error)
+
+// agent/internal/apply/apply.go
+func (a *Applier) WithClock(now func() time.Time) *Applier
+func (a *Applier) TriggersDue() bool // replaces TriggersPending
+func (a *Applier) runTriggers(ctx context.Context, b *bundle.Bundle, rep *Report, before triggerSnapshot, applyPass bool)
+
+// triggerSnapshot (unexported) holds Files map[string][]string (Managed.Triggers) and Removed map[string][]string.
+// before = maps.Clone of Managed.Triggers and of Managed.Removed, taken in Applier.apply before the first resource;
+// applyPass = the removeStale argument of Applier.apply.
+```
+
+`File.Remove(path string) error` keeps its signature. A failed deletion in `File.Remove` MUST roll back with
+`RemovePending(added...)` as today and MUST restore the previous record of the path (none, or the one it merged
+into), in the same save.
+
+### Additions to §8, §9, §11 and §12
+
+- §8 (PDK-1184, `fakesys`, `agent/internal/apply/trigger_test.go`, `reconcile/trigger_test.go`,
+  `agent/bundles_test.go`):
+  1. A file stays in the bundle and its list changes from `[restart_unit:a.service]` to `[]` while
+     `restart_unit:a.service` is pending: nothing runs, `managed.json` holds neither the trigger nor a retry entry,
+     the file's outcome is `applied` with message `trigger_dropped: restart_unit:a.service`.
+  2. Two files name `dconf_update`; one leaves the bundle and the trigger fails: it stays pending, the remaining
+     file reports `trigger_failed: dconf_update`.
+  3. A pending `reload_unit:a.service` whose file now names `restart_unit:a.service` only: `systemctl try-restart
+     a.service` runs, no reload, nothing reported as dropped.
+  4. A CA file that does not name `update_ca_certificates` is removed (bundle v2) and `update-ca-certificates`
+     fails: `file:<path>` reports `failed` with `trigger_failed: update_ca_certificates`; a drift pass before
+     `NextAttempt` runs nothing; a drift pass after it runs it (fake clock); an apply pass of an **unrelated** bundle
+     v3 (no file at that path) runs it again and reports `file:<path>` `failed` again; the record survives all of
+     it; from the 10th failure on `NextAttempt − now` is 24 h.
+  5. Same start as 4, then a drift pass in which it exits 0: `managed.json` holds no pending trigger, record or retry
+     entry, and the drift report's `ChangedIDs` contains `file:<path>`.
+  6. **Condition 3:** same start as 4, then bundle v4 ships the CA file at the same path naming
+     `update_ca_certificates` and the command succeeds: it runs exactly once in that apply pass, the report holds
+     exactly one outcome `file:<path>` with status `applied` and an empty message, `managed.json` holds no pending
+     trigger, record or retry entry. Variant: v4 ships the file without the trigger → nothing runs, the outcome is
+     `applied` with `trigger_dropped: update_ca_certificates`, `managed.json` clean.
+  7. Stop between removal and trigger pass (simulated: `managed.json` with record and pending trigger, loaded by a new
+     applier): the next pass runs the trigger, also when it is a drift pass.
+  8. Backoff survives a restart: a `trigger_retry` entry with `NextAttempt` in the future, loaded by a new applier,
+     makes a drift pass run nothing and `TriggersDue()` false.
+  9. A pending trigger without any source: dropped, not run, logged, no report outcome. Report-only pass with
+     orphans and records: `managed.json` byte-identical afterwards.
+  10. `Managed` round trip of `removed_triggers` and `trigger_retry`; a `managed.json` without them loads.
+  11. **Unit removed with its file:** a unit file naming `restart_unit:foo.service` leaves the bundle together with
+      the unit; `systemctl try-restart foo.service` exits 5 and `systemctl show` answers `LoadState=not-found`:
+      nothing is retried (no pending trigger, no record, no retry entry in `managed.json`), the report holds
+      `file:<path>` `applied` with `trigger_dropped: unit_absent: restart_unit:foo.service` and no `trigger_failed`
+      outcome (so no attention row). The fixture removes the unit file with `systemd_daemon_reload` in the same pass
+      (systemd answers `not-found` only after a daemon-reload); without it the fake `show` answers the cached
+      `loaded` and the trigger takes the failure path, ending by the cap of test 12. Variants: `show` answers `LoadState=loaded` or fails → normal failure path,
+      trigger stays pending with a retry entry. A named `restart_unit:bar.service` whose unit does not exist →
+      file outcome `applied` with the unit_absent note.
+  12. Retry cap: a removal-record `restart_unit` of an existing unit failing 10 times is dropped with
+      `retries_exhausted`; a removal-record `update_ca_certificates` failing 12 times stays pending with
+      `NextAttempt − now` = 24 h; a named `restart_unit` failing 12 times stays pending. Variant: a named
+      `restart_unit:X` with 9 failures whose file is then removed has `Failures = 0` after `AddRemoval` and is
+      dropped only after 10 further failures.
+  13. Clock jump: a retry entry with `NextAttempt` = now + 30 days makes the step due in a drift pass.
+- §8 (PDK-1184c): the attention branch lists a device with a `failed` `trigger_failed: …` row and not one with a
+  `failed` row of another message or an `applied` row; the row leaves the list after a `drift_corrected` upsert and
+  after a report without it; planning tests and `EXPLAIN` as decision 78.
+- §9: **F-11-3** Given a change trigger that keeps failing on a device, then an operator sees the device on the
+  attention page and the failing file in its apply status until the trigger succeeds, is taken out of the
+  configuration, its unit no longer exists, or (for a removed file's service trigger) ten attempts failed; the device
+  keeps working, and at most the named service is reloaded or restarted again at each retry, no more often than the
+  backoff allows. Given a trigger or its file is taken out of the configuration, or its unit was removed, then the
+  device stops running it; an operator usually sees `trigger_dropped` in the device's apply status (a drop without a
+  source or in a drift pass is only in the device log). Given a removed CA file, dconf file or unit drop-in, then the
+  device keeps retrying the trust store rebuild, dconf compile or daemon-reload until it succeeds or the file is
+  shipped again.
+- §11: stop when a removal trigger could be dropped other than by decision 74 (i)–(v), or a trigger of the security
+  set by (iv) or (v); when unit absence would need another query than `watchState`; when the drop report would
+  need a new audit code, event type or server change outside PDK-1184c; when `managed.json` would need a field
+  beyond `removed_triggers` and `trigger_retry`; when the attention branch changes the measured plans.
+- §12: residual of the retry rules (maintainer §M18, no general cap): a service trigger of a removed file ends when
+  its unit is gone (decision 82) or after 10 failures (decision 83); a trigger of the security set of a removed file
+  that can never succeed is retried every 24 h for as long as nobody names it or its path again, and the device stays
+  on the attention page — accepted, because dropping it could leave a withdrawn certificate trusted, an old dconf
+  lock state or a loaded drop-in in force; the administrator ends it by fixing the device or shipping the path
+  again. A named trigger that keeps failing is retried every 24 h at most and stays on the attention page until the
+  administrator changes the file. **Backoff delay after a fix:** the backoff covers named triggers too and survives
+  an agent restart, so after a device is fixed locally a failing trigger may wait up to 24 h for its next drift-pass
+  attempt; the next bundle (any apply pass) runs it at once. Accepted: the failure stays visible meanwhile. A trigger whose first failure happens
+  in a drift pass (agent restart between removal and trigger pass) is visible only after the next apply report.
+
+## Amendment 2026-12-15 c (attention entry for bundles held for secrets)
+
+Trigger: main §M21/§M22. A device whose network profile secret (Wi-Fi or WireGuard) cannot be sealed keeps its current
+bundle under the `hold` policy of PDK-1186 (compile warning `secrets_held` with the resource and a reason code, no
+publish, no retry loop; PDK-1187 addendum). The maintainer requires an attention entry for such devices. Decisions
+continue after Amendment 2026-12-15 b (decisions 73–83 and 42a); this amendment adds 84–86 and changes no earlier text.
+
+84. **Where (ticket PDK-1184c).** The attention entry is a second new branch in PDK-1184c's migration, next to
+    `trigger_failed`. Options weighed:
+    (a) extend PDK-1183b (#873), as a generalized kind `bundle_held` or a second branch: rejected; #873 is approved
+    with its OpenAPI kind, locales, tests and `EXPLAIN` evidence, and a rename or a branch would reopen its review
+    for a code that PDK-1186/PDK-1187 define, coupling a merged-next PR to two unmerged ones;
+    (b) PDK-1184c: chosen; it is not started, it replaces the attention function anyway and is next in the expected
+    merge order PDK-1183b → PDK-1184c → PDK-1346 (decision 78: one at a time), so one more branch costs no extra function
+    replacement and no extra `EXPLAIN` round, and the grants it needs on `compile_warning` already come with
+    PDK-1183b's migration;
+    (c) a separate ticket: rejected; a fourth replacement of the function and a fourth `EXPLAIN` round in the same
+    release.
+    PDK-1184c MUST ship in 0.1.0-alpha.13 (PDK-1187's addendum allows the entry to come with PDK-1184c).
+85. **Kind and branch.** (The kind and warning are renamed `secrets_carried` and their meaning changed by decision 91,
+    Amendment d; the branch below applies with that name and the index is `compile_warning_secrets_carried … WHERE code =
+    'secrets_carried'`.) A separate kind `secrets_held`, not a generalization of `bundle_too_large`: the remedy
+    differs (a device key or OpenBao problem, not content size), so the portal text and the finding differ. The
+    device is listed once, however many resources are held:
+    `SELECT 'secrets_held', d.id, d.hostname, h.since, h.held::text, 'secrets_held:' || d.id::text
+    FROM (SELECT device_id, min(created_at) AS since, count(*) AS held FROM compile_warning
+          WHERE code = 'secrets_held' GROUP BY device_id) h
+    JOIN d ON d.id = h.device_id WHERE d.state = 'active'`;
+    detail = number of held resources, `since` = the first hold of the current series. The migration adds the
+    partial index `compile_warning_secrets_held ON compile_warning (organization_id, device_id) WHERE code =
+    'secrets_held'` and no grant. The §12 rule applies unchanged: `planning_test.go` seeds `planMarkedDevices`
+    rows of this code in the large organization, the plan-boundedness tests stay green, and the result document
+    carries `EXPLAIN (ANALYZE)` in the three statistics states for the function with both new branches. OpenAPI
+    `AttentionKind` += `secrets_held` (`since`: "when the configuration of the device was first held because a
+    secret could not be sealed for it"), locale keys en/de, severity `warn`, action "Open device".
+86. **How `secrets_held` is stored (replaced by decisions 87–93, Amendment d; kept for the record) (ticket that records it: PDK-1187, with PDK-1186's hold policy).** A held render is a
+    "device keeps its current bundle" outcome like decision 67: the compiler MUST NOT replace the rows of the
+    current bundle, and writes only the `secrets_held` rows of that render, one per held resource with params
+    `{"resource": <resource id>, "reason": <reason code>}`. For each it updates `params` of the existing row with the
+    same device, code and `params ->> 'resource'` (keeping `created_at`), else inserts it; `secrets_held` rows of
+    resources this render no longer holds are deleted in the same write. These rows are outside the
+    `maxDeviceWarnings` cap, like `bundle_too_large`. The generalization of PDK-1183b's `recordTooLarge` to a held
+    path for both codes is the expected implementation. The hold is decided before the size guard of decision 66:
+    a held render is not encoded and never records `bundle_too_large`. The first publish after the cause is fixed
+    replaces every row of the device and ends the attention entry. The same-seq race of PDK-923 applies to these
+    rows as to `bundle_too_large`; its fix MUST cover both codes.
+
+## Amendment 2026-12-15 d (carry forward instead of holding the bundle)
+
+Trigger: PDK-1186 review 2, finding 3; main §M23. The `hold` policy of PDK-1186 freezes the device's whole bundle when
+a network profile's secret cannot be sealed for it, so login suspension, sudo removals, the DMS and the time ticket stop
+reaching the device too. That is not acceptable. This amendment replaces the whole-bundle hold with a per-resource
+rule: a resource the device already has is carried forward in its last published form, one it does not have is left
+out. Decisions 87–93; decision 86 is replaced and decision 85 renamed.
+
+87. **No whole-bundle hold.** `secretUse.hold` and the `held` branch of `render` are removed. A compile MUST NEVER
+    withhold a device's bundle because a secret cannot be sealed. A resource whose secrets cannot be sealed, for a
+    permanent per-device reason that may be carried — `secrets_key_invalid`, `secrets_unavailable` (after the
+    transient/permanent rules of PDK-1186 review 2 finding 1), and `secrets_unsupported` **only** when the device has
+    no stored key while its agent is at or above `secretsAgent` — is handled per resource as below. Two reasons are
+    **never** carried and always drop the resource with their warning, even when a copy row exists:
+    `secrets_truncated` (carrying it would exceed `bundle.MaxSecrets`, which the agent's `Verify` refuses, freezing
+    the whole bundle again) and `secrets_unsupported` caused by an agent older than `secretsAgent` (decision 23; an A/B
+    rollback to an older agent must get no `network` resource that names a secret).
+    **Secret budget.** `bundle.MaxSecrets` (256) applies to the union of carried and fresh uses. Uses are taken in
+    this order, each group in resource ID order: carried uses first, then fresh uses whose resource is in the copy
+    rows, then the other fresh uses. A use whose secrets do not fit is dropped with `secrets_truncated`. Carried
+    uses always fit, because they are a subset of the last published bundle, which had at most 256 secrets; the
+    rule still applies to them.
+    - (a) **not carried by the device:** when the device's last published bundle does not contain a resource with
+      that ID, the resource is left out with the warning of its reason (the existing drop). Nothing is removed from
+      the device, because it never had it. An agent older than `secretsAgent` is always in this case: its bundles never
+      carried a network section.
+    - (b) **carried by the device:** when the last published bundle contains a resource with that ID, the new bundle
+      contains that resource **exactly as last published**, together with the sealed secrets it references as last
+      published (decision 89). It gets the warning `secrets_carried` `{"resource_id", "reason"}`. Every other
+      resource and section of the bundle is rendered and published normally.
+    A transient failure still fails the round, and every device keeps its bundle (PDK-1186 review 2, finding 1).
+88. **When carrying applies: still targeted.** A resource is carried only when the current render of the
+    device still contains a resource with the **same resource ID**, that is, the profile still exists and still
+    targets the device under the current rules (audience or group resolution; for WireGuard, decision 29: the peer
+    is not revoked and the device is not blocked by a Lock or Destroy). Main §M23 point 1 ("unchanged in intent") is
+    satisfied by this assignment test. **Resolution switch (Wi-Fi and CA, resolved like managed files, decision
+    25):** when a device-group profile with the same name takes over from the profile a device has, the resource ID
+    changes. When the new resource cannot be sealed for a carryable reason while the old resource is in the copy
+    rows, and the old profile still exists and its audience still contains the device, the old resource is carried
+    (warning `secrets_carried` with the old resource ID). The new one is left out with its warning until it can be
+    sealed; the first compile that can seal the new one publishes it in place of the old one. Otherwise the device would lose a
+    working network and gain none. A profile that was deleted, or that no
+    longer targets the device, is absent from the render and therefore removed, never carried. A changed content
+    of a still-targeted profile (SSID, security, EAP settings, endpoint, peer, allowed IPs, DNS, key epoch,
+    address) does **not** stop the carry: the device keeps the **old** version until the cause is fixed.
+    Reason: removing a network the device may be using to reach the server can cut it off (design contract
+    point 8), while an outdated profile at worst fails to connect to a network that moved. The new version arrives
+    with the first compile that can seal it. **Accepted:** an edit that tightens security (a new CA, a stricter
+    domain match, narrower allowed IPs) also waits until sealing works for that device; the attention entry of
+    decision 91 shows every device still on an older version. An administrator who must end the old version at
+    once deletes the profile or takes the device out of its audience, which removes it.
+89. **Where the previous version comes from: a stored copy (ticket PDK-1186, fix round 4).** The compiler does not
+    read bundles back from the object store (its `Store` has no read, and reading would make object-store
+    integrity part of what the compiler signs). New organization table `device_published_secret_use`:
+    ```sql
+    CREATE TABLE device_published_secret_use (
+      organization_id uuid NOT NULL,
+      device_id uuid NOT NULL,
+      resource_id text NOT NULL,          -- the secretUse resource ID, e.g. "network:wifi:<profile id>"
+      spec jsonb NOT NULL,                -- the resource exactly as in the published bundle; secret IDs only, never a value
+      secret_ids uuid[] NOT NULL,
+      PRIMARY KEY (device_id, resource_id),
+      FOREIGN KEY (organization_id, device_id) REFERENCES device_org_key (organization_id, id) ON DELETE CASCADE
+    );
+    CREATE INDEX device_published_secret_use_org_device_idx ON device_published_secret_use (organization_id, device_id);
+    -- ENABLE + FORCE ROW LEVEL SECURITY; policy tenant TO paddock_compiler, paddock_api on current_setting('paddock.org_id')::uuid;
+    -- GRANT SELECT, INSERT, UPDATE, DELETE TO paddock_compiler; GRANT SELECT TO paddock_api (decision 89a); offboarding_table delete_order 688 (< 690 device; 686 is network_wireguard_peer, 687 device_sealed_secret).
+    ```
+    In the transaction that commits a bundle (where `recordSealed` runs), the compiler replaces the device's rows
+    with one row per resource of that bundle that names a secret, carried ones included (upsert, then delete the
+    rest). `readInputs` reads the rows of the compile targets in bulk, like the sealed rows. The sealed values come
+    from `device_sealed_secret`. Its rows are, by decision 21, exactly the sealed secrets of the device's latest
+    bundle, since they are written and pruned in the bundle's transaction. **Exception to decision 21:**
+    `recordSealed` keeps (puts into `keep`) the row of every secret a carried resource references, even when its
+    `secret_version` or `device_key_sha256` no longer matches; `sealOne` already never reuses such a row for a fresh
+    seal. When a secret is needed both by a carried resource and by a resource sealed freshly in the same compile,
+    the fresh value replaces the row and the bundle's single `secrets` entry for that ID, and both resources use it.
+    If a carried resource's copy or one of its sealed rows is missing, the resource is dropped with the reason
+    (case a). Bounds and cleanup: one row per device and resource and one sealed row per device and secret (the
+    primary keys); the first publish that seals the resource freshly overwrites both, and removing the profile
+    deletes both in that publish's transaction. No flag column is needed: a carried row is the stored copy of a
+    resource the compile did not render freshly.
+    **Referenced CA certificates (Wi-Fi with `wpa_eap`).** The `spec` of a Wi-Fi resource also stores the
+    `NetworkCA` entry its `eap.ca_certificate_id` named in that published bundle (field `ca` in the copy, about
+    2 KiB). When a carried Wi-Fi entry names a CA ID that the fresh render does not contain (the CA was replaced by
+    resolution or no longer targets the device), the stored CA entry is carried with it. If the fresh render
+    contains the CA ID, the fresh entry is used (one entry per ID). This keeps the trust the device already had; it
+    adds none. PDK-1187 additionally refuses to delete a CA certificate (409 `in_use`) while a Wi-Fi profile references
+    it **or** while any `device_published_secret_use` row of the organization names it (`spec -> 'ca' ->> 'id'`),
+    as decision 89a does for secrets, so a carried CA cannot outlive its deletion. Agent defence (PDK-1188): a Wi-Fi entry whose `eap.ca_certificate_id` is missing from the bundle is
+    reported `failed`, and that profile's existing files are kept, never rewritten without the CA.
+89a. **Deleting a carried secret.** Decision 20 is extended: deleting a configuration secret returns 409 `in_use`
+    also while any `device_published_secret_use.secret_ids` of the organization contains it. Otherwise the cascade
+    would remove the sealed row and the carried profile would be dropped, which can cut a device off. The rows
+    follow the devices' published bundles, so the delete succeeds after the last device was compiled without it.
+    Ticket PDK-1186.
+90. **Security boundaries unchanged.** Carrying never adds a resource that the current render excludes. Revocation,
+    Lock and Destroy (decision 58), quarantine and the revocation path are untouched. VPN access is decided on the
+    server side through the gateway's peer list (ADR 0066), which drops revoked, blocked and retired devices whatever
+    profile the device holds, so a carried WireGuard profile cannot grant access. A key the device reports for a
+    carried profile with an outdated epoch, or a retired key, is refused by decision 50 rules 5 (`wrong_epoch`) and 6
+    (`retired_key`), so a carried key never re-enters the peer list. A carried profile keeps its old key epoch: a rotation requested meanwhile takes effect once the device can be compiled freshly, and the tunnel may be
+    down until then. That is acceptable because Paddock's server must be reachable without the tunnel (ADR 0066
+    decision 11).
+91. **Warning and attention (amends decisions 84–85; ticket PDK-1184c).** The compile warning and the attention kind
+    are named `secrets_carried`, not `secrets_held`: the device runs an older version of the profile while
+    everything else is current. The branch of decision 85 applies with that code; detail = number of carried
+    resources; OpenAPI `since`: "when the device first got an older version of a network profile because its secret
+    could not be sealed". `secrets_carried` rows are written on the normal publish path (decision 87 publishes), so
+    decision 67's "keep the current bundle's rows" path does not apply to them. Two rules carry over from decision
+    86. First, the rows are outside the `maxDeviceWarnings` cap. Second, `recordDeviceWarnings` keeps the
+    `created_at` of an existing `secrets_carried` row with the same `params ->> 'resource_id'` when it replaces the
+    device's rows, so `since` is the start of the carry. PDK-923's ordering fix covers this path like every
+    other.
+92. **Interactions.** Size guard (decision 66): a carried resource is part of the bundle and is measured like any
+    other; a refused bundle takes the `bundle_too_large` path and the copy rows stay those of the published bundle.
+    Unchanged-hash skip: a compile whose only difference is a still-failing seal renders the same content as the
+    published bundle, so nothing is republished. Rollouts: network profiles are not rollout-able (decision 30), and
+    the stored copy is always that of the device's latest published bundle. Agent (ticket PDK-1188): when
+    `secretbox.Open` fails for a network entry, the reconciler MUST leave that profile's existing keyfile and
+    certificate untouched and report the resource `failed`. It MUST NOT remove or rewrite them; this covers a
+    carried secret sealed to a key the device no longer has. The same holds for a Wi-Fi entry whose CA is missing
+    from the bundle (decision 89).
+93. **Ownership.** PDK-1186 fix round 4 implements decisions 87 (including the budget and the never-carried
+    reasons), 89 (migration, read, write, the decision 21 exception), 89a, the warning code `secrets_carried` and the warning rules of decision 91. It tests them with a
+    test-only `secretUse` that carries, because no section names a secret yet. `secretUse` replaces `hold bool` with
+    `carry func(prev json.RawMessage) error`, which puts the stored spec in place of the freshly rendered
+    resource. PDK-1187 makes every Wi-Fi and WireGuard secret reference a carrying use. It tests case (a) and case
+    (b) once per reason, that a deleted or untargeted profile is removed, the resolution switch of decision 88, the
+    carried CA entry of decision 89 and the CA delete refusal. PDK-1184c ships the attention kind
+    `secrets_carried`. PDK-1188 ships the agent rule of decision 92.
+
+## Amendment 2026-12-15 e (decision 76 clarification)
+
+Main §M20, PDK-1184 fix round 3. Decision 76 is narrowed: `Managed.PruneTriggers` runs **only in apply passes, never in
+drift passes**. A pending trigger without any source (tampered or hand-edited `managed.json`) is therefore dropped by
+the next apply pass, not by a drift pass; until then a drift pass treats it like any pending trigger. §9 F-11-3's "a drop
+without a source or in a drift pass" reads "a drop without a source" accordingly.

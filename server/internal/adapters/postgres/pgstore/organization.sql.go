@@ -1250,6 +1250,36 @@ func (q *Queries) SaveOrganizationOffboardingDatabaseBatch(ctx context.Context, 
 	return err
 }
 
+const saveOrganizationOffboardingFleetPage = `-- name: SaveOrganizationOffboardingFleetPage :exec
+UPDATE organization
+SET offboarding_error_code = NULL,
+    offboarding_counts = offboarding_counts || jsonb_build_object(
+      'fleet', coalesce((offboarding_counts ->> 'fleet')::bigint, 0) + $1::bigint,
+      'fleet.refs_invalid', coalesce((offboarding_counts ->> 'fleet.refs_invalid')::bigint, 0) + $2::bigint),
+    offboarding_cursor = $3::text
+WHERE id = $4 AND status = 'deleting' AND offboarding_step = 'fleet'
+`
+
+type SaveOrganizationOffboardingFleetPageParams struct {
+	Hosts       int64
+	RefsInvalid int64
+	Cursor      string
+	ID          uuid.UUID
+}
+
+// One finished page of the step fleet: the hosts it deleted, the references it skipped because they name no Fleet host
+// and the position after the page, in one statement, so a retried page never counts a host twice (plan M17 amendment
+// 2026-12-15 ac).
+func (q *Queries) SaveOrganizationOffboardingFleetPage(ctx context.Context, arg SaveOrganizationOffboardingFleetPageParams) error {
+	_, err := q.db.Exec(ctx, saveOrganizationOffboardingFleetPage,
+		arg.Hosts,
+		arg.RefsInvalid,
+		arg.Cursor,
+		arg.ID,
+	)
+	return err
+}
+
 const saveOrganizationOffboardingProgress = `-- name: SaveOrganizationOffboardingProgress :exec
 UPDATE organization
 SET offboarding_error_code = NULL,

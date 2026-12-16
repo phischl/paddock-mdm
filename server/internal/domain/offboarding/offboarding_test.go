@@ -25,16 +25,16 @@ func TestSteps(t *testing.T) {
 	}
 }
 
-// TestErrorCodes: the closed set of §6 plus object_retained (amendment k addendum), finalize_waiting (amendment j)
-// and signing_unavailable (step devices, PDK-1016).
+// TestErrorCodes: the closed set of §6 plus object_retained (amendment k addendum), finalize_waiting (amendment j),
+// signing_unavailable (step devices, PDK-1016) and fleet_host_refused (amendment 2026-12-15 ac).
 func TestErrorCodes(t *testing.T) {
 	codes := offboarding.ErrorCodes()
 	sorted := slices.Clone(codes)
 	slices.Sort(sorted)
-	if len(slices.Compact(sorted)) != len(codes) || len(codes) != 10 {
+	if len(slices.Compact(sorted)) != len(codes) || len(codes) != 11 {
 		t.Fatalf("error codes %v", codes)
 	}
-	for _, c := range []string{"authentik_unavailable", "fleet_unavailable", "object_store_unavailable", "object_retained",
+	for _, c := range []string{"authentik_unavailable", "fleet_unavailable", "fleet_host_refused", "object_store_unavailable", "object_retained",
 		"valkey_unavailable", "outbox_pending", "audit_writer_pending", "database_error", "signing_unavailable", "finalize_waiting"} {
 		if !slices.Contains(codes, c) {
 			t.Fatalf("%s missing", c)

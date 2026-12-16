@@ -361,6 +361,79 @@ func TestOSVEnrich(t *testing.T) {
 	})
 }
 
+// TestOSVEnrichBatches enriches an organization in batches of devices, each in its own transaction (PDK-1392): every
+// device is enriched whether the batch size divides the devices or not, a device without inventory data stays as it is,
+// and a second enrichment changes nothing.
+func TestOSVEnrichBatches(t *testing.T) {
+	h := newOSVHarness(t)
+	ctx := context.Background()
+	if _, err := h.osv.Import(systemPlatform(), `"batches"`, readZip(osvZip(t))); err != nil {
+		t.Fatal(err)
+	}
+	inv := newInventoryHarness(t)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := h.super.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const uaVector = "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:C/C:H/I:H/A:H"
+	for _, c := range []struct {
+		name    string
+		devices int
+		batch   int32
+	}{
+		{"remainder in the last batch", 7, 3},
+		{"devices fill the last batch", 6, 3},
+		{"one batch", 4, 50},
+		{"one device per batch", 3, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			org, unsynced := inv.device(t, uuid.Nil, uuid.NewString(), "active")
+			var devices []uuid.UUID
+			for range c.devices {
+				_, dev := inv.device(t, org, uuid.NewString(), "active")
+				exec("INSERT INTO device_inventory_ref (device_id, organization_id, external_id, os_version) VALUES ($1, $2, $3, 'Ubuntu 24.04.3 LTS')",
+					dev, org, uuid.NewString())
+				devices = append(devices, dev)
+			}
+			for _, dev := range append([]uuid.UUID{unsynced}, devices...) {
+				for _, pkg := range []string{"ubuntu-pro-client", "paddock-unknown"} {
+					exec(`INSERT INTO vulnerability_finding (device_id, organization_id, cve, software_name, software_version,
+						fleet_severity, fleet_fixed_version) VALUES ($1, $2, 'CVE-2026-11386', $3, '1.0', 'medium', 'fleet-fix')`, dev, org, pkg)
+				}
+			}
+			h.osv.SetEnrichBatch(c.batch)
+			t.Cleanup(func() { h.osv.SetEnrichBatch(50) })
+			n, err := h.osv.Enrich(systemOrg(org))
+			if err != nil || n != int64(2*c.devices) {
+				t.Fatalf("enriched %d, %v; want %d", n, err, 2*c.devices)
+			}
+			if got := h.count(t, `SELECT count(*) FROM vulnerability_finding WHERE device_id = ANY($1) AND software_name = 'ubuntu-pro-client'
+				AND severity = 'high' AND fixed_version = '37.2ubuntu~24.04.1' AND cvss_vector = $2`, devices, uaVector); got != c.devices {
+				t.Errorf("%d of %d devices got Ubuntu's data", got, c.devices)
+			}
+			if got := h.count(t, `SELECT count(*) FROM vulnerability_finding WHERE device_id = ANY($1) AND software_name = 'paddock-unknown'
+				AND severity = 'medium' AND fixed_version = 'fleet-fix' AND cvss_vector IS NULL`, devices); got != c.devices {
+				t.Errorf("%d of %d devices show Fleet's values for a CVE without Ubuntu data", got, c.devices)
+			}
+			if got := h.count(t, `SELECT count(*) FROM vulnerability_finding WHERE device_id = $1 AND severity IS NULL
+				AND fixed_version IS NULL`, unsynced); got != 2 {
+				t.Errorf("the device without inventory data has %d unchanged findings, want 2", got)
+			}
+			if n, err := h.osv.Enrich(systemOrg(org)); err != nil || n != 0 {
+				t.Errorf("second enrichment changed %d, %v", n, err)
+			}
+		})
+	}
+	t.Run("organization without devices", func(t *testing.T) {
+		org, _ := inv.device(t, uuid.Nil, uuid.NewString(), "active")
+		if n, err := h.osv.Enrich(systemOrg(org)); err != nil || n != 0 {
+			t.Errorf("enriched %d, %v", n, err)
+		}
+	})
+}
+
 func systemOrg(org uuid.UUID) context.Context {
 	return principal.With(context.Background(), principal.Principal{Kind: principal.KindSystem, Display: "worker", OrganizationID: org})
 }

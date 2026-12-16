@@ -1047,15 +1047,18 @@ func (l *Login) read(path string) []byte {
 }
 
 // fileIs reports whether path is a regular file 0644 root:root with content want; want nil means absent.
-func (l *Login) fileIs(path string, want []byte) bool {
-	data, info, err := l.Sys.ReadFile(path)
+func (l *Login) fileIs(path string, want []byte) bool { return fileIs(l.Sys, path, want) }
+
+// fileIs reports whether path holds exactly want (nil: absent) as a root-owned 0644 regular file.
+func fileIs(sys System, path string, want []byte) bool {
+	data, info, err := sys.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return want == nil
 	}
 	if err != nil || data == nil || want == nil || !bytes.Equal(data, want) || info.Mode().Perm() != 0o644 {
 		return false
 	}
-	uid, gid := l.Sys.Owner(info)
+	uid, gid := sys.Owner(info)
 	return uid == 0 && gid == 0
 }
 
