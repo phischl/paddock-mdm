@@ -340,10 +340,15 @@ as "the uuid of the platform row"; the code never had such a row.
     derives its value from the old system identifier, so rules 2 and 3 give the same value. Both hold after a
     rollback and a second upgrade, because release N writes the same value. Rule 4 is reached only by an
     installation that was never upgraded across a major.
-    SQL lives in `server/internal/platform/db` (`BackupPool.InstallationID(ctx) (id string, found bool, err error)`,
-    `BackupPool.RecordInstallationID(ctx, id, source string) (string, error)`); the `Store` interface of
-    `backuprole` gains the same two methods and loses nothing the tests use. `backuprole.InstallationID(int64)`
-    stays.
+    SQL lives in `server/internal/platform/db`: new `BackupPool.InstallationID(ctx) (id string, found bool, err
+    error)` and `BackupPool.RecordInstallationID(ctx, id, source string) (string, error)`;
+    `BackupPool.SystemIdentifier` stays. The `Store` interface of `backuprole` changes as follows: the existing
+    `InstallationID(ctx) (string, error)` (`store.go`, `pgStore` derives it from the system identifier) is
+    **replaced** by `InstallationID(ctx) (id string, found bool, err error)`, which only reads the row; new
+    `RecordInstallationID(ctx, id, source string) (string, error)`; new `SystemIdentifier(ctx) (int64, error)`,
+    which passes `BackupPool.SystemIdentifier` through. Rule 4 is `InstallationID(<Store.SystemIdentifier>)` with
+    the package function `backuprole.InstallationID(int64) string`, which stays unchanged and is the only place of
+    the derivation; rule 3 calls the same function with the variable's value. No `Store` method derives anything.
 22. **Unchanged:** the manifest schema `paddock.backup-set.v1`, the mirror's comparison, the class `foreign_set`,
     the Admin API, `restore.sh`, the tool `paddock-pg-upgrade`. No audit event: nothing is decided
     by a person; one `slog` line at info level names the value and its source when the row is written.
@@ -391,17 +396,24 @@ as "the uuid of the platform row"; the code never had such a row.
     message names the remedy (start the old release's database, or run a backup first). Without a row in
     `backup_target` the same state is a WARN. In every other case the item prints which source will carry the
     identity (`manifest` or `system identifier`).
-27. **Target errors after the upgrade (folded into PDK-1347; no ticket PDK-1347a).** After
-    `backup now --label post-upgrade-<release> --wait` of decision 12 step 7 the upgrade reads the targets' status
-    and prints, as the last block of its summary, one line per enabled target: its name and either "mirrored" or
-    its error class; a target that has not finished a mirror attempt started after that backup within 120 s is
-    printed as "not mirrored yet". A target with an error class makes the summary end with "upgrade complete WITH
+27. **Target errors after the upgrade (folded into PDK-1347; no ticket PDK-1347a).** `backup now
+    --wait` reports the local outcome only, and `./paddock backup status` prints no time of a target's last
+    attempt today (`last_success_at` is the newest data time of the kind; `backup_target_status.last_error_at`
+    exists and is not printed). Therefore: `backup status` MUST print, per target and kind, `last_error_at` next to
+    the error class (RFC 3339, UTC; empty without an error). The upgrade notes the time T right before it starts
+    `backup now --label post-upgrade-<release> --wait` of decision 12 step 7 and afterwards reads the status every
+    10 s for at most 120 s. Per enabled target, for the kind `postgres`: an error class with `last_error_at` ≥ T →
+    that class (fresh error; stop waiting for this target); else `last_success_at` ≥ T → "mirrored"; else, after
+    120 s, "not mirrored yet" (an error older than T is printed in brackets behind it). The last block of the
+    summary has one line per enabled target with that result. A target with an error class makes the summary end with "upgrade complete WITH
     WARNINGS" and the hint `./paddock backup status`; the exit code stays 0 and nothing is rolled back: the local
     backup is whole. The existing alert on `paddock_backup_target_reachable == 0` MUST fire for a target whose last
     mirror ended with `foreign_set`; a Go test asserts the metric's value for that class.
-28. **Stop conditions added to §11.** The status output offers no per-target error class and time of the last
-    mirror attempt that a script can read; `paddock_backup_target_reachable` is not 0 for `foreign_set` today (then
-    the alert needs a decision); The previous release cannot configure a target in the job `upgrade`; a local
+    Settled by the review of this amendment: `lanes.go` `settle` sets a target unreachable for every error class
+    except the empty one, so the metric is 0 for `foreign_set` and `PaddockBackupTargetUnreachable` fires; the test
+    pins that.
+28. **Stop conditions added to §11.** `last_success_at` of the kind `postgres` does not reach the time of the
+    post-upgrade full backup after a successful mirror (then the "mirrored" rule of decision 27 needs a decision); The previous release cannot configure a target in the job `upgrade`; a local
     `manifest.json` is missing after the pre-upgrade backup of decision 12 step 1; a path other than
     `writeManifest` puts an `installation_id` into a manifest; a restore path truncates or rewrites platform tables
     so that the row would not survive.
