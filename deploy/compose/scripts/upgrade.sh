@@ -246,11 +246,22 @@ ug_up_step() {
   ug_show "$UG_NEW/paddock" up
 }
 
+# ug_old_services: the services the old directory's shipped Compose files of this host define, one per line. Read with
+# docker compose itself, not with the old ./paddock compose config: that refuses to print any configuration while the
+# rendered backup targets (compose.backup-targets.yaml, which holds the SMB passwords) are in the file set, and the
+# overlay defines no service of its own. Without interpolation: the names need no setting, and no value is read.
+ug_old_services() {
+  local files f args=()
+  files="$(uc_host_files "$UG_OLD" "$UG_OLD/.env")" || return 1
+  for f in $files; do args+=(-f "$UG_OLD/$f"); done
+  docker compose --project-directory "$UG_OLD" -p "$UG_PROJECT" "${args[@]}" --profile '*' config --no-interpolate --services
+}
+
 # ug_retired_in_old: the services of UG_RETIRED that the old directory's Compose files define, one per line.
 ug_retired_in_old() {
   local defined svc
-  defined="$("$UG_OLD/paddock" compose config --services </dev/null)" || {
-    echo "upgrade: cannot read the services of $UG_OLD (./paddock compose config --services)" >&2
+  defined="$(ug_old_services </dev/null)" || {
+    echo "upgrade: cannot read the services of $UG_OLD (docker compose config --services of its shipped Compose files)" >&2
     return 1
   }
   for svc in "${UG_RETIRED[@]}"; do

@@ -40,6 +40,12 @@ case "$1" in
   compose)
     case " $* " in
       *" config --images "*) printf '%s\n' ghcr.io/x/a:1@sha256:0000 docker.io/x/b:2@sha256:1111 ;;
+      # The services of a directory's shipped Compose files (the old release's: upgrade.sh ug_old_services).
+      *" config --no-interpolate --services "*)
+        dir="$(sed -n 's/.*--project-directory \([^ ]*\) .*/\1/p' <<<"$*")"
+        if [[ -f "$dir/services" ]]; then cat "$dir/services"; else printf '%s\n' paddock-api postgres fleet-backup; fi
+        exit "${FIXTURE_SERVICES_EXIT:-0}"
+        ;;
       *" admin upgrade-check "*) printf '%s\n' "${FIXTURE_NEW_REPORT-PASS  migrations  00104 = 00104}" ;;
       *" run --rm --no-deps -T pgbackrest stanza-upgrade "*) exit "${FIXTURE_STANZA_EXIT:-0}" ;;
       # Without a fixture: a status with no target.
@@ -74,9 +80,10 @@ case "${1:-}" in
       exit "${FIXTURE_REPORT_EXIT:-0}"
     fi
     case "$*" in
-      "compose config --services")
-        if [[ -f "$(dirname "$0")/services" ]]; then cat "$(dirname "$0")/services"; else printf '%s\n' paddock-api postgres fleet-backup; fi
-        exit "${FIXTURE_SERVICES_EXIT:-0}"
+      # As the real one: no configuration is printed while the rendered backup targets are in the file set.
+      "compose config"*)
+        [[ ! -e "$(dirname "$0")/compose.backup-targets.yaml" ]] ||
+          { echo "paddock: compose config: refusing to print the configuration: compose.backup-targets.yaml holds the SMB passwords" >&2; exit 1; }
         ;;
       "compose rm -sf "*) exit "${FIXTURE_RM_EXIT:-0}" ;;
       *" pgbackrest backup --start-fast")
@@ -159,6 +166,8 @@ setup() {
   sed -i "s/^PADDOCK_HOST=.*/PADDOCK_HOST=$host/" "$work/t/old/.env"
   printf 'PADDOCK_SMTP_HOST=mail.example.org\nPADDOCK_AUTO_UNSEAL=yes\n' >>"$work/t/old/.env"
   cp "$work/t/new/versions.env" "$work/t/old/versions.env"
+  mkdir -p "$work/t/old/scripts"
+  cp "$scripts/lib.sh" "$work/t/old/scripts/lib.sh"
   mkdir -p "$work/t/old/.secrets/release-production" "$work/t/old/.secrets/approle/paddock-api" "$work/t/old/.secrets/openbao"
   touch "$work/t/old/.secrets/db_password" "$work/t/old/.secrets/release-production/minisign.pub" \
     "$work/t/old/.secrets/approle/paddock-api/role_id" "$work/t/old/.secrets/openbao/auto-unseal-shares"
@@ -263,7 +272,8 @@ has "the old directory is named as the rollback" "Keep $work/t/old until the nex
 has "the plan names the versions" 'from 0.1.0-alpha.9 to 0.1.0-alpha.10'
 has "without BAO_TOKEN the OpenBao step is skipped" 'skipped: BAO_TOKEN is not set'
 not_called "the control plane stops no audit writer" 'paddock-audit-writer'
-called "the old release's services are read" '^old compose config --services$'
+called "the old release's services are read from its shipped Compose files" \
+  "^docker compose --project-directory $work/t/old -p paddock -f $work/t/old/compose.yaml .* --profile \\* config --no-interpolate --services$"
 not_called "an old release without retired services removes nothing" ' rm '
 hasnt "the plan names no removal" 'compose rm -sf'
 not_called "the control plane runs no online check" 'prod-check .*--online'
@@ -498,6 +508,16 @@ setup_alpha8
 FIXTURE_OLD_NO_BACKUP=1 FIXTURE_SERVICES_EXIT=1 run 1 "the old release's services cannot be read" "$work/t/old" --yes
 has "the unreadable services are named" 'cannot read the services of .*/old'
 not_called "no removal and no up without the old release's services" "$RETIRE|$UP"
+
+# Fix round 6: with backup targets the old directory holds compose.backup-targets.yaml (the SMB passwords), and its
+# ./paddock compose config refuses to print anything; the upgrade reads the old services from the shipped Compose files
+# and still removes the retired ones.
+setup_alpha8
+: >"$work/t/old/compose.backup-targets.yaml"
+FIXTURE_OLD_NO_BACKUP=1 run 0 "an upgrade from an installation with backup targets" "$work/t/old" --yes
+not_called "the old ./paddock compose config is not asked" '^old compose config'
+called "the retired service is removed" "$RETIRE"
+called "up runs" "$UP"
 
 # A failed backup stops before up; the old stack is untouched.
 setup controlplane "Schema: migrations 00105–00106"
