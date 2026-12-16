@@ -113,9 +113,8 @@ var wireGuardPeerAuditCases = map[string][]auditCase{
 	"POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/reinstate": wgPeerCases("network_profile.peer_reinstated", "reinstate", nil),
 	"POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/rotate-key": wgPeerCases("network_profile.key_rotation_requested",
 		"rotate-key", map[string]any{"immediate": false}),
-	"POST /api/v1/devices/{id}/reinstate-vpn": reinstateVPNCases(),
-	"POST /api/v1/network/wireguard-profiles/{id}/rotate-keys": networkItemCases("network_profile.key_rotation_requested",
-		networkWireGuard, http.MethodPost, http.StatusOK, newWireGuard, func(*testing.T) any { return nil }),
+	"POST /api/v1/devices/{id}/reinstate-vpn":                  reinstateVPNCases(),
+	"POST /api/v1/network/wireguard-profiles/{id}/rotate-keys": rotateKeysCases(),
 }
 
 // wgPeerCases are the cases of an action on one peer: success (reinstate after a revoke), a device without a peer,
@@ -151,6 +150,40 @@ func wgPeerCases(code, verb string, body any) []auditCase {
 		}},
 		{"no step-up", func(t *testing.T, w *auditWorld) {
 			res := call(t, login(t, env.Alice), http.MethodPost, networkWireGuard+"/"+uuid.NewString()+"/peers/"+uuid.NewString()+"/"+verb, body)
+			expectStatus(t, res, http.StatusForbidden, "step_up_required")
+			expectOneEvent(t, w.alice, res.RequestID, code, "denied")
+		}},
+	}
+}
+
+// rotateKeysCases are the audit-once cases of rotate-keys: success on a fresh profile, a missing profile, an operator
+// and a session without a step-up. networkItemCases does not fit: its paths end at the profile, without the verb.
+func rotateKeysCases() []auditCase {
+	const code = "network_profile.key_rotation_requested"
+	path := func(id string) string { return networkWireGuard + "/" + id + "/rotate-keys" }
+	return []auditCase{
+		{"success", func(t *testing.T, w *auditWorld) {
+			s := adminStepper(adminUser(t, "a3-wg"))
+			profile := newWireGuard(t, s)
+			s.stepUp(t)
+			res := call(t, s.Portal, http.MethodPost, profile+"/rotate-keys", nil)
+			expectStatus(t, res, http.StatusOK, "")
+			expectOneEvent(t, w.alice, res.RequestID, code, "success")
+		}},
+		{"not found", func(t *testing.T, w *auditWorld) {
+			s := adminStepper(adminUser(t, "a3-wg"))
+			s.stepUp(t)
+			res := call(t, s.Portal, http.MethodPost, path(uuid.NewString()), nil)
+			expectStatus(t, res, http.StatusNotFound, "not_found")
+			expectOneEvent(t, w.alice, res.RequestID, code, "failure")
+		}},
+		{"wrong role", func(t *testing.T, w *auditWorld) {
+			res := call(t, w.bob, http.MethodPost, path(uuid.NewString()), nil)
+			expectStatus(t, res, http.StatusForbidden, "forbidden")
+			expectOneEvent(t, w.alice, res.RequestID, code, "denied")
+		}},
+		{"no step-up", func(t *testing.T, w *auditWorld) {
+			res := call(t, login(t, env.Alice), http.MethodPost, path(uuid.NewString()), nil)
 			expectStatus(t, res, http.StatusForbidden, "step_up_required")
 			expectOneEvent(t, w.alice, res.RequestID, code, "denied")
 		}},

@@ -1305,23 +1305,24 @@ var isolationFixtures = map[string]isolationFixture{
 // listParents resolves the parent ID of collection GETs below an item (path with {id}): the globex parent whose
 // data carol finds and alice must get 404 for.
 var listParents = map[string]func(w *isolationWorld) string{
-	"/api/v1/device-groups/{id}/devices":    func(w *isolationWorld) string { return w.globexDeviceGroup },
-	"/api/v1/user-groups/{id}/members":      func(w *isolationWorld) string { return w.globexUserGroup },
-	"/api/v1/devices/{id}/commands":         func(w *isolationWorld) string { return w.globexDevice },
-	"/api/v1/devices/{id}/handovers":        func(w *isolationWorld) string { return w.globexHandoverDevice },
-	"/api/v1/devices/{id}/software":         func(w *isolationWorld) string { return w.globexDevice },
-	"/api/v1/devices/{id}/managed-software": func(w *isolationWorld) string { return w.globexDevice },
-	"/api/v1/software-catalog/{id}/devices": func(w *isolationWorld) string { return w.globexEntry },
-	"/api/v1/users/{id}/software":           func(w *isolationWorld) string { return w.globexSoftwareUser },
-	"/api/v1/devices/{id}/vulnerabilities":  func(w *isolationWorld) string { return w.globexDevice },
-	"/api/v1/devices/{id}/config-status":    func(w *isolationWorld) string { return w.globexDevice },
-	"/api/v1/devices/{id}/bundles":          func(w *isolationWorld) string { return w.globexDevice },
-	"/api/v1/config-rollouts/{id}/devices":  func(w *isolationWorld) string { return w.globexRollout },
-	"/api/v1/vulnerabilities/{cve}/devices": func(w *isolationWorld) string { return w.globexCVE },
-	"/api/v1/users/{id}/devices":            func(w *isolationWorld) string { return w.globexUser },
-	"/api/v1/devices/{id}/logins":           func(w *isolationWorld) string { return w.globexDevice },
-	"/api/v1/devices/{id}/diagnostics":      func(w *isolationWorld) string { return w.globexDevice },
-	"/api/v1/devices/{id}/baseline":         func(w *isolationWorld) string { return w.globexDevice },
+	"/api/v1/device-groups/{id}/devices":            func(w *isolationWorld) string { return w.globexDeviceGroup },
+	"/api/v1/user-groups/{id}/members":              func(w *isolationWorld) string { return w.globexUserGroup },
+	"/api/v1/devices/{id}/commands":                 func(w *isolationWorld) string { return w.globexDevice },
+	"/api/v1/devices/{id}/handovers":                func(w *isolationWorld) string { return w.globexHandoverDevice },
+	"/api/v1/devices/{id}/software":                 func(w *isolationWorld) string { return w.globexDevice },
+	"/api/v1/devices/{id}/managed-software":         func(w *isolationWorld) string { return w.globexDevice },
+	"/api/v1/software-catalog/{id}/devices":         func(w *isolationWorld) string { return w.globexEntry },
+	"/api/v1/users/{id}/software":                   func(w *isolationWorld) string { return w.globexSoftwareUser },
+	"/api/v1/devices/{id}/vulnerabilities":          func(w *isolationWorld) string { return w.globexDevice },
+	"/api/v1/devices/{id}/config-status":            func(w *isolationWorld) string { return w.globexDevice },
+	"/api/v1/devices/{id}/bundles":                  func(w *isolationWorld) string { return w.globexDevice },
+	"/api/v1/config-rollouts/{id}/devices":          func(w *isolationWorld) string { return w.globexRollout },
+	"/api/v1/vulnerabilities/{cve}/devices":         func(w *isolationWorld) string { return w.globexCVE },
+	"/api/v1/users/{id}/devices":                    func(w *isolationWorld) string { return w.globexUser },
+	"/api/v1/devices/{id}/logins":                   func(w *isolationWorld) string { return w.globexDevice },
+	"/api/v1/devices/{id}/diagnostics":              func(w *isolationWorld) string { return w.globexDevice },
+	"/api/v1/devices/{id}/baseline":                 func(w *isolationWorld) string { return w.globexDevice },
+	"/api/v1/network/wireguard-profiles/{id}/peers": func(w *isolationWorld) string { return w.globexWireGuard },
 }
 
 // isolationBaselineKey is the baseline check of the gate's seeded results; the key is a catalog value, not an
@@ -1402,7 +1403,9 @@ var listIsolationQueries = map[string][]url.Values{
 	"/api/v1/network/ca-certificates":    {{"q": {"globex-iso"}}, {"sort": {"-updated_at"}, "page_size": {"100"}}},
 	"/api/v1/network/wifi-profiles":      {{"q": {"globex-iso"}}, {"sort": {"-ssid"}, "page_size": {"100"}}},
 	"/api/v1/network/wireguard-profiles": {{"q": {"globex-iso"}}, {"sort": {"-updated_at"}, "page_size": {"100"}}},
-	"/api/v1/software-packages":          {{"q": {"globex-iso"}}, {"architecture": {"amd64"}, "sort": {"-uploaded_at"}, "page_size": {"100"}}},
+	"/api/v1/network/wireguard-profiles/{id}/peers": {{"q": {"globex-iso"}}, {"status": {"active"}, "sort": {"-hostname"},
+		"page_size": {"100"}}},
+	"/api/v1/software-packages": {{"q": {"globex-iso"}}, {"architecture": {"amd64"}, "sort": {"-uploaded_at"}, "page_size": {"100"}}},
 	"/api/v1/software-catalog": {
 		{"q": {"globex-iso"}},
 		{"sort": {"-updated_at"}, "page_size": {"100"}},
@@ -1537,16 +1540,25 @@ func currentPrivacySettings(t *testing.T, p *env.Portal) map[string]any {
 // listSeeds seed globex data of a collection GET right before the gate checks it: data the development stack's
 // retention purges within minutes.
 var listSeeds = map[string]func(t *testing.T, w *isolationWorld){
-	"/api/v1/devices/{id}/logins":      seedGlobexLogin,
-	"/api/v1/devices/{id}/bundles":     seedGlobexBundleVersion,
-	"/api/v1/audit/verification-runs":  seedGlobexVerificationRun,
-	"/api/v1/audit/manifests":          seedGlobexManifest,
-	"/api/v1/audit/exports":            seedGlobexExport,
-	"/api/v1/diagnostics":              seedGlobexDiagnostics,
-	"/api/v1/devices/{id}/diagnostics": seedGlobexDiagnostics,
-	"/api/v1/users/{id}/software":      seedGlobexUserSoftware,
-	"/api/v1/compile-warnings":         seedGlobexCompileWarning,
-	"/api/v1/compliance/snapshots":     seedGlobexSnapshotHash,
+	"/api/v1/devices/{id}/logins":                   seedGlobexLogin,
+	"/api/v1/devices/{id}/bundles":                  seedGlobexBundleVersion,
+	"/api/v1/audit/verification-runs":               seedGlobexVerificationRun,
+	"/api/v1/audit/manifests":                       seedGlobexManifest,
+	"/api/v1/audit/exports":                         seedGlobexExport,
+	"/api/v1/diagnostics":                           seedGlobexDiagnostics,
+	"/api/v1/devices/{id}/diagnostics":              seedGlobexDiagnostics,
+	"/api/v1/users/{id}/software":                   seedGlobexUserSoftware,
+	"/api/v1/compile-warnings":                      seedGlobexCompileWarning,
+	"/api/v1/compliance/snapshots":                  seedGlobexSnapshotHash,
+	"/api/v1/network/wireguard-profiles/{id}/peers": seedGlobexWireGuardPeer,
+}
+
+// seedGlobexWireGuardPeer makes globexSim a peer of globex's WireGuard profile (PDK-1345): it reports a key until
+// carol's peer list shows it active.
+func seedGlobexWireGuardPeer(t *testing.T, w *isolationWorld) {
+	t.Helper()
+	reportWireGuardKey(t, w.carol, w.globexSim, networkWireGuard+"/"+w.globexWireGuard, wgDeviceKey(0x5a), 1,
+		func(r wgPeer) bool { return r.Status == "active" })
 }
 
 // seedGlobexSnapshotHash reads the hash of a snapshot of globex, which the worker takes on its own round (at start and
