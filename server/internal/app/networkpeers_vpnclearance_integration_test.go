@@ -281,7 +281,7 @@ func TestWireGuardReinstateDeviceRace(t *testing.T) {
 			_, err := w.peers.ReinstateDevice(w.admin, dev)
 			done <- err
 		}()
-		w.waitForLockWait()
+		w.waitBlocked(tx.pid, 1)
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -316,7 +316,7 @@ func TestWireGuardReinstateDeviceRace(t *testing.T) {
 			_, err := w.peers.ReinstateDevice(w.admin, dev)
 			cleared <- err
 		}()
-		w.waitForLockWaits(1)
+		w.waitBlocked(tx.pid, 1)
 		revocations := app.NewRevocations(w.runner, w.orgPool, stepUpTokens{}, &fakeUninstallCache{claims: map[uuid.UUID]string{}}, true)
 		requester := principal.Principal{Kind: principal.KindAdmin, ID: uuid.Must(uuid.NewV7()), Display: "alice", Role: principal.RoleOrgAdmin,
 			OrganizationID: w.org, IP: "192.0.2.1", StepUpAt: time.Now(), StepUpJTI: uuid.NewString(), Subject: uuid.NewString()}
@@ -330,7 +330,7 @@ func TestWireGuardReinstateDeviceRace(t *testing.T) {
 				app.RevocationInput{DeviceID: dev, Action: "lock", ConfirmHostname: host, Reason: "race"})
 			requested <- result{req, err}
 		}()
-		w.waitForLockWaits(2)
+		w.waitBlocked(tx.pid, 2)
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -365,18 +365,6 @@ func TestWireGuardReinstateDeviceRace(t *testing.T) {
 			t.Fatalf("paddock_api transactions default to %q", level)
 		}
 	})
-}
-
-// waitForLockWaits waits until at least n backends of the test database wait for a lock.
-func (w *peersWorld) waitForLockWaits(n int) {
-	w.t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for w.count("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()") < n {
-		if time.Now().After(deadline) {
-			w.t.Fatalf("fewer than %d backends wait for a lock", n)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
 }
 
 // TestWireGuardReinstateDeviceProfiles covers a device without a peer row and a device with rows in two profiles. A

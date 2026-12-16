@@ -727,20 +727,30 @@ func TestWireGuardHandOver(t *testing.T) {
 	}
 }
 
-// waitForLockWait waits until a backend of the test database waits for a row lock.
-func (w *peersWorld) waitForLockWait() {
+// heldTx is a transaction of the superuser on a connection of its own, for a concurrent writer that holds locks; pid
+// is its backend, so the waits below count only the statements this test blocks.
+type heldTx struct {
+	pgx.Tx
+	pid int
+}
+
+// waitBlocked waits until at least n backends wait, directly or through another waiting backend, for locks held by
+// holder. Other tests of the package that wait for their own locks are not counted.
+func (w *peersWorld) waitBlocked(holder, n int) {
 	w.t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
-	for w.count("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()") == 0 {
+	for w.count(`WITH RECURSIVE blocked(pid) AS (
+			SELECT a.pid FROM pg_stat_activity a WHERE $1::int = ANY(pg_blocking_pids(a.pid))
+			UNION SELECT a.pid FROM pg_stat_activity a, blocked b WHERE b.pid = ANY(pg_blocking_pids(a.pid)))
+		SELECT count(*) FROM blocked`, holder) < n {
 		if time.Now().After(deadline) {
-			w.t.Fatal("no backend waits for the lock")
+			w.t.Fatalf("fewer than %d backends wait for the locks of backend %d", n, holder)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-// heldTx opens a transaction of the superuser on a connection of its own, for a concurrent writer that holds locks.
-func (w *peersWorld) heldTx() pgx.Tx {
+func (w *peersWorld) heldTx() heldTx {
 	w.t.Helper()
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, pgtest.SharedPaddock(w.t).Super)
@@ -752,7 +762,7 @@ func (w *peersWorld) heldTx() pgx.Tx {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	return tx
+	return heldTx{Tx: tx, pid: int(conn.PgConn().PID())}
 }
 
 // TestWireGuardKeyOnRevokedRow (fix round 1): a check-in that waits for the row while a revoke holds it reads rule 1
@@ -771,7 +781,7 @@ func TestWireGuardKeyOnRevokedRow(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- w.reportErr(dev, wg(profile, peerKey(2), 1)) }()
-	w.waitForLockWait()
+	w.waitBlocked(tx.pid, 1)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
