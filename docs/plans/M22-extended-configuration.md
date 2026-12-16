@@ -1760,6 +1760,10 @@ func WireGuardInterfaceName(profileID string) string
 // server/internal/app/networkprofiles.go (PDK-1187a): NetworkProfiles gains the unexported field
 // newID func() uuid.UUID, set by NewNetworkProfiles to a function returning uuid.Must(uuid.NewV7()); the three
 // create use cases draw their ID from it. NewNetworkProfiles keeps its signature.
+//
+// server/internal/app/export_test.go (PDK-1187a; the integration tests are package app_test):
+// SetNewID replaces the ID source of the network profile use cases, for tests of colliding interface names.
+func (n *NetworkProfiles) SetNewID(f func() uuid.UUID) { n.newID = f }
 ```
 
 Admin API (`api/openapi/admin.yaml`): the descriptions of the create and update operations of Wi-Fi and WireGuard
@@ -1804,9 +1808,10 @@ bug fix that MUST merge before PDK-1346 starts. PDK-1187a MUST merge before the 
   `name_taken` with the detail of decision 95 and one audit event with error code `name_taken`; an organization-wide
   and a device-group Wi-Fi profile of one name → both 201; a CA certificate named like a Wi-Fi and like a WireGuard
   profile → 201; two concurrent creates of one name, one per kind → exactly one 201; a second organization may use
-  the same name for the other kind; with `newID` returning the colliding pair of the unit test, the second WireGuard
+  the same name for the other kind; with `SetNewID` returning the colliding pair of the unit test, the second WireGuard
   create → 409 `conflict` with the detail of decision 94, no row, one audit event, and the next create (a third ID)
-  → 201; `dns: ["fd00::53"]` → 422 `invalid_request`; `peer.allowed_ips: ["10.0.0.0/8",
+  → 201; one ID of the pair created in organization A and the other in organization B → both 201 (the check is
+  scoped to the organization); `dns: ["fd00::53"]` → 422 `invalid_request`; `peer.allowed_ips: ["10.0.0.0/8",
   "fd00::/8"]` → 422 `invalid_request`.
 - **§8 gates (PDK-1192):** `network_profiles_test.go` gains the cross-kind 409 in both directions and the 422 for
   an IPv6 DNS server and for an IPv6 CIDR in `peer.allowed_ips`.
