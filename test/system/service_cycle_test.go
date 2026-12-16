@@ -1,6 +1,7 @@
 package system
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"testing"
@@ -164,6 +165,14 @@ print(int(time.time() - last))
 // and the agent continues. No pass can see the daemon stopped, so the next one sees only the new run.
 func cycleBetweenPasses(t *testing.T, d *Device) {
 	t.Helper()
+	// The script's EXIT trap continues the agent; a killed SSH session would skip it and leave the agent frozen.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if out, err := d.SSH(ctx, nil, "sudo pkill -CONT -f '^/opt/paddock/agent/current/paddockd run' || true"); err != nil {
+			t.Logf("%s: continuing the agent: %v: %s", d.Name, err, out)
+		}
+	})
 	before := himmelblauRun(d)
 	out := d.Must("sudo bash -c " + shellQuote(freezeAndCycle))
 	if !strings.HasSuffix(out, "cycled") {
