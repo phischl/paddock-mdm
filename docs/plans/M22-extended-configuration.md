@@ -1543,3 +1543,28 @@ Main §M20, PDK-1184 fix round 3. Decision 76 is narrowed: `Managed.PruneTrigger
 drift passes**. A pending trigger without any source (tampered or hand-edited `managed.json`) is therefore dropped by
 the next apply pass, not by a drift pass; until then a drift pass treats it like any pending trigger. §9 F-11-3's "a drop
 without a source or in a drift pass" reads "a drop without a source" accordingly.
+
+## Amendment 2026-12-16 a (decision 91: the warning write stamp and writers of `bundle_seq`)
+
+Source: the external review of PDK-923 (pull request #886), which is not merged when this amendment is written. The
+rule below applies from the moment it is merged; it adds to decision 91 and changes nothing else.
+
+PDK-923's ordering fix, to which decision 91 refers, stores a stamp per device: the nullable column
+`device.compile_warnings_read_at` holds the database clock of the snapshot read of the compile that last wrote the
+device's compile warnings. Under the device's row lock, `recordDeviceWarnings` skips a writer whose stamp is older
+than the stored one. The stamp orders the writes of **one** `bundle_seq` only: a compile that publishes a bundle read
+its snapshot before a compile that found the bundle unchanged at the old `bundle_seq` may have stamped the device, and
+its warnings belong to the new bundle and must not be skipped.
+
+91a. **Every writer of `device.bundle_seq` clears the stamp.** A statement that changes `device.bundle_seq` MUST set
+     `compile_warnings_read_at = NULL` in the same statement. Today the compiler has one such statement,
+     `SetDeviceBundleSeq`. A ticket that adds another writer of `bundle_seq` MUST follow this rule and MUST add a
+     test that sets a stamp in the future, lets the new writer move `bundle_seq` and expects the next compile's
+     warnings to be recorded.
+91b. **Recorded exception.** The platform functions `paddock_admin_bump_bundle_seq` (migration 00032) and
+     `paddock_admin_raise_bundle_seq` (migration 00111) move `bundle_seq` without clearing the stamp and are not
+     changed: migrations are frozen, and the stamp they leave was written before the raise, so it is older than
+     the stamp of every compile that can pass the seq check at the raised `bundle_seq`. A new platform function that
+     writes `bundle_seq` follows 91a.
+91c. **Only the compiler's warning write sets the stamp.** No other code path writes
+     `device.compile_warnings_read_at` to a non-NULL value.

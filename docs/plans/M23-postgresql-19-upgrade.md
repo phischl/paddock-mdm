@@ -271,3 +271,14 @@ tool would be needed.
 - The PGDG signing key expires like every key: PDK-1321a's expiry check covers `pgdg.asc`.
 - Size: PDK-1130b about 350 lines, PDK-1347 about 900 lines including tests and workflow, PDK-1348 documents and
   a lab run. Risk high for the first two.
+
+## Amendment 2026-12-16 a (§12: the PGDG signing key has no expiry date)
+
+Wording only; no decision, step or acceptance criterion changes. The risk line of §12 "The PGDG signing key expires
+like every key: PDK-1321a's expiry check covers `pgdg.asc`." is wrong in its first half: the PGDG repository signing
+key (fingerprint `B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8`, the file `deploy/compose/pgbackrest/pgdg.asc`)
+has no expiry date, as found when PDK-1130b verified the key (decisions-alpha13 §M7). The line reads: "The PGDG
+signing key has no expiry date: PDK-1321a's expiry check covers `pgdg.asc` and passes a key without an expiry date."
+A later version of the key that carries an expiry date is checked like every other key. The fingerprint check in the
+image build is unchanged and stays the control that detects a replaced key. Same correction as ADR 0064, amendment
+of 2026-12-16 a.
