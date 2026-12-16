@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,5 +114,96 @@ func TestDeviceCommandsExpireBatches(t *testing.T) {
 				t.Fatalf("second pass returned %d commands", len(again))
 			}
 		})
+	}
+}
+
+// TestDeviceCommandsExpireFailedBatch (PDK-1393): when a later batch fails, the batches that already committed stay
+// expired and are returned together with the error, so the worker still removes them from Valkey; a second pass
+// returns exactly the commands left open, none twice and none missed. The failure is injected by statement count
+// (the second batch's diagnostics update), because the selection order within a batch is not defined.
+func TestDeviceCommandsExpireFailedBatch(t *testing.T) {
+	w := newDiagnosticsWorld(t)
+	w.commands.SetExpireBatch(2)
+	ctx := context.Background()
+	now := time.Now()
+	name := "expire_fail_" + strings.ReplaceAll(w.org.String(), "-", "")
+	for _, stmt := range []string{
+		"CREATE SEQUENCE " + name,
+		"GRANT USAGE ON SEQUENCE " + name + " TO PUBLIC",
+		// Scoped to this organization: the database is shared with tests that run in parallel.
+		"CREATE FUNCTION " + name + "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+			"IF current_setting('paddock.org_id', true) = '" + w.org.String() + "' AND nextval('" + name + "') > 1 THEN " +
+			"RAISE EXCEPTION 'injected batch failure'; END IF; RETURN NULL; END $$",
+		"CREATE TRIGGER " + name + " AFTER UPDATE ON device_diagnostics FOR EACH STATEMENT EXECUTE FUNCTION " + name + "()",
+	} {
+		if _, err := w.super.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dropped := false
+	drop := func() {
+		if dropped {
+			return
+		}
+		dropped = true
+		for _, stmt := range []string{
+			"DROP TRIGGER " + name + " ON device_diagnostics", "DROP FUNCTION " + name + "()", "DROP SEQUENCE " + name,
+		} {
+			if _, err := w.super.Exec(ctx, stmt); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	t.Cleanup(drop)
+
+	var all []uuid.UUID
+	for i := range 5 {
+		id := uuid.Must(uuid.NewV7())
+		expires := now.Add(-time.Duration(5-i) * time.Minute)
+		if _, err := w.super.Exec(ctx, `INSERT INTO device_command
+			(id, organization_id, device_id, type, status, issued_at, expires_at) VALUES ($1, $2, $3, 'reboot', 'pending', $4, $5)`,
+			id, w.org, w.device, expires.Add(-time.Hour), expires); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, id)
+	}
+
+	first, err := w.commands.Expire(systemCtx(w.org), now)
+	if err == nil {
+		t.Fatal("Expire succeeded although the second batch failed")
+	}
+	if len(first) != 2 {
+		t.Fatalf("returned %d commands with the error %v, want the 2 of the committed batch", len(first), err)
+	}
+	expired := map[uuid.UUID]bool{}
+	for _, e := range first {
+		expired[e.ID] = true
+	}
+	for _, id := range all {
+		var s string
+		if err := w.super.QueryRow(ctx, "SELECT status FROM device_command WHERE id = $1", id).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		if want := map[bool]string{true: "expired", false: "pending"}[expired[id]]; s != want {
+			t.Fatalf("command %s: %s, want %s", id, s, want)
+		}
+	}
+
+	drop()
+	rest, err := w.commands.Expire(systemCtx(w.org), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rest) != 3 {
+		t.Fatalf("second pass returned %d commands, want the 3 left open", len(rest))
+	}
+	for _, e := range rest {
+		if expired[e.ID] {
+			t.Fatalf("command %s returned twice", e.ID)
+		}
+		expired[e.ID] = true
+	}
+	if len(expired) != len(all) {
+		t.Fatalf("%d of %d commands returned", len(expired), len(all))
 	}
 }
