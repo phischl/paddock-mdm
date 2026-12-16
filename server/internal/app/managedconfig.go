@@ -431,7 +431,7 @@ func (m *ManagedConfig) CreateUnit(ctx context.Context, in UnitInput, opts ...Wr
 	err := m.runner.RunTx(ctx, ScopeOrg, spec, withStagedChangeSet(writeOptions(opts), func(ctx context.Context, q *pgstore.Queries, rec Recorder) error {
 		next := pgstore.ManagedUnit{Unit: deref(in.Unit, ""), Enabled: deref(in.Enabled, true), Active: deref(in.Active, true)}
 		recordUnit(rec, next, in.DeviceGroupID)
-		if err := policy.ValidateUnit(next.Unit); err != nil {
+		if err := policy.ValidateManagedUnit(next.Unit); err != nil {
 			return problem.UnitNotAllowed.WithDetail(err.Error())
 		}
 		if err := requireGroups(ctx, q, optionalID(in.DeviceGroupID)); err != nil {
@@ -474,7 +474,7 @@ func (m *ManagedConfig) UpdateUnit(ctx context.Context, id uuid.UUID, in UnitInp
 		if next.Unit != old.Unit {
 			rec.SetParam("old_unit", old.Unit)
 		}
-		if err := policy.ValidateUnit(next.Unit); err != nil {
+		if err := policy.ValidateManagedUnit(next.Unit); err != nil {
 			return problem.UnitNotAllowed.WithDetail(err.Error())
 		}
 		u, err = q.UpdateManagedUnit(ctx, pgstore.UpdateManagedUnitParams{ID: id, Unit: next.Unit, Enabled: next.Enabled, Active: next.Active})

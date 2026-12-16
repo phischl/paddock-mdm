@@ -3,6 +3,7 @@ package compiler
 import (
 	"unicode/utf8"
 
+	"github.com/phischl/paddock-mdm/pkg/policy"
 	"github.com/phischl/paddock-mdm/server/internal/domain/managedconfig"
 )
 
@@ -14,6 +15,22 @@ func gateFiles(e managedconfig.Effective, agent string) (managedconfig.Effective
 		warnings = append(warnings, compileWarning{code: WarningAgentTooOld,
 			params: map[string]any{"resource": warningResource("file:" + f.Path), "required_version": managedconfig.TriggerAgent}})
 	}
+	return e, warnings
+}
+
+// refuseUnits leaves out the managed units that fail policy.ValidateManagedUnit, with one unit_refused warning each: a
+// unit stored before the check became stricter never reaches an agent, which would refuse it (plan M22 decision 72).
+func refuseUnits(e managedconfig.Effective) (managedconfig.Effective, []compileWarning) {
+	var warnings []compileWarning
+	kept := make([]managedconfig.Unit, 0, len(e.Units))
+	for _, u := range e.Units {
+		if policy.ValidateManagedUnit(u.Unit) != nil {
+			warnings = append(warnings, compileWarning{code: WarningUnitRefused, params: map[string]any{"unit": warningResource(u.Unit)}})
+			continue
+		}
+		kept = append(kept, u)
+	}
+	e.Units = kept
 	return e, warnings
 }
 
