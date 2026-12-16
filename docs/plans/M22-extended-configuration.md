@@ -1892,6 +1892,12 @@ between rows written by the same host, but several API hosts and a stepped clock
        reinstate committed (then its ID is not in the array and it blocks). A status change by the issuer or the
        worker takes no device lock, and needs none: a request that the statement saw finished stays finished, and
        one it saw under way gave 409. The two checks and the ID list MUST come from the same statement.
+       **Isolation level.** The reinstate MUST run in a READ COMMITTED transaction (`ActionRunner.RunTx` over
+       `OrgPool.InOrg`), never in REPEATABLE READ or a snapshot transaction (`InOrgSnapshot`): only under READ
+       COMMITTED does the statement after `LockDevice` take a new snapshot and see a request that committed
+       while the reinstate waited for the lock. With a transaction snapshot it would not see it and would clear
+       nothing but still commit, leaving a block that the administrator believes lifted — or, with an array
+       built from an old snapshot, none of the guarantees of this point.
     5. **Only reinstate writes the column.** `ReinstateWireGuardPeer` is the only statement that names
        `lock_cleared_request_ids` in a `SET` or `INSERT` list; a new row has `'{}'`. Revoke, both rotations,
        `RenewForDevice` (decision 55) and `RecordKeys` (decision 50) leave it unchanged. Not enforced by column
@@ -1938,7 +1944,9 @@ between rows written by the same host, but several API hosts and a stepped clock
 
 ```sql
 ALTER TABLE network_wireguard_peer
-  ADD COLUMN lock_cleared_request_ids uuid[] NOT NULL DEFAULT '{}',  -- written by reinstate only (decision 98)
+  ADD COLUMN lock_cleared_request_ids uuid[] NOT NULL DEFAULT '{}'  -- written by reinstate only (decision 98)
+    CHECK (array_position(lock_cleared_request_ids, NULL) IS NULL),  -- a NULL element makes `<> ALL` NULL for
+                                                                     -- every request and would unblock them all
   DROP COLUMN lock_cleared_at;
 REVOKE SELECT (requested_at) ON revocation_request FROM paddock_compiler;
 GRANT SELECT (id) ON revocation_request TO paddock_compiler;
@@ -1989,6 +1997,10 @@ name `lock_cleared_at`, read this amendment.
       (`TestCompilerRevocationColumns` of PDK-1187 is changed to these columns, not weakened).
   11. Reinstate of a peer that is revoked by an administrator and blocked by a finished Lock → audit param
       `after: "lock"`.
+  12. An `UPDATE` that sets `lock_cleared_request_ids = ARRAY[NULL]::uuid[]`, and one that appends NULL to a
+      filled array, fail with a check violation (as superuser).
+  13. Inside the reinstate's transaction `SHOW transaction_isolation` is `read committed` (asserted in the
+      concurrent test 3, where the waiting reinstate must see the request that committed meanwhile).
 - **§9, F-12-10 (org_admin, the gateway's operator; decision 98).** Given a device whose peer was reinstated after
   a finished Lock, when an `org_admin` requests a new Lock for the device — whatever the clocks of the API host and
   the database say — then the next fetch of the peer list by the gateway does not contain the device, the portal's
@@ -1997,7 +2009,7 @@ name `lock_cleared_at`, read this amendment.
 - **§11 (stop conditions).** A code path other than `Revocations.Request` inserts a request with action `lock` or
   `destroy`, or `Revocations.Request` does not hold the device row lock when it inserts; the criteria cannot be met
   without changing a path named in decision 98 point 10; `REVOKE SELECT (requested_at)` leaves a compiler query
-  that still needs the column.
+  that still needs the column; the reinstate's transaction is not READ COMMITTED, or `RunTx` cannot give one.
 - **§12 (open point, not new).** A device that has a finished Lock and **no** peer row in a profile is blocked for
   that profile and cannot be reinstated there (decision 54: 404 without a peer row); this holds since decision 58
   and is unchanged. Default: unchanged in alpha.13; such a device gets VPN access again by a new enrollment. Whether
