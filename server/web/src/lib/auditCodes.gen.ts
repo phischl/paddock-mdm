@@ -149,6 +149,7 @@ export const auditCodes = [
   'device.uninstalled',
   'device.updates_run',
   'device.user_lock_applied',
+  'device.vpn_reinstated',
   'device.wireguard_key_changed',
   'device.wireguard_key_rejected',
   'device_group.created',

@@ -175,9 +175,9 @@ SELECT id, device_group_id, name, ssid, hidden, autoconnect, security, psk_secre
 -- name: ListWireGuardProfilesForDevice :many
 -- The WireGuard profiles a device receives (decisions 29, 49, 50 and 58): the device is active and not uninstalled, it
 -- is in the profile's audience, its peer row (when one exists) is not revoked by an administrator, and no Lock or
--- Destroy request blocks it: one that is not cancelled and was recorded after the row's lock_cleared_at (any such
--- request while the device has no row). This is the one place that decides it; the compiler passes the devices of a
--- compile, the worker one device. key_epoch is the row's, else 1; address is the row's address with the pool's prefix
+-- Destroy request blocks it: one that is not cancelled and whose ID the device's VPN clearance does not hold (decision
+-- 98; the COALESCE makes a device without a clearance row blocked by every such request, a time never decides). This
+-- is the one place that decides it; the compiler passes the devices of a compile, the worker one device. key_epoch is the row's, else 1; address is the row's address with the pool's prefix
 -- length once the row holds a public key, else "".
 SELECT d.id AS device_id, w.id AS profile_id, w.name, w.dns, w.autoconnect, w.peer_public_key, w.peer_endpoint,
   w.peer_allowed_ips, w.peer_persistent_keepalive, w.preshared_key_secret_id,
@@ -194,7 +194,8 @@ WHERE d.id = ANY(@device_ids::uuid[])
   AND p.admin_revoked_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM revocation_request r
     WHERE r.device_id = d.id AND r.action IN ('lock','destroy') AND r.status <> 'cancelled'
-      AND r.requested_at > COALESCE(p.lock_cleared_at, '-infinity'::timestamptz))
+      AND r.id <> ALL (COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c
+        WHERE c.device_id = d.id), '{}'::uuid[])))
 ORDER BY d.id, w.id;
 
 -- name: ListWireGuardPoolUse :many
@@ -220,7 +221,8 @@ WHERE p.profile_id = @profile_id
     WHERE m.device_group_id = w.device_group_id AND m.device_id = p.device_id))
   AND NOT EXISTS (SELECT 1 FROM revocation_request r
     WHERE r.device_id = p.device_id AND r.action IN ('lock','destroy') AND r.status <> 'cancelled'
-      AND r.requested_at > COALESCE(p.lock_cleared_at, '-infinity'::timestamptz))
+      AND r.id <> ALL (COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c
+        WHERE c.device_id = p.device_id), '{}'::uuid[])))
 ORDER BY p.address;
 
 -- name: LockWireGuardPool :exec
@@ -271,10 +273,10 @@ UPDATE network_wireguard_peer SET admin_revoked_at = now(), admin_revoked_by = s
 WHERE profile_id = @profile_id AND device_id = @device_id;
 
 -- name: ReinstateWireGuardPeer :exec
--- Decision 54 reinstate: Lock and Destroy requests recorded up to now no longer block the row; the device comes back
--- only with a new key of the next epoch.
+-- Decision 98 point 5: ends an administrator's revocation only; the device comes back only with a new key of the next
+-- epoch. A Lock or Destroy block is cleared per device (UpsertDeviceVPNClearance), never here.
 UPDATE network_wireguard_peer SET admin_revoked_at = NULL, admin_revoked_by = NULL, admin_revoked_reason = NULL,
-  lock_cleared_at = now(), key_epoch = key_epoch + 1,
+  key_epoch = key_epoch + 1,
   retired_public_keys = CASE WHEN public_key IS NULL THEN retired_public_keys
     ELSE (retired_public_keys || public_key)[greatest(cardinality(retired_public_keys) - 30, 1):] END,
   public_key = NULL
@@ -301,14 +303,33 @@ UPDATE network_wireguard_peer SET key_epoch = key_epoch + 1, rotation_requested_
   public_key = NULL
 WHERE device_id = @device_id AND admin_revoked_at IS NULL;
 
--- name: GetWireGuardLockState :one
--- The Lock and Destroy requests of a device as reinstate weighs them (decision 54): open is a request that is still
--- under way; destroyed is a confirmed Destroy, after which the device returns only by a new enrollment.
+-- name: GetDeviceVPNLockState :one
+-- Decision 98 point 3, run after LockDevice in the transaction of ReinstateDevice: the checks and both ID lists come
+-- from this one statement so that they describe the same requests. An unknown status counts as open.
 SELECT
-  EXISTS (SELECT 1 FROM revocation_request r WHERE r.device_id = @device_id AND r.action IN ('lock','destroy')
-    AND r.status IN ('requested','approved','issued','delivered'))::bool AS open,
-  EXISTS (SELECT 1 FROM revocation_request r WHERE r.device_id = @device_id AND r.action = 'destroy'
-    AND r.status = 'confirmed')::bool AS destroyed;
+  COALESCE(bool_or(r.status NOT IN ('cancelled','rejected','failed','expired','confirmed')), false)::bool AS open,
+  COALESCE(bool_or(r.action = 'destroy' AND r.status = 'confirmed'), false)::bool AS destroyed,
+  COALESCE(array_agg(r.id ORDER BY r.id) FILTER (WHERE r.status <> 'cancelled'), '{}')::uuid[] AS blocking_ids,
+  COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c WHERE c.device_id = @device_id),
+           '{}')::uuid[] AS cleared_ids
+FROM revocation_request r
+WHERE r.device_id = @device_id AND r.action IN ('lock','destroy');
+
+-- name: UpsertDeviceVPNClearance :exec
+-- Decision 98 point 6: the only writer of device_vpn_clearance; the whole array is replaced.
+INSERT INTO device_vpn_clearance (device_id, organization_id, cleared_request_ids, updated_by)
+VALUES (@device_id, @organization_id, @cleared_request_ids::uuid[], sqlc.narg(updated_by))
+ON CONFLICT (device_id) DO UPDATE SET cleared_request_ids = EXCLUDED.cleared_request_ids,
+  updated_at = now(), updated_by = EXCLUDED.updated_by;
+
+-- name: GetDeviceVPNBlockingRevocation :one
+-- Decision 98 point 8: the newest Lock or Destroy request that blocks the device's VPN access (requested_at only picks
+-- which request is shown); no row when none does. Same predicate as ListWireGuardProfilesForDevice.
+SELECT r.id FROM revocation_request r
+WHERE r.device_id = @device_id AND r.action IN ('lock','destroy') AND r.status <> 'cancelled'
+  AND r.id <> ALL (COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c
+    WHERE c.device_id = @device_id), '{}'::uuid[]))
+ORDER BY r.requested_at DESC, r.id DESC LIMIT 1;
 
 -- name: SetWireGuardProfileExported :exec
 UPDATE network_wireguard_profile SET exported_etag = @exported_etag, exported_at = now() WHERE id = @id;
@@ -338,7 +359,8 @@ FROM (
     JOIN network_wireguard_profile w ON w.id = p.profile_id
     LEFT JOIN revocation_request rb ON rb.id = (SELECT r.id FROM revocation_request r
       WHERE r.device_id = p.device_id AND r.action IN ('lock','destroy') AND r.status <> 'cancelled'
-        AND r.requested_at > COALESCE(p.lock_cleared_at, '-infinity'::timestamptz)
+        AND r.id <> ALL (COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c
+        WHERE c.device_id = p.device_id), '{}'::uuid[]))
       ORDER BY r.requested_at DESC, r.id DESC LIMIT 1)
     WHERE p.profile_id = @profile_id
   ) b
@@ -373,7 +395,8 @@ SELECT count(*) FROM (
           WHERE m.device_group_id = w.device_group_id AND m.device_id = p.device_id)) AS in_audience,
         EXISTS (SELECT 1 FROM revocation_request r
           WHERE r.device_id = p.device_id AND r.action IN ('lock','destroy') AND r.status <> 'cancelled'
-            AND r.requested_at > COALESCE(p.lock_cleared_at, '-infinity'::timestamptz)) AS blocked
+            AND r.id <> ALL (COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c
+        WHERE c.device_id = p.device_id), '{}'::uuid[]))) AS blocked
       FROM network_wireguard_peer p
       JOIN device d ON d.id = p.device_id
       JOIN network_wireguard_profile w ON w.id = p.profile_id

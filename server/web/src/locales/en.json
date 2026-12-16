@@ -613,6 +613,7 @@
       "clock_drift_cleared": "The clock of the device {target} is back within {threshold_s, number} seconds of the server's",
       "os_release_changed": "The operating system of the device {target} changed from {old_id} {old_version_id} to {new_id} {new_version_id}",
       "secrets_key_changed": "The encryption key of the device {target} changed from {old_fingerprint} to {new_fingerprint}",
+      "vpn_reinstated": "{actor} reinstated the VPN access of the device {target}: {cleared, number} blocking requests cleared, {peers, number} WireGuard peers need a new key",
       "wireguard_key_changed": "The device {target} reported a new WireGuard key {key_fingerprint} for the profile {profile} ({cause})",
       "wireguard_key_rejected": "The WireGuard key {key_fingerprint} the device {target} reported for the profile {profile} was rejected ({reason})"
     },

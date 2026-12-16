@@ -1568,6 +1568,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/devices/{id}/reinstate-vpn": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description Roles: org_admin. Reinstates the device's VPN access once for every WireGuard profile (plan M22 decision 98):
+         *     the finished Lock and Destroy requests that block it (rejected, failed, expired, a confirmed Lock) are cleared
+         *     by their IDs, and every peer of the device that is not revoked needs a new key of the next epoch. cleared is
+         *     the number of requests newly cleared, peers the number of peers renewed. A Lock or Destroy recorded later
+         *     blocks again. 409 invalid_state while a Lock or Destroy of the device is under way, after a confirmed Destroy
+         *     (the device returns only by a new enrollment) and when no Lock or Destroy blocks the device. 404 not_found for
+         *     an unknown device or another organization's. Needs a step-up within the last 5 minutes (403
+         *     step_up_required). Not available through a change request.
+         */
+        post: operations["reinstateDeviceVPN"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices/{id}/handovers": {
         parameters: {
             query?: never;
@@ -2538,12 +2566,12 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * @description Roles: org_admin. Lets a revoked peer, or one blocked by a Lock or Destroy request, back (plan M22 decisions 54
-         *     and 58): the key epoch is raised and the old key stays retired, so the device returns only with a new key. 409
-         *     invalid_state for a peer that is neither revoked nor blocked, while a Lock or Destroy of the device is
-         *     requested, approved, issued or delivered, and after a confirmed Destroy. 404 not_found for an unknown profile
-         *     or a device without a peer. Needs a step-up within the last 5 minutes (403 step_up_required). Not available
-         *     through a change request.
+         * @description Roles: org_admin. Ends an administrator's revocation of the peer (plan M22 decisions 54 and 98): the key epoch
+         *     is raised and the old key stays retired, so the device returns only with a new key. It does not end a Lock or
+         *     Destroy block: a peer reinstated while one blocks the device keeps the status lock_requested until
+         *     reinstateDeviceVPN. 409 invalid_state for a peer that is not revoked. 404 not_found for an unknown profile or a
+         *     device without a peer. Needs a step-up within the last 5 minutes (403 step_up_required). Not available through
+         *     a change request.
          */
         post: operations["reinstateNetworkWireGuardPeer"];
         delete?: never;
@@ -8133,6 +8161,13 @@ export interface components {
              *     staleness threshold (plan M5b decision 10); null otherwise, cleared by its next contact.
              */
             presumed_lost_at: string | null;
+            /**
+             * Format: uuid
+             * @description The newest Lock or Destroy request that blocks the device's VPN access in every WireGuard profile
+             *     (plan M22 decision 98), also when the device has no peer; null when none blocks it. An org_admin ends
+             *     a finished one with reinstateDeviceVPN.
+             */
+            vpn_blocking_revocation_id: string | null;
         };
         /**
          * @description The apply status of one resource on one device: applied; failed (the message says why); pending (a report-only
@@ -14530,6 +14565,38 @@ export interface operations {
             404: components["responses"]["Problem"];
             409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
+        };
+    };
+    reinstateDeviceVPN: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What the reinstatement cleared and renewed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        cleared: number;
+                        peers: number;
+                    };
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
         };
     };
     listDeviceHandovers: {

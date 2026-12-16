@@ -5,7 +5,7 @@ package mcpcatalog
 import "encoding/json"
 
 // Version identifies this catalog: the SHA-256 of the JSON encoding of the tool table.
-const Version = "5a5e159b8b7fdfa4829032ecff2d8e38dc3e57b9dcbf2d2a0d47bd3de2c031a8"
+const Version = "fd257c2e333af458e0bd4a0cec2b5d0f11ab71ae23dd17825e57f28d0e5d06c8"
 
 var tools = []Tool{
 	{
@@ -4797,6 +4797,24 @@ var tools = []Tool{
 		InputSchema: json.RawMessage("{\"properties\":{\"body\":{\"additionalProperties\":false,\"properties\":{\"escrow_interval_hours\":{\"description\":\"1–24, default 1.\",\"type\":\"integer\"},\"fleet_interval_hours\":{\"description\":\"6–168, default 24.\",\"type\":\"integer\"},\"fleet_keep_days\":{\"description\":\"7–365, default 30.\",\"type\":\"integer\"},\"full_interval_hours\":{\"description\":\"6–168, default 24.\",\"type\":\"integer\"},\"openbao_interval_hours\":{\"description\":\"1–24, default 6.\",\"type\":\"integer\"},\"openbao_keep_days\":{\"description\":\"7–365, default 30.\",\"type\":\"integer\"},\"retention_full\":{\"description\":\"Full backups kept, 2–60, default 14.\",\"type\":\"integer\"}},\"required\":[\"full_interval_hours\",\"openbao_interval_hours\",\"fleet_interval_hours\",\"escrow_interval_hours\",\"retention_full\",\"openbao_keep_days\",\"fleet_keep_days\"],\"type\":\"object\"}},\"required\":[\"body\"],\"type\":\"object\"}"),
 	},
 	{
+		Name:        "reinstateDeviceVPN",
+		Method:      "POST",
+		Path:        "/api/v1/devices/{id}/reinstate-vpn",
+		Pattern:     "POST /api/v1/devices/{id}/reinstate-vpn",
+		Tag:         "devices",
+		Scope:       ScopeOrganization,
+		Class:       ClassWrite,
+		StepUp:      true,
+		Expose:      false,
+		Bootstrap:   false,
+		Destructive: false,
+		Idempotent:  false,
+		AuditCode:   "device.vpn_reinstated",
+		Summary:     "",
+		Description: "Roles: org_admin. Reinstates the device's VPN access once for every WireGuard profile (plan M22 decision 98): the finished Lock and Destroy requests that block it (rejected, failed, expired, a confirmed Lock) are cleared by their IDs, and every peer of the device that is not revoked needs a new key of the next epoch. cleared is the number of requests newly cleared, peers the number of peers renewed. A Lock or Destroy recorded later blocks again. 409 invalid_state while a Lock or Destroy of the device is under way, after a confirmed Destroy (the device returns only by a new enrollment) and when no Lock or Destroy blocks the device. 404 not_found for an unknown device or another organization's. Needs a step-up within the last 5 minutes (403 step_up_required). Not available through a change request.\n\nChanges data; needs your MCP write access.",
+		InputSchema: json.RawMessage("{\"properties\":{\"id\":{\"format\":\"uuid\",\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}"),
+	},
+	{
 		Name:        "reinstateNetworkWireGuardPeer",
 		Method:      "POST",
 		Path:        "/api/v1/network/wireguard-profiles/{id}/peers/{device_id}/reinstate",
@@ -4811,7 +4829,7 @@ var tools = []Tool{
 		Idempotent:  false,
 		AuditCode:   "network_profile.peer_reinstated",
 		Summary:     "",
-		Description: "Roles: org_admin. Lets a revoked peer, or one blocked by a Lock or Destroy request, back (plan M22 decisions 54 and 58): the key epoch is raised and the old key stays retired, so the device returns only with a new key. 409 invalid_state for a peer that is neither revoked nor blocked, while a Lock or Destroy of the device is requested, approved, issued or delivered, and after a confirmed Destroy. 404 not_found for an unknown profile or a device without a peer. Needs a step-up within the last 5 minutes (403 step_up_required). Not available through a change request.\n\nChanges data; needs your MCP write access.",
+		Description: "Roles: org_admin. Ends an administrator's revocation of the peer (plan M22 decisions 54 and 98): the key epoch is raised and the old key stays retired, so the device returns only with a new key. It does not end a Lock or Destroy block: a peer reinstated while one blocks the device keeps the status lock_requested until reinstateDeviceVPN. 409 invalid_state for a peer that is not revoked. 404 not_found for an unknown profile or a device without a peer. Needs a step-up within the last 5 minutes (403 step_up_required). Not available through a change request.\n\nChanges data; needs your MCP write access.",
 		InputSchema: json.RawMessage("{\"properties\":{\"device_id\":{\"format\":\"uuid\",\"type\":\"string\"},\"id\":{\"format\":\"uuid\",\"type\":\"string\"}},\"required\":[\"device_id\",\"id\"],\"type\":\"object\"}"),
 	},
 	{

@@ -59,13 +59,24 @@ func (h *handlers) RevokeNetworkWireGuardPeer(ctx context.Context, req adminapi.
 	return adminapi.RevokeNetworkWireGuardPeer200JSONResponse(toNetworkPeer(p)), nil
 }
 
-// ReinstateNetworkWireGuardPeer lets a revoked or blocked peer back with a new key (org_admin with a step-up).
+// ReinstateNetworkWireGuardPeer ends an administrator's revocation of a peer; the device comes back with a new key
+// (org_admin with a step-up).
 func (h *handlers) ReinstateNetworkWireGuardPeer(ctx context.Context, req adminapi.ReinstateNetworkWireGuardPeerRequestObject) (adminapi.ReinstateNetworkWireGuardPeerResponseObject, error) {
 	p, err := h.networkPeers.ReinstatePeer(ctx, req.Id, req.DeviceId)
 	if err != nil {
 		return nil, err
 	}
 	return adminapi.ReinstateNetworkWireGuardPeer200JSONResponse(toNetworkPeer(p)), nil
+}
+
+// ReinstateDeviceVPN clears the finished Lock and Destroy requests that block a device's VPN access, once for every
+// WireGuard profile (org_admin with a step-up; plan M22 decision 98).
+func (h *handlers) ReinstateDeviceVPN(ctx context.Context, req adminapi.ReinstateDeviceVPNRequestObject) (adminapi.ReinstateDeviceVPNResponseObject, error) {
+	r, err := h.networkPeers.ReinstateDevice(ctx, req.Id)
+	if err != nil {
+		return nil, err
+	}
+	return adminapi.ReinstateDeviceVPN200JSONResponse{Cleared: int(r.Cleared), Peers: int(r.Peers)}, nil
 }
 
 // RotateNetworkWireGuardPeerKey asks a device for a new key (org_admin with a step-up).

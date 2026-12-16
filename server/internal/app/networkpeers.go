@@ -27,6 +27,7 @@ var (
 	SpecNetworkPeerReinstate      = ActionSpec{Code: audit.CodeNetworkProfilePeerReinstated, AllowedRoles: RolesAdmin, RequiresStepUp: true}
 	SpecNetworkPeerKeyRotation    = ActionSpec{Code: audit.CodeNetworkProfileKeyRotationRequested, AllowedRoles: RolesAdmin, RequiresStepUp: true}
 	SpecNetworkProfileKeyRotation = ActionSpec{Code: audit.CodeNetworkProfileKeyRotationRequested, AllowedRoles: RolesAdmin, RequiresStepUp: true}
+	SpecDeviceVPNReinstate        = ActionSpec{Code: audit.CodeDeviceVPNReinstated, AllowedRoles: RolesAdmin, RequiresStepUp: true}
 )
 
 // MaxReportedWireGuardKeys bounds the keys one check-in can make the worker weigh; a device reports one per profile it
@@ -245,11 +246,11 @@ func rejectStep(profileID uuid.UUID, name, reason, fingerprint string,
 }
 
 // RenewVPNKeys applies the immediate rotation of decision 54 to every WireGuard peer row of a device that is not
-// revoked (decision 55): the hand-over and the release from quarantine call it inside their action, so the device
-// returns to the gateway only with a key created after it. It records no event of its own.
-func RenewVPNKeys(ctx context.Context, q *pgstore.Queries, deviceID uuid.UUID) error {
-	_, err := q.RenewWireGuardPeersOfDevice(ctx, deviceID)
-	return err
+// revoked (decision 55; the plan's NetworkPeers.RenewForDevice): the hand-over, the release from quarantine and
+// ReinstateDevice call it inside their action, so the device returns to the gateway only with a key created after it.
+// It records no event of its own and returns the number of rows renewed.
+func RenewVPNKeys(ctx context.Context, q *pgstore.Queries, deviceID uuid.UUID) (int64, error) {
+	return q.RenewWireGuardPeersOfDevice(ctx, deviceID)
 }
 
 // PeersExport is the list for the gateway (decision 51): the body, its ETag, and whether the caller already holds it.
@@ -407,44 +408,85 @@ func (n *NetworkPeers) RevokePeer(ctx context.Context, profileID, deviceID uuid.
 	})
 }
 
-// ReinstatePeer lets a revoked or Lock-blocked peer back with a new key of the next epoch (audited:
-// network_profile.peer_reinstated, after: revocation or lock). It is invalid_state for a peer that is neither, while a
-// Lock or Destroy of the device is under way, and after a confirmed Destroy (decisions 54 and 58).
+// ReinstatePeer ends an administrator's revocation of a peer: the device comes back with a new key of the next epoch
+// (audited: network_profile.peer_reinstated). A peer that is not revoked is invalid_state. A Lock or Destroy block is
+// not its business (decision 98 point 5): a peer reinstated while the device is blocked stays out as lock_requested
+// until ReinstateDevice clears the device.
 func (n *NetworkPeers) ReinstatePeer(ctx context.Context, profileID, deviceID uuid.UUID) (pgstore.ListWireGuardPeersRow, error) {
 	spec := SpecNetworkPeerReinstate
 	spec.Params = map[string]any{"device_id": deviceID.String()}
-	return n.peerAction(ctx, spec, profileID, deviceID, func(ctx context.Context, q *pgstore.Queries, rec Recorder, row pgstore.NetworkWireguardPeer,
-		view pgstore.ListWireGuardPeersRow) error {
-		after := "revocation"
-		switch {
-		case row.AdminRevokedAt != nil:
-		case view.BlockingRevocationID.Valid:
-			after = "lock"
-		default:
-			return problem.InvalidState.WithDetail("the peer is neither revoked nor blocked by a Lock or Destroy")
-		}
-		// Revocations.Request records a Lock or Destroy under this device lock: taken here first, a request either
-		// committed before and is seen below, or reads its time after this reinstate committed.
-		if _, err := q.LockDevice(ctx, deviceID); err != nil {
-			return notFound(err)
-		}
-		lock, err := q.GetWireGuardLockState(ctx, deviceID)
-		if err != nil {
-			return err
-		}
-		if lock.Open {
-			return problem.InvalidState.WithDetail("a Lock or Destroy of the device is under way")
-		}
-		if lock.Destroyed {
-			return problem.InvalidState.WithDetail("the device was destroyed; it returns only by a new enrollment")
-		}
-		rec.SetParam("after", after)
-		if view.BlockingRevocationID.Valid {
-			// The reinstate also lifts the block of this Lock or Destroy, also when it follows a revocation.
-			rec.SetParam("blocking_revocation_id", view.BlockingRevocationID.UUID.String())
+	return n.peerAction(ctx, spec, profileID, deviceID, func(ctx context.Context, q *pgstore.Queries, _ Recorder, row pgstore.NetworkWireguardPeer,
+		_ pgstore.ListWireGuardPeersRow) error {
+		if row.AdminRevokedAt == nil {
+			return problem.InvalidState.WithDetail("the peer is not revoked")
 		}
 		return q.ReinstateWireGuardPeer(ctx, pgstore.ReinstateWireGuardPeerParams{ProfileID: profileID, DeviceID: deviceID})
 	})
+}
+
+// DeviceVPNReinstated is the result of ReinstateDevice: the request IDs newly cleared and the peer rows that got a new
+// epoch.
+type DeviceVPNReinstated struct {
+	Cleared int64
+	Peers   int64
+}
+
+// ReinstateDevice clears the Lock and Destroy requests that block a device's VPN access, once for every WireGuard
+// profile (decision 98 point 3; audited: device.vpn_reinstated). It is invalid_state while a request is under way,
+// after a confirmed Destroy and when nothing blocks. Every peer row that is not revoked gets the immediate rotation of
+// decision 55, so the device returns only with new keys.
+func (n *NetworkPeers) ReinstateDevice(ctx context.Context, deviceID uuid.UUID) (DeviceVPNReinstated, error) {
+	spec := SpecDeviceVPNReinstate
+	spec.Target = &audit.Target{Type: "device", ID: deviceID.String()}
+	var out DeviceVPNReinstated
+	// RunTx runs over InOrg in READ COMMITTED (decision 98 point 4): the statement after LockDevice takes a new
+	// snapshot and sees a request that committed while this action waited for the device lock.
+	err := n.runner.RunTx(ctx, ScopeOrg, spec, func(ctx context.Context, q *pgstore.Queries, rec Recorder) error {
+		// Revocations.Request records a Lock or Destroy under this row lock: a request is either committed before the
+		// state is read (open, refused) or recorded after the clear committed (a new ID, which blocks).
+		dev, err := q.LockDevice(ctx, deviceID)
+		if err != nil {
+			return notFound(err)
+		}
+		rec.SetTarget(audit.Target{Type: "device", ID: deviceID.String(), Display: dev.Hostname})
+		state, err := q.GetDeviceVPNLockState(ctx, deviceID)
+		if err != nil {
+			return err
+		}
+		cleared := map[uuid.UUID]bool{}
+		for _, id := range state.ClearedIds {
+			cleared[id] = true
+		}
+		var added int64
+		for _, id := range state.BlockingIds {
+			if !cleared[id] {
+				added++
+			}
+		}
+		switch {
+		case state.Open:
+			return problem.InvalidState.WithDetail("a Lock or Destroy of the device is under way")
+		case state.Destroyed:
+			return problem.InvalidState.WithDetail("the device was destroyed; it returns only by a new enrollment")
+		case added == 0:
+			return problem.InvalidState.WithDetail("no Lock or Destroy blocks the device")
+		}
+		p, _ := principal.From(ctx)
+		if err := q.UpsertDeviceVPNClearance(ctx, pgstore.UpsertDeviceVPNClearanceParams{DeviceID: deviceID,
+			OrganizationID: dev.OrganizationID, ClearedRequestIds: state.BlockingIds, UpdatedBy: nullBy(p.ID)}); err != nil {
+			return err
+		}
+		peers, err := RenewVPNKeys(ctx, q, deviceID)
+		if err != nil {
+			return err
+		}
+		out = DeviceVPNReinstated{Cleared: added, Peers: peers}
+		rec.SetParam("cleared", added)
+		rec.SetParam("peers", peers)
+		rec.StateChanged(statechange.ScopeDevice, deviceID)
+		return nil
+	})
+	return out, err
 }
 
 // RotatePeerKey asks the device for a new key of the next epoch (audited: network_profile.key_rotation_requested,

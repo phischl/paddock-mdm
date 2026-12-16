@@ -101,6 +101,7 @@ var wireGuardPeerAuditCases = map[string][]auditCase{
 	"POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/reinstate": wgPeerCases("network_profile.peer_reinstated", "reinstate", nil),
 	"POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/rotate-key": wgPeerCases("network_profile.key_rotation_requested",
 		"rotate-key", map[string]any{"immediate": false}),
+	"POST /api/v1/devices/{id}/reinstate-vpn": reinstateVPNCases(),
 	"POST /api/v1/network/wireguard-profiles/{id}/rotate-keys": networkItemCases("network_profile.key_rotation_requested",
 		networkWireGuard, http.MethodPost, http.StatusOK, newWireGuard, func(*testing.T) any { return nil }),
 }
@@ -144,11 +145,45 @@ func wgPeerCases(code, verb string, body any) []auditCase {
 	}
 }
 
+// reinstateVPNCases are the audit-once cases of reinstate-vpn (decision 98): a device that nothing blocks (failure,
+// invalid_state), an unknown device, an operator and a session without a step-up. Success is in TestWireGuardPeers.
+func reinstateVPNCases() []auditCase {
+	const code = "device.vpn_reinstated"
+	return []auditCase{
+		{"not blocked", func(t *testing.T, w *auditWorld) {
+			s := adminStepper(adminUser(t, "a3-wg"))
+			d := activeDevice(t, s.Portal, "", "wg-vpn-"+uniqueSuffix())
+			s.stepUp(t)
+			res := call(t, s.Portal, http.MethodPost, "/api/v1/devices/"+d.DeviceID+"/reinstate-vpn", nil)
+			expectStatus(t, res, http.StatusConflict, "invalid_state")
+			expectOneEvent(t, w.alice, res.RequestID, code, "failure")
+		}},
+		{"not found", func(t *testing.T, w *auditWorld) {
+			s := adminStepper(adminUser(t, "a3-wg"))
+			s.stepUp(t)
+			res := call(t, s.Portal, http.MethodPost, "/api/v1/devices/"+uuid.NewString()+"/reinstate-vpn", nil)
+			expectStatus(t, res, http.StatusNotFound, "not_found")
+			expectOneEvent(t, w.alice, res.RequestID, code, "failure")
+		}},
+		{"wrong role", func(t *testing.T, w *auditWorld) {
+			res := call(t, w.bob, http.MethodPost, "/api/v1/devices/"+uuid.NewString()+"/reinstate-vpn", nil)
+			expectStatus(t, res, http.StatusForbidden, "forbidden")
+			expectOneEvent(t, w.alice, res.RequestID, code, "denied")
+		}},
+		{"no step-up", func(t *testing.T, w *auditWorld) {
+			res := call(t, login(t, env.Alice), http.MethodPost, "/api/v1/devices/"+uuid.NewString()+"/reinstate-vpn", nil)
+			expectStatus(t, res, http.StatusForbidden, "step_up_required")
+			expectOneEvent(t, w.alice, res.RequestID, code, "denied")
+		}},
+	}
+}
+
 // TestWireGuardPeers is the gate of PDK-1345 (plan M22 §3.5a): a device's reported key becomes a peer with an
 // address; an org_auditor API token fetches the list for the gateway with a strong ETag and gets 304 for it, reads
 // the peer list and is forbidden every action; a revoke takes the peer out of the next fetch and makes the profile's
 // gateway_current false until the next fetch; a reinstate raises the epoch; a hand-over without rotate_vpn_keys
-// renews the key (the field defaults to true); another organization finds nothing.
+// renews the key (the field defaults to true); a Lock blocks the device until reinstate-vpn (wgLockCases); another
+// organization finds nothing.
 func TestWireGuardPeers(t *testing.T) {
 	u := adminUser(t, "wg-admin")
 	admin := adminStepper(u)
@@ -245,9 +280,75 @@ func TestWireGuardPeers(t *testing.T) {
 		t.Fatal("the export kept the key the hand-over retired")
 	}
 
+	wgLockCases(t, admin, gateway, profile, d, device.Hostname)
+
 	other := login(t, env.Carol)
 	expectStatus(t, call(t, other, http.MethodGet, profile+"/peers/export", nil), http.StatusNotFound, "not_found")
 	expectStatus(t, call(t, other, http.MethodGet, profile+"/peers", nil), http.StatusNotFound, "not_found")
+}
+
+// wgLockCases is decision 98 at the API: a finished Lock (recorded with a requested_at an hour behind, as from a slow
+// API host) blocks the device in the export, the peer list and the device detail; reinstate-vpn clears it once,
+// answers 409 when nothing blocks, and the device returns with a new key; a Lock requested through the API blocks again
+// and reinstate-vpn answers 409 while it is under way.
+func wgLockCases(t *testing.T, admin stepper, gateway *env.Portal, profile string, d *devicesim.Device, hostname string) {
+	t.Helper()
+	reportWireGuardKey(t, d, profile, wgDeviceKey(9), 3)
+	wgPeerOf(t, admin.Portal, profile, d.DeviceID, func(r wgPeer) bool { return r.Status == "active" })
+	db := ownerDB(t)
+	ctx := testContext(t, time.Minute)
+	finished := uuid.Must(uuid.NewV7()).String()
+	if _, err := db.Exec(ctx, `INSERT INTO revocation_request (id, organization_id, device_id, action, status, requested_by, requested_at, reason)
+		SELECT $1, organization_id, id, 'lock', 'expired', $3, now() - interval '1 hour', 'wireguard gate' FROM device WHERE id = $2`,
+		finished, d.DeviceID, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	blocking := func() *string {
+		var detail struct {
+			VPNBlockingRevocationID *string `json:"vpn_blocking_revocation_id"`
+		}
+		if err := call(t, admin.Portal, http.MethodGet, "/api/v1/devices/"+d.DeviceID, nil).JSON(&detail); err != nil {
+			t.Fatal(err)
+		}
+		return detail.VPNBlockingRevocationID
+	}
+	if res := call(t, gateway, http.MethodGet, profile+"/peers/export", nil); strings.Contains(string(res.Body), wgDeviceKey(9)) {
+		t.Fatal("an expired Lock left the device in the export")
+	}
+	wgPeerOf(t, admin.Portal, profile, d.DeviceID, func(r wgPeer) bool {
+		return r.Status == "lock_requested" && r.BlockingRevocationID != nil && *r.BlockingRevocationID == finished
+	})
+	if b := blocking(); b == nil || *b != finished {
+		t.Fatalf("vpn_blocking_revocation_id %v, want %s", b, finished)
+	}
+
+	reinstate := "/api/v1/devices/" + d.DeviceID + "/reinstate-vpn"
+	expectStatus(t, call(t, gateway, http.MethodPost, reinstate, nil), http.StatusForbidden, "")
+	admin.stepUp(t)
+	res := call(t, admin.Portal, http.MethodPost, reinstate, nil)
+	expectStatus(t, res, http.StatusOK, "")
+	var cleared struct{ Cleared, Peers int }
+	if err := res.JSON(&cleared); err != nil || cleared.Cleared != 1 || cleared.Peers != 1 {
+		t.Fatalf("reinstate-vpn %s, %v", res.Body, err)
+	}
+	expectOneEvent(t, admin.Portal, res.RequestID, "device.vpn_reinstated", "success")
+	if b := blocking(); b != nil {
+		t.Fatalf("still blocked by %s", *b)
+	}
+	admin.stepUp(t)
+	expectStatus(t, call(t, admin.Portal, http.MethodPost, reinstate, nil), http.StatusConflict, "invalid_state")
+	reportWireGuardKey(t, d, profile, wgDeviceKey(10), 4)
+	wgPeerOf(t, admin.Portal, profile, d.DeviceID, func(r wgPeer) bool { return r.Status == "active" && *r.PublicKey == wgDeviceKey(10) })
+
+	admin.stepUp(t)
+	res = call(t, admin.Portal, http.MethodPost, "/api/v1/devices/"+d.DeviceID+"/lock",
+		map[string]any{"confirm_hostname": hostname, "reason": "wireguard gate"})
+	expectStatus(t, res, http.StatusCreated, "")
+	if res := call(t, gateway, http.MethodGet, profile+"/peers/export", nil); strings.Contains(string(res.Body), wgDeviceKey(10)) {
+		t.Fatal("a Lock requested after reinstate-vpn did not block")
+	}
+	admin.stepUp(t)
+	expectStatus(t, call(t, admin.Portal, http.MethodPost, reinstate, nil), http.StatusConflict, "invalid_state")
 }
 
 // doWithHeader sends a GET with one extra header.

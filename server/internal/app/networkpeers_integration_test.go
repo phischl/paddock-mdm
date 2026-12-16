@@ -38,6 +38,8 @@ type peersWorld struct {
 	devices  *app.Devices
 	reports  *app.DeviceReports
 	admin    context.Context
+	// compiler is the compiler role's pool: the bundle's WireGuard entries are read as paddock_compiler.
+	compiler *db.OrgPool
 }
 
 func newPeersWorld(t *testing.T) *peersWorld {
@@ -55,10 +57,15 @@ func newPeersWorld(t *testing.T) *peersWorld {
 		t.Fatal(err)
 	}
 	t.Cleanup(platform.Close)
+	compiler, err := db.NewOrgPool(ctx, env.Compiler, db.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(compiler.Close)
 	workerRunner := app.NewActionRunner(worker, platform, httpx.RequestID)
 	return &peersWorld{harness: h, t: t, peers: app.NewNetworkPeers(h.runner, h.orgPool), profiles: app.NewNetworkProfiles(h.runner, h.orgPool),
 		devices: app.NewDevices(h.runner, h.orgPool, nil), reports: app.NewDeviceReports(workerRunner, worker),
-		admin: stepped(h.org, principal.RoleOrgAdmin)}
+		admin: stepped(h.org, principal.RoleOrgAdmin), compiler: compiler}
 }
 
 func peerKey(b byte) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)) }
@@ -119,18 +126,17 @@ func wg(profile uuid.UUID, key string, epoch int64) protocol.WireGuardKey {
 }
 
 type peerRow struct {
-	address   string
-	key       *string
-	epoch     int64
-	retired   []string
-	clearedAt *time.Time
+	address string
+	key     *string
+	epoch   int64
+	retired []string
 }
 
 func (w *peersWorld) row(profile, dev uuid.UUID) (peerRow, bool) {
 	w.t.Helper()
 	var r peerRow
-	err := w.super.QueryRow(context.Background(), `SELECT host(address), public_key, key_epoch, retired_public_keys, lock_cleared_at
-		FROM network_wireguard_peer WHERE profile_id = $1 AND device_id = $2`, profile, dev).Scan(&r.address, &r.key, &r.epoch, &r.retired, &r.clearedAt)
+	err := w.super.QueryRow(context.Background(), `SELECT host(address), public_key, key_epoch, retired_public_keys
+		FROM network_wireguard_peer WHERE profile_id = $1 AND device_id = $2`, profile, dev).Scan(&r.address, &r.key, &r.epoch, &r.retired)
 	if db.IsNoRows(err) {
 		return r, false
 	} else if err != nil {
@@ -190,13 +196,14 @@ func (w *peersWorld) status(profile, dev uuid.UUID) pgstore.ListWireGuardPeersRo
 	return pgstore.ListWireGuardPeersRow{}
 }
 
-// bundleEntry is what the compiler's read query gives dev for profile: its key epoch and address, or false.
+// bundleEntry is what the compiler's read query, run as paddock_compiler, gives dev for profile: its key epoch and
+// address, or false.
 func (w *peersWorld) bundleEntry(profile, dev uuid.UUID) (int64, string, bool) {
 	w.t.Helper()
 	var epoch int64
 	var address string
 	found := false
-	err := w.orgPool.InOrg(w.admin, func(ctx context.Context, q *pgstore.Queries) error {
+	err := w.compiler.InOrg(w.admin, func(ctx context.Context, q *pgstore.Queries) error {
 		rows, err := q.ListWireGuardProfilesForDevice(ctx, []uuid.UUID{dev})
 		for _, r := range rows {
 			if r.ProfileID == profile {
@@ -211,17 +218,30 @@ func (w *peersWorld) bundleEntry(profile, dev uuid.UUID) (int64, string, bool) {
 	return epoch, address, found
 }
 
+// revocation records a request with requested_at from the test's clock, as Revocations.Request takes it from the API
+// host's clock, never from the database's (decision 98).
 func (w *peersWorld) revocation(dev uuid.UUID, action, status string) uuid.UUID {
+	w.t.Helper()
+	return w.revocationAt(dev, action, status, time.Now())
+}
+
+func (w *peersWorld) revocationAt(dev uuid.UUID, action, status string, at time.Time) uuid.UUID {
 	w.t.Helper()
 	id := uuid.Must(uuid.NewV7())
 	if action == "self_lock" {
 		w.exec(`INSERT INTO revocation_request (id, organization_id, device_id, action, status, requested_at, period_days, reason)
-			VALUES ($1, $2, $3, 'self_lock', $4, clock_timestamp(), 7, 'wireguard peers test')`, id, w.org, dev, status)
+			VALUES ($1, $2, $3, 'self_lock', $4, $5, 7, 'wireguard peers test')`, id, w.org, dev, status, at)
 		return id
 	}
 	w.exec(`INSERT INTO revocation_request (id, organization_id, device_id, action, status, requested_by, requested_at, reason)
-		VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp(), 'wireguard peers test')`, id, w.org, dev, action, status, uuid.New())
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 'wireguard peers test')`, id, w.org, dev, action, status, uuid.New(), at)
 	return id
+}
+
+// clearances counts the organization's device_vpn_clearance rows; only ReinstateDevice writes one (decision 98 point 6).
+func (w *peersWorld) clearances() int {
+	w.t.Helper()
+	return w.count("SELECT count(*) FROM device_vpn_clearance WHERE organization_id = $1", w.org)
 }
 
 func wantPeerProblem(t *testing.T, what string, err error, code string, status int) {
@@ -449,13 +469,16 @@ func TestWireGuardRotation(t *testing.T) {
 	if epoch, address, ok := w.bundleEntry(profile, b); !ok || epoch != 3 || address != "" {
 		t.Fatalf("bundle after reinstate: epoch %d address %q %v", epoch, address, ok)
 	}
-	if p := w.lastParams("network_profile.peer_reinstated"); p["after"] != "revocation" {
+	if p := w.lastParams("network_profile.peer_reinstated"); p["after"] != nil || p["blocking_revocation_id"] != nil {
 		t.Fatalf("params %v", p)
 	}
 	_, err = w.peers.RevokePeer(w.admin, profile, b, "")
 	wantPeerProblem(t, "empty reason", err, "invalid_request", http.StatusUnprocessableEntity)
 	_, err = w.peers.RevokePeer(w.admin, profile, uuid.New(), "x")
 	wantPeerProblem(t, "no row", err, "not_found", http.StatusNotFound)
+	if n := w.clearances(); n != 0 {
+		t.Fatalf("revoke, reinstate, rotate-key, rotate-keys or a reported key wrote %d VPN clearances", n)
+	}
 }
 
 // TestWireGuardExportEndsPeers is decision 56: retire, a recorded uninstall, quarantine, leaving the profile's group and
@@ -523,6 +546,9 @@ func TestWireGuardLockBlocks(t *testing.T) {
 			if blocked && (v.Status != "lock_requested" || v.BlockingRevocationID.UUID != req) {
 				t.Fatalf("%s %s: status %s blocking %v", action, status, v.Status, v.BlockingRevocationID)
 			}
+			if got := w.deviceBlock(dev); got.Valid != blocked || (blocked && got.UUID != req) {
+				t.Fatalf("%s %s: vpn_blocking_revocation_id %v, want blocked %v", action, status, got, blocked)
+			}
 			if !blocked && (v.Status != "active" || *v.PublicKey != key || address == "") {
 				t.Fatalf("%s %s: status %s", action, status, v.Status)
 			}
@@ -533,72 +559,6 @@ func TestWireGuardLockBlocks(t *testing.T) {
 					t.Fatalf("%s %s: a blocked device's key recorded an event", action, status)
 				}
 			}
-		}
-	}
-}
-
-// TestWireGuardReinstateAfterLock is decision 54 reinstate with decision 58: refused while a Lock or Destroy is under
-// way and after a confirmed Destroy; after a finished Lock it sets lock_cleared_at, raises the epoch, retires the key
-// and records after: lock; a later Lock blocks again.
-func TestWireGuardReinstateAfterLock(t *testing.T) {
-	w := newPeersWorld(t)
-	profile := w.profile("10.60.0.0/24", nil)
-	for _, open := range []string{"requested", "approved", "issued", "delivered"} {
-		for _, action := range []string{"lock", "destroy"} {
-			dev := w.device("open")
-			w.report(dev, wg(profile, peerKey(1+byte(len(open)+len(action))), 1))
-			w.revocation(dev, action, open)
-			_, err := w.peers.ReinstatePeer(w.admin, profile, dev)
-			wantPeerProblem(t, action+" "+open, err, "invalid_state", http.StatusConflict)
-		}
-	}
-	destroyed := w.device("destroyed")
-	w.report(destroyed, wg(profile, peerKey(40), 1))
-	w.revocation(destroyed, "destroy", "confirmed")
-	_, err := w.peers.ReinstatePeer(w.admin, profile, destroyed)
-	wantPeerProblem(t, "confirmed destroy", err, "invalid_state", http.StatusConflict)
-
-	both := w.device("both")
-	w.report(both, wg(profile, peerKey(45), 1))
-	if _, err := w.peers.RevokePeer(w.admin, profile, both, "stolen"); err != nil {
-		t.Fatal(err)
-	}
-	lifted := w.revocation(both, "lock", "confirmed")
-	if _, err := w.peers.ReinstatePeer(w.admin, profile, both); err != nil {
-		t.Fatal(err)
-	}
-	if p := w.lastParams("network_profile.peer_reinstated"); p["after"] != "revocation" || p["blocking_revocation_id"] != lifted.String() {
-		t.Fatalf("revoked and blocked: params %v", p)
-	}
-
-	for i, done := range []string{"confirmed", "rejected", "failed", "expired"} {
-		dev := w.device("locked")
-		key := peerKey(byte(50 + i))
-		w.report(dev, wg(profile, key, 1))
-		w.revocation(dev, "lock", done)
-		v, err := w.peers.ReinstatePeer(w.admin, profile, dev)
-		if err != nil || v.Status != "awaiting_key" {
-			t.Fatalf("reinstate after %s lock: %+v, %v", done, v, err)
-		}
-		r, _ := w.row(profile, dev)
-		if r.clearedAt == nil || r.epoch != 2 || r.key != nil || !slices.Contains(r.retired, key) {
-			t.Fatalf("after %s: row %+v", done, r)
-		}
-		if p := w.lastParams("network_profile.peer_reinstated"); p["after"] != "lock" {
-			t.Fatalf("params %v", p)
-		}
-		w.report(dev, wg(profile, key, 2))
-		if p := w.lastParams("device.wireguard_key_rejected"); p["reason"] != "retired_key" {
-			t.Fatalf("old key after reinstate: %v", p)
-		}
-		next := peerKey(byte(60 + i))
-		w.report(dev, wg(profile, next, 2))
-		if !slices.Contains(w.exported(profile), next) {
-			t.Fatalf("after %s: the new key is not exported", done)
-		}
-		w.revocation(dev, "lock", "requested")
-		if slices.Contains(w.exported(profile), next) {
-			t.Fatalf("after %s: a second Lock did not block", done)
 		}
 	}
 }
@@ -717,6 +677,9 @@ func TestWireGuardQuarantineRelease(t *testing.T) {
 	if rr, _ := w.row(revoked, dev); rr.epoch != 1 {
 		t.Fatalf("the revoked row was rotated: %+v", rr)
 	}
+	if n := w.clearances(); n != 0 {
+		t.Fatalf("a resolved quarantine wrote %d VPN clearances", n)
+	}
 }
 
 // TestWireGuardHandOver is decision 55 (a): a hand-over with rotate_vpn_keys renews the device's keys and records
@@ -756,6 +719,11 @@ func TestWireGuardHandOver(t *testing.T) {
 			WHERE organization_id = $1 AND code = 'device.handed_over'`, w.org).Scan(&param); err != nil || param != rotate {
 			t.Fatalf("audit param %v, %v", param, err)
 		}
+		var clearances int
+		if err := w.super.QueryRow(context.Background(), "SELECT count(*) FROM device_vpn_clearance WHERE organization_id = $1",
+			w.org).Scan(&clearances); err != nil || clearances != 0 {
+			t.Fatalf("a hand-over wrote %d VPN clearances, %v", clearances, err)
+		}
 	}
 }
 
@@ -785,42 +753,6 @@ func (w *peersWorld) heldTx() pgx.Tx {
 		w.t.Fatal(err)
 	}
 	return tx
-}
-
-// TestWireGuardReinstateRace (fix round 1): a Lock recorded concurrently with a reinstate, holding the device lock the
-// way Revocations.Request does and with a requested_at before the reinstate started, is seen by the reinstate, which
-// waits for the device lock and refuses with invalid_state instead of clearing the new Lock.
-func TestWireGuardReinstateRace(t *testing.T) {
-	w := newPeersWorld(t)
-	profile := w.profile("10.61.0.0/24", nil)
-	dev := w.device("race")
-	w.report(dev, wg(profile, peerKey(1), 1))
-	if _, err := w.peers.RevokePeer(w.admin, profile, dev, "lost"); err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	tx := w.heldTx()
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, "SELECT 1 FROM device WHERE id = $1 FOR UPDATE", dev); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO revocation_request (id, organization_id, device_id, action, status, requested_by, requested_at, reason)
-		VALUES ($1, $2, $3, 'lock', 'requested', $4, now(), 'race')`, uuid.Must(uuid.NewV7()), w.org, dev, uuid.New()); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := w.peers.ReinstatePeer(w.admin, profile, dev)
-		done <- err
-	}()
-	w.waitForLockWait()
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	wantPeerProblem(t, "reinstate during a Lock request", <-done, "invalid_state", http.StatusConflict)
-	if v := w.status(profile, dev); v.Status != "revoked" || !v.BlockingRevocationID.Valid {
-		t.Fatalf("after the race: %+v", v)
-	}
 }
 
 // TestWireGuardKeyOnRevokedRow (fix round 1): a check-in that waits for the row while a revoke holds it reads rule 1

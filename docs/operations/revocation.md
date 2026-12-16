@@ -160,10 +160,17 @@ seconds for a fetch every minute). The profile shows `gateway_current: false` un
 The device's own configuration still carries the WireGuard profile until its next compile; it cannot use it, because
 the gateway no longer accepts its key.
 
-Only the requester's cancellation brings the device back by itself, with the key it had. After a confirmed,
-rejected, failed or expired Lock the peer stays out until an administrator reinstates it
-(`POST …/peers/{device_id}/reinstate`); the device then returns only with a new key. A confirmed Destroy cannot be
-reinstated. A self-lock of the dead man's switch does not change a peer.
+A recorded Lock or Destroy blocks whatever the clocks of the API hosts and the database say: the block is decided by
+the request's identity, never by its `requested_at` (plan M22 decision 98). Only the requester's cancellation brings
+the device back by itself, with the key it had. After a confirmed, rejected, failed or expired Lock, or a rejected,
+failed or expired Destroy, the device stays out of every profile, also of a profile created later, until an
+organization administrator uses *Reinstate VPN access* on the device (`POST /api/v1/devices/{id}/reinstate-vpn`,
+step-up, audited as `device.vpn_reinstated`). That one action clears the finished requests for all profiles; every
+peer that is not revoked then needs a new key. It is refused while a Lock or Destroy is under way, after a confirmed
+Destroy (the device returns only by a new enrollment) and when nothing blocks. A Lock or Destroy recorded afterwards
+blocks again. The device page shows the blocking request (`vpn_blocking_revocation_id`). The peer action
+`POST …/peers/{device_id}/reinstate` only ends an administrator's revocation of one peer; it does not end a Lock or
+Destroy block. A self-lock of the dead man's switch does not change a peer.
 
 ## Dead man's switch
 

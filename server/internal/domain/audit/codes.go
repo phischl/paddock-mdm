@@ -255,6 +255,7 @@ const (
 	CodeDeviceSecretsKeyChanged      Code = "device.secrets_key_changed"
 	CodeDeviceWireGuardKeyChanged    Code = "device.wireguard_key_changed"
 	CodeDeviceWireGuardKeyRejected   Code = "device.wireguard_key_rejected"
+	CodeDeviceVPNReinstated          Code = "device.vpn_reinstated"
 	CodeAuditChainVerified           Code = "audit.chain_verified"
 	CodeAuditChainVerificationFailed Code = "audit.chain_verification_failed"
 	CodeAdminRoleGranted             Code = "admin.role_granted"
@@ -1818,6 +1819,13 @@ var registry = map[Code]Definition{
 		Outcomes:    []Outcome{OutcomeSuccess},
 		Note:        "A fingerprint is the first 8 hex characters of the SHA-256 of the 32 key bytes. A device outside the profile's audience, with a revoked peer or blocked by a Lock or Destroy request is ignored without an event.",
 	},
+	CodeDeviceVPNReinstated: {
+		Code: CodeDeviceVPNReinstated, Emitted: true,
+		Description: "An administrator reinstated a device's VPN access after a step-up, once for every WireGuard profile: the finished Lock and Destroy requests that blocked it are cleared (cleared: how many were newly cleared) and every peer row that is not revoked needs a new key of the next epoch (peers: how many rows).",
+		Params:      []string{"cleared", "peers"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_state while a Lock or Destroy of the device is under way, after a confirmed Destroy (the device returns only by a new enrollment) and when no Lock or Destroy blocks the device; not_found for an unknown device; denied with step_up_required without a fresh step-up. A Lock or Destroy recorded later blocks again.",
+	},
 	CodeAuditChainVerified: {
 		Code: CodeAuditChainVerified, Emitted: true,
 		Description: "The audit writer verified the organization's hash chain for from_day..to_day: every manifest exists, is signed by audit-chain, links to the previous day and lists exactly the indexed objects, and every object's SHA-256 matches (actor: system audit-writer).",
@@ -2157,10 +2165,10 @@ var registry = map[Code]Definition{
 	},
 	CodeNetworkProfilePeerReinstated: {
 		Code: CodeNetworkProfilePeerReinstated, Emitted: true,
-		Description: "An administrator let a device back into a WireGuard profile's list after a step-up (name, device_id, hostname): after a revocation or after a Lock (after). The device must create a new key of the next epoch; its old key stays retired.",
-		Params:      []string{"name", "device_id", "hostname", "after", "blocking_revocation_id"},
+		Description: "An administrator ended the revocation of a device's peer in a WireGuard profile after a step-up (name, device_id, hostname). The device must create a new key of the next epoch; its old key stays retired.",
+		Params:      []string{"name", "device_id", "hostname"},
 		Outcomes:    adminOutcomes,
-		Note:        "blocking_revocation_id names the finished Lock whose block the reinstate lifted, also after a revocation. Failure with invalid_state for a peer that is neither revoked nor blocked, while a Lock or Destroy of the device is under way, and after a confirmed Destroy; not_found for an unknown profile or a device without a peer; denied with step_up_required without a fresh step-up.",
+		Note:        "Does not end a Lock or Destroy block: a peer reinstated while one blocks the device stays out of the list until device.vpn_reinstated. Failure with invalid_state for a peer that is not revoked; not_found for an unknown profile or a device without a peer; denied with step_up_required without a fresh step-up.",
 	},
 	CodeNetworkProfileKeyRotationRequested: {
 		Code: CodeNetworkProfileKeyRotationRequested, Emitted: true,

@@ -161,6 +161,9 @@ type DeviceDetail struct {
 	ComponentTargets map[string]string
 	// ConfigStatus counts the device's resources per apply status (plan M11 decision 14); zeros without rows.
 	ConfigStatus pgstore.CountDeviceResourceStatusRow
+	// VPNBlockingRevocationID is the newest Lock or Destroy request that blocks the device's VPN access in every
+	// WireGuard profile (plan M22 decision 98 point 8); invalid when none does.
+	VPNBlockingRevocationID uuid.NullUUID
 }
 
 // LoginManagement reports whether the device's agent supports bundle schema v2 (login and sudo, plan M3a decision
@@ -244,6 +247,13 @@ func loadDeviceDetail(ctx context.Context, q *pgstore.Queries, id uuid.UUID) (De
 	if out.ConfigStatus, err = q.CountDeviceResourceStatus(ctx, id); err != nil {
 		return out, err
 	}
+	blocking, err := q.GetDeviceVPNBlockingRevocation(ctx, id)
+	switch {
+	case err == nil:
+		out.VPNBlockingRevocationID = uuid.NullUUID{UUID: blocking, Valid: true}
+	case !db.IsNoRows(err):
+		return out, err
+	}
 	out.Login, err = loadLoginAssignment(ctx, q, id)
 	return out, err
 }
@@ -319,7 +329,7 @@ func (d *Devices) transition(ctx context.Context, spec ActionSpec, action device
 		// A device released from quarantine may have been copied: it returns to the VPN gateways only with new keys
 		// (plan M22 decision 55).
 		if action == device.ActionReleaseQuarantine {
-			if err := RenewVPNKeys(ctx, q, id); err != nil {
+			if _, err := RenewVPNKeys(ctx, q, id); err != nil {
 				return err
 			}
 		}

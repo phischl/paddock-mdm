@@ -797,6 +797,14 @@ type DeviceUserSeen struct {
 	LastSeenAt     time.Time
 }
 
+type DeviceVpnClearance struct {
+	DeviceID          uuid.UUID
+	OrganizationID    uuid.UUID
+	ClearedRequestIds []uuid.UUID
+	UpdatedAt         time.Time
+	UpdatedBy         uuid.NullUUID
+}
+
 type EnrollmentToken struct {
 	ID             uuid.UUID
 	OrganizationID uuid.UUID
@@ -968,7 +976,6 @@ type NetworkWireguardPeer struct {
 	AdminRevokedAt      *time.Time
 	AdminRevokedBy      uuid.NullUUID
 	AdminRevokedReason  *string
-	LockClearedAt       *time.Time
 	CreatedAt           time.Time
 }
 

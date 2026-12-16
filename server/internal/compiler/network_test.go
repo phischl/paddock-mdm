@@ -57,7 +57,7 @@ func newNetworkWorld(t *testing.T) *secretsWorld {
 	// The worlds of the package share their organization: profiles left behind would reach the bundles of later tests,
 	// whose compilers have no Transit client, and a Lock request would block their devices.
 	t.Cleanup(func() {
-		for _, table := range []string{"network_wireguard_peer", "network_wifi_profile", "network_wireguard_profile", "network_ca_certificate"} {
+		for _, table := range []string{"device_vpn_clearance", "network_wireguard_peer", "network_wifi_profile", "network_wireguard_profile", "network_ca_certificate"} {
 			w.exec("DELETE FROM "+table+" WHERE organization_id = $1", w.org)
 		}
 		w.exec("DELETE FROM revocation_request WHERE organization_id = $1 AND reason = $2", w.org, networkGateReason)
@@ -202,9 +202,9 @@ func TestNetworkSection(t *testing.T) {
 	}
 }
 
-// TestNetworkLockBlock is decision 58 in the compiler: a Lock or Destroy request that is not cancelled and was
-// recorded after the row's lock_cleared_at takes the WireGuard entry away; a cancelled one, an older one and any
-// self-lock do not.
+// TestNetworkLockBlock is decisions 58 and 98 in the compiler: a Lock or Destroy request that is not cancelled and
+// whose ID the device's clearance does not hold takes the WireGuard entry away, whatever its requested_at says; a
+// cancelled one, a cleared one and any self-lock do not, and a request recorded after a clear blocks again.
 func TestNetworkLockBlock(t *testing.T) {
 	w := newNetworkWorld(t)
 	profile := w.wireguard("vpn", "10.20.0.0/22", nil)
@@ -233,10 +233,10 @@ func TestNetworkLockBlock(t *testing.T) {
 		t.Run(tc.action+"/"+tc.status, func(t *testing.T) {
 			d, _ := w.keyedDevice(compiler.SecretsAgent)
 			w.peer(profile, d, fmt.Sprintf("10.20.0.%d", 2+w.peers(profile)), "device-"+d.String(), 1)
+			id := w.revocation(d, tc.action, tc.status, now.Add(-time.Minute))
 			if tc.cleared {
-				w.exec("UPDATE network_wireguard_peer SET lock_cleared_at = $2 WHERE device_id = $1", d, now)
+				w.clear(d, id)
 			}
-			w.revocation(d, tc.action, tc.status, now.Add(-time.Minute))
 			if _, ok := w.wireGuardOf(d, profile); ok == tc.blocked {
 				t.Fatalf("entry present %v, want blocked %v", ok, tc.blocked)
 			}
@@ -247,6 +247,26 @@ func TestNetworkLockBlock(t *testing.T) {
 	if _, ok := w.wireGuardOf(d, profile); ok {
 		t.Fatal("a device without a peer row and an open Lock got the profile")
 	}
+
+	t.Run("a request recorded after a clear, with an older requested_at", func(t *testing.T) {
+		d, _ := w.keyedDevice(compiler.SecretsAgent)
+		w.peer(profile, d, fmt.Sprintf("10.20.0.%d", 2+w.peers(profile)), "device-"+d.String(), 1)
+		w.clear(d, w.revocation(d, "lock", "expired", now))
+		if _, ok := w.wireGuardOf(d, profile); !ok {
+			t.Fatal("a cleared Lock still blocks")
+		}
+		w.revocation(d, "lock", "requested", now.Add(-time.Hour))
+		if _, ok := w.wireGuardOf(d, profile); ok {
+			t.Fatal("a Lock recorded after the clear did not block")
+		}
+	})
+}
+
+// clear stores ids as the device's VPN clearance, as ReinstateDevice does (decision 98).
+func (w *secretsWorld) clear(dev uuid.UUID, ids ...uuid.UUID) {
+	w.t.Helper()
+	w.exec(`INSERT INTO device_vpn_clearance (device_id, organization_id, cleared_request_ids) VALUES ($1, $2, $3)
+		ON CONFLICT (device_id) DO UPDATE SET cleared_request_ids = EXCLUDED.cleared_request_ids`, dev, w.org, ids)
 }
 
 func (w *secretsWorld) peers(profile uuid.UUID) int {
@@ -293,8 +313,9 @@ func TestNetworkWarnings(t *testing.T) {
 	}
 }
 
-// TestCompilerRevocationColumns is the grant of plan M22 §6.3 and main §M27: the compiler role reads the five granted
-// columns of revocation_request of its own organization only, fails closed without an organization context, is refused
+// TestCompilerRevocationColumns is the grant of plan M22 §6.3 and main §M27, as decision 98 point 10 changed it (id
+// instead of requested_at): the compiler role reads the five granted columns of revocation_request of its own
+// organization only, fails closed without an organization context, is refused
 // every other column (the envelope among them) and any write, and cannot read the step-up tokens of
 // revocation_approval.
 func TestCompilerRevocationColumns(t *testing.T) {
@@ -329,7 +350,7 @@ func TestCompilerRevocationColumns(t *testing.T) {
 		rows.Close()
 		return n, rows.Err()
 	}
-	five := "SELECT organization_id, device_id, action, status, requested_at FROM revocation_request"
+	five := "SELECT organization_id, device_id, action, status, id FROM revocation_request"
 	if n, err := query(w.org, five); err != nil || n != 1 {
 		t.Fatalf("the five columns: %d rows, %v", n, err)
 	}
@@ -347,7 +368,7 @@ func TestCompilerRevocationColumns(t *testing.T) {
 			t.Errorf("%s: %v, want permission denied", what, err)
 		}
 	}
-	for _, column := range []string{"envelope", "reason", "rejection", "id", "requested_by", "result", "volumes", "expires_at"} {
+	for _, column := range []string{"envelope", "reason", "rejection", "requested_at", "requested_by", "result", "volumes", "expires_at"} {
 		refused(column, "SELECT "+column+" FROM revocation_request")
 	}
 	refused("update", "UPDATE revocation_request SET status = 'cancelled'")
@@ -356,6 +377,23 @@ func TestCompilerRevocationColumns(t *testing.T) {
 		VALUES ('%s', '%s', '%s', 'lock', 'requested')`, uuid.New(), w.org, d))
 	refused("step-up token", "SELECT stepup_id_token FROM revocation_approval")
 	refused("step-up jti", "SELECT stepup_jti FROM revocation_approval")
+
+	// Decision 98 point 10: the compiler reads the device's VPN clearance and never writes it.
+	w.clear(d, uuid.New())
+	clearance := "SELECT device_id, cleared_request_ids FROM device_vpn_clearance"
+	if n, err := query(w.org, clearance); err != nil || n != 1 {
+		t.Fatalf("the clearance: %d rows, %v", n, err)
+	}
+	if n, err := query(uuid.New(), clearance); err != nil || n != 0 {
+		t.Fatalf("the clearance of another organization: %d rows, %v", n, err)
+	}
+	if _, err := query(uuid.Nil, clearance); err == nil {
+		t.Fatal("clearance read without an organization context, want the policy to fail closed")
+	}
+	refused("clearance update", "UPDATE device_vpn_clearance SET cleared_request_ids = '{}'")
+	refused("clearance delete", "DELETE FROM device_vpn_clearance")
+	refused("clearance insert", fmt.Sprintf(`INSERT INTO device_vpn_clearance (device_id, organization_id, cleared_request_ids)
+		VALUES ('%s', '%s', '{}')`, w.device("active"), w.org))
 }
 
 func (w *secretsWorld) pskWiFi(name string, group any, secret uuid.UUID) uuid.UUID {

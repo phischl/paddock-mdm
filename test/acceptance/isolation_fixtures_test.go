@@ -787,6 +787,7 @@ var isolationFixtures = map[string]isolationFixture{
 		return networkWireGuard + "/" + w.globexWireGuard + "/peers/" + w.globexDevice + "/rotate-key"
 	}, map[string]any{"immediate": true}),
 	"POST /api/v1/network/wireguard-profiles/{id}/rotate-keys": itemFixture(func(w *isolationWorld) string { return networkWireGuard + "/" + w.globexWireGuard + "/rotate-keys" }, nil),
+	"POST /api/v1/devices/{id}/reinstate-vpn":                  itemFixture(func(w *isolationWorld) string { return "/api/v1/devices/" + w.globexDevice + "/reinstate-vpn" }, nil),
 	"GET /api/v1/software-sources": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
 		return softwareSources + "?page_size=100", nil
 	}},

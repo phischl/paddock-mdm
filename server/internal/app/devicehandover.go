@@ -131,7 +131,7 @@ func (h *DeviceHandovers) HandOver(ctx context.Context, deviceID uuid.UUID, in H
 				}
 			}
 			if in.RotateVPNKeys {
-				if err := RenewVPNKeys(ctx, q, deviceID); err != nil {
+				if _, err := RenewVPNKeys(ctx, q, deviceID); err != nil {
 					return err
 				}
 			}

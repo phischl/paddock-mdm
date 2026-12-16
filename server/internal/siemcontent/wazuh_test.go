@@ -494,6 +494,7 @@ var informational = map[audit.Code]bool{
 	"device.uninstalled":                            true,
 	"device.updates_run":                            true,
 	"device.user_lock_applied":                      true,
+	"device.vpn_reinstated":                         true,
 	"device.wireguard_key_changed":                  true,
 	"device.wireguard_key_rejected":                 true,
 	"finding.acknowledged":                          true,

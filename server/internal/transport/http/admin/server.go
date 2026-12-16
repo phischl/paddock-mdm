@@ -391,6 +391,7 @@ var privileged = map[string]struct {
 	"POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/reinstate":  {app.ScopeOrg, app.SpecNetworkPeerReinstate},
 	"POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/rotate-key": {app.ScopeOrg, app.SpecNetworkPeerKeyRotation},
 	"POST /api/v1/network/wireguard-profiles/{id}/rotate-keys":                  {app.ScopeOrg, app.SpecNetworkProfileKeyRotation},
+	"POST /api/v1/devices/{id}/reinstate-vpn":                                   {app.ScopeOrg, app.SpecDeviceVPNReinstate},
 }
 
 // ownAccountRoutes act on the caller's own account row: their rejections are recorded in app.AccountScope of the
