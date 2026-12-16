@@ -13405,7 +13405,7 @@ components:
       properties:
         name: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }
         device_group_id: { type: string, format: uuid, nullable: true, description: null or absent = every device. }
-        ssid: { type: string, description: 1 to 32 bytes. }
+        ssid: { type: string, description: "1 to 32 bytes, no control characters." }
         hidden: { type: boolean, default: false }
         autoconnect: { type: boolean, default: true }
         security: { type: string, enum: [wpa_psk, wpa_eap], description: "wpa_psk requires psk_secret_id; wpa_eap requires eap." }
@@ -13424,7 +13424,7 @@ components:
           minItems: 1
           maxItems: 32
           items: { type: string }
-          description: CIDRs routed through the tunnel. With 0.0.0.0/0 or ::/0 autoconnect must be false.
+          description: CIDRs routed through the tunnel. When they cover every IPv4 or every IPv6 address together (0.0.0.0/0, ::/0, or halves such as 0.0.0.0/1 with 128.0.0.0/1), autoconnect must be false.
         persistent_keepalive: { type: integer, minimum: 0, maximum: 600, default: 0 }
         preshared_key_secret_id: { type: string, format: uuid, description: A configuration secret of the organization holding the preshared key. Never the value. }
     NetworkWireGuardProfile:

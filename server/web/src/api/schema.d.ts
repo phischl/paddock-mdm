@@ -9252,7 +9252,7 @@ export interface components {
              * @description null or absent = every device.
              */
             device_group_id?: string | null;
-            /** @description 1 to 32 bytes. */
+            /** @description 1 to 32 bytes, no control characters. */
             ssid: string;
             /** @default false */
             hidden: boolean;
@@ -9276,7 +9276,7 @@ export interface components {
             public_key: string;
             /** @description host:port of the gateway. */
             endpoint: string;
-            /** @description CIDRs routed through the tunnel. With 0.0.0.0/0 or ::/0 autoconnect must be false. */
+            /** @description CIDRs routed through the tunnel. When they cover every IPv4 or every IPv6 address together (0.0.0.0/0, ::/0, or halves such as 0.0.0.0/1 with 128.0.0.0/1), autoconnect must be false. */
             allowed_ips: string[];
             /** @default 0 */
             persistent_keepalive: number;

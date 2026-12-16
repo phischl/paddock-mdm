@@ -107,12 +107,11 @@ GRANT SELECT ON network_wifi_profile TO paddock_compiler;
 
 ALTER TABLE network_wireguard_profile ENABLE ROW LEVEL SECURITY;
 ALTER TABLE network_wireguard_profile FORCE ROW LEVEL SECURITY;
-CREATE POLICY tenant ON network_wireguard_profile TO paddock_api, paddock_compiler, paddock_worker
+CREATE POLICY tenant ON network_wireguard_profile TO paddock_api, paddock_compiler
   USING (organization_id = current_setting('paddock.org_id')::uuid)
   WITH CHECK (organization_id = current_setting('paddock.org_id')::uuid);
 GRANT SELECT, INSERT, UPDATE, DELETE ON network_wireguard_profile TO paddock_api;
--- The worker reads the audience of a reported key (decision 50, PDK-1345).
-GRANT SELECT ON network_wireguard_profile TO paddock_compiler, paddock_worker;
+GRANT SELECT ON network_wireguard_profile TO paddock_compiler;
 
 ALTER TABLE network_wireguard_peer ENABLE ROW LEVEL SECURITY;
 ALTER TABLE network_wireguard_peer FORCE ROW LEVEL SECURITY;
