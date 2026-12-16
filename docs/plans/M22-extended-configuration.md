@@ -1568,3 +1568,43 @@ its warnings belong to the new bundle and must not be skipped.
      writes `bundle_seq` follows 91a.
 91c. **Only the compiler's warning write sets the stamp.** No other code path writes
      `device.compile_warnings_read_at` to a non-NULL value.
+
+## Amendment 2026-12-16 d (decision 72: a unit name never starts with `-`; display managers of decision 71)
+
+Author: architect. Source: PDK-1377 (pull request #900 at `8dac33d1`, external review approved, not merged when this
+amendment is written) and the PDK-1184 review, which found that `policy.ValidateUnit` accepted a name starting with
+`-`. The decisions below apply from the moment #900 is merged. Decision numbers continue after Amendment
+2026-12-15 d (87–93) and Amendment 2026-12-16 a (91a–91c); this amendment adds 94–96. Where it contradicts decision
+72, this amendment wins; nothing else changes.
+
+94. **`policy.ValidateUnit` refuses a name that starts with `-`** (`ErrUnitNotAllowed`). This is the one exception to
+    "`policy.ValidateUnit` itself MUST NOT change" of decision 72. Reason: the name is passed to `systemctl` as an
+    argument, and a name starting with `-` is read as an option (option injection); no exploit was found, the check
+    closes the path for every caller. No valid name is lost: the pattern admits only `.service`, `.timer`, `.socket`
+    and `.path` units, and systemd's own names that start with `-` are `-.mount` and `-.slice`. The refusal reaches
+    every caller of `ValidateUnit`: managed units (through `ValidateManagedUnit`), the unit of `reload_unit:` and
+    `restart_unit:` (through `ValidateTrigger`) and watched units. The agent's watch resource has refused such a name
+    since plan M9 (`agent/internal/reconcile/watch.go`); the server now answers 422 `unit_not_allowed` for it as
+    well.
+95. **Everything else of decision 72 stands.** `ValidateUnit` gains no entry of `policy.triggerRefusedUnits`:
+    a watched-unit list MAY name `display-manager.service`, `dbus.service` and every other unit of that list, on the
+    server and in the agent's watch spec; only `ValidateManagedUnit` and `ValidateTrigger` refuse them. A change to
+    `ValidateUnit` beyond decision 94 needs an architect decision.
+96. **`greetd`, `lxdm` and `xdm` are added to the closed list of decision 71** (`policy.triggerRefusedUnits`), each
+    for the reason `lightdm` and `sddm` were: it is a display manager, and stopping or restarting it ends every
+    graphical session.
+    - `greetd`: added.
+    - `lxdm`: added.
+    - `xdm`: added.
+    The addition is **not part of PDK-1377 or #900**; it is a follow-up ticket of its own. As for every entry, it
+    applies to triggers, to managed units and, through `policy.deniedPrefixes`, to the paths
+    `/etc/systemd/system/greetd`, `/etc/systemd/system/lxdm` and `/etc/systemd/system/xdm`; a stored managed unit or
+    file that becomes refused is treated as decisions 72 and 3 state (left out with a compile warning). Watched
+    units are not affected (decision 95). The alias `display-manager.service` was refused already; the entries
+    close the direct names. `slim` and `ly` are not added: the entries are prefixes, and `ly` would also refuse
+    unrelated units (`lynis.service`); adding either needs its own decision with an exact-name rule.
+
+**Known limit of decision 94 (follow-up ticket, not part of #900).** A watched unit or a file trigger stored with a
+leading `-` before #900 is still compiled into the bundle. The agent then refuses the whole watch spec, or the file
+resource, as it did before #900. The compiler SHOULD leave such an entry out with a compile warning, as it does for
+managed units (`unit_refused`); until then an administrator removes the entry. No such entry is known.
