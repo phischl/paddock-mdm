@@ -466,7 +466,7 @@ func TestNetworkDrift(t *testing.T) {
 	want := slices.Clone(f.file(t, netVPNKeyfile).Data)
 	f.sys.Files[netVPNKeyfile].Data = append(slices.Clone(want), "[proxy]\nmethod=auto\n"...)
 	changes, err := f.n.Plan(context.Background(), f.resource(t, b))
-	if err != nil || !slices.Equal(changes, []string{"network write " + netVPNKeyfile}) {
+	if err != nil || !slices.Equal(changes, []string{"network write " + netVPNKeyfile, "reactivate connection paddock-vpn"}) {
 		t.Fatalf("plan %v %v", changes, err)
 	}
 	if res := f.apply(t, b); res.Status != reconcile.Changed || !bytes.Equal(f.file(t, netVPNKeyfile).Data, want) {
@@ -712,4 +712,438 @@ func TestNetworkIPv6Refused(t *testing.T) {
 			t.Fatalf("%s: calls %v", name, calls)
 		}
 	}
+}
+
+// vpnUUID is the connection UUID of the WireGuard test profile on the test device.
+func vpnUUID(t *testing.T, f *netFixture, keyfile string) string {
+	t.Helper()
+	m := uuidLine.FindSubmatch(f.file(t, keyfile).Data)
+	if m == nil {
+		t.Fatalf("no uuid in %s", keyfile)
+	}
+	return string(m[1])
+}
+
+func vpnBundle(epoch int64, mutate ...func(*bundle.NetworkWireGuard)) *bundle.Bundle {
+	g := wireGuard("10.20.0.7/22", epoch)
+	for _, m := range mutate {
+		m(&g)
+	}
+	return &bundle.Bundle{Network: &bundle.Network{WireGuard: []bundle.NetworkWireGuard{g}}}
+}
+
+func hasCall(calls []string, prefix string) bool {
+	return slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, prefix) })
+}
+
+// TestNetworkHeldRenameKeepsKeyfile (review 2 note 1, decision 94): a held profile also claims the keyfile it has, so
+// a WireGuard profile renamed while held keeps paddock-vpn and a new Wi-Fi entry of that name is held as well.
+func TestNetworkHeldRenameKeepsKeyfile(t *testing.T) {
+	f := newNetFixture(t)
+	_, otherPub, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := wireGuard("10.20.0.7/22", 1)
+	g.Peer.PresharedKeySecretID = netPresharID
+	first := &bundle.Bundle{Network: &bundle.Network{WireGuard: []bundle.NetworkWireGuard{g}}}
+	first.Secrets = []bundle.Secret{seal(t, f.encPub, netDevice, netPresharID, netGateway)}
+	f.apply(t, first)
+	before := slices.Clone(f.file(t, netVPNKeyfile).Data)
+	g.Name = "vpn2"
+	wifi := pskWiFi()
+	wifi.Name = "vpn"
+	second := &bundle.Bundle{Network: &bundle.Network{WiFi: []bundle.NetworkWiFi{wifi}, WireGuard: []bundle.NetworkWireGuard{g}}}
+	second.Secrets = []bundle.Secret{seal(t, f.encPub, netDevice, netPSKID, netPSKValue), seal(t, otherPub, netDevice, netPresharID, netGateway)}
+	f.sys.TakeCalls()
+	res := f.apply(t, second)
+	if res.Status != reconcile.Error || !strings.Contains(res.Message, reconcile.MsgNameConflict+": "+netWiFiID) {
+		t.Fatalf("%+v", res)
+	}
+	if !bytes.Equal(f.file(t, netVPNKeyfile).Data, before) {
+		t.Fatal("the held keyfile changed")
+	}
+	for _, c := range f.sys.TakeCalls() {
+		if strings.Contains(c, "paddock-vpn") || strings.HasPrefix(c, "nmcli connection") || strings.HasPrefix(c, "nmcli --wait") {
+			t.Fatalf("call %q", c)
+		}
+	}
+}
+
+// TestNetworkCAConflictHoldsEAP (review 2 note 2, decision 89): two CA entries of one name are held, and so is the
+// wpa_eap profile naming one of them; nothing of the three is written.
+func TestNetworkCAConflictHoldsEAP(t *testing.T) {
+	f := newNetFixture(t)
+	other := "10000000-0000-4000-8000-0000000000ff"
+	res := f.apply(t, &bundle.Bundle{Network: &bundle.Network{CACertificates: []bundle.NetworkCA{
+		{ID: netCAID, Name: "corp-ca", PEM: netCA(t)}, {ID: other, Name: "corp-ca", PEM: netCA(t)}},
+		WiFi: []bundle.NetworkWiFi{eapWiFi(bundle.EAPMethodPEAP)}}})
+	if res.Status != reconcile.Error || !strings.Contains(res.Message, reconcile.MsgNameConflict+": "+netWiFi2ID) {
+		t.Fatalf("%+v", res)
+	}
+	for _, path := range []string{netCAFile, netCorpKeyfile} {
+		if _, ok := f.sys.Files[path]; ok {
+			t.Fatalf("%s written", path)
+		}
+	}
+}
+
+// TestNetworkCommandRetried (review 3 finding 1): a failed update-ca-certificates or nmcli connection reload stays
+// pending in the record and fails the resource until a later pass ran it; a removed CA stays pending until the
+// rebuild succeeded.
+func TestNetworkCommandRetried(t *testing.T) {
+	for _, cmd := range []string{"update-ca-certificates", "nmcli connection reload"} {
+		f := newNetFixture(t)
+		ca := &bundle.Bundle{Network: &bundle.Network{CACertificates: []bundle.NetworkCA{{ID: netCAID, Name: "corp-ca", PEM: netCA(t)}},
+			WireGuard: []bundle.NetworkWireGuard{wireGuard("10.20.0.7/22", 1)}}}
+		f.apply(t, ca)
+		f.sys.FailCmd = cmd
+		if res := f.apply(t, &bundle.Bundle{}); res.Status != reconcile.Error {
+			t.Fatalf("%s: %+v", cmd, res)
+		}
+		for range 2 {
+			if res := f.apply(t, &bundle.Bundle{}); res.Status != reconcile.Error {
+				t.Fatalf("%s pending: %+v", cmd, res)
+			}
+			if changes, err := f.n.Plan(context.Background(), f.resource(t, &bundle.Bundle{})); err != nil || !slices.Contains(changes, "network "+cmd) {
+				t.Fatalf("%s: plan %v %v", cmd, changes, err)
+			}
+		}
+		f.sys.FailCmd = ""
+		f.sys.TakeCalls()
+		if res := f.apply(t, &bundle.Bundle{}); res.Status != reconcile.Changed || !slices.Contains(f.sys.TakeCalls(), cmd) {
+			t.Fatalf("%s retry: %+v", cmd, res)
+		}
+		if res := f.apply(t, &bundle.Bundle{}); res.Status != reconcile.OK || len(f.sys.TakeCalls()) != 0 {
+			t.Fatalf("%s after the retry: %+v", cmd, res)
+		}
+	}
+}
+
+// TestNetworkEndpointInjection (review 3 finding 2): an endpoint with a newline is invalid_spec and nothing is written.
+func TestNetworkEndpointInjection(t *testing.T) {
+	f := newNetFixture(t)
+	res := f.apply(t, vpnBundle(1, func(g *bundle.NetworkWireGuard) { g.Peer.Endpoint = "[fe80::1%x\nallowed-ips=0.0.0.0/0;]:51820" }))
+	if res.Status != reconcile.Error || res.Message != reconcile.ErrInvalidSpec.Error() || len(f.sys.TakeCalls()) != 0 {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// TestNetworkRecordOutsideRefused (review 3 finding 6): a record entry outside the reconciler's directories is
+// dropped and reported, and its file is never removed.
+func TestNetworkRecordOutsideRefused(t *testing.T) {
+	f := newNetFixture(t)
+	f.sys.Files["/etc/passwd"] = &fakesys.File{Data: []byte("root:x:0:0::/root:/bin/sh\n"), Mode: 0o644}
+	f.sys.Files[netRecord] = &fakesys.File{Data: []byte(`{"files":{"/etc/passwd":{"profile_id":"x","kind":"wifi","sha256":""},` +
+		`"/etc/NetworkManager/system-connections/../../passwd":{"profile_id":"x","kind":"wifi","sha256":""}},"wireguard":{"../x":{"key_epoch":1}}}`),
+		Mode: 0o600}
+	res := f.apply(t, &bundle.Bundle{})
+	if res.Status != reconcile.Error || !strings.Contains(res.Message, reconcile.MsgRecordPathRefused+": /etc/passwd") {
+		t.Fatalf("%+v", res)
+	}
+	if _, ok := f.sys.Files["/etc/passwd"]; !ok || hasCall(f.sys.TakeCalls(), "remove") {
+		t.Fatal("a file outside the directories was removed")
+	}
+	if res := f.apply(t, &bundle.Bundle{}); res.Status != reconcile.OK {
+		t.Fatalf("after the drop: %+v", res)
+	}
+}
+
+// TestNetworkReactivation (plan M22 decision 99): an active WireGuard connection whose keyfile is rewritten is brought
+// up with the new file after the reload, never down; an inactive one, a first keyfile and Wi-Fi are never brought up.
+func TestNetworkReactivation(t *testing.T) {
+	setup := func(t *testing.T, active bool) (*netFixture, string) {
+		f := newNetFixture(t)
+		f.apply(t, vpnBundle(1))
+		u := vpnUUID(t, f, netVPNKeyfile)
+		if active {
+			f.sys.ActiveConnections = []string{"aaaaaaaa-0000-4000-8000-000000000000", u}
+		}
+		f.sys.TakeCalls()
+		return f, u
+	}
+	t.Run("new epoch active", func(t *testing.T) {
+		f, u := setup(t, true)
+		if res := f.apply(t, vpnBundle(2)); res.Status != reconcile.Changed {
+			t.Fatalf("%+v", res)
+		}
+		calls := f.sys.TakeCalls()
+		order := []string{"nmcli -t -f UUID connection show --active", "write " + netKeyFile, "write " + netVPNKeyfile,
+			"nmcli connection reload", "nmcli --wait 30 connection up uuid " + u}
+		last := -1
+		for _, c := range order {
+			i := slices.Index(calls, c)
+			if i <= last {
+				t.Fatalf("calls %v: want the order %v", calls, order)
+			}
+			last = i
+		}
+		if hasCall(calls, "nmcli connection down") || strings.Contains(strings.Join(calls, " "), "aaaaaaaa") {
+			t.Fatalf("calls %v", calls)
+		}
+		if strings.Contains(string(f.file(t, netRecord).Data), "reactivate") {
+			t.Fatalf("pending left: %s", f.file(t, netRecord).Data)
+		}
+	})
+	t.Run("new epoch inactive", func(t *testing.T) {
+		f, _ := setup(t, false)
+		f.apply(t, vpnBundle(2))
+		if hasCall(f.sys.TakeCalls(), "nmcli --wait") {
+			t.Fatal("inactive connection brought up")
+		}
+	})
+	t.Run("endpoint changed active", func(t *testing.T) {
+		f, u := setup(t, true)
+		f.apply(t, vpnBundle(1, func(g *bundle.NetworkWireGuard) { g.Peer.Endpoint = "vpn2.example.com:51820" }))
+		if !slices.Contains(f.sys.TakeCalls(), "nmcli --wait 30 connection up uuid "+u) {
+			t.Fatal("no up after an endpoint change")
+		}
+	})
+	t.Run("inactive at the second read", func(t *testing.T) {
+		f, u := setup(t, true)
+		f.sys.NmcliHook = func(cmd string) {
+			if cmd == "nmcli connection reload" {
+				f.sys.ActiveConnections = nil
+			}
+		}
+		if res := f.apply(t, vpnBundle(2)); res.Status != reconcile.Changed {
+			t.Fatalf("%+v", res)
+		}
+		if slices.Contains(f.sys.TakeCalls(), "nmcli --wait 30 connection up uuid "+u) {
+			t.Fatal("a connection the user disconnected was brought up")
+		}
+	})
+	t.Run("first keyfile", func(t *testing.T) {
+		f := newNetFixture(t)
+		f.sys.ActiveConnections = []string{"aaaaaaaa-0000-4000-8000-000000000000"}
+		f.apply(t, vpnBundle(1))
+		if hasCall(f.sys.TakeCalls(), "nmcli --wait") {
+			t.Fatal("first keyfile brought up")
+		}
+	})
+	t.Run("wifi", func(t *testing.T) {
+		f := newNetFixture(t)
+		b := &bundle.Bundle{Network: &bundle.Network{WiFi: []bundle.NetworkWiFi{pskWiFi()}}}
+		b.Secrets = []bundle.Secret{seal(t, f.encPub, netDevice, netPSKID, netPSKValue)}
+		f.apply(t, b)
+		f.sys.ActiveConnections = []string{vpnUUID(t, f, netWiFiKeyfile)}
+		w := pskWiFi()
+		w.SSID = "Moved"
+		b.Network.WiFi = []bundle.NetworkWiFi{w}
+		f.sys.TakeCalls()
+		f.apply(t, b)
+		if hasCall(f.sys.TakeCalls(), "nmcli --wait") {
+			t.Fatal("Wi-Fi brought up")
+		}
+	})
+	t.Run("rename active", func(t *testing.T) {
+		f, u := setup(t, true)
+		if res := f.apply(t, vpnBundle(1, func(g *bundle.NetworkWireGuard) { g.Name = "vpn2" })); res.Status != reconcile.Changed {
+			t.Fatalf("%+v", res)
+		}
+		calls := f.sys.TakeCalls()
+		if hasCall(calls, "nmcli connection down") || !slices.Contains(calls, "nmcli --wait 30 connection up uuid "+u) ||
+			slices.Index(calls, "nmcli connection reload") > slices.Index(calls, "nmcli --wait 30 connection up uuid "+u) {
+			t.Fatalf("calls %v", calls)
+		}
+		if _, ok := f.sys.Files[netVPNKeyfile]; ok {
+			t.Fatal("old keyfile left")
+		}
+	})
+	t.Run("report-only", func(t *testing.T) {
+		f, _ := setup(t, true)
+		changes, err := f.n.Plan(context.Background(), f.resource(t, vpnBundle(2)))
+		if err != nil || !slices.Contains(changes, "reactivate connection paddock-vpn") || len(f.sys.TakeCalls()) != 0 {
+			t.Fatalf("plan %v %v", changes, err)
+		}
+	})
+}
+
+// TestNetworkReactivationRetry (decision 99 point 5): a failed up fails the resource with reactivate_failed and is
+// retried after 60, 300 and 900 seconds; the fourth failure ends the attempts. A second profile still applies. When
+// the failed up left the connection down, the retries bring it up although it is not active; when it stayed active
+// and the user disconnects before the retry, the retry runs no up and reports nothing.
+func TestNetworkReactivationRetry(t *testing.T) {
+	type fixture struct {
+		f     *netFixture
+		up    string
+		b     *bundle.Bundle
+		clock *time.Time
+	}
+	start := func(t *testing.T, leftDown bool) fixture {
+		f := newNetFixture(t)
+		clock := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+		f.n.Now = func() time.Time { return clock }
+		f.apply(t, vpnBundle(1))
+		u := vpnUUID(t, f, netVPNKeyfile)
+		f.sys.ActiveConnections = []string{u}
+		up := "nmcli --wait 30 connection up uuid " + u
+		f.sys.FailCmd = up
+		f.sys.NmcliHook = func(cmd string) {
+			if cmd == up && f.sys.FailCmd == up && leftDown {
+				f.sys.ActiveConnections = nil
+			}
+		}
+		b := vpnBundle(2)
+		b.Network.CACertificates = []bundle.NetworkCA{{ID: netCAID, Name: "corp-ca", PEM: netCA(t)}}
+		f.sys.TakeCalls()
+		res := f.apply(t, b)
+		if res.Status != reconcile.Error || !strings.Contains(res.Message, reconcile.MsgReactivateFailed+": "+netWGID) {
+			t.Fatalf("%+v", res)
+		}
+		if _, ok := f.sys.Files[netCAFile]; !ok {
+			t.Fatal("the other profile was not applied")
+		}
+		if got := strings.Contains(string(f.file(t, netRecord).Data), `"reactivate_left_down":true`); got != leftDown {
+			t.Fatalf("left down %v in %s", got, f.file(t, netRecord).Data)
+		}
+		return fixture{f, up, b, &clock}
+	}
+	pass := func(t *testing.T, x fixture, after time.Duration, wantUp bool, want reconcile.Status) {
+		t.Helper()
+		*x.clock = x.clock.Add(after)
+		x.f.sys.TakeCalls()
+		res := x.f.apply(t, x.b)
+		ran := slices.Contains(x.f.sys.TakeCalls(), x.up)
+		if ran != wantUp || res.Status != want {
+			t.Fatalf("after %v: up %v, %+v", after, ran, res)
+		}
+		if want == reconcile.Error && !strings.Contains(res.Message, reconcile.MsgReactivateFailed) {
+			t.Fatalf("after %v: %+v", after, res)
+		}
+	}
+	t.Run("left down", func(t *testing.T) {
+		x := start(t, true)
+		pass(t, x, 30*time.Second, false, reconcile.Error)
+		pass(t, x, 30*time.Second, true, reconcile.Error) // inactive, but left down by the agent; next in 300 s
+		pass(t, x, 299*time.Second, false, reconcile.Error)
+		pass(t, x, time.Second, true, reconcile.Error)     // next in 900 s
+		pass(t, x, 900*time.Second, true, reconcile.Error) // fourth failure: given up
+		pass(t, x, time.Hour, false, reconcile.OK)
+	})
+	t.Run("user disconnected", func(t *testing.T) {
+		x := start(t, false)
+		x.f.sys.ActiveConnections = nil
+		pass(t, x, time.Minute, false, reconcile.Changed)
+		pass(t, x, time.Hour, false, reconcile.OK)
+	})
+	t.Run("still active", func(t *testing.T) {
+		x := start(t, false)
+		x.f.sys.FailCmd = ""
+		pass(t, x, time.Minute, true, reconcile.Changed)
+	})
+	t.Run("reload fails", func(t *testing.T) {
+		x := start(t, false)
+		x.f.sys.FailCmd = ""
+		pass(t, x, time.Minute, true, reconcile.Changed)
+		x.f.sys.FailCmd = "nmcli connection reload"
+		x.b = vpnBundle(3)
+		x.f.sys.TakeCalls()
+		x.f.apply(t, x.b)
+		if hasCall(x.f.sys.TakeCalls(), "nmcli --wait") {
+			t.Fatal("up after a failed reload")
+		}
+		x.f.sys.FailCmd = ""
+		pass(t, x, 0, true, reconcile.Changed)
+	})
+	t.Run("two due profiles", func(t *testing.T) {
+		f := newNetFixture(t)
+		a, c := wireGuard("10.20.0.7/22", 1), wireGuard("10.22.0.7/22", 1)
+		c.ID, c.Name = "0193c1a2-7b3c-7d4e-8f90-1a2b3c4d5e6f", "vpn-c"
+		f.apply(t, &bundle.Bundle{Network: &bundle.Network{WireGuard: []bundle.NetworkWireGuard{c, a}}})
+		ua, uc := vpnUUID(t, f, netVPNKeyfile), vpnUUID(t, f, "/etc/NetworkManager/system-connections/paddock-vpn-c.nmconnection")
+		f.sys.ActiveConnections = []string{ua, uc}
+		a.KeyEpoch, c.KeyEpoch = 2, 2
+		f.sys.TakeCalls()
+		f.apply(t, &bundle.Bundle{Network: &bundle.Network{WireGuard: []bundle.NetworkWireGuard{c, a}}})
+		var ups []string
+		for _, call := range f.sys.TakeCalls() {
+			if strings.HasPrefix(call, "nmcli --wait 30 connection up uuid ") {
+				ups = append(ups, call)
+			}
+		}
+		if len(ups) != 2 {
+			t.Fatalf("ups %v", ups)
+		}
+	})
+}
+
+// TestNetworkReactivationPending (decision 99 points 4 and 6): a pending reactivation found at the start of a pass
+// (crash case) is completed without a write; one whose profile left the bundle or is held for name_conflict is
+// cleared without an up; a held profile with a new epoch gets no key, no write and no up; a WireGuard connection not
+// in the record is never brought up or down.
+func TestNetworkReactivationPending(t *testing.T) {
+	pending := func(t *testing.T) (*netFixture, string) {
+		f := newNetFixture(t)
+		f.apply(t, vpnBundle(1))
+		u := vpnUUID(t, f, netVPNKeyfile)
+		var rec map[string]any
+		if err := json.Unmarshal(f.file(t, netRecord).Data, &rec); err != nil {
+			t.Fatal(err)
+		}
+		rec["wireguard"].(map[string]any)[netWGID].(map[string]any)["reactivate_not_before"] = "2026-01-01T00:00:00Z"
+		data, _ := json.Marshal(rec)
+		f.sys.Files[netRecord].Data = data
+		f.sys.ActiveConnections = []string{u, "bbbbbbbb-0000-4000-8000-000000000000"}
+		f.sys.TakeCalls()
+		return f, u
+	}
+	t.Run("crash", func(t *testing.T) {
+		f, u := pending(t)
+		if res := f.apply(t, vpnBundle(1)); res.Status != reconcile.Changed {
+			t.Fatalf("%+v", res)
+		}
+		calls := f.sys.TakeCalls()
+		if !slices.Contains(calls, "nmcli --wait 30 connection up uuid "+u) || hasCall(calls, "write "+netVPNKeyfile) ||
+			strings.Contains(strings.Join(calls, " "), "bbbbbbbb") {
+			t.Fatalf("calls %v", calls)
+		}
+	})
+	t.Run("crash inactive", func(t *testing.T) {
+		f, _ := pending(t)
+		f.sys.ActiveConnections = nil
+		f.apply(t, vpnBundle(1))
+		if hasCall(f.sys.TakeCalls(), "nmcli --wait") || strings.Contains(string(f.file(t, netRecord).Data), "reactivate") {
+			t.Fatal("an inactive connection was brought up or its state kept")
+		}
+	})
+	t.Run("left the bundle", func(t *testing.T) {
+		f, u := pending(t)
+		f.apply(t, &bundle.Bundle{})
+		calls := f.sys.TakeCalls()
+		if hasCall(calls, "nmcli --wait") || !slices.Contains(calls, "nmcli connection down uuid "+u) {
+			t.Fatalf("calls %v", calls)
+		}
+	})
+	t.Run("name conflict", func(t *testing.T) {
+		f, _ := pending(t)
+		b := vpnBundle(1)
+		wifi := pskWiFi()
+		wifi.Name = "vpn"
+		b.Network.WiFi = []bundle.NetworkWiFi{wifi}
+		b.Secrets = []bundle.Secret{seal(t, f.encPub, netDevice, netPSKID, netPSKValue)}
+		f.apply(t, b)
+		if hasCall(f.sys.TakeCalls(), "nmcli --wait") || strings.Contains(string(f.file(t, netRecord).Data), "reactivate") {
+			t.Fatal("pending reactivation of a conflicting profile kept or run")
+		}
+	})
+	t.Run("held new epoch", func(t *testing.T) {
+		f := newNetFixture(t)
+		_, otherPub, err := secretbox.GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		withPSK := func(g *bundle.NetworkWireGuard) { g.Peer.PresharedKeySecretID = netPresharID }
+		b := vpnBundle(1, withPSK)
+		b.Secrets = []bundle.Secret{seal(t, f.encPub, netDevice, netPresharID, netGateway)}
+		f.apply(t, b)
+		f.sys.ActiveConnections = []string{vpnUUID(t, f, netVPNKeyfile)}
+		f.sys.TakeCalls()
+		b = vpnBundle(2, withPSK)
+		b.Secrets = []bundle.Secret{seal(t, otherPub, netDevice, netPresharID, netGateway)}
+		f.apply(t, b)
+		if calls := f.sys.TakeCalls(); hasCall(calls, "write") || hasCall(calls, "nmcli --wait") {
+			t.Fatalf("calls %v", calls)
+		}
+	})
 }

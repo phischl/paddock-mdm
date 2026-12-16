@@ -251,3 +251,19 @@ func TestValidateSSIDControlCharacters(t *testing.T) {
 		}
 	}
 }
+
+// TestValidateEndpointRefusesInjection (PDK-1188 review 3 finding 2): an endpoint goes into a NetworkManager keyfile,
+// so an IPv6 zone and any space or control byte are refused.
+func TestValidateEndpointRefusesInjection(t *testing.T) {
+	for _, e := range []string{"[fe80::1%x\nallowed-ips=0.0.0.0/0;]:51820", "[fe80::1%eth0]:51820", "vpn.example.org :51820",
+		"vpn.example.org:51820\n", "vpn\texample.org:51820", "vpn.example.org:5182\x7f"} {
+		if err := ValidateEndpoint(e); err == nil {
+			t.Errorf("%q accepted", e)
+		}
+	}
+	for _, e := range []string{"vpn.example.org:51820", "[2001:db8::1]:51820", "192.0.2.1:51820"} {
+		if err := ValidateEndpoint(e); err != nil {
+			t.Errorf("%q: %v", e, err)
+		}
+	}
+}

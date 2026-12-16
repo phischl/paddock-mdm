@@ -14,8 +14,10 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -64,6 +66,15 @@ type Network struct {
 	EncryptionKey func() ([]byte, error)
 	// NewKey creates a WireGuard private key; nil: a random X25519 key.
 	NewKey func() (*ecdh.PrivateKey, error)
+	// Now is the clock of the reactivation retries; nil: time.Now.
+	Now func() time.Time
+}
+
+func (n *Network) now() time.Time {
+	if n.Now == nil {
+		return time.Now()
+	}
+	return n.Now()
 }
 
 // networkSpec is the spec of the network resource: the section with the bundle's device ID and secrets, which the
@@ -93,6 +104,43 @@ func (n *Network) Type() string { return NetworkID }
 type networkRecord struct {
 	Files     map[string]networkFile     `json:"files,omitempty"`
 	WireGuard map[string]wireGuardRecord `json:"wireguard,omitempty"`
+	// PendingCAUpdate and PendingReload are set before a certificate or a keyfile is written or removed and cleared
+	// only after update-ca-certificates or nmcli connection reload succeeded, so that a failed run is retried.
+	PendingCAUpdate bool `json:"pending_update_ca_certificates,omitempty"`
+	PendingReload   bool `json:"pending_connection_reload,omitempty"`
+}
+
+// MsgRecordPathRefused: the record names a file outside the reconciler's directories or a key that is not a profile
+// ID; the entry is dropped from the record and the file is not touched.
+const MsgRecordPathRefused = "record_path_refused"
+
+// sanitize drops the entries of rec that the reconciler could not have written and returns one problem per entry: a
+// file outside its directories or with a name of another form, a WireGuard key not named by a canonical profile ID.
+func sanitize(rec networkRecord) []string {
+	var problems []string
+	for _, path := range slices.Sorted(maps.Keys(rec.Files)) {
+		dir, base := filepath.Split(path)
+		ok := filepath.Clean(path) == path
+		switch rec.Files[path].Kind {
+		case networkKindCA:
+			ok = ok && dir == NetworkCADir+"/" && strings.HasPrefix(base, "net-") && strings.HasSuffix(base, ".crt")
+		case networkKindWiFi, networkKindWireGuard:
+			ok = ok && dir == NetworkConnectionsDir+"/" && strings.HasPrefix(base, "paddock-") && strings.HasSuffix(base, ".nmconnection")
+		default:
+			ok = false
+		}
+		if !ok {
+			delete(rec.Files, path)
+			problems = append(problems, MsgRecordPathRefused+": "+path)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(rec.WireGuard)) {
+		if !canonicalUUID(id) {
+			delete(rec.WireGuard, id)
+			problems = append(problems, MsgRecordPathRefused+": wireguard "+id)
+		}
+	}
+	return problems
 }
 
 type networkFile struct {
@@ -104,7 +152,21 @@ type networkFile struct {
 type wireGuardRecord struct {
 	KeyEpoch  int64  `json:"key_epoch"`
 	PublicKey string `json:"public_key"`
+	// ReactivateNotBefore is set while the profile's active connection has to be brought up with its rewritten
+	// keyfile, and ReactivateAttempts counts the failed attempts (plan M22 decision 99).
+	ReactivateAttempts  int        `json:"reactivate_attempts,omitempty"`
+	ReactivateNotBefore *time.Time `json:"reactivate_not_before,omitempty"`
+	// ReactivateLeftDown records that the agent's own failed up left the connection down, so that a retry brings it
+	// up although it is not active (decision 99 point 5).
+	ReactivateLeftDown bool `json:"reactivate_left_down,omitempty"`
 }
+
+// MsgReactivateFailed: the active connection of a WireGuard profile whose keyfile was rewritten could not be brought
+// up with the new file (plan M22 decision 99).
+const MsgReactivateFailed = "reactivate_failed"
+
+// reactivateBackoff is the wait after the first, second and third failed reactivation; the fourth ends the attempts.
+var reactivateBackoff = []time.Duration{60 * time.Second, 300 * time.Second, 900 * time.Second}
 
 // errNetworkRecord fails the resource without any change: without its record the reconciler cannot tell its own
 // files from others.
@@ -247,12 +309,16 @@ type wantFile struct {
 type networkWant struct {
 	files    map[string]wantFile
 	held     map[string]bool
+	conflict map[string]bool
 	problems []string
 }
 
 // hold keeps the files of a profile as they are and records why.
 func (w *networkWant) hold(profileID, msg string) {
 	w.held[profileID] = true
+	if msg == MsgNameConflict {
+		w.conflict[profileID] = true
+	}
 	w.problems = append(w.problems, msg+": "+profileID)
 }
 
@@ -317,27 +383,48 @@ func (s *secrets) open(id string) ([]byte, error) {
 }
 
 // desired renders the files of the section. keys holds the private key of every WireGuard profile that has one; a
-// profile without one gets a file with nil data when its keyfile is due.
+// profile without one gets a file with nil data when its keyfile is due. Every hold is decided before anything is
+// rendered, so that no entry is written next to a held one it depends on.
 func (n *Network) desired(s networkSpec, rec networkRecord, missingCA []string, keys map[string][]byte) networkWant {
-	w := networkWant{files: map[string]wantFile{}, held: map[string]bool{}}
+	w := networkWant{files: map[string]wantFile{}, held: map[string]bool{}, conflict: map[string]bool{}}
 	sec := &secrets{n: n, b: bundle.Bundle{DeviceID: s.DeviceID, Secrets: s.Secrets}}
-	// kept are the certificates that held wpa_eap profiles keep although the bundle no longer carries them (decision
-	// 89); another CA of the same name must not replace one under the keyfile that names it.
-	kept := map[string]bool{}
 	for _, id := range missingCA {
 		w.hold(id, MsgCACertificateMissing)
-		i := slices.IndexFunc(s.Network.WiFi, func(wifi bundle.NetworkWiFi) bool { return wifi.ID == id })
-		for path, f := range rec.Files {
-			if f.Kind == networkKindCA && f.ProfileID == s.Network.WiFi[i].EAP.CACertificateID {
-				kept[path] = true
-			}
+	}
+	psks := map[string][]byte{}
+	for _, wifi := range s.Network.WiFi {
+		if w.held[wifi.ID] || wifi.PSKSecretID == "" {
+			continue
+		}
+		v, msg := openValue(sec, wifi.PSKSecretID, validPSK)
+		if msg != "" {
+			w.hold(wifi.ID, msg)
+			continue
+		}
+		psks[wifi.ID] = v
+	}
+	preshared := map[string][]byte{}
+	for _, g := range s.Network.WireGuard {
+		if g.Address == "" || g.Peer.PresharedKeySecretID == "" {
+			continue
+		}
+		v, msg := openValue(sec, g.Peer.PresharedKeySecretID, func(v []byte) bool { return bundle.ValidWireGuardKey(string(v)) })
+		if msg != "" {
+			w.hold(g.ID, msg)
+			continue
+		}
+		preshared[g.ID] = v
+	}
+
+	// Every entry claims the files and the interface it would get, and a held entry also the files it has (a rename
+	// while held must not hand them to another entry) and, for wpa_eap, the certificate it keeps (decisions 89 and
+	// 94). Two claims on one name hold every claimant.
+	claims := map[string][]string{}
+	claim := func(name, id string) {
+		if !slices.Contains(claims[name], id) {
+			claims[name] = append(claims[name], id)
 		}
 	}
-	cas := map[string]bundle.NetworkCA{}
-	// Every entry claims the files and the interface it has or would get, also a held one (decision 94); two
-	// claims on one name hold both entries.
-	claims := map[string][]string{}
-	claim := func(name, id string) { claims[name] = append(claims[name], id) }
 	for _, c := range s.Network.CACertificates {
 		claim(caPath(c.Name), c.ID)
 	}
@@ -350,72 +437,62 @@ func (n *Network) desired(s networkSpec, rec networkRecord, missingCA []string, 
 			claim("interface "+bundle.WireGuardInterfaceName(g.ID), g.ID)
 		}
 	}
-	add := func(path string, f wantFile) { w.files[path] = f }
-	for _, c := range s.Network.CACertificates {
-		cas[c.ID] = c
-		pem := c.PEM
-		if !strings.HasSuffix(pem, "\n") {
-			pem += "\n"
-		}
-		if kept[caPath(c.Name)] {
-			w.hold(c.ID, MsgNameConflict)
-			continue
-		}
-		add(caPath(c.Name), wantFile{data: []byte(pem), mode: 0o644, profileID: c.ID, kind: networkKindCA})
-	}
+	keptCA := map[string]bool{}
 	for _, wifi := range s.Network.WiFi {
-		if w.held[wifi.ID] {
-			continue
+		if w.held[wifi.ID] && wifi.EAP != nil {
+			keptCA[wifi.EAP.CACertificateID] = true
 		}
-		if wifi.EAP != nil && w.held[wifi.EAP.CACertificateID] {
-			w.hold(wifi.ID, MsgNameConflict)
-			continue
-		}
-		var psk []byte
-		if wifi.PSKSecretID != "" {
-			v, msg := openValue(sec, wifi.PSKSecretID, validPSK)
-			if msg != "" {
-				w.hold(wifi.ID, msg)
-				continue
-			}
-			psk = v
-		}
-		ca := ""
-		if wifi.EAP != nil {
-			ca = caPath(cas[wifi.EAP.CACertificateID].Name)
-		}
-		add(keyfilePath(wifi.Name), wantFile{data: renderWiFi(s.DeviceID, wifi, psk, ca), mode: 0o600, profileID: wifi.ID, kind: networkKindWiFi})
 	}
-	for _, g := range s.Network.WireGuard {
-		if g.Address == "" {
-			continue
+	for _, path := range slices.Sorted(maps.Keys(rec.Files)) {
+		if f := rec.Files[path]; w.held[f.ProfileID] || (f.Kind == networkKindCA && keptCA[f.ProfileID]) {
+			claim(path, f.ProfileID)
 		}
-		var preshared []byte
-		if id := g.Peer.PresharedKeySecretID; id != "" {
-			v, msg := openValue(sec, id, func(v []byte) bool { return bundle.ValidWireGuardKey(string(v)) })
-			if msg != "" {
-				w.hold(g.ID, msg)
-				continue
-			}
-			preshared = v
-		}
-		f := wantFile{mode: 0o600, profileID: g.ID, kind: networkKindWireGuard}
-		if priv := keys[g.ID]; priv != nil {
-			f.data = renderWireGuard(s.DeviceID, g, priv, preshared)
-		}
-		add(keyfilePath(g.Name), f)
 	}
-	for _, path := range slices.Sorted(maps.Keys(claims)) {
-		if ids := claims[path]; len(ids) > 1 {
+	for _, name := range slices.Sorted(maps.Keys(claims)) {
+		if ids := claims[name]; len(ids) > 1 {
 			for _, id := range ids {
 				w.hold(id, MsgNameConflict)
 			}
 		}
 	}
-	for path, f := range w.files {
-		if w.held[f.profileID] {
-			delete(w.files, path)
+	for _, wifi := range s.Network.WiFi {
+		if !w.held[wifi.ID] && wifi.EAP != nil && w.held[wifi.EAP.CACertificateID] {
+			w.hold(wifi.ID, MsgNameConflict)
 		}
+	}
+
+	cas := map[string]bundle.NetworkCA{}
+	for _, c := range s.Network.CACertificates {
+		cas[c.ID] = c
+		if w.held[c.ID] {
+			continue
+		}
+		pem := c.PEM
+		if !strings.HasSuffix(pem, "\n") {
+			pem += "\n"
+		}
+		w.files[caPath(c.Name)] = wantFile{data: []byte(pem), mode: 0o644, profileID: c.ID, kind: networkKindCA}
+	}
+	for _, wifi := range s.Network.WiFi {
+		if w.held[wifi.ID] {
+			continue
+		}
+		ca := ""
+		if wifi.EAP != nil {
+			ca = caPath(cas[wifi.EAP.CACertificateID].Name)
+		}
+		w.files[keyfilePath(wifi.Name)] = wantFile{data: renderWiFi(s.DeviceID, wifi, psks[wifi.ID], ca), mode: 0o600, profileID: wifi.ID,
+			kind: networkKindWiFi}
+	}
+	for _, g := range s.Network.WireGuard {
+		if g.Address == "" || w.held[g.ID] {
+			continue
+		}
+		f := wantFile{mode: 0o600, profileID: g.ID, kind: networkKindWireGuard}
+		if priv := keys[g.ID]; priv != nil {
+			f.data = renderWireGuard(s.DeviceID, g, priv, preshared[g.ID])
+		}
+		w.files[keyfilePath(g.Name)] = f
 	}
 	slices.Sort(w.problems)
 	w.problems = slices.Compact(w.problems)
@@ -594,6 +671,9 @@ func (n *Network) Plan(_ context.Context, r bundle.Resource) ([]string, error) {
 		return nil, err
 	}
 	var out []string
+	for _, p := range sanitize(rec) {
+		out = append(out, "network drop "+strings.TrimPrefix(p, MsgRecordPathRefused+": "))
+	}
 	keys := n.currentKeys(s, rec)
 	w := n.desired(s, rec, missing, keys)
 	for _, g := range s.Network.WireGuard {
@@ -601,16 +681,43 @@ func (n *Network) Plan(_ context.Context, r bundle.Resource) ([]string, error) {
 			out = append(out, "network key "+g.ID)
 		}
 	}
+	prior := map[string]bool{}
+	for _, f := range rec.Files {
+		if f.Kind == networkKindWireGuard {
+			prior[f.ProfileID] = true
+		}
+	}
+	reactivate := map[string]bool{}
 	for _, path := range slices.Sorted(maps.Keys(w.files)) {
-		if !n.fileIsWanted(path, w.files[path]) {
+		if f := w.files[path]; !n.fileIsWanted(path, f) {
 			out = append(out, "network write "+path)
+			// Plan reads no connection state: a rewritten WireGuard keyfile would be reactivated if its connection is
+			// active (decision 99 point 9).
+			reactivate[f.profileID] = f.kind == networkKindWireGuard && prior[f.profileID]
+		}
+	}
+	now := n.now()
+	for id, r := range rec.WireGuard {
+		if r.ReactivateNotBefore != nil && !now.Before(*r.ReactivateNotBefore) {
+			reactivate[id] = true
 		}
 	}
 	for _, path := range stale(s, rec, w) {
 		out = append(out, "network remove "+path)
 	}
+	for _, g := range s.Network.WireGuard {
+		if reactivate[g.ID] {
+			out = append(out, "reactivate connection paddock-"+g.Name)
+		}
+	}
 	for _, id := range staleKeys(s, rec) {
 		out = append(out, "network remove "+wireGuardKeyPath(id))
+	}
+	if rec.PendingReload {
+		out = append(out, "network nmcli connection reload")
+	}
+	if rec.PendingCAUpdate {
+		out = append(out, "network update-ca-certificates")
 	}
 	if len(out) == 0 {
 		return nil, problemsErr(w.problems)
@@ -619,7 +726,8 @@ func (n *Network) Plan(_ context.Context, r bundle.Resource) ([]string, error) {
 }
 
 // Apply implements Reconciler: keys, certificates and keyfiles, then update-ca-certificates and nmcli connection
-// reload. A held profile keeps its files and fails the resource after everything else was applied.
+// reload, then the reactivation of active WireGuard connections whose keyfile was rewritten (decision 99). A held
+// profile keeps its files and fails the resource after everything else was applied.
 func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 	s, missing, err := n.spec(r)
 	if err != nil {
@@ -633,12 +741,45 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 	if found {
 		saved, _ = json.Marshal(rec)
 	}
+	now := n.now()
 	changed := false
 	var errs []error
+	for _, p := range sanitize(rec) {
+		errs = append(errs, errors.New(p))
+	}
+	// The active connections are read once, before the first write (decision 99 point 1): only a connection that was
+	// active before the pass is reactivated, and only a recorded WireGuard connection is ever brought down.
+	prior := map[string]bool{}
+	for _, f := range rec.Files {
+		if f.Kind == networkKindWireGuard {
+			prior[f.ProfileID] = true
+		}
+	}
 	keys := n.currentKeys(s, rec)
 	// A held profile keeps its key as it is, also a missing or replaced one (decision 92): a new key would stop the
 	// keyfile it keeps from working.
-	held := n.desired(s, rec, missing, keys).held
+	w0 := n.desired(s, rec, missing, keys)
+	held := w0.held
+	needList := false
+	for _, g := range s.Network.WireGuard {
+		needList = needList || (keys[g.ID] == nil && !held[g.ID] && prior[g.ID])
+	}
+	for path, f := range w0.files {
+		needList = needList || (f.kind == networkKindWireGuard && prior[f.profileID] && !n.fileIsWanted(path, f))
+	}
+	for _, path := range stale(s, rec, w0) {
+		needList = needList || rec.Files[path].Kind == networkKindWireGuard
+	}
+	var active []string
+	activeKnown := false
+	if needList {
+		out, exit, err := n.Sys.Nmcli(ctx, "-t", "-f", "UUID", "connection", "show", "--active")
+		if err != nil || exit != 0 {
+			errs = append(errs, fmt.Errorf("nmcli active connections: exit %d: %v", exit, err))
+		} else {
+			active, activeKnown = strings.Fields(out), true
+		}
+	}
 	for _, g := range s.Network.WireGuard {
 		if keys[g.ID] != nil || held[g.ID] {
 			continue
@@ -661,12 +802,31 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 		f := w.files[path]
 		sum := sha256.Sum256(f.data)
 		rec.Files[path] = networkFile{ProfileID: f.profileID, Kind: f.kind, SHA256: hex.EncodeToString(sum[:])}
+		if f.kind == networkKindWireGuard && prior[f.profileID] && slices.Contains(active, connectionUUID(s.DeviceID, f.profileID)) {
+			r := rec.WireGuard[f.profileID]
+			r.ReactivateAttempts, r.ReactivateNotBefore, r.ReactivateLeftDown = 0, &now, false
+			rec.WireGuard[f.profileID] = r
+		}
 	}
-	// The record lists a file before it is written, so that it is always known as Paddock's.
+	for _, g := range s.Network.WireGuard {
+		if r, ok := rec.WireGuard[g.ID]; ok && r.ReactivateNotBefore != nil && (g.Address == "" || w.conflict[g.ID]) {
+			r.ReactivateAttempts, r.ReactivateNotBefore, r.ReactivateLeftDown = 0, nil, false
+			rec.WireGuard[g.ID] = r
+		}
+	}
+	gone := stale(s, rec, w)
+	for _, path := range append(slices.Clone(writes), gone...) {
+		if rec.Files[path].Kind == networkKindCA {
+			rec.PendingCAUpdate = true
+		} else {
+			rec.PendingReload = true
+		}
+	}
+	// The record lists a file, the command it needs and a due reactivation before the file is written, so that the
+	// file is always known as Paddock's and the commands are completed after a failure or a crash.
 	if err := n.saveRecord(rec, &saved); err != nil {
 		return errorResult(r.ID, err)
 	}
-	caChanged, connChanged := false, false
 	write := func(kind string) {
 		for _, path := range writes {
 			if f := w.files[path]; (f.kind == networkKindCA) == (kind == networkKindCA) {
@@ -675,26 +835,31 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 					continue
 				}
 				changed = true
-				if kind == networkKindCA {
-					caChanged = true
-				} else {
-					connChanged = true
-				}
 			}
 		}
 	}
-	gone := stale(s, rec, w)
 	write(networkKindCA)
-	removed, err := n.removeConnections(ctx, s.DeviceID, rec, gone)
+	write(networkKindWiFi)
+	removed, err := n.removeConnections(ctx, s.DeviceID, rec, gone, w, active, activeKnown)
 	if err != nil {
 		errs = append(errs, err)
 	}
-	connChanged = connChanged || removed
-	write(networkKindWiFi)
-	if connChanged {
+	changed = changed || removed
+	reloadFailed := false
+	if rec.PendingReload {
 		changed = true
 		if out, exit, err := n.Sys.Nmcli(ctx, "connection", "reload"); err != nil || exit != 0 {
 			errs = append(errs, fmt.Errorf("nmcli connection reload: exit %d: %s %v", exit, lastLine(out), err))
+			reloadFailed = true
+		} else {
+			rec.PendingReload = false
+		}
+	}
+	if !reloadFailed {
+		if done, err := n.reactivate(ctx, s.DeviceID, rec, now); err != nil {
+			errs = append(errs, err)
+		} else if done {
+			changed = true
 		}
 	}
 	for _, path := range gone {
@@ -706,11 +871,14 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 			continue
 		}
 		delete(rec.Files, path)
-		caChanged, changed = true, true
+		changed = true
 	}
-	if caChanged {
+	if rec.PendingCAUpdate {
+		changed = true
 		if out, exit, err := n.Sys.UpdateCACertificates(ctx); err != nil || exit != 0 {
 			errs = append(errs, fmt.Errorf("update-ca-certificates: exit %d: %s %v", exit, lastLine(out), err))
+		} else {
+			rec.PendingCAUpdate = false
 		}
 	}
 	for _, id := range staleKeys(s, rec) {
@@ -736,6 +904,70 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 	return Result{ID: r.ID, Status: Changed}
 }
 
+// reactivate brings up, with its new keyfile, every WireGuard connection whose reactivation is due (decision 99):
+// `nmcli --wait 30 connection up uuid`, never a down. The active connections are read again after the reload; the
+// first rule that matches decides: the connection is active → up; it is not and the agent's own failed up left it
+// down → up; otherwise the user or NetworkManager ended it, and the pending state is cleared without an up. A failure
+// is retried after 60, 300 and 900 seconds; the fourth ends the attempts. done reports a successful up or a cleared
+// state.
+func (n *Network) reactivate(ctx context.Context, deviceID string, rec networkRecord, now time.Time) (done bool, err error) {
+	var errs []error
+	list := func() ([]string, error) {
+		out, exit, err := n.Sys.Nmcli(ctx, "-t", "-f", "UUID", "connection", "show", "--active")
+		if err != nil || exit != 0 {
+			return nil, fmt.Errorf("nmcli active connections: exit %d: %v", exit, err)
+		}
+		return strings.Fields(out), nil
+	}
+	var active []string
+	listed := false
+	for _, id := range slices.Sorted(maps.Keys(rec.WireGuard)) {
+		r := rec.WireGuard[id]
+		if r.ReactivateNotBefore == nil {
+			continue
+		}
+		if now.Before(*r.ReactivateNotBefore) {
+			errs = append(errs, errors.New(MsgReactivateFailed+": "+id))
+			continue
+		}
+		if !listed {
+			l, err := list()
+			if err != nil {
+				return done, errors.Join(append(errs, err)...)
+			}
+			active, listed = l, true
+		}
+		u := connectionUUID(deviceID, id)
+		if !slices.Contains(active, u) && !r.ReactivateLeftDown {
+			r.ReactivateAttempts, r.ReactivateNotBefore, r.ReactivateLeftDown = 0, nil, false
+			rec.WireGuard[id], done = r, true
+			continue
+		}
+		if _, exit, cerr := n.Sys.Nmcli(ctx, "--wait", "30", "connection", "up", "uuid", u); cerr == nil && exit == 0 {
+			r.ReactivateAttempts, r.ReactivateNotBefore, r.ReactivateLeftDown = 0, nil, false
+			done = true
+		} else {
+			errs = append(errs, errors.New(MsgReactivateFailed+": "+id))
+			// Whether the failed replacement itself left the connection down decides whether a retry may bring it
+			// up although it is not active then.
+			after, lerr := list()
+			if lerr != nil {
+				errs = append(errs, lerr)
+			}
+			r.ReactivateLeftDown = lerr == nil && !slices.Contains(after, u)
+			r.ReactivateAttempts++
+			if r.ReactivateAttempts > len(reactivateBackoff) {
+				r.ReactivateAttempts, r.ReactivateNotBefore, r.ReactivateLeftDown = 0, nil, false
+			} else {
+				next := now.Add(reactivateBackoff[r.ReactivateAttempts-1])
+				r.ReactivateNotBefore = &next
+			}
+		}
+		rec.WireGuard[id] = r
+	}
+	return done, errors.Join(errs...)
+}
+
 // createKey replaces the key file of g with a new X25519 key and records the bundle's epoch (ADR 0066 decision 2).
 // Errors never carry key material.
 func (n *Network) createKey(rec networkRecord, g bundle.NetworkWireGuard) ([]byte, error) {
@@ -751,30 +983,33 @@ func (n *Network) createKey(rec networkRecord, g bundle.NetworkWireGuard) ([]byt
 	if err := n.Sys.WritePrivateFile(wireGuardKeyPath(g.ID), []byte(base64.StdEncoding.EncodeToString(priv)+"\n")); err != nil {
 		return nil, fmt.Errorf("wireguard key %s: %w", g.ID, err)
 	}
-	rec.WireGuard[g.ID] = wireGuardRecord{KeyEpoch: g.KeyEpoch, PublicKey: base64.StdEncoding.EncodeToString(k.PublicKey().Bytes())}
+	r := rec.WireGuard[g.ID]
+	r.KeyEpoch, r.PublicKey = g.KeyEpoch, base64.StdEncoding.EncodeToString(k.PublicKey().Bytes())
+	rec.WireGuard[g.ID] = r
 	return priv, nil
 }
 
-// removeConnections removes the stale keyfiles of gone; an active WireGuard connection is brought down first, by
-// the UUID Paddock gave it, and a keyfile whose connection could not be brought down stays for the next pass.
-func (n *Network) removeConnections(ctx context.Context, deviceID string, rec networkRecord, gone []string) (bool, error) {
-	var active []string
-	listed := false
-	removed := false
+// removeConnections removes the stale keyfiles of gone. An active WireGuard connection is brought down first, by the
+// UUID Paddock gave it, unless its profile only moved to another keyfile (a rename): that connection is reactivated
+// instead (decision 99). A keyfile whose connection could not be brought down stays for the next pass.
+func (n *Network) removeConnections(ctx context.Context, deviceID string, rec networkRecord, gone []string, w networkWant, active []string,
+	activeKnown bool) (removed bool, err error) {
+	renamed := map[string]bool{}
+	for _, f := range w.files {
+		if f.kind == networkKindWireGuard {
+			renamed[f.profileID] = true
+		}
+	}
 	var errs []error
 	for _, path := range gone {
 		f := rec.Files[path]
 		if f.Kind == networkKindCA {
 			continue
 		}
-		if f.Kind == networkKindWireGuard {
-			if !listed {
-				out, exit, err := n.Sys.Nmcli(ctx, "-t", "-f", "UUID", "connection", "show", "--active")
-				if err != nil || exit != 0 {
-					errs = append(errs, fmt.Errorf("nmcli active connections: exit %d: %v", exit, err))
-					continue
-				}
-				listed, active = true, strings.Fields(out)
+		if f.Kind == networkKindWireGuard && !renamed[f.ProfileID] {
+			if !activeKnown {
+				errs = append(errs, fmt.Errorf("network %s: the active connections are unknown", path))
+				continue
 			}
 			if u := connectionUUID(deviceID, f.ProfileID); slices.Contains(active, u) {
 				if out, exit, err := n.Sys.Nmcli(ctx, "connection", "down", "uuid", u); err != nil || exit != 0 {

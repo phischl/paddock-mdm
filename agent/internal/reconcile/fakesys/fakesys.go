@@ -129,8 +129,12 @@ type System struct {
 	// PrivateDirs are the directories WritePrivateFile created, with their mode (0700).
 	PrivateDirs map[string]fs.FileMode
 	// ActiveConnections are the UUIDs of the NetworkManager connections that are active; `nmcli connection down uuid
-	// <uuid>` removes one. FailCmd "nmcli connection reload" fails that call.
+	// <uuid>` removes one, `nmcli --wait 30 connection up uuid <uuid>` adds one. FailCmd "nmcli connection reload"
+	// fails that call.
 	ActiveConnections []string
+	// NmcliHook, when set, is called by Nmcli with the command line after the call, with the lock held: it may change
+	// ActiveConnections but must not call methods of System.
+	NmcliHook func(cmd string)
 }
 
 // OutputReply is a scripted Output answer: Data with Exit (non-zero: a *reconcile.ExitError), or Err.
@@ -784,12 +788,16 @@ func (s *System) UpdateCACertificates(context.Context) (string, int, error) {
 }
 
 // Nmcli implements reconcile.System: every call is logged ("nmcli <args>"); `-t -f UUID connection show --active`
-// lists ActiveConnections, `connection down uuid <uuid>` removes one; FailCmd makes a call fail.
+// lists ActiveConnections, `connection down uuid <uuid>` removes one, `--wait 30 connection up uuid <uuid>` adds one;
+// FailCmd makes a call fail.
 func (s *System) Nmcli(_ context.Context, args ...string) (string, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cmd := "nmcli " + strings.Join(args, " ")
 	s.Calls = append(s.Calls, cmd)
+	if s.NmcliHook != nil {
+		defer s.NmcliHook(cmd)
+	}
 	if cmd == s.FailCmd {
 		return "Error: failed\n", 1, nil
 	}
@@ -802,6 +810,8 @@ func (s *System) Nmcli(_ context.Context, args ...string) (string, int, error) {
 		return out.String(), 0, nil
 	case len(args) == 4 && args[0] == "connection" && args[1] == "down" && args[2] == "uuid":
 		s.ActiveConnections = slices.DeleteFunc(s.ActiveConnections, func(u string) bool { return u == args[3] })
+	case len(args) == 6 && args[2] == "connection" && args[3] == "up" && args[4] == "uuid" && !slices.Contains(s.ActiveConnections, args[5]):
+		s.ActiveConnections = append(s.ActiveConnections, args[5])
 	}
 	return "", 0, nil
 }

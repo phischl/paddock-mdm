@@ -117,6 +117,13 @@ func ValidWireGuardKey(s string) bool {
 
 // ValidateEndpoint checks a WireGuard endpoint: host:port with a DNS name or an IP address and a port of 1 to 65535.
 func ValidateEndpoint(s string) error {
+	// The agent writes the endpoint into a NetworkManager keyfile: a control character or a space could end the value
+	// there (PDK-1188 review 3).
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] == 0x7f {
+			return errors.New("endpoint must not contain spaces or control characters")
+		}
+	}
 	host, port, err := net.SplitHostPort(s)
 	if err != nil {
 		return errors.New("endpoint must be host:port")
@@ -124,7 +131,9 @@ func ValidateEndpoint(s string) error {
 	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 || strconv.Itoa(p) != port {
 		return errors.New("endpoint port must be 1 to 65535")
 	}
-	if _, err := netip.ParseAddr(host); err != nil && !ValidDNSName(host) {
+	if a, err := netip.ParseAddr(host); err == nil && a.Zone() != "" {
+		return errors.New("endpoint host must not carry an IPv6 zone")
+	} else if err != nil && !ValidDNSName(host) {
 		return errors.New("endpoint host must be a DNS name or an IP address")
 	}
 	return nil

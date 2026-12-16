@@ -113,6 +113,8 @@ func TestValidateWireGuard(t *testing.T) {
 		"ipv6 dns":                   {func(w *WireGuard) { w.DNS = []string{"fd00::53"} }, `dns: "fd00::53" is not an IPv4 address`},
 		"ipv4 dns":                   {func(w *WireGuard) { w.DNS = []string{"10.0.0.1"} }, ""},
 		"split default route manual": {func(w *WireGuard) { w.Peer.AllowedIPs = []string{"0.0.0.0/1", "128.0.0.0/1"} }, ""},
+		"endpoint zone":              {func(w *WireGuard) { w.Peer.Endpoint = "[fe80::1%eth0]:51820" }, "IPv6 zone"},
+		"endpoint newline":           {func(w *WireGuard) { w.Peer.Endpoint = "vpn.example.org:51820\nx=y" }, "control characters"},
 		"gateway key":                {func(w *WireGuard) { w.Peer.PublicKey = "short" }, "32 bytes"},
 	}
 	for name, tc := range cases {
