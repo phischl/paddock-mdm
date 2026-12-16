@@ -13,7 +13,6 @@ import (
 	"github.com/phischl/paddock-mdm/pkg/bundle"
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
 	"github.com/phischl/paddock-mdm/server/internal/app"
-	"github.com/phischl/paddock-mdm/server/internal/platform/httpx"
 	"github.com/phischl/paddock-mdm/server/internal/problem"
 	"github.com/phischl/paddock-mdm/server/internal/transport/http/admin/adminapi"
 	"github.com/phischl/paddock-mdm/server/internal/transport/http/admin/listing"
@@ -39,8 +38,10 @@ var networkBodies = map[string]func() any{
 }
 
 // refuseUnknownNetworkFields answers 422 invalid_request for a network profile body with a field the contract does
-// not have; every other body passes unchanged, and a body that is not valid JSON is left to the generated handler.
-func refuseUnknownNetworkFields(next http.Handler) http.Handler {
+// not have, and 400 for a body that cannot be read; every other body passes unchanged, and a body that is not valid
+// JSON is left to the generated handler. Both answers go through rejected, so each is audited exactly once and the
+// runner's role and step-up checks come first: an org_operator gets 403 forbidden before the body is looked at.
+func (s *server) refuseUnknownNetworkFields(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		target, ok := networkBodies[r.Pattern]
 		if !ok {
@@ -49,13 +50,13 @@ func refuseUnknownNetworkFields(next http.Handler) http.Handler {
 		}
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
-			httpx.WriteProblem(w, r, problem.InvalidRequest.WithDetail("body cannot be read"))
+			s.rejected(w, r, problem.InvalidRequest.WithDetail("body cannot be read"))
 			return
 		}
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(target()); err != nil && strings.HasPrefix(err.Error(), "json: unknown field") {
-			httpx.WriteProblem(w, r, problem.InvalidRequestUnprocessed.WithDetail("body: "+strings.TrimPrefix(err.Error(), "json: ")))
+			s.rejected(w, r, problem.InvalidRequestUnprocessed.WithDetail("body: "+strings.TrimPrefix(err.Error(), "json: ")))
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(raw))

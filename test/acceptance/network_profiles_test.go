@@ -85,9 +85,11 @@ func networkItemCases(code, collection, method string, success int, create func(
 	return []auditCase{
 		{"success", func(t *testing.T, w *auditWorld) {
 			s := adminStepper(adminUser(t, "a3-net"))
+			// The body's own references are created first, so their cleanup runs after the profile's.
+			b := body(t)
 			path := create(t, s)
 			s.stepUp(t)
-			res := call(t, s.Portal, method, path, body(t))
+			res := call(t, s.Portal, method, path, b)
 			expectStatus(t, res, success, "")
 			expectOneEvent(t, w.alice, res.RequestID, code, "success")
 		}},
@@ -134,6 +136,22 @@ func networkCreateCases(collection string, valid, invalid func(t *testing.T) any
 			expectStatus(t, res, http.StatusForbidden, "forbidden")
 			expectOneEvent(t, w.alice, res.RequestID, "network_profile.created", "denied")
 		}},
+		{"unknown field", func(t *testing.T, w *auditWorld) {
+			s := adminStepper(adminUser(t, "a3-net"))
+			body := valid(t).(map[string]any)
+			body["unexpected_field"] = "x"
+			s.stepUp(t)
+			res := call(t, s.Portal, http.MethodPost, collection, body)
+			expectStatus(t, res, http.StatusUnprocessableEntity, "invalid_request")
+			expectOneEvent(t, w.alice, res.RequestID, "network_profile.created", "failure")
+		}},
+		{"wrong role with an unknown field", func(t *testing.T, w *auditWorld) {
+			body := valid(t).(map[string]any)
+			body["unexpected_field"] = "x"
+			res := call(t, w.bob, http.MethodPost, collection, body)
+			expectStatus(t, res, http.StatusForbidden, "forbidden")
+			expectOneEvent(t, w.alice, res.RequestID, "network_profile.created", "denied")
+		}},
 		{"no step-up", func(t *testing.T, w *auditWorld) {
 			res := call(t, login(t, env.Alice), http.MethodPost, collection, valid(t))
 			expectStatus(t, res, http.StatusForbidden, "step_up_required")
@@ -149,6 +167,25 @@ func newCA(t *testing.T, s stepper) string {
 func newEAP(t *testing.T, s stepper) string {
 	ca := strings.TrimPrefix(newCA(t, s), networkCAs+"/")
 	return createNetwork(t, s, networkWiFi, eapBody("a3-wifi", ca))
+}
+
+// gateCAID creates a CA certificate with a fresh administrator and returns its ID; it is deleted when the test ends.
+func gateCAID(t *testing.T) string {
+	return strings.TrimPrefix(newCA(t, adminStepper(adminUser(t, "a3-net"))), networkCAs+"/")
+}
+
+// gateSecretID creates a configuration secret with a fresh administrator and returns its ID; it is deleted when the
+// test ends.
+func gateSecretID(t *testing.T) string {
+	t.Helper()
+	s := adminStepper(adminUser(t, "a3-net"))
+	s.stepUp(t)
+	res := call(t, s.Portal, http.MethodPost, "/api/v1/config-secrets",
+		map[string]any{"name": networkName("a3-psk"), "value": base64.StdEncoding.EncodeToString([]byte("a3-gate-value"))})
+	expectStatus(t, res, http.StatusCreated, "")
+	id := responseID(t, res).String()
+	deleteSourceOnCleanup(t, s.Portal, s.stepUp, "/api/v1/config-secrets/"+id)
+	return id
 }
 
 func newWireGuard(t *testing.T, s stepper) string {
@@ -167,14 +204,14 @@ var networkAuditCases = map[string][]auditCase{
 	"DELETE /api/v1/network/ca-certificates/{id}": networkItemCases("network_profile.deleted", networkCAs,
 		http.MethodDelete, http.StatusNoContent, newCA, func(*testing.T) any { return nil }),
 	"POST /api/v1/network/wifi-profiles": networkCreateCases(networkWiFi,
-		func(t *testing.T) any { return eapBody("a3-wifi", uuid.NewString()) },
+		func(t *testing.T) any { return eapBody("a3-wifi", gateCAID(t)) },
 		func(*testing.T) any {
 			return map[string]any{"name": networkName("a3-wifi"), "ssid": "Gate", "security": "wpa_psk"}
 		}),
 	"PUT /api/v1/network/wifi-profiles/{id}": networkItemCases("network_profile.updated", networkWiFi, http.MethodPut,
-		http.StatusOK, newEAP, func(*testing.T) any {
+		http.StatusOK, newEAP, func(t *testing.T) any {
 			return map[string]any{"name": networkName("a3-wifi"), "ssid": "Gate", "security": "wpa_psk",
-				"psk_secret_id": uuid.NewString()}
+				"psk_secret_id": gateSecretID(t)}
 		}),
 	"DELETE /api/v1/network/wifi-profiles/{id}": networkItemCases("network_profile.deleted", networkWiFi,
 		http.MethodDelete, http.StatusNoContent, newEAP, func(*testing.T) any { return nil }),
@@ -217,7 +254,7 @@ func TestNetworkProfiles(t *testing.T) {
 		}{
 			"wpa_psk without secret": {networkWiFi, map[string]any{"name": networkName("w"), "ssid": "Gate", "security": "wpa_psk"}},
 			"wpa_eap with a password": {networkWiFi, map[string]any{"name": networkName("w"), "ssid": "Gate", "security": "wpa_eap",
-				"eap": map[string]any{"method": "peap", "ca_certificate_id": uuid.NewString(), "domain_suffix_match": "radius.example.org",
+				"eap": map[string]any{"method": "peap", "ca_certificate_id": gateCAID(t), "domain_suffix_match": "radius.example.org",
 					"password": "stored"}}},
 			"SSID of 33 bytes": {networkWiFi, map[string]any{"name": networkName("w"), "ssid": strings.Repeat("s", 33),
 				"security": "wpa_psk", "psk_secret_id": secret}},
@@ -230,6 +267,17 @@ func TestNetworkProfiles(t *testing.T) {
 			collection string
 			body       map[string]any
 		}{networkWireGuard, full}
+		split := wireGuardBody("split")
+		split["autoconnect"] = true
+		split["peer"].(map[string]any)["allowed_ips"] = []string{"0.0.0.0/1", "128.0.0.0/1"}
+		refused["split default route with autoconnect"] = struct {
+			collection string
+			body       map[string]any
+		}{networkWireGuard, split}
+		refused["SSID with a newline"] = struct {
+			collection string
+			body       map[string]any
+		}{networkWiFi, map[string]any{"name": networkName("w"), "ssid": "Gate\n", "security": "wpa_psk", "psk_secret_id": secret}}
 		for name, tc := range refused {
 			admin.stepUp(t)
 			res := call(t, admin.Portal, http.MethodPost, tc.collection, tc.body)

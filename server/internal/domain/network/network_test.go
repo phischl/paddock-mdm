@@ -65,6 +65,8 @@ func TestValidateWiFi(t *testing.T) {
 		"eap":                {WiFi{Name: "office", SSID: "Office", Security: "wpa_eap", EAP: eap()}, ""},
 		"eap ca not a uuid": {WiFi{Name: "office", SSID: "Office", Security: "wpa_eap",
 			EAP: &bundle.NetworkEAP{Method: "peap", CACertificateID: "x", DomainSuffixMatch: "example.org"}}, "UUID"},
+		"ssid newline":  {WiFi{Name: "office", SSID: "Office\n", Security: "wpa_psk", PSKSecretID: &secret}, "control characters"},
+		"ssid del":      {WiFi{Name: "office", SSID: "Office\x7f", Security: "wpa_psk", PSKSecretID: &secret}, "control characters"},
 		"ssid 33 bytes": {WiFi{Name: "office", SSID: strings.Repeat("ä", 16) + "s", Security: "wpa_psk", PSKSecretID: &secret}, "1 to 32 bytes"},
 		"name":          {WiFi{Name: "-office", SSID: "Office", Security: "wpa_psk", PSKSecretID: &secret}, "name"},
 	}
@@ -99,7 +101,14 @@ func TestValidateWireGuard(t *testing.T) {
 			"autoconnect must be false"},
 		"ipv6 default route auto": {func(w *WireGuard) { w.Peer.AllowedIPs, w.Autoconnect = []string{"::/0"}, true },
 			"autoconnect must be false"},
-		"gateway key": {func(w *WireGuard) { w.Peer.PublicKey = "short" }, "32 bytes"},
+		"split ipv4 default route auto": {func(w *WireGuard) {
+			w.Peer.AllowedIPs, w.Autoconnect = []string{"0.0.0.0/1", "128.0.0.0/1"}, true
+		}, "autoconnect must be false"},
+		"split ipv6 default route auto": {func(w *WireGuard) {
+			w.Peer.AllowedIPs, w.Autoconnect = []string{"::/1", "8000::/1"}, true
+		}, "autoconnect must be false"},
+		"split default route manual": {func(w *WireGuard) { w.Peer.AllowedIPs = []string{"0.0.0.0/1", "128.0.0.0/1"} }, ""},
+		"gateway key":                {func(w *WireGuard) { w.Peer.PublicKey = "short" }, "32 bytes"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

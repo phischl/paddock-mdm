@@ -142,14 +142,46 @@ func ValidateAllowedIPs(ips []string) error {
 	return nil
 }
 
-// DefaultRoute reports whether allowed IPs route every IPv4 or IPv6 address (0.0.0.0/0 or ::/0) through the tunnel.
+// DefaultRoute reports whether allowed IPs together route every IPv4 or every IPv6 address through the tunnel: 0.0.0.0/0
+// or ::/0, and also any set that covers the whole family, such as 0.0.0.0/1 with 128.0.0.0/1 (design contract point 8:
+// a profile that connects by itself must never take the device's whole traffic, PDK-1187 review 1).
 func DefaultRoute(ips []string) bool {
+	var prefixes []netip.Prefix
 	for _, s := range ips {
-		if p, err := netip.ParsePrefix(s); err == nil && p.Bits() == 0 {
-			return true
+		if p, err := netip.ParsePrefix(s); err == nil {
+			prefixes = append(prefixes, p.Masked())
 		}
 	}
-	return false
+	return covers(netip.PrefixFrom(netip.IPv4Unspecified(), 0), prefixes) ||
+		covers(netip.PrefixFrom(netip.IPv6Unspecified(), 0), prefixes)
+}
+
+// covers reports whether the prefixes together contain every address of p. It splits p in halves only where a prefix
+// overlaps it, so the work is bounded by the number of prefixes times the address length.
+func covers(p netip.Prefix, prefixes []netip.Prefix) bool {
+	overlaps := false
+	for _, q := range prefixes {
+		if q.Addr().Is4() != p.Addr().Is4() || !q.Overlaps(p) {
+			continue
+		}
+		if q.Bits() <= p.Bits() {
+			return true
+		}
+		overlaps = true
+	}
+	if !overlaps || p.Bits() == p.Addr().BitLen() {
+		return false
+	}
+	low := netip.PrefixFrom(p.Addr(), p.Bits()+1)
+	return covers(low, prefixes) && covers(netip.PrefixFrom(upperHalf(p), p.Bits()+1), prefixes)
+}
+
+// upperHalf is the first address of the upper half of p: p's address with bit p.Bits() set.
+func upperHalf(p netip.Prefix) netip.Addr {
+	b := p.Addr().AsSlice()
+	b[p.Bits()/8] |= 0x80 >> (p.Bits() % 8)
+	a, _ := netip.AddrFromSlice(b)
+	return a
 }
 
 // ParseCACertificate parses exactly one PEM certificate block without other content and requires a CA certificate
@@ -224,6 +256,12 @@ func ValidateSSID(ssid string) error {
 	if len(ssid) < 1 || len(ssid) > MaxSSIDBytes {
 		return fmt.Errorf("ssid must be 1 to %d bytes", MaxSSIDBytes)
 	}
+	// The agent writes the SSID into a NetworkManager keyfile, where a control character could end the value.
+	for i := 0; i < len(ssid); i++ {
+		if ssid[i] < 0x20 || ssid[i] == 0x7f {
+			return errors.New("ssid must not contain control characters")
+		}
+	}
 	return nil
 }
 
@@ -252,7 +290,7 @@ func ValidateWireGuardPeer(p NetworkWireGuardPeer, dns []string, autoconnect boo
 		}
 	}
 	if autoconnect && DefaultRoute(p.AllowedIPs) {
-		return errors.New("autoconnect must be false when peer.allowed_ips contains 0.0.0.0/0 or ::/0")
+		return errors.New("autoconnect must be false when peer.allowed_ips cover every IPv4 or IPv6 address (such as 0.0.0.0/0 or ::/0)")
 	}
 	return nil
 }
