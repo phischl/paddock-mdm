@@ -341,8 +341,22 @@ func TestUnenrollStaleRequestStillRefused(t *testing.T) {
 	layout := paths.Layout{Root: t.TempDir()}
 	d := testUnenrollDeps("")
 	refused := make(chan error, 1)
+	polled := make(chan struct{})
+	advance := d.sleep
+	// The hand-off withdraws an unclaimed request once Pickup has passed on the fake clock, which the fake sleep
+	// reaches within a few hundred real milliseconds; a poller starved that long under host load then found nothing
+	// (PDK-1410). The fake clock therefore stands still until the poller has its answer.
+	d.sleep = func(ctx context.Context, dur time.Duration) error {
+		select {
+		case <-polled:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return advance(ctx, dur)
+	}
 	go func() {
-		for range 5000 {
+		defer close(polled)
+		for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 			// A literal ten minutes, not release.Stale: the test must fail if the stale bound is ever raised.
 			req, err := release.Claim(layout, d.now().Add(10*time.Minute+time.Second))
 			if err != nil || req != nil {
@@ -352,7 +366,6 @@ func TestUnenrollStaleRequestStillRefused(t *testing.T) {
 				refused <- err
 				return
 			}
-			time.Sleep(time.Millisecond)
 		}
 		refused <- nil
 	}()

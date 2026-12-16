@@ -690,6 +690,11 @@
       "completed": "The configuration rollout was completed",
       "stalled": "The current wave of the configuration rollout made no progress for {stall_warning_hours, number} hours: {waiting, number} devices wait for their maintenance window, {awaiting_retry, number} await a successful retry"
     },
+    "network_profile": {
+      "created": "{actor} defined the {kind} network profile {name}",
+      "updated": "{actor} changed the {kind} network profile {name}",
+      "deleted": "{actor} deleted the {kind} network profile {name}"
+    },
     "config_secret": {
       "created": "{actor} stored the configuration secret {name}",
       "rotated": "{actor} replaced the value of the configuration secret {name} (version {version})",

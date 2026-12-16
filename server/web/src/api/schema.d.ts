@@ -2284,6 +2284,163 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/network/ca-certificates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. CA certificates the devices of the organization or of a device group trust and EAP profiles name (plan M22 decisions 25 and 26). A device gets one certificate per name: a device group's over the organization's, the smallest ID among several groups. */
+        get: operations["listNetworkCACertificates"];
+        put?: never;
+        /**
+         * @description Roles: org_admin. Defines the profile; its devices receive it with their next bundle. A body that breaks the
+         *     validation rules, carries an unknown field, or names a device group, configuration secret or CA certificate the
+         *     organization does not have is 422 invalid_request; a name in use in the same scope is 409 name_taken. Needs a
+         *     step-up within the last 5 minutes (403 step_up_required); API tokens never have one. Not available through a
+         *     change request.
+         */
+        post: operations["createNetworkCACertificate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/network/ca-certificates/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. 404 not_found when it is unknown or another organization's. */
+        get: operations["getNetworkCACertificate"];
+        /**
+         * @description Roles: org_admin. Replaces every field of the profile with the rules of the create. Needs a step-up
+         *     within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
+         */
+        put: operations["updateNetworkCACertificate"];
+        post?: never;
+        /**
+         * @description Roles: org_admin. Deletes the CA certificate; its devices remove it with their next bundle. 409 in_use while a
+         *     Wi-Fi profile names it, and while a device's published configuration still carries it with a Wi-Fi profile
+         *     kept in its earlier version (plan M22 decision 89): the detail then gives the number of those devices, the
+         *     first of them, the device list filter ca_certificate_id that lists them all and the way out. Replacing a
+         *     profile's CA stays possible. Needs a step-up within the last 5 minutes (403 step_up_required). 404 not_found
+         *     when it is unknown or another organization's.
+         */
+        delete: operations["deleteNetworkCACertificate"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/network/wifi-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. Wi-Fi profiles of the organization or of a device group; a passphrase is a configuration secret named by ID (plan M22 decisions 25 and 26). A device gets one profile per name: a device group's over the organization's, the smallest ID among several groups. */
+        get: operations["listNetworkWiFiProfiles"];
+        put?: never;
+        /**
+         * @description Roles: org_admin. Defines the profile; its devices receive it with their next bundle. A body that breaks the
+         *     validation rules, carries an unknown field, or names a device group, configuration secret or CA certificate the
+         *     organization does not have is 422 invalid_request; a name in use in the same scope is 409 name_taken. Needs a
+         *     step-up within the last 5 minutes (403 step_up_required); API tokens never have one. Not available through a
+         *     change request.
+         */
+        post: operations["createNetworkWiFiProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/network/wifi-profiles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. 404 not_found when it is unknown or another organization's. */
+        get: operations["getNetworkWiFiProfile"];
+        /**
+         * @description Roles: org_admin. Replaces every field of the profile with the rules of the create. Needs a step-up
+         *     within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
+         */
+        put: operations["updateNetworkWiFiProfile"];
+        post?: never;
+        /**
+         * @description Roles: org_admin. Deletes the profile; its devices remove it with their next bundle. Needs a step-up
+         *     within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
+         */
+        delete: operations["deleteNetworkWiFiProfile"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/network/wireguard-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. WireGuard profiles; the name is unique in the organization and a device gets every profile whose audience contains it (plan M22 decisions 25 and 26). A device creates its own key pair; the server never holds a private key. */
+        get: operations["listNetworkWireGuardProfiles"];
+        put?: never;
+        /**
+         * @description Roles: org_admin. Defines the profile; its devices receive it with their next bundle. A body that breaks the
+         *     validation rules, carries an unknown field, or names a device group, configuration secret or CA certificate the
+         *     organization does not have is 422 invalid_request; a name in use in the same scope is 409 name_taken. Needs a
+         *     step-up within the last 5 minutes (403 step_up_required); API tokens never have one. Not available through a
+         *     change request.
+         */
+        post: operations["createNetworkWireGuardProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/network/wireguard-profiles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Roles: org_admin, org_operator, org_auditor. 404 not_found when it is unknown or another organization's. */
+        get: operations["getNetworkWireGuardProfile"];
+        /**
+         * @description Roles: org_admin. Replaces every field of the profile with the rules of the create. device_group_id and address_pool never change after creation: another value is 422 invalid_request. Needs a step-up
+         *     within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
+         */
+        put: operations["updateNetworkWireGuardProfile"];
+        post?: never;
+        /**
+         * @description Roles: org_admin. Deletes the profile; its devices remove it with their next bundle. Its peers end with it. Needs a step-up
+         *     within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
+         */
+        delete: operations["deleteNetworkWireGuardProfile"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/watched-units": {
         parameters: {
             query?: never;
@@ -3237,10 +3394,14 @@ export interface paths {
          *     resource_id and reason: secrets_unsupported for a missing key, secrets_key_invalid, secrets_unavailable, or
          *     key_changed when the carried value was sealed to a key the device has since replaced and cannot be opened),
          *     while the rest of the bundle stays current; it is never carried for secrets_truncated or an agent before
-         *     0.1.0-alpha.13 (plan M22 decisions 87 and 91). A stored managed unit that Paddock no longer manages (a
-         *     session- or system-critical unit or one of its aliases) is left out with unit_refused (params unit; plan M22
-         *     decision 72). A warning names the assignment and catalog entry it concerns, or none when it concerns the device
-         *     only.
+         *     0.1.0-alpha.13 (plan M22 decisions 87 and 91). The network section records address_pool_exhausted (a
+         *     WireGuard profile's pool has no free address for the device; the profile is delivered without an address;
+         *     params profile_id), network_profile_conflict (several of the device's groups define a CA certificate or Wi-Fi
+         *     profile of one name; the smallest ID applies; params kind, resource_id, losers) and network_ca_missing (a
+         *     Wi-Fi profile names a CA certificate that does not apply to the device and is left out; params resource_id,
+         *     ca_certificate_id). A stored managed unit that Paddock no longer manages (a session- or system-critical unit
+         *     or one of its aliases) is left out with unit_refused (params unit; plan M22 decision 72). A warning names the
+         *     assignment and catalog entry it concerns, or none when it concerns the device only.
          *     The search matches the hostname and the code. A device, assignment or entry of another organization matches
          *     nothing.
          */
@@ -8977,9 +9138,9 @@ export interface components {
              * @description The catalog entry of that assignment.
              */
             catalog_entry_id: string | null;
-            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated, agent_too_old, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated, secrets_carried, bundle_too_large or unit_refused; the list of codes may grow. */
+            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated, agent_too_old, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated, secrets_carried, bundle_too_large, unit_refused, address_pool_exhausted, network_profile_conflict or network_ca_missing; the list of codes may grow. */
             code: string;
-            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version, the secrets_ codes resource_id, secrets_carried also reason, bundle_too_large bytes and limit, unit_refused unit); never user names or secret values. */
+            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version, the secrets_ codes resource_id, secrets_carried also reason, bundle_too_large bytes and limit, unit_refused unit, address_pool_exhausted profile_id, network_profile_conflict kind, resource_id and losers, network_ca_missing resource_id and ca_certificate_id); never user names or secret values. */
             params: {
                 [key: string]: unknown;
             };
@@ -9021,6 +9182,175 @@ export interface components {
              * @description The new value, standard base64; 1 to 4096 bytes decoded. Never returned.
              */
             value: string;
+        };
+        NetworkCACertificate: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /**
+             * Format: uuid
+             * @description null = every device.
+             */
+            device_group_id: string | null;
+            pem: string;
+            /** @description Lower-case hex SHA-256 of the DER certificate. */
+            fingerprint_sha256: string;
+            /** Format: date-time */
+            not_after: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        NetworkCACertificateWrite: {
+            name: string;
+            /**
+             * Format: uuid
+             * @description null or absent = every device.
+             */
+            device_group_id?: string | null;
+            /** @description Exactly one PEM certificate of a CA (basic constraints with CA set). */
+            pem: string;
+        };
+        /** @description WPA-Enterprise settings. Each user enters their own identity and password; the profile stores neither. */
+        NetworkEAP: {
+            /** @enum {string} */
+            method: "peap" | "ttls";
+            /**
+             * Format: uuid
+             * @description A CA certificate of the organization.
+             */
+            ca_certificate_id: string;
+            /** @description The DNS name the RADIUS server's certificate must end in. */
+            domain_suffix_match: string;
+            anonymous_identity?: string;
+        };
+        NetworkWiFiProfile: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /**
+             * Format: uuid
+             * @description null = every device.
+             */
+            device_group_id: string | null;
+            ssid: string;
+            hidden: boolean;
+            autoconnect: boolean;
+            /** @enum {string} */
+            security: "wpa_psk" | "wpa_eap";
+            /**
+             * Format: uuid
+             * @description wpa_psk: the configuration secret holding the passphrase. Never the value.
+             */
+            psk_secret_id?: string;
+            eap?: components["schemas"]["NetworkEAP"];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        NetworkWiFiProfileWrite: {
+            name: string;
+            /**
+             * Format: uuid
+             * @description null or absent = every device.
+             */
+            device_group_id?: string | null;
+            /** @description 1 to 32 bytes, no control characters. */
+            ssid: string;
+            /** @default false */
+            hidden: boolean;
+            /** @default true */
+            autoconnect: boolean;
+            /**
+             * @description wpa_psk requires psk_secret_id; wpa_eap requires eap.
+             * @enum {string}
+             */
+            security: "wpa_psk" | "wpa_eap";
+            /**
+             * Format: uuid
+             * @description A configuration secret of the organization.
+             */
+            psk_secret_id?: string;
+            eap?: components["schemas"]["NetworkEAP"];
+        };
+        /** @description The gateway of a WireGuard profile. */
+        NetworkWireGuardPeer: {
+            /** @description The gateway's public key, standard base64 of 32 bytes. */
+            public_key: string;
+            /** @description host:port of the gateway. */
+            endpoint: string;
+            /** @description CIDRs routed through the tunnel. When they cover every IPv4 or every IPv6 address together (0.0.0.0/0, ::/0, or halves such as 0.0.0.0/1 with 128.0.0.0/1), autoconnect must be false. */
+            allowed_ips: string[];
+            /** @default 0 */
+            persistent_keepalive: number;
+            /**
+             * Format: uuid
+             * @description A configuration secret of the organization holding the preshared key. Never the value.
+             */
+            preshared_key_secret_id?: string;
+        };
+        NetworkWireGuardProfile: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /**
+             * Format: uuid
+             * @description null = every device. Never changes.
+             */
+            device_group_id: string | null;
+            /** @description The IPv4 pool of the tunnel addresses. Never changes. */
+            address_pool: string;
+            dns: string[];
+            autoconnect: boolean;
+            peer: components["schemas"]["NetworkWireGuardPeer"];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        NetworkWireGuardProfileWrite: {
+            name: string;
+            /**
+             * Format: uuid
+             * @description null or absent = every device; cannot change after creation.
+             */
+            device_group_id?: string | null;
+            /** @description An IPv4 CIDR in network form between /16 and /28; cannot change after creation. */
+            address_pool: string;
+            /** @description IP addresses of DNS servers for the tunnel. */
+            dns?: string[];
+            /** @default false */
+            autoconnect: boolean;
+            peer: components["schemas"]["NetworkWireGuardPeer"];
+        };
+        NetworkCACertificatePage: {
+            items: components["schemas"]["NetworkCACertificate"][];
+            page: number;
+            page_size: number;
+            /** @description Matching items, counted up to 10000. */
+            total: number;
+            /** @description More than 10000 items match; total is 10000. */
+            total_capped: boolean;
+            /** @description Applied sort. */
+            sort: string;
+        };
+        NetworkWiFiProfilePage: {
+            items: components["schemas"]["NetworkWiFiProfile"][];
+            page: number;
+            page_size: number;
+            /** @description Matching items, counted up to 10000. */
+            total: number;
+            /** @description More than 10000 items match; total is 10000. */
+            total_capped: boolean;
+            /** @description Applied sort. */
+            sort: string;
+        };
+        NetworkWireGuardProfilePage: {
+            items: components["schemas"]["NetworkWireGuardProfile"][];
+            page: number;
+            page_size: number;
+            /** @description Matching items, counted up to 10000. */
+            total: number;
+            /** @description More than 10000 items match; total is 10000. */
+            total_capped: boolean;
+            /** @description Applied sort. */
+            sort: string;
         };
         ConfigSecretPage: {
             items: components["schemas"]["ConfigSecret"][];
@@ -11469,6 +11799,12 @@ export interface components {
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
         SoftwareCatalogSort: "name" | "-name" | "category" | "-category" | "created_at" | "-created_at" | "updated_at" | "-updated_at";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+        NetworkCACertificateSort: "name" | "-name" | "not_after" | "-not_after" | "updated_at" | "-updated_at";
+        /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+        NetworkWiFiProfileSort: "name" | "-name" | "ssid" | "-ssid" | "updated_at" | "-updated_at";
+        /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+        NetworkWireGuardProfileSort: "name" | "-name" | "updated_at" | "-updated_at";
+        /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
         ConfigSecretSort: "name" | "-name" | "created_at" | "-created_at" | "updated_at" | "-updated_at";
         /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
         CompileWarningSort: "created_at" | "-created_at" | "hostname" | "-hostname" | "code" | "-code";
@@ -13399,6 +13735,8 @@ export interface operations {
                 reboot_pending?: boolean;
                 /** @description Only devices whose published configuration still names this configuration secret, freshly or in a network profile carried in its earlier version (plan M22 decision 89a). These are the devices that keep the secret from being deleted. A secret of another organization matches nothing. */
                 config_secret_id?: string;
+                /** @description Only devices whose published configuration still carries this CA certificate with a Wi-Fi profile kept in its earlier version (plan M22 decision 89). These are the devices that keep the CA certificate from being deleted once no Wi-Fi profile names it. A CA certificate of another organization matches nothing. */
+                ca_certificate_id?: string;
             };
             header?: never;
             path?: never;
@@ -15502,6 +15840,462 @@ export interface operations {
         };
     };
     deleteConfigSecret: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+        };
+    };
+    listNetworkCACertificates: {
+        parameters: {
+            query?: {
+                /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+                /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+                sort?: components["parameters"]["NetworkCACertificateSort"];
+                /** @description Case-insensitive substring search over the fields listed in x-paddock-list.search. */
+                q?: components["parameters"]["Search"];
+                /** @description Only definitions scoped to this device group. */
+                device_group_id?: components["parameters"]["DeviceGroupFilter"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkCACertificatePage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    createNetworkCACertificate: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NetworkCACertificateWrite"];
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkCACertificate"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    getNetworkCACertificate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The profile. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkCACertificate"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    updateNetworkCACertificate: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NetworkCACertificateWrite"];
+            };
+        };
+        responses: {
+            /** @description The changed profile. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkCACertificate"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    deleteNetworkCACertificate: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+        };
+    };
+    listNetworkWiFiProfiles: {
+        parameters: {
+            query?: {
+                /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+                /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+                sort?: components["parameters"]["NetworkWiFiProfileSort"];
+                /** @description Case-insensitive substring search over the fields listed in x-paddock-list.search. */
+                q?: components["parameters"]["Search"];
+                /** @description Only definitions scoped to this device group. */
+                device_group_id?: components["parameters"]["DeviceGroupFilter"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkWiFiProfilePage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    createNetworkWiFiProfile: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NetworkWiFiProfileWrite"];
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkWiFiProfile"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    getNetworkWiFiProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The profile. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkWiFiProfile"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    updateNetworkWiFiProfile: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NetworkWiFiProfileWrite"];
+            };
+        };
+        responses: {
+            /** @description The changed profile. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkWiFiProfile"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    deleteNetworkWiFiProfile: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+        };
+    };
+    listNetworkWireGuardProfiles: {
+        parameters: {
+            query?: {
+                /** @description Page number. page × page_size may not exceed 10000 (400 page_out_of_range). */
+                page?: components["parameters"]["Page"];
+                page_size?: components["parameters"]["PageSize"];
+                /** @description Sort field; "-" prefix sorts descending. The id is the tie-breaker. */
+                sort?: components["parameters"]["NetworkWireGuardProfileSort"];
+                /** @description Case-insensitive substring search over the fields listed in x-paddock-list.search. */
+                q?: components["parameters"]["Search"];
+                /** @description Only definitions scoped to this device group. */
+                device_group_id?: components["parameters"]["DeviceGroupFilter"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkWireGuardProfilePage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    createNetworkWireGuardProfile: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NetworkWireGuardProfileWrite"];
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkWireGuardProfile"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    getNetworkWireGuardProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The profile. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkWireGuardProfile"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    updateNetworkWireGuardProfile: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Paddock-CSRF": components["parameters"]["Csrf"];
+            };
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NetworkWireGuardProfileWrite"];
+            };
+        };
+        responses: {
+            /** @description The changed profile. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkWireGuardProfile"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+        };
+    };
+    deleteNetworkWireGuardProfile: {
         parameters: {
             query?: never;
             header: {
