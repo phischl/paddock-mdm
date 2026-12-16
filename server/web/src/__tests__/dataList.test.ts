@@ -2,10 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { h } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { VApp, VPagination, VSelect } from 'vuetify/components'
+import { VApp, VAutocomplete, VPagination, VSelect } from 'vuetify/components'
 import DataList from '../components/DataList.vue'
 import { createPortalI18n } from '../i18n'
 import { vuetify } from '../plugins/vuetify'
+import { attentionFilter } from '../lib/updates'
 import { ListError, type ListColumn, type ListFilter, type ListParams, type Page } from '../lib/listQuery'
 
 interface Row {
@@ -98,6 +99,74 @@ describe('DataList', () => {
     expect(filter.text()).toContain('Online: a check-in within the last 15 minutes.')
     const describedBy = filter.get('input').attributes('aria-describedby')
     expect(document.getElementById(describedBy!)?.textContent).toContain('Online: a check-in within the last 15 minutes.')
+  })
+
+  it('lets the user search a long enum filter, because the menu only renders the options in view', async () => {
+    const fetch = vi.fn((p: ListParams) => Promise.resolve(pageOf(p, 1)))
+    const { w } = await mountList('/list', fetch, undefined, { filters: [attentionFilter] })
+    expect(w.findComponent(VAutocomplete).exists()).toBe(true)
+    expect(w.findAllComponents(VSelect).some((c) => c.attributes('data-testid') === 'list-filter-kind')).toBe(false)
+    expect(w.get('[data-testid="list-filter-kind"] input').attributes('role')).toBe('combobox')
+  })
+
+  it('narrows the long filter by typing and writes the picked kind to the URL', async () => {
+    const fetch = vi.fn((p: ListParams) => Promise.resolve(pageOf(p, 1)))
+    const { router, w } = await mountList('/list', fetch, undefined, { filters: [attentionFilter] })
+    const input = w.get('[data-testid="list-filter-kind"] input')
+    await input.trigger('focus')
+    await input.setValue('outdated')
+    await vi.waitFor(() => expect(document.querySelector('[role="option"]')).not.toBeNull())
+    const options = [...document.querySelectorAll('[role="option"]')].map((o) => o.textContent?.trim())
+    expect(options).toEqual(['Agent outdated'])
+    ;(document.querySelector('[role="option"]') as HTMLElement).click()
+    await vi.waitFor(() => expect(router.currentRoute.value.query.kind).toEqual(['agent_outdated']))
+    // The last input of the field holds the typed search; the first one mirrors the selection.
+    const typed = w.findAll('[data-testid="list-filter-kind"] input').at(-1)!.element as HTMLInputElement
+    expect(typed.value).toBe('')
+  })
+
+  it('picks the only match with Enter', async () => {
+    const fetch = vi.fn((p: ListParams) => Promise.resolve(pageOf(p, 1)))
+    const { router, w } = await mountList('/list', fetch, undefined, { filters: [attentionFilter] })
+    const input = w.get('[data-testid="list-filter-kind"] input')
+    await input.trigger('focus')
+    await input.setValue('outdated')
+    await vi.waitFor(() => expect(document.querySelector('[role="option"]')).not.toBeNull())
+    await input.trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => expect(router.currentRoute.value.query.kind).toEqual(['agent_outdated']))
+  })
+
+  it('drops the typed search when the menu closes without a pick', async () => {
+    const fetch = vi.fn((p: ListParams) => Promise.resolve(pageOf(p, 1)))
+    const { router, w } = await mountList('/list', fetch, undefined, { filters: [attentionFilter] })
+    const input = w.get('[data-testid="list-filter-kind"] input')
+    await input.trigger('focus')
+    await input.setValue('outdated')
+    await vi.waitFor(() => expect(document.querySelector('[role="option"]')).not.toBeNull())
+    await input.trigger('keydown', { key: 'Escape' })
+    await vi.waitFor(() => expect((w.findAll('[data-testid="list-filter-kind"] input').at(-1)!.element as HTMLInputElement).value).toBe(''))
+    expect(router.currentRoute.value.query.kind).toBeUndefined()
+  })
+
+  it('searches the long filter in the mobile filter sheet too', async () => {
+    resize(390)
+    const fetch = vi.fn((p: ListParams) => Promise.resolve(pageOf(p, 1)))
+    const { router, w } = await mountList('/list', fetch, undefined, { filters: [attentionFilter] })
+    await w.find('[data-testid="list-filters-open"]').trigger('click')
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="list-filter-sheet"]')).not.toBeNull())
+    const field = document.querySelector('[data-testid="list-filter-sheet"] [data-testid="list-filter-kind"]')!
+    expect(field.querySelector('input')?.getAttribute('role')).toBe('combobox')
+    const auto = w.findAllComponents(VAutocomplete).find((c) => c.attributes('data-testid') === 'list-filter-kind')
+    expect(auto).toBeDefined()
+    auto!.vm.$emit('update:modelValue', ['agent_outdated'])
+    await vi.waitFor(() => expect(router.currentRoute.value.query.kind).toEqual(['agent_outdated']))
+  })
+
+  it('keeps a short enum filter a plain select', async () => {
+    const fetch = vi.fn((p: ListParams) => Promise.resolve(pageOf(p, 1)))
+    const { w } = await mountList('/list', fetch)
+    expect(w.findComponent(VAutocomplete).exists()).toBe(false)
+    expect(w.findAllComponents(VSelect).some((c) => c.attributes('data-testid') === 'list-filter-status')).toBe(true)
   })
 
   it('reads the list state from the URL', async () => {

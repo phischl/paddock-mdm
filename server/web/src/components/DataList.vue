@@ -59,6 +59,25 @@ const root = ref<HTMLElement | null>(null)
 // Rows are clickable (pointer cursor) only when the page listens to row-click.
 const rowClickable = !!getCurrentInstance()?.vnode.props?.onRowClick
 
+/** Enum filters with more options than this become searchable: Vuetify only renders the options in view. */
+const searchableFilterOptions = 10
+
+interface SearchField {
+  search: string
+}
+const searchFields = new Map<string, SearchField>()
+
+function searchableField(key: string, el: unknown): void {
+  if (el) searchFields.set(key, el as SearchField)
+  else searchFields.delete(key)
+}
+
+/** Drops text typed into a searchable filter when its menu closes without a pick: it would look like an active filter. */
+function clearSearch(key: string): void {
+  const field = searchFields.get(key)
+  if (field) field.search = ''
+}
+
 const keys = computed(() => filterKeys(props.filters))
 const sortKeys = computed(() => props.columns.filter((c) => c.sortable).map((c) => c.key))
 const defaults = computed<ListParams>(() => ({
@@ -284,7 +303,7 @@ defineExpose({ reload: load })
           :key="f.kind === 'enum' ? f.key : f.from"
         >
           <v-select
-            v-if="f.kind === 'enum'"
+            v-if="f.kind === 'enum' && f.options.length <= searchableFilterOptions"
             :model-value="f.single ? (filterValues(f.key)[0] ?? null) : filterValues(f.key)"
             :label="t(f.label)"
             :items="f.options.map((o) => ({ value: o.value, title: optionTitle(o) }))"
@@ -293,6 +312,22 @@ defineExpose({ reload: load })
             :hint="f.hint ? t(f.hint) : undefined"
             :hide-details="f.hint ? 'auto' : true"
             :data-testid="'list-filter-' + f.key"
+            @update:model-value="(v: string[] | string | null) => update({ [f.key]: Array.isArray(v) ? v : v ? [v] : [] })"
+          />
+          <v-autocomplete
+            v-else-if="f.kind === 'enum'"
+            :ref="(el) => searchableField(f.key, el)"
+            clear-on-select
+            auto-select-first
+            :model-value="f.single ? (filterValues(f.key)[0] ?? null) : filterValues(f.key)"
+            :label="t(f.label)"
+            :items="f.options.map((o) => ({ value: o.value, title: optionTitle(o) }))"
+            :multiple="!f.single"
+            clearable
+            :hint="f.hint ? t(f.hint) : undefined"
+            :hide-details="f.hint ? 'auto' : true"
+            :data-testid="'list-filter-' + f.key"
+            @update:menu="(open: boolean) => !open && clearSearch(f.key)"
             @update:model-value="(v: string[] | string | null) => update({ [f.key]: Array.isArray(v) ? v : v ? [v] : [] })"
           />
           <template v-else>
@@ -333,7 +368,7 @@ defineExpose({ reload: load })
             :key="f.kind === 'enum' ? f.key : f.from"
           >
             <v-select
-              v-if="f.kind === 'enum'"
+              v-if="f.kind === 'enum' && f.options.length <= searchableFilterOptions"
               :model-value="f.single ? (filterValues(f.key)[0] ?? null) : filterValues(f.key)"
               :label="t(f.label)"
               :items="f.options.map((o) => ({ value: o.value, title: optionTitle(o) }))"
@@ -343,6 +378,23 @@ defineExpose({ reload: load })
               :persistent-hint="!!f.hint"
               :hide-details="!f.hint"
               :data-testid="'list-filter-' + f.key"
+              @update:model-value="(v: string[] | string | null) => update({ [f.key]: Array.isArray(v) ? v : v ? [v] : [] })"
+            />
+            <v-autocomplete
+              v-else-if="f.kind === 'enum'"
+              :ref="(el) => searchableField(f.key, el)"
+              clear-on-select
+              auto-select-first
+              :model-value="f.single ? (filterValues(f.key)[0] ?? null) : filterValues(f.key)"
+              :label="t(f.label)"
+              :items="f.options.map((o) => ({ value: o.value, title: optionTitle(o) }))"
+              :multiple="!f.single"
+              clearable
+              :hint="f.hint ? t(f.hint) : undefined"
+              :persistent-hint="!!f.hint"
+              :hide-details="!f.hint"
+              :data-testid="'list-filter-' + f.key"
+              @update:menu="(open: boolean) => !open && clearSearch(f.key)"
               @update:model-value="(v: string[] | string | null) => update({ [f.key]: Array.isArray(v) ? v : v ? [v] : [] })"
             />
             <template v-else>
