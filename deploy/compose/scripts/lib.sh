@@ -425,6 +425,38 @@ offboard_users_check() {
   return 1
 }
 
+# config_secrets_check <bao command...>: the `./paddock check` item for the Transit key of the configuration secrets
+# (plan M22 decision 19, PDK-1186): config-secrets exists and is derived, paddock-api may encrypt with it and
+# paddock-compiler may decrypt with it. The command runs the bao CLI with a token that may read keys and policies (the
+# root token in BAO_TOKEN). WARN when OpenBao cannot be asked (no token, sealed, unreachable), never a pass. Returns 1 on
+# FAIL. Prints no key material: Transit never returns it for a key that is not exportable.
+config_secrets_check() {
+  local item="openbao: transit key config-secrets and its policies" problems=() policy derived
+  if ! "$@" token lookup >/dev/null 2>&1; then
+    echo "WARN  $item"
+    echo "      - not checked: OpenBao refused the token in BAO_TOKEN or is sealed or unreachable"
+    return 0
+  fi
+  if ! derived="$("$@" read -field=derived transit/keys/config-secrets 2>/dev/null)"; then
+    problems+=("the key does not exist: run ./paddock bootstrap openbao with the root token in BAO_TOKEN")
+  elif [[ "$derived" != true ]]; then
+    problems+=("the key is not derived; see docs/operations/openbao.md")
+  fi
+  policy="$("$@" policy read paddock-api 2>/dev/null)" || policy=""
+  grep -q '^path "transit/encrypt/config-secrets"' <<<"$policy" ||
+    problems+=("paddock-api may not encrypt with it: run ./paddock bootstrap openbao")
+  policy="$("$@" policy read paddock-compiler 2>/dev/null)" || policy=""
+  grep -q '^path "transit/decrypt/config-secrets"' <<<"$policy" ||
+    problems+=("paddock-compiler may not decrypt with it: run ./paddock bootstrap openbao")
+  if ((${#problems[@]} == 0)); then
+    echo "PASS  $item"
+    return 0
+  fi
+  echo "FAIL  $item"
+  printf '      - %s\n' "${problems[@]}"
+  return 1
+}
+
 # offboard_bundles_statements <bucket>, offboard_escrow_statements <bucket>: the policy statements of the organization
 # deletion's credentials (plan M17 amendment k point 1). List and delete only, each limited to the organizations'
 # prefixes; no s3:GetObject, so a leaked credential destroys but never discloses (RR-140). rustfs-offboard_test.sh

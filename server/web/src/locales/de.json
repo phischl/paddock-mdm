@@ -690,6 +690,11 @@
       "completed": "Das Konfigurations-Rollout wurde abgeschlossen",
       "stalled": "Die aktuelle Welle des Konfigurations-Rollouts kommt seit {stall_warning_hours, number} Stunden nicht voran: {waiting, number} Geräte warten auf ihr Wartungsfenster, {awaiting_retry, number} auf eine erfolgreiche Wiederholung"
     },
+    "config_secret": {
+      "created": "{actor} hat das Konfigurationsgeheimnis {name} gespeichert",
+      "rotated": "{actor} hat den Wert des Konfigurationsgeheimnisses {name} ersetzt (Version {version})",
+      "deleted": "{actor} hat das Konfigurationsgeheimnis {name} gelöscht"
+    },
     "managed_file": {
       "created": "{actor} hat die verwaltete Datei {path} definiert",
       "updated": "{actor} hat die verwaltete Datei {path} geändert",

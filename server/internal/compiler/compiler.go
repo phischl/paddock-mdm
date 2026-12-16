@@ -96,6 +96,9 @@ type Config struct {
 	// TicketLadder is the grid and keyring of pre-signed time tickets (ADR 0065); zero grid means production, nil
 	// keyring means no ladder is written.
 	TicketLadder devicecache.TicketLadder
+	// Secrets decrypts configuration secrets (Transit key config-secrets, plan M22 decision 19) to seal them to each
+	// device's key; nil fails every compile of a device whose resources name a secret not in its sealing cache.
+	Secrets CredentialDecrypter
 }
 
 // CredentialDecrypter decrypts a ciphertext of a derived Transit key for an organization and field (bao.Client).
@@ -120,6 +123,14 @@ type Compiler struct {
 	// keysDigest is the digest of the keys object and the revocation section the last complete reconcile saw (owned
 	// by RunReconcile).
 	keysDigest [32]byte
+	// recompileDue are the organizations whose org-scope recompile for the current keysDigest has not succeeded yet
+	// (owned by RunReconcile).
+	recompileDue map[uuid.UUID]bool
+	// handedOverMu guards handedOver: the dirty organizations of consumer sessions that ended (a reconnect, a broker
+	// restart, a handover to another consumer). Their state changes were acknowledged, so the next reconcile round
+	// recompiles them (decisions-alpha13 §M24, PDK-1186 review 4).
+	handedOverMu sync.Mutex
+	handedOver   map[uuid.UUID]bool
 	// iconsMu guards iconsStored, the object keys of the catalog icons this process knows are in the bucket.
 	iconsMu     sync.Mutex
 	iconsStored map[string]bool
@@ -144,6 +155,9 @@ type Compiler struct {
 	// ladderRecheck re-reads whether an organization is laddered after its ladder was written (plan M4c.2 decision
 	// 6 step 6); tests replace it to make the re-read fail.
 	ladderRecheck func(ctx context.Context, org uuid.UUID) (laddered bool, err error)
+	// secretUses names the configuration secrets of a rendered bundle (bundleSecretUses); tests replace it to reference
+	// secrets before a section does.
+	secretUses func(device uuid.UUID, b *bundle.Bundle) []secretUse
 }
 
 // New creates a compiler.
@@ -155,7 +169,8 @@ func New(pool *db.OrgPool, signer Signer, store Store, cache *devicecache.Cache,
 	c := &Compiler{pool: pool, signer: signer, store: store, cache: cache, cfg: cfg, now: time.Now, iconsStored: map[string]bool{},
 		approvalAgent: approvalAgent, writeBatch: writeBatchSize,
 		pruneBatch: objectstore.PurgeBatch, prunePages: PrunePagesPerOrg, pruneBudget: PruneRoundBudget,
-		pruneLimit: PruneRoundLimit, pruneClock: time.Now, ladderBudget: devicecache.MaxRungsPerRound}
+		pruneLimit: PruneRoundLimit, pruneClock: time.Now, ladderBudget: devicecache.MaxRungsPerRound,
+		secretUses: bundleSecretUses}
 	c.ladderRecheck = func(ctx context.Context, org uuid.UUID) (bool, error) {
 		laddered, _, err := c.ladderSettings(systemContext(ctx, org))
 		return laddered, err
@@ -174,8 +189,25 @@ func IconObjectKey(org uuid.UUID, sha256 string) string {
 	return fmt.Sprintf("org/%s/icons/%s.png", org, sha256)
 }
 
-// Compile recompiles the active devices in the scopes of events, organization by organization.
+// Compile recompiles the active devices in the scopes of events, organization by organization. A failing
+// organization does not stop the others; the error joins every organization's failure.
 func (c *Compiler) Compile(ctx context.Context, events []statechange.Event) error {
+	var errs []error
+	for _, f := range c.compileEach(ctx, events) {
+		errs = append(errs, f.err)
+	}
+	return errors.Join(errs...)
+}
+
+// orgFailure is the failed compile of one organization.
+type orgFailure struct {
+	org uuid.UUID
+	err error
+}
+
+// compileEach compiles the organizations of events in the order they first appear and returns the failed ones, so a
+// failure of one organization (OpenBao refusing to decrypt for it, for example) never holds back the others.
+func (c *Compiler) compileEach(ctx context.Context, events []statechange.Event) []orgFailure {
 	byOrg := map[uuid.UUID][]statechange.Event{}
 	var orgs []uuid.UUID
 	for _, ev := range events {
@@ -184,12 +216,13 @@ func (c *Compiler) Compile(ctx context.Context, events []statechange.Event) erro
 		}
 		byOrg[ev.OrganizationID] = append(byOrg[ev.OrganizationID], ev)
 	}
+	var failed []orgFailure
 	for _, org := range orgs {
 		if err := c.compileOrg(systemContext(ctx, org), org, byOrg[org]); err != nil {
-			return fmt.Errorf("organization %s: %w", org, err)
+			failed = append(failed, orgFailure{org: org, err: fmt.Errorf("organization %s: %w", org, err)})
 		}
 	}
-	return nil
+	return failed
 }
 
 func systemContext(ctx context.Context, org uuid.UUID) context.Context {
@@ -213,6 +246,8 @@ type rendered struct {
 	warnings []compileWarning
 	// icons are the catalog icons the bundle names, by entry ID (architect decision A10-14).
 	icons map[string]catalogIcon
+	// sealed are the bundle's configuration secrets with the sealing cache rows to write when it is committed.
+	sealed sealedSecrets
 }
 
 // compileTarget is a device to compile with what decides its schema.
@@ -231,6 +266,8 @@ type compileTarget struct {
 	// osID, versionID and arch are the device's os-release ID and VERSION_ID and its reported architecture ("" when
 	// unknown), which resolve catalog entries to packages (plan M13a decision 14).
 	osID, versionID, arch string
+	// secretsKey is the device's reported X25519 public key (nil without one), to which its secrets are sealed.
+	secretsKey []byte
 }
 
 // identityLoader loads the organization's identity data at most once per snapshot.
@@ -261,6 +298,8 @@ type orgInputs struct {
 	// entry without a bundle).
 	groups map[uuid.UUID][]uuid.UUID
 	latest map[uuid.UUID][]byte
+	// secrets are the organization's configuration secrets and the targets' sealed values.
+	secrets *orgSecrets
 }
 
 // readInputs reads the inputs of the devices in the scopes of events in one read-only snapshot and closes it before it
@@ -330,6 +369,9 @@ func (c *Compiler) readInputs(ctx context.Context, org uuid.UUID, events []state
 		for _, b := range latest {
 			in.latest[b.DeviceID] = b.ContentSha256
 		}
+		if in.secrets, err = loadSecrets(ctx, q, ids); err != nil {
+			return err
+		}
 		v2 := false
 		for _, row := range rows {
 			t := compileTarget{id: row.ID, state: row.State, seq: row.BundleSeq, suspended: row.LoginsSuspended,
@@ -337,6 +379,7 @@ func (c *Compiler) readInputs(ctx context.Context, org uuid.UUID, events []state
 				request: updateRequest{version: row.AgentUpdateRequestedVersion, at: row.AgentUpdateRequestedAt}}
 			t.name, t.reportOnly = row.Name, row.ConfigMode == device.ConfigModeReportOnly
 			t.osID, t.versionID, t.arch = row.OsID, row.OsVersionID, row.Arch
+			t.secretsKey = row.SecretsPublicKey
 			v2 = v2 || (t.v2 && device.Compiled(t.state))
 			in.targets = append(in.targets, t)
 		}
@@ -411,11 +454,12 @@ func (c *Compiler) compileOrgOnce(ctx context.Context, org uuid.UUID, events []s
 	if err != nil {
 		return nil, err
 	}
+	defer in.secrets.wipe()
 	if c.afterRead != nil {
 		c.afterRead()
 	}
 	for _, t := range in.targets {
-		r, changed, failure, err := c.render(ctx, org, t, in.defs, in.overlay, in.identity, in.keys, in.groups[t.id], in.latest[t.id])
+		r, changed, failure, err := c.render(ctx, org, t, in.defs, in.overlay, in.identity, in.keys, in.groups[t.id], in.latest[t.id], in.secrets)
 		if err != nil {
 			return nil, fmt.Errorf("render %s: %w", t.id, err)
 		}
@@ -614,7 +658,7 @@ func expand(ctx context.Context, q *pgstore.Queries, events []statechange.Event,
 // are the device's groups and latest the content digest of its latest bundle (nil without one), both from the
 // compile's snapshot.
 func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, defs app.ManagedDefinitions,
-	overlay *rolloutOverlay, id *app.Identity, keys v2Trust, groups []uuid.UUID, latest []byte) (rendered, bool, *renderFailure, error) {
+	overlay *rolloutOverlay, id *app.Identity, keys v2Trust, groups []uuid.UUID, latest []byte, secrets *orgSecrets) (rendered, bool, *renderFailure, error) {
 	if !device.Compiled(t.state) {
 		return rendered{}, false, nil, nil
 	}
@@ -707,6 +751,12 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		b.Reboot = rebootSection
 		b.Desktop = desktopSection
 	}
+	sealed, err := c.sealSecrets(ctx, org, t, c.secretUses(t.id, &b), secrets)
+	if err != nil {
+		return rendered{}, false, nil, err
+	}
+	warnings = append(warnings, sealed.warnings...)
+	b.Secrets = sealed.list
 	content, err := bundle.ContentSHA256(b)
 	if err != nil {
 		return rendered{}, false, nil, err
@@ -721,7 +771,7 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		return rendered{}, false, nil, err
 	}
 	return rendered{device: t.id, oldSeq: t.seq, schema: schema, content: content, payload: payload, omitted: omitted,
-		forced: unchanged, rollout: rollout, warnings: warnings, icons: keys.Software.bundleIcons(b.Software)}, true, nil, nil
+		forced: unchanged, rollout: rollout, warnings: warnings, icons: keys.Software.bundleIcons(b.Software), sealed: sealed}, true, nil, nil
 }
 
 // v2Trust are the key material, the revocation section, the organization's dead man's switch, the inventory section
@@ -899,6 +949,9 @@ func (c *Compiler) commit(ctx context.Context, org uuid.UUID, r rendered, envelo
 		if err := q.MarkBundleObjectSuperseded(ctx, pgstore.MarkBundleObjectSupersededParams{
 			DeviceID: r.device, NewVersion: version, DueAt: c.now().Add(PruneGrace),
 		}); err != nil {
+			return err
+		}
+		if err := recordSealed(ctx, q, org, r); err != nil {
 			return err
 		}
 		// The upload stays inside the transaction: the row lock on bundle_seq is what keeps a concurrent compile from

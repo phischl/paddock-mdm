@@ -493,6 +493,23 @@ case "$cmd" in
         "$BUNDLE_DIR/scripts/offboard-users-check.sh" || offboard_failed=1
       fi
     fi
+    # The Transit key of the configuration secrets and its policies (plan M22 decision 19): online on a host with
+    # OpenBao and only with a token that may read them (BAO_TOKEN, as for ./paddock bootstrap openbao).
+    # PADDOCK_CHECK_SKIP_CONTAINERS: set by ./paddock upgrade before up; its step openbao creates them after up, and the
+    # post-checks check them.
+    bao_failed=""
+    if [[ -n "$online" && ("$PADDOCK_HOST" == controlplane || "$PADDOCK_HOST" == lab) ]]; then
+      if [[ -n "${PADDOCK_CHECK_SKIP_CONTAINERS:-}" ]]; then
+        echo "WARN  openbao: transit key config-secrets and its policies"
+        echo "      - not checked: the old release still runs; the step openbao of the upgrade creates them"
+      elif [[ -z "${BAO_TOKEN:-}" ]]; then
+        echo "WARN  openbao: transit key config-secrets and its policies"
+        echo "      - not checked: set BAO_TOKEN to the root token (docs/operations/openbao.md section 1) to check them"
+      else
+        config_secrets_check compose exec -T -e BAO_ADDR=https://127.0.0.1:8200 -e BAO_CACERT=/run/secrets/internal_ca_bundle \
+          -e BAO_TOKEN openbao bao </dev/null || bao_failed=1
+      fi
+    fi
     # Valkey's memory headroom (plan M17 amendment s point 4.6): the container's usage against its limit from docker
     # stats, without a Valkey credential. A WARN only; an empty usage (listing failed, container down) reads as not
     # checked.
@@ -531,6 +548,7 @@ case "$cmd" in
     ((rc == 0)) || exit "$rc"
     [[ -z "$budget_failed" ]] || exit 1
     [[ -z "$offboard_failed" ]] || exit 1
+    [[ -z "$bao_failed" ]] || exit 1
     ;;
   up)
     profiles=(--profile paddock --profile observability)
