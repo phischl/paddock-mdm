@@ -85,3 +85,6 @@ func (c *ComplianceDashboard) SetClock(now func() time.Time) { c.now = now }
 
 // SetEnrichBatch shortens the devices of one enrichment transaction for tests with more devices than one batch.
 func (o *OSV) SetEnrichBatch(n int32) { o.batch = n }
+
+// SetNewID replaces the ID source of the network profile use cases, for tests of colliding interface names.
+func (n *NetworkProfiles) SetNewID(f func() uuid.UUID) { n.newID = f }

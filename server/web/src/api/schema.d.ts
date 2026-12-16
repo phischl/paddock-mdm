@@ -2352,7 +2352,7 @@ export interface paths {
         /**
          * @description Roles: org_admin. Defines the profile; its devices receive it with their next bundle. A body that breaks the
          *     validation rules, carries an unknown field, or names a device group, configuration secret or CA certificate the
-         *     organization does not have is 422 invalid_request; a name in use in the same scope is 409 name_taken. Needs a
+         *     organization does not have is 422 invalid_request; a name in use in the same scope, or by a WireGuard profile of the organization (Wi-Fi and WireGuard profiles share their names), is 409 name_taken. Needs a
          *     step-up within the last 5 minutes (403 step_up_required); API tokens never have one. Not available through a
          *     change request.
          */
@@ -2375,7 +2375,7 @@ export interface paths {
         /** @description Roles: org_admin, org_operator, org_auditor. 404 not_found when it is unknown or another organization's. */
         get: operations["getNetworkWiFiProfile"];
         /**
-         * @description Roles: org_admin. Replaces every field of the profile with the rules of the create. Needs a step-up
+         * @description Roles: org_admin. Replaces every field of the profile with the rules of the create; a name that a WireGuard profile of the organization uses is 409 name_taken. Needs a step-up
          *     within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
          */
         put: operations["updateNetworkWiFiProfile"];
@@ -2403,7 +2403,7 @@ export interface paths {
         /**
          * @description Roles: org_admin. Defines the profile; its devices receive it with their next bundle. A body that breaks the
          *     validation rules, carries an unknown field, or names a device group, configuration secret or CA certificate the
-         *     organization does not have is 422 invalid_request; a name in use in the same scope is 409 name_taken. Needs a
+         *     organization does not have is 422 invalid_request; a name in use by a Wi-Fi profile of the organization (Wi-Fi and WireGuard profiles share their names) is 409 name_taken; when the interface name derived from the new profile's ID equals that of another WireGuard profile of the organization, nothing is stored and the answer is 409 conflict ("send the request again"). Needs a
          *     step-up within the last 5 minutes (403 step_up_required); API tokens never have one. Not available through a
          *     change request.
          */
@@ -2426,7 +2426,7 @@ export interface paths {
         /** @description Roles: org_admin, org_operator, org_auditor. 404 not_found when it is unknown or another organization's. */
         get: operations["getNetworkWireGuardProfile"];
         /**
-         * @description Roles: org_admin. Replaces every field of the profile with the rules of the create. device_group_id and address_pool never change after creation: another value is 422 invalid_request. Needs a step-up
+         * @description Roles: org_admin. Replaces every field of the profile with the rules of the create. device_group_id and address_pool never change after creation: another value is 422 invalid_request. A name that a Wi-Fi profile of the organization uses is 409 name_taken. Needs a step-up
          *     within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
          */
         put: operations["updateNetworkWireGuardProfile"];
@@ -9276,7 +9276,7 @@ export interface components {
             public_key: string;
             /** @description host:port of the gateway. */
             endpoint: string;
-            /** @description CIDRs routed through the tunnel. When they cover every IPv4 or every IPv6 address together (0.0.0.0/0, ::/0, or halves such as 0.0.0.0/1 with 128.0.0.0/1), autoconnect must be false. */
+            /** @description 1 to 32 IPv4 CIDRs in network form; IPv6 CIDRs are refused because the tunnel is IPv4 only. When they cover every IPv4 address together (0.0.0.0/0, or halves such as 0.0.0.0/1 with 128.0.0.0/1), autoconnect must be false. */
             allowed_ips: string[];
             /** @default 0 */
             persistent_keepalive: number;
@@ -9312,7 +9312,7 @@ export interface components {
             device_group_id?: string | null;
             /** @description An IPv4 CIDR in network form between /16 and /28; cannot change after creation. */
             address_pool: string;
-            /** @description IP addresses of DNS servers for the tunnel. */
+            /** @description IPv4 addresses of DNS servers for the tunnel; the tunnel is IPv4 only. */
             dns?: string[];
             /** @default false */
             autoconnect: boolean;
