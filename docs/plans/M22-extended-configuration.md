@@ -1895,9 +1895,9 @@ between rows written by the same host, but several API hosts and a stepped clock
        **Isolation level.** The reinstate MUST run in a READ COMMITTED transaction (`ActionRunner.RunTx` over
        `OrgPool.InOrg`), never in REPEATABLE READ or a snapshot transaction (`InOrgSnapshot`): only under READ
        COMMITTED does the statement after `LockDevice` take a new snapshot and see a request that committed
-       while the reinstate waited for the lock. With a transaction snapshot it would not see it and would clear
-       nothing but still commit, leaving a block that the administrator believes lifted — or, with an array
-       built from an old snapshot, none of the guarantees of this point.
+       while the reinstate waited for the lock. With a transaction snapshot it would not see that request: the reinstate would
+       answer 200 instead of 409 and raise the key epoch, while the unseen request keeps blocking the peer (its
+       ID is not in the array) — fail closed, but a result the administrator cannot understand.
     5. **Only reinstate writes the column.** `ReinstateWireGuardPeer` is the only statement that names
        `lock_cleared_request_ids` in a `SET` or `INSERT` list; a new row has `'{}'`. Revoke, both rotations,
        `RenewForDevice` (decision 55) and `RecordKeys` (decision 50) leave it unchanged. Not enforced by column
