@@ -28,6 +28,11 @@ cat >"$work/bin/docker" <<'STUB'
 printf 'docker %s\n' "$*" >>"$STUB_LOG"
 case "$*" in
   "ps -a --filter label=com.docker.compose.project=paddock-cp"*) printf '%s\n' postgres ${STUB_ORPHAN:-} paddock-api ;;
+  # The services of the shipped files; the rendered backup targets must not be among the files (fix round 7).
+  *" config --no-interpolate --services"*)
+    [[ "$*" != *compose.backup-targets.yaml* ]] || { echo "the backup targets overlay was passed" >&2; exit 1; }
+    printf '%s\n' postgres paddock-api
+    ;;
 esac
 exit 0
 STUB
@@ -198,7 +203,7 @@ out="$(GITHUB_ACTIONS=true STUB_ORPHAN=fleet-backup-upload lib eval '
   smoke_down() { :; }
   trap finish EXIT
   step "4.3 upgrade: the release'"'"'s bootstrap and orphans"
-  cp_paddock() { printf "%s\n" postgres paddock-api; }
+  shipped_services() { printf "%s\n" postgres paddock-api; }
   orphans
   echo "not failed"' 2>&1)"
 rc=$?
@@ -208,9 +213,24 @@ if ((rc == 1)) && [[ "$out" == *"upgrade: orphaned containers after the upgrade:
   "$out" != *"not failed"* ]] && ! grep -q 'docker rm' "$STUB_LOG"; then
   pass "an orphaned container fails the step that found it"
 else failed "orphans (exit $rc): $out $(cat "$STUB_LOG")"; fi
-if out="$(lib eval 'cp_paddock() { printf "%s\n" postgres paddock-api; }; orphans' 2>&1)" && [[ "$out" == *"no orphaned containers"* ]]; then
+if out="$(lib eval 'shipped_services() { printf "%s\n" postgres paddock-api; }; orphans' 2>&1)" && [[ "$out" == *"no orphaned containers"* ]]; then
   pass "without orphans the step passes"
 else failed "no orphans: $out"; fi
+# Fix round 7: a control plane with a local backup target holds compose.backup-targets.yaml, and its ./paddock compose
+# config refuses to print anything; the orphan check reads the services from the shipped Compose files instead.
+mkdir -p "$work/cpdir/scripts" "$work/cpdir/.secrets"
+cp "$here/../../compose/scripts/lib.sh" "$work/cpdir/scripts/lib.sh"
+printf 'PADDOCK_ENV=production\nPADDOCK_HOST=controlplane\nPADDOCK_PROJECT=paddock-cp\n' >"$work/cpdir/.env"
+printf 'POSTGRES_IMAGE=postgres:19.0@sha256:aa\nAUTHENTIK_POSTGRES_IMAGE=postgres:18.7@sha256:bb\n' >"$work/cpdir/versions.env"
+: >"$work/cpdir/compose.backup-targets.yaml"
+: >"$STUB_LOG"
+if out="$(STUB_CPDIR="$work/cpdir" lib eval '
+  CP_DIR="$STUB_CPDIR" CP_OVERLAY=""
+  cp_paddock() { [[ " $* " != *" config "* ]] || { echo "refusing to print the configuration" >&2; return 1; }; }
+  orphans' 2>&1)" && [[ "$out" == *"no orphaned containers"* ]] &&
+  grep -q "^docker compose --project-directory $work/cpdir -p paddock-cp -f $work/cpdir/compose.yaml .*config --no-interpolate --services" "$STUB_LOG"; then
+  pass "with a backup targets overlay the orphans are read from the shipped Compose files"
+else failed "orphans with backup targets: $out $(cat "$STUB_LOG")"; fi
 
 # --- rollback --------------------------------------------------------------------------------------------------------
 # A key-shaped test value built at run time, so no literal key sits in the repository for the secret scanner.

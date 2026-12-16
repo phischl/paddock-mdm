@@ -180,9 +180,23 @@ prev_artifacts_staged() {
 
 # orphans: containers of paddock-cp whose service the running release does not define. ./paddock upgrade removes the
 # services the release retired (PDK-845: 0.1.0-alpha.8's fleet-backup-upload), so any such container fails the job.
+# shipped_services: the services of the control plane's Compose file set without the rendered backup targets, by
+# docker compose itself: ./paddock compose config refuses to print any configuration while compose.backup-targets.yaml
+# (the SMB passwords) is in the set, and the overlay defines no service. lib.sh's BACKUP_TARGETS_OVERLAY= leaves it out;
+# without interpolation no value is read or printed.
+shipped_services() {
+  # shellcheck disable=SC2016 # expanded by the inner shell, which sourced the bundle's lib.sh
+  PADDOCK_COMPOSE_EXTRA="$CP_OVERLAY" BACKUP_TARGETS_OVERLAY='' bash -c 'set -euo pipefail
+    . "$1/scripts/lib.sh"
+    args=()
+    while IFS= read -r f; do [[ -z "$f" ]] || args+=(-f "$f"); done < <(compose_files)
+    docker compose --project-directory "$COMPOSE_DIR" -p "$PADDOCK_PROJECT" "${args[@]}" --profile "*" config --no-interpolate --services' \
+    _ "$CP_DIR" </dev/null
+}
+
 orphans() {
   local services found=() svc
-  services="$(cp_paddock compose --profile '*' config --services </dev/null)"
+  services="$(shipped_services)"
   while read -r svc; do
     grep -qxF "$svc" <<<"$services" || found+=("$svc")
   done < <(docker ps -a --filter label=com.docker.compose.project=paddock-cp \
