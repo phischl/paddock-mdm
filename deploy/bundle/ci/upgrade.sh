@@ -20,6 +20,9 @@
 #    6  ./paddock rollback --yes on the control plane (the backup key on stdin), then on the audit host (the
 #       candidate's audit writer reads what the previous control plane sends, never the other way round);
 #    7  probes on the previous release: the pre-upgrade set;
+#       After a candidate that moves POSTGRES_IMAGE to the next major (plan M23 decision 15): 4.4 both Paddock clusters
+#       on it and Authentik's on its pin, 7.4 the previous release on the kept clusters with the new major's
+#       rolled-back directory and one backup of its own, 8.5 the new major again beside that directory.
 #    8  ./paddock upgrade --yes again from the same directories: after a rollback it starts again at the check, copies
 #       .env and .secrets/ again, carries the raised high-water file into the bundle-seq/ its release handed to uid 999
 #       (PDK-980) and takes its own pre-upgrade backup (rollback.sh); the object store is planted again (the rollback
@@ -360,6 +363,28 @@ prev_supported() {
   esac
 }
 
+# pg_pin_major <bundle dir> <variable>: the PostgreSQL major of a postgres pin in the bundle's versions.env.
+pg_pin_major() { sed -n "s/^$2=\([^@]*\/\)\{0,1\}postgres:\([0-9][0-9]*\)\..*/\2/p" "$1/versions.env" | tail -n 1; }
+# pg_running_major <cp|audit> <service> <user> <database>: the major the running server reports.
+pg_running_major() {
+  local out
+  if [[ "$1" == cp ]]; then out="$(cp_paddock compose exec -T "$2" psql -U "$3" -d "$4" -Atc 'show server_version_num' </dev/null)"
+  else out="$(audit_paddock compose exec -T "$2" psql -U "$3" -d "$4" -Atc 'show server_version_num' </dev/null)"; fi
+  echo "$((10#${out:-0} / 10000))"
+}
+# pg_majors_are <want Paddock> <want Authentik>: the control plane's database and the audit index run the first major,
+# Authentik's database the second.
+pg_majors_are() {
+  local got
+  got="$(pg_running_major cp postgres postgres paddock) $(pg_running_major audit audit-postgres postgres paddock_audit) $(pg_running_major cp authentik-postgres authentik authentik)"
+  [[ "$got" == "$1 $1 $2" ]] || fail "PostgreSQL majors (control plane, audit index, Authentik): $got, want $1 $1 $2"
+}
+# pg_rolled_back_kept <major>: the control plane's volume keeps the new major's rolled-back directory of the rollback.
+pg_rolled_back_kept() {
+  cp_paddock compose exec -T postgres sh -c "ls -d /var/lib/postgresql/$1/rolled-back-*" </dev/null ||
+    fail "no $1/rolled-back-* directory in the control plane's PostgreSQL volume"
+}
+
 # buckets <bundle dir> <command…>: assert-buckets.sh on the control plane's project.
 buckets() { "$here/assert-buckets.sh" paddock-cp "$@" </dev/null; }
 
@@ -482,6 +507,19 @@ done
 
 # --- 4 upgrade -------------------------------------------------------------------------------------------------------
 upgrade_hosts 4 upgrade
+# A candidate that moves POSTGRES_IMAGE to the next major (plan M23 decision 15): both Paddock clusters run it after
+# the upgrade, Authentik's keeps its pin, and the post-upgrade backup completed before "upgrade complete" (step 7 of
+# .pg-upgrade, recorded only after it).
+pg_prev="$(pg_pin_major "$W/prev/cp" POSTGRES_IMAGE)" pg_cand="$(pg_pin_major "$W/cand/cp" POSTGRES_IMAGE)"
+pg_authentik="$(pg_pin_major "$W/cand/cp" AUTHENTIK_POSTGRES_IMAGE)"
+pg_authentik="${pg_authentik:-$pg_prev}"
+if [[ "$pg_prev" != "$pg_cand" ]]; then
+  step "4.4 upgrade: PostgreSQL $pg_prev → $pg_cand"
+  pg_majors_are "$pg_cand" "$pg_authentik"
+  if ! grep -q '^step=7 ' "$W/cand/cp/.pg-upgrade" || ! grep -q '^step=8 ' "$W/cand/cp/.pg-upgrade"; then
+    fail "the control plane's .pg-upgrade records no post-upgrade backup before the end: $(cat "$W/cand/cp/.pg-upgrade" 2>&1)"
+  fi
+fi
 
 # --- 5 probes --------------------------------------------------------------------------------------------------------
 upgraded_probes 5 probes upgraded "phase=upgraded"
@@ -500,12 +538,25 @@ hosts_healthy
 step "7.2 previous again: the pre-upgrade set and the device"
 seeded rolled-back "${reveal[@]}"
 device_checks_in "$W/bin/upgradesim-prev" /etc/paddock-ci/upgrade.conf
+if [[ "$pg_prev" != "$pg_cand" ]]; then
+  # The rollback after the major upgrade (plan M23 decision 15): the previous release on the kept clusters, the new
+  # major's directory set aside, and one backup by the previous release's pgBackRest after the stanza went back.
+  step "7.4 previous again: PostgreSQL $pg_prev on the kept clusters and a backup"
+  pg_majors_are "$pg_prev" "$pg_authentik"
+  pg_rolled_back_kept "$pg_cand"
+  cp_paddock backup now --label ci-after-rollback --wait </dev/null
+fi
 
 # --- 8 upgrade again -------------------------------------------------------------------------------------------------
 prev_hw="$(prev_high_water)"
 upgrade_hosts 8 "upgrade-again"
 step "8.4 upgrade-again: the bundle sequence's high-water file"
 seq_high_water_carried "$prev_hw"
+if [[ "$pg_prev" != "$pg_cand" ]]; then
+  step "8.5 upgrade-again: PostgreSQL $pg_cand beside the rolled-back directory"
+  pg_majors_are "$pg_cand" "$pg_authentik"
+  pg_rolled_back_kept "$pg_cand"
+fi
 
 # --- 9 probes after the upgrade again --------------------------------------------------------------------------------
 upgraded_probes 9 "probes after the upgrade again" upgraded-again "phase=upgraded-again"

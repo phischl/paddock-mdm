@@ -10,6 +10,9 @@
 # backup repository to the point ./paddock upgrade recorded just before its first `up` (.upgrade-rollback), which lies
 # after the labelled pre-upgrade backup.
 # 0.1.0-alpha.8 has no restore.sh: a rollback to it runs that release's documented procedure (legacy-alpha8.sh).
+# After an upgrade that moved PostgreSQL to the next major (.pg-upgrade records pg_upgrade as done, pg-upgrade.sh), the
+# Paddock database and the audit index are not restored: the old release starts on the clusters pg_upgrade kept
+# (ADR 0047 amendment 2026-12-10); Authentik's database and everything else follow the rules above.
 # shellcheck shell=bash
 
 rb_usage() {
@@ -112,6 +115,7 @@ rb_restore() {
   # shellcheck source=/dev/null # the old release's library, not this bundle's
   . "$old/scripts/restore.sh"
   restore_trap_set
+  if [[ -n "$RB_PG" ]]; then rb_pg_restore_authentik_only; fi
   # The manifest names the schema of the newest backup, which the new release's backup role wrote soon after its
   # `up`; the restored point has the schema the upgrade recorded before that `up` (decisions-alpha10 item 62). A
   # wrapper, not a single override: restore_run's preflight reads the set again (a copy of the old release's function,
@@ -165,14 +169,47 @@ rb_restore() {
     rb_restore_stop_writers
   }
   rb_mark_started
+  if [[ -n "$RB_PG" ]]; then pgu_rb_before_down "$new" || rb_die "the stanza could not be moved back; nothing was changed"; fi
   echo down >"$RB_PHASE"
   echo "+ ./paddock down"
   "$new/paddock" down </dev/null
+  if [[ -n "$RB_PG" ]]; then
+    pgu_rb_after_down "$new" || rb_die "the new clusters' directories could not be set aside (see above); the stack is down, run ./paddock rollback $old again"
+    echo pg >"$RB_PHASE"
+  fi
   echo "+ restore of ${*} from the local backup repository at $at (the old release's restore.sh)"
   # The operator confirmed above (or passed --yes); restore_run repeats its preflight and its question.
   restore_run fresh repo --at "$at" "${only[@]}" <<<restore
   restore_cleanup
   restore_trap_reset
+}
+
+# rb_pg_restore_authentik_only: after a PostgreSQL major upgrade the old release's restore_postgres would delete the
+# volume that holds the kept cluster; this replacement restores Authentik's database alone, with the old release's own
+# functions and the same steps (ADR 0047 amendment 2026-12-10: clusters that kept their major follow decision 3). Paddock's
+# cluster is the kept one, which the old release's next start runs. Checked before anything stops.
+rb_pg_restore_authentik_only() {
+  local f
+  for f in compose restore_log restore_volume_rm restore_wait_recovered; do
+    declare -F "$f" >/dev/null || restore_die "the old release's restore.sh has no $f; nothing was changed"
+  done
+  [[ -n "${RESTORE_PG_SCRIPT:-}" ]] || restore_die "the old release's restore.sh has no RESTORE_PG_SCRIPT; nothing was changed"
+  # shellcheck disable=SC2317 # called by the old release's restore_run
+  restore_postgres() {
+    local v pg_at=()
+    # shellcheck disable=SC2034 # read by the old release's restore.sh
+    RESTORE_COMPONENT=postgres
+    restore_log "PostgreSQL: the Paddock database is the cluster the major upgrade kept, no restore; restoring Authentik's"
+    compose --profile paddock rm -sf authentik-postgres pgbackrest-authentik paddock-backup
+    for v in authentik-postgres-data pgbackrest-spool-authentik pgbackrest-state-authentik; do restore_volume_rm "$v"; done
+    if [[ -n "$RESTORE_AT" ]]; then pg_at=(--at "$(date -u -d "$RESTORE_AT" '+%Y-%m-%d %H:%M:%S+00')"); fi
+    restore_log "PostgreSQL: pgbackrest restore with pgbackrest-authentik (${RESTORE_AT:-latest point})"
+    compose run --rm --no-deps -T --entrypoint bash -e PADDOCK_BACKUP_RUNTIME_DIR=/tmp/restore-runtime pgbackrest-authentik \
+      -c "$RESTORE_PG_SCRIPT" restore "${RESTORE_SET[repo_path]}" "${pg_at[@]}" <"$RESTORE_KEY_FILE"
+    compose up -d --no-deps authentik-postgres
+    restore_wait_recovered authentik-postgres authentik authentik
+    restore_log "PostgreSQL: Authentik's database recovered"
+  }
 }
 
 # rb_legacy_restore <old dir> <new dir> <record> <with fleet: yes|no>: the rollback to 0.1.0-alpha.8 by that release's
@@ -314,8 +351,23 @@ rollback_main() {
     fi
   fi
 
+  RB_PG=""
+  if pgu_rb_kept "$new"; then
+    [[ -z "$legacy" ]] || rb_die "a rollback to $old_version after a PostgreSQL major upgrade is not supported; nothing was changed"
+    RB_PG=1
+    pgu_rb_preflight "$new" ||
+      rb_die "the kept clusters of the PostgreSQL major upgrade are needed for this rollback; nothing was changed"
+  fi
+
   echo "Rollback of this host ($PADDOCK_HOST, project $PADDOCK_PROJECT) from $new_version to $old_version (${schema:-no Schema line}):"
   echo "  1. ./paddock down"
+  if [[ -n "$RB_PG" ]]; then
+    echo "     PostgreSQL major upgrade:"
+    pgu_rb_lines "$new"
+    if [[ " ${components[*]} " == *" postgres "* ]]; then
+      echo "     The restore below brings back Authentik's database only; the old release's restore names both databases."
+    fi
+  fi
   if [[ -n "$legacy" ]]; then
     echo "  2. $old_version's restore procedure (its docs/operations/restore.md) from the backup bucket:"
     echo "     PostgreSQL to the newest archived WAL after the backups $(rb_value "$record" legacy-paddock) (paddock) and $(rb_value "$record" legacy-authentik) (authentik);"
@@ -355,6 +407,10 @@ rollback_main() {
           echo "rollback: the restore failed while it replaced the data (see above). Containers of $old_version may run on partly restored volumes; do not start $new_version on them." >&2
           echo "  Fix the cause and run ./paddock rollback $old again: it restores the set again." >&2
           ;;
+        pg)
+          echo "rollback: the restore failed after the new release's PostgreSQL directories were set aside as rolled-back-… (see above)." >&2
+          echo "  Do not start $new_version again: its PostgreSQL would start without its data. Fix the cause and run ./paddock rollback $old again." >&2
+          ;;
         down)
           echo "rollback: the restore failed before it changed any volume (see above). The stack of $new_version is down; its volumes are untouched." >&2
           echo "  Fix the cause and run ./paddock rollback $old again, or start $new_version again with ./paddock up." >&2
@@ -369,11 +425,19 @@ rollback_main() {
       rm -f "$RB_PHASE"
       rb_die "cannot write to .upgrade-rollback; nothing was changed"
     }
+    if [[ -n "$RB_PG" ]] && ! pgu_rb_before_down "$new"; then
+      rm -f "$RB_PHASE"
+      rb_die "the stanza could not be moved back; nothing was changed"
+    fi
     echo "+ ./paddock down"
     "$new/paddock" down </dev/null || {
       rm -f "$RB_PHASE"
       rb_die "./paddock down failed; run ./paddock rollback $old again"
     }
+    if [[ -n "$RB_PG" ]] && ! pgu_rb_after_down "$new"; then
+      rm -f "$RB_PHASE"
+      rb_die "the new clusters' directories could not be set aside (see above); the stack is down, run ./paddock rollback $old again"
+    fi
   fi
   rm -f "$RB_PHASE"
   rb_carry_offboard_keys "$new" "$old"
@@ -381,6 +445,7 @@ rollback_main() {
   # must not restore it again. A later ./paddock upgrade starts again at the check and copies .env and .secrets/ again:
   # the old release runs in between and may be reconfigured.
   if [[ -n "$attempt" ]]; then mv "$record" "$record.rolled-back-$attempt"; fi
+  if [[ -n "$RB_PG" ]]; then pgu_rb_retire "$new"; fi
   printf 'old=%s\nrolled-back=%s\n' "$old" "${attempt:-none}" >"$state"
   echo "+ $old/paddock up"
   if ((${#components[@]} > 0)); then
@@ -391,4 +456,7 @@ rollback_main() {
       rb_die "$old/paddock up failed (see above); nothing was restored, the data is the one $new_version left. Fix the cause and run $old/paddock up again."
   fi
   echo "rollback: $old_version runs again from $old."
+  if [[ -n "$RB_PG" ]]; then
+    echo "rollback: it runs on the PostgreSQL clusters the major upgrade kept; everything written on the new major since the upgrade is lost."
+  fi
 }

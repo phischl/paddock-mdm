@@ -10,7 +10,8 @@
 # ./paddock rollback needs (the old directory, the backup label, the point in time just before the first `up`).
 # shellcheck shell=bash
 
-UG_STEPS=(upgrade-check migrate-from secrets pull check backup audit-writer-stop broker up broker-check buckets openbao post-checks)
+UG_STEPS=(upgrade-check migrate-from secrets pull check backup audit-writer-stop broker pg-settings pg-check pg-upgrade up pg-vacuum pg-stanza
+  broker-check buckets openbao post-checks)
 
 # UG_RETIRED: the services an earlier release defines and this one no longer does. `up` and `down` without
 # --remove-orphans leave their containers running beside this release (PDK-845), so the step up removes them through
@@ -65,6 +66,11 @@ ug_fail() {
       echo "  not continue now, start the writer again with $UG_OLD/paddock compose start paddock-audit-writer." >&2
       ;;
     up)
+      if [[ -n "${UG_UP_NOT_RUN:-}" && -n "$UG_PG_NEW" ]]; then
+        echo "  ./paddock up did not run: the stack is down, its PostgreSQL clusters are upgraded to $UG_PG_NEW and the" >&2
+        echo "  PostgreSQL $UG_PG_OLD ones kept. Fix the cause, then run $again again: it continues at the step up." >&2
+        exit 1
+      fi
       if [[ -n "${UG_UP_NOT_RUN:-}" ]]; then
         echo "  ./paddock up did not run: $UG_OLD_VERSION still runs unchanged from $UG_OLD." >&2
         if [[ -n "$UG_STOP_AUDIT_WRITER" ]] && ug_done audit-writer-stop; then
@@ -84,6 +90,19 @@ ug_fail() {
         echo "  Only its audit writer is stopped; to keep it running, start it with $UG_OLD/paddock compose start paddock-audit-writer." >&2
       fi
       echo "  Fix the cause (is the broker running? ./paddock ps rabbitmq), then run $again again: it continues at the step $step (.upgrade-state)." >&2
+      ;;
+    pg-settings)
+      echo "  Nothing changed on the running stack: $UG_OLD_VERSION still runs from $UG_OLD." >&2
+      echo "  Fix the cause, then run $again again: it continues at the step $step (.upgrade-state)." >&2
+      ;;
+    pg-check | pg-upgrade)
+      echo "  The PostgreSQL $UG_PG_OLD clusters are unchanged and $UG_OLD_VERSION was started again on them (see above)." >&2
+      echo "  Fix the cause, then run $again again: it continues at the step $step (.upgrade-state)." >&2
+      ;;
+    pg-vacuum | pg-stanza)
+      echo "  The new release $UG_NEW_VERSION runs on PostgreSQL $UG_PG_NEW; the PostgreSQL $UG_PG_OLD clusters are kept." >&2
+      echo "  Fix the cause, then run $again again: it continues at the step $step (.upgrade-state). Roll back" >&2
+      echo "  (./paddock rollback $UG_OLD: $UG_OLD_VERSION on the kept clusters) only when the new release cannot be fixed." >&2
       ;;
     broker-check | buckets | openbao | post-checks)
       echo "  The new release $UG_NEW_VERSION runs on the migrated data." >&2
@@ -394,6 +413,7 @@ ug_plan() {
   echo "Upgrade of this host ($UG_HOST, project $UG_PROJECT) from $UG_OLD_VERSION to $UG_NEW_VERSION:"
   for step in "${UG_STEPS[@]}"; do
     mark=""
+    [[ "$step" != pg-* || -n "$UG_PG_NEW" ]] || continue
     ug_done "$step" && mark=" (done)"
     case "$step" in
       upgrade-check) what="./paddock upgrade-check $UG_OLD (stops on FAIL)" ;;
@@ -443,9 +463,21 @@ ug_plan() {
         if [[ -n "${BAO_TOKEN:-}" ]]; then what="./paddock bootstrap openbao (BAO_TOKEN is set)"; else what="./paddock bootstrap openbao only as a manual step (BAO_TOKEN is not set)"; fi
         ;;
       post-checks) what="./paddock ps healthy; the new server's report; ./paddock check --online (audit, lab)" ;;
+      pg-settings) what="superuser, locale, encoding and checksums of each PostgreSQL $UG_PG_OLD cluster into .pg-upgrade; pulls paddock-pg-upgrade" ;;
+      pg-check) what="$UG_OLD/paddock down; paddock-pg-upgrade check per cluster (on a failure $UG_OLD/paddock up again)" ;;
+      pg-upgrade) what="paddock-pg-upgrade upgrade per cluster: PostgreSQL $UG_PG_OLD → $UG_PG_NEW in copy mode, the old cluster stays (on a failure $UG_OLD/paddock up again)" ;;
+      pg-vacuum) what="vacuumdb --all --analyze-in-stages --missing-stats-only per cluster" ;;
+      pg-stanza)
+        if pgu_stanza_host "$UG_OLD"; then what="pgBackRest stanza-upgrade of paddock, then ./paddock backup now --label post-upgrade-$UG_NEW_VERSION --wait (full)"; else continue; fi
+        ;;
     esac
     printf '  %-18s %s%s\n' "$step" "$what" "$mark"
   done
+  if [[ -n "$UG_PG_NEW" ]]; then
+    echo "PostgreSQL $UG_PG_OLD → $UG_PG_NEW: the stack is down from pg-check to up (./paddock upgrade-check estimates it). The"
+    echo "  PostgreSQL $UG_PG_OLD clusters stay on disk untouched; ./paddock rollback starts $UG_OLD_VERSION on them again and loses"
+    echo "  what was written on PostgreSQL $UG_PG_NEW."
+  fi
   if [[ -n "$UG_NO_RESTORE" ]]; then
     echo "Rollback afterwards: no pre-upgrade backup exists, so a rollback is only ./paddock down and $UG_OLD/paddock up."
     echo "  The pre-upgrade data is lost: the old release has to run on the data this release migrated, and"
@@ -462,7 +494,7 @@ ug_plan() {
 
 # upgrade_main <new dir> <arguments of ./paddock upgrade>
 upgrade_main() {
-  local arg yes="" skip="" answer="" schema lab_backup rest
+  local arg yes="" skip="" answer="" schema lab_backup rest pg
   UG_NEW="$1"
   shift
   UG_OLD="" UG_ALLOW_AGENTS=""
@@ -499,6 +531,9 @@ upgrade_main() {
   UG_NEW_VERSION="$(uc_version "$UG_NEW")"
   [[ -n "$UG_OLD_VERSION" && -n "$UG_NEW_VERSION" ]] || ug_die "cannot read the version of this bundle or of $UG_OLD" 2
   UG_LABEL="pre-upgrade-$UG_NEW_VERSION"
+  # A PostgreSQL major upgrade (plan M23 decision 12) when POSTGRES_IMAGE's major changes.
+  UG_PG_OLD="" UG_PG_NEW=""
+  if pg="$(pgu_majors "$UG_NEW" "$UG_OLD")"; then UG_PG_OLD="${pg% *}" UG_PG_NEW="${pg#* }"; fi
   schema="$(ug_schema "$UG_NEW")"
   lab_backup="$(ug_value "$UG_OLD/.env" PADDOCK_LAB_BACKUP)"
 
@@ -548,11 +583,22 @@ upgrade_main() {
   ug_step backup ug_backup_step
   ug_step audit-writer-stop ug_audit_writer_step
   ug_step broker ug_broker_step
+  if [[ -n "$UG_PG_NEW" ]]; then
+    ug_step pg-settings pgu_settings_step
+    ug_step pg-check pgu_check_step
+    ug_step pg-upgrade pgu_upgrade_step
+  fi
   ug_step up ug_up_step
+  if [[ -n "$UG_PG_NEW" ]]; then
+    pgu_record_step 5
+    ug_step pg-vacuum pgu_vacuum_step
+    ug_step pg-stanza pgu_stanza_step
+  fi
   ug_step broker-check ug_broker_check_step
   ug_step buckets ug_buckets_step
   ug_step openbao ug_openbao_step
   ug_step post-checks ug_post_checks_step
+  if [[ -n "$UG_PG_NEW" ]]; then pgu_record_step 8; fi
   rm -f "$UG_STATE"
   echo "upgrade: $UG_OLD_VERSION → $UG_NEW_VERSION completed on this host."
   echo "Keep $UG_OLD until the next upgrade: it is the rollback (./paddock rollback $UG_OLD)."

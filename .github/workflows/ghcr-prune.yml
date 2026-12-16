@@ -20,8 +20,8 @@ jobs:
       - name: Dry run
         env:
           GH_TOKEN: ${{ github.token }}
-        run: deploy/bundle/ci/prune-edge.sh --dry-run --api-base /users/phischl paddock-server paddock-compiler paddock-pgbackrest
+        run: deploy/bundle/ci/prune-edge.sh --dry-run --api-base /users/phischl paddock-server paddock-compiler paddock-pgbackrest paddock-pg-upgrade
       - name: Prune
         env:
           GH_TOKEN: ${{ github.token }}
-        run: deploy/bundle/ci/prune-edge.sh --api-base /users/phischl paddock-server paddock-compiler paddock-pgbackrest
+        run: deploy/bundle/ci/prune-edge.sh --api-base /users/phischl paddock-server paddock-compiler paddock-pgbackrest paddock-pg-upgrade

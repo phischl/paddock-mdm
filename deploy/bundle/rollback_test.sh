@@ -28,6 +28,9 @@ case "$1 $*" in
   "compose "*" ps -q") [[ -z "$FIXTURE_RUNNING" ]] || sed 's/.*/c/' <<<"$FIXTURE_RUNNING" ;;
   "compose "*" exec -T postgres psql "*"max(bundle_seq)"*) [[ -n "${FIXTURE_STACK_MAX:-}" ]] && echo "$FIXTURE_STACK_MAX" ;;
   inspect*) printf '%s\n' "$FIXTURE_RUNNING" ;;
+  # The PostgreSQL major rollback (pg-upgrade.sh): the read-only check of the kept clusters and stanza-upgrade.
+  "run "*"PG_VERSION"*) exit "${FIXTURE_PG_KEPT_EXIT:-0}" ;;
+  "compose "*" run --rm --no-deps -T -e PADDOCK_PG_MAJOR="*" stanza-upgrade") exit "${FIXTURE_STANZA_EXIT:-0}" ;;
 esac
 exit 0
 STUB
@@ -59,7 +62,7 @@ restore_set_opts() {
 # The manifest names the schema of the newest backup: the new release's (decisions-alpha10 item 62), and a schema the
 # old release does not have.
 restore_read_set() {
-  declare -gA RESTORE_SET=([key_fingerprint]="$FIXTURE_SET_FP" [key_id]=bk-20261101-0a0b0c0d
+  declare -gA RESTORE_SET=([key_fingerprint]="$FIXTURE_SET_FP" [key_id]=bk-20261101-0a0b0c0d [repo_path]=pgbackrest/bk-20261101-0a0b0c0d
     [schema.paddock]="${FIXTURE_MANIFEST_SCHEMA:-125}" [schema.newcomer]=3)
   echo "restore_read_set at=$RESTORE_AT" >>"$FIXTURE_CALLS"
 }
@@ -109,6 +112,12 @@ restore_confirm() {
   [[ "$answer" == restore ]] || restore_die "not confirmed; nothing was changed"
 }
 restore_flush_wal() { echo "restore_flush_wal only=${RESTORE_ONLY[*]}" >>"$FIXTURE_CALLS"; }
+# The pieces of the real restore_postgres the PostgreSQL major rollback reuses for Authentik's database alone.
+RESTORE_PG_SCRIPT='exec /usr/local/bin/paddock-pgbackrest restore "$@"'
+restore_postgres() { echo "restore_postgres of both databases" >>"$FIXTURE_CALLS"; }
+restore_log() { echo "restore_log $*" >>"$FIXTURE_CALLS"; }
+restore_volume_rm() { echo "restore_volume_rm $*" >>"$FIXTURE_CALLS"; }
+restore_wait_recovered() { echo "restore_wait_recovered $*" >>"$FIXTURE_CALLS"; }
 restore_stop_writers() { echo "restore_stop_writers" >>"$FIXTURE_CALLS"; }
 restore_run() {
   local confirm=""
@@ -121,6 +130,7 @@ restore_run() {
   [[ "${FIXTURE_RESTORE_EXIT_EARLY:-0}" == 0 ]] || exit "$FIXTURE_RESTORE_EXIT_EARLY"
   restore_stop_writers
   [[ "${FIXTURE_RESTORE_EXIT:-0}" == 0 ]] || exit "$FIXTURE_RESTORE_EXIT"
+  if [[ " ${RESTORE_ONLY[*]} " == *" postgres "* ]]; then restore_postgres; fi
 }
 restore_cleanup() {
   [[ -z "${RESTORE_KEY_WRITTEN:-}" ]] || rm -f "$RESTORE_KEY_WRITTEN"
@@ -137,7 +147,7 @@ setup() {
   mkdir -p "$work/t/new/scripts" "$work/t/old/scripts" "$work/t/old/.secrets"
   cp -a "$fixtures/new/." "$work/t/new/"
   cp "$here/paddock" "$work/t/new/paddock"
-  for s in lib.sh upgrade-check.sh upgrade.sh rollback.sh legacy-alpha8.sh openbao-restore.sh bundle-seq.sh valkey-headroom.sh object-store-restart.sh; do cp "$scripts/$s" "$work/t/new/scripts/$s"; done
+  for s in lib.sh upgrade-check.sh upgrade.sh rollback.sh pg-upgrade.sh legacy-alpha8.sh openbao-restore.sh bundle-seq.sh valkey-headroom.sh object-store-restart.sh; do cp "$scripts/$s" "$work/t/new/scripts/$s"; done
   sed -i 's/^version=.*/version=0.1.0-alpha.10/' "$work/t/new/VERSION"
   printf '%s\n' "$schema" >"$work/t/new/RELEASE-NOTES"
   echo "FLEET_IMAGE=fleetdm/fleet:v4.94.0" >>"$work/t/new/versions.env"
@@ -785,6 +795,80 @@ else fail "restore_run replaces volumes before restore_stop_writers"; fi
 if grep -q 'restore_preflight' <<<"$run_body" && grep -q 'restore_confirm' <<<"$run_body"; then
   pass "restore_run asks its preflight and its question (answered by the rollback)"
 else fail "restore_run lacks restore_preflight or restore_confirm"; fi
+
+# After a PostgreSQL major upgrade (.pg-upgrade records step 4; plan M23 decision 13): the kept clusters are checked
+# first, the stanza goes back to the kept cluster with this release's pgBackRest before down, the new directories become
+# rolled-back-<time> after down, the old release's restore brings back Authentik's database only, and the old release
+# starts on the kept clusters; the loss is stated and the record retired.
+pg_record() { # pg_record <cluster line>…
+  {
+    printf 'step=1 at=2026-11-06T09:59:00Z\n'
+    printf '%s\n' "$@"
+    printf 'step=2 at=2026-11-06T10:00:30Z\nstep=3 at=2026-11-06T10:01:00Z\nstep=4 at=2026-11-06T10:02:00Z\nstep=5 at=2026-11-06T10:03:00Z\n'
+  } >"$work/t/new/.pg-upgrade"
+}
+PGLINE='cluster=postgres volume=postgres-data database=paddock old=18 new=19 superuser=postgres locale=en_US.utf8 encoding=UTF8 checksums=on'
+AUDITLINE='cluster=audit-postgres volume=audit-postgres-data database=paddock_audit old=18 new=19 superuser=postgres locale=en_US.utf8 encoding=UTF8 checksums=on'
+KEPT='^docker run .*_postgres-data:/var/lib/postgresql --entrypoint sh paddock-pg-upgrade:dev -c .*PG_VERSION.* _ 18$'
+PGSTOP='^docker compose .*/t/new/.* stop postgres pgbackrest$'
+PGSTANZA='^docker compose .*/t/new/.* run --rm --no-deps -T -e PADDOCK_PG_MAJOR=18 -e PGBACKREST_ONLINE=n pgbackrest stanza-upgrade$'
+PGMV='^docker run .*_postgres-data:/var/lib/postgresql --entrypoint sh paddock-pg-upgrade:dev -c .*mv docker .* _ 19 [0-9]{8}T[0-9]{6}Z$'
+PGSPOOL='^docker run .*_pgbackrest-spool-paddock:/spool --entrypoint find paddock-pg-upgrade:dev /spool -maxdepth 1 -type f -delete$'
+setup controlplane "Schema: migrations 00105–00106 (control-plane database); audit unchanged"
+pg_record "$PGLINE"
+run 0 "rollback after a PostgreSQL major upgrade" "$work/t/old" --yes
+before "the kept cluster is checked before anything stops" "$KEPT" "$PGSTOP"
+before "the new major's server and pgBackRest stop before stanza-upgrade" "$PGSTOP" "$PGSTANZA"
+before "stanza-upgrade with this release's pgBackRest and the old major, before down" "$PGSTANZA" "$DOWN"
+before "the new directory is set aside after down" "$DOWN" "$PGMV"
+before "the new major's WAL leaves the spool after down" "$DOWN" "$PGSPOOL"
+before "and before the old release's restore" "$PGMV" '^restore_run '
+called "the old release's restore brings back Authentik's database" '^docker compose .* --profile paddock rm -sf authentik-postgres pgbackrest-authentik paddock-backup$'
+called "Authentik's volumes are emptied" '^restore_volume_rm authentik-postgres-data$'
+called "Authentik's database is restored with pgbackrest-authentik" '^docker compose .* run --rm --no-deps -T --entrypoint bash -e PADDOCK_BACKUP_RUNTIME_DIR=/tmp/restore-runtime pgbackrest-authentik -c '
+not_called "the Paddock database's volume is not replaced" '^restore_volume_rm postgres-data$|restore_postgres of both databases'
+before "the old release starts after the restore" '^restore_run ' "$OLDUP"
+has "the plan names the kept cluster" 'postgres: PostgreSQL 18 again on its kept cluster, no restore; 19/docker becomes 19/rolled-back-'
+has "the plan states the loss" 'Everything written on PostgreSQL 19 since the upgrade \(2026-11-06T10:02:00Z\) is lost'
+has "the kept directory is named" 'rollback: kept 19/rolled-back-[0-9]{8}T[0-9]{6}Z in [a-z0-9-]*_postgres-data'
+has "the end says what runs" 'it runs on the PostgreSQL clusters the major upgrade kept'
+if [[ ! -e "$work/t/new/.pg-upgrade" ]] && compgen -G "$work/t/new/.pg-upgrade.rolled-back-*" >/dev/null &&
+  grep -qE '^rolled-back-at=[0-9]{8}T[0-9]{6}Z$' "$work/t/new"/.pg-upgrade.rolled-back-*; then
+  pass "the record is retired with the time of the rolled-back directories"
+else fail "record: $(cd "$work/t/new" && echo .pg-upgrade*)"; fi
+
+# The stanza cannot be moved back: postgres and pgbackrest start again, nothing else happens.
+setup controlplane "Schema: migrations 00105–00106 (control-plane database); audit unchanged"
+pg_record "$PGLINE"
+FIXTURE_STANZA_EXIT=1 run 1 "a failed stanza-upgrade in the rollback" "$work/t/old" --yes
+called "postgres and pgbackrest start again" '^docker compose .*/t/new/.* start postgres pgbackrest$'
+not_called "no down" "$DOWN"
+not_called "no directory is set aside" "$PGMV"
+has "the failure says nothing changed" 'the stanza could not be moved back; nothing was changed'
+if [[ -f "$work/t/new/.pg-upgrade" ]]; then pass "the record stays"; else fail "the record is gone"; fi
+
+# A kept cluster that is missing or was not shut down cleanly: nothing starts.
+setup controlplane "Schema: migrations 00105–00106 (control-plane database); audit unchanged"
+pg_record "$PGLINE"
+FIXTURE_PG_KEPT_EXIT=1 run 1 "a kept cluster that is missing" "$work/t/old" --yes
+not_called "nothing stops" "$PGSTOP|$DOWN"
+has "the failure names the kept cluster" 'the kept PostgreSQL 18 cluster of postgres in [a-z0-9-]*_postgres-data is missing or was not shut down cleanly'
+
+# The audit host: no restore, no pgBackRest; its audit index is set aside and the old release starts.
+setup audit "Schema: migrations 00105–00106 (control-plane database); audit unchanged"
+pg_record "$AUDITLINE"
+run 0 "rollback of the audit host after a PostgreSQL major upgrade" "$work/t/old" --yes
+not_called "no stanza-upgrade on the audit host" 'stanza-upgrade'
+before "the audit index's new directory is set aside after down" "$DOWN" '^docker run .*_audit-postgres-data:/var/lib/postgresql --entrypoint sh paddock-pg-upgrade:dev -c .*mv docker '
+before "then the old release starts" '_audit-postgres-data:/var/lib/postgresql --entrypoint sh paddock-pg-upgrade:dev -c .*mv docker ' "$OLDUP"
+
+# Without step 4 (the upgrade stopped before pg_upgrade), the rollback is the usual one.
+setup controlplane "Schema: migrations 00105–00106 (control-plane database); audit unchanged"
+pg_record "$PGLINE"
+sed -i '/^step=[45] /d' "$work/t/new/.pg-upgrade"
+run 0 "rollback when pg_upgrade did not finish" "$work/t/old" --yes
+not_called "no PostgreSQL major steps" 'stanza-upgrade|--entrypoint sh paddock-pg-upgrade'
+called "the usual restore of both databases" 'restore_postgres of both databases'
 
 if ((failures > 0)); then
   echo "rollback: $failures check(s) failed" >&2

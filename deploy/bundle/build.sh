@@ -5,7 +5,8 @@
 # Writes <dir>/paddock-deploy-<v>/ and the reproducible tarball <dir>/paddock-deploy-<v>.tar.gz, after checking that
 # the production and lab configurations render and carry no build section. Exit 1: validation failed; exit 2: usage.
 # Environment: SOURCE_DATE_EPOCH (default: the commit's author time), GIT_COMMIT (default: HEAD); for --images local
-# LOCAL_SERVER_IMAGE, LOCAL_COMPILER_IMAGE, LOCAL_PGBACKREST_IMAGE (default paddock-{server,compiler,pgbackrest}:dev).
+# LOCAL_SERVER_IMAGE, LOCAL_COMPILER_IMAGE, LOCAL_PGBACKREST_IMAGE, LOCAL_PG_UPGRADE_IMAGE (default
+# paddock-{server,compiler,pgbackrest,pg-upgrade}:dev).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,6 +50,7 @@ image() {
       server) printf '%s' "${LOCAL_SERVER_IMAGE:-paddock-server:dev}" ;;
       compiler) printf '%s' "${LOCAL_COMPILER_IMAGE:-paddock-compiler:dev}" ;;
       pgbackrest) printf '%s' "${LOCAL_PGBACKREST_IMAGE:-paddock-pgbackrest:dev}" ;;
+      pgupgrade) printf '%s' "${LOCAL_PG_UPGRADE_IMAGE:-paddock-pg-upgrade:dev}" ;;
     esac
     return
   fi
@@ -81,7 +83,7 @@ shipped=(
   prometheus/scrape/auto-unseal.yml prometheus/scrape/backup.yml
   scripts/lib.sh scripts/gen-prod-secrets.sh scripts/openbao-configure.sh scripts/rustfs-bundles-bootstrap.sh
   scripts/rustfs-audit-bootstrap.sh scripts/fleet-bootstrap.sh scripts/wait-healthy.sh scripts/caddy-config-sync.sh scripts/postgres-unsealer-role.sh
-  scripts/upgrade-check.sh scripts/upgrade.sh scripts/rollback.sh scripts/restore.sh
+  scripts/upgrade-check.sh scripts/upgrade.sh scripts/rollback.sh scripts/restore.sh scripts/pg-upgrade.sh
   scripts/openbao-restore.sh scripts/legacy-alpha8.sh scripts/bundle-seq.sh scripts/offboard-users-check.sh
   scripts/valkey-headroom.sh scripts/object-store-restart.sh scripts/bundles-prune.sh
   scripts/rabbitmq-definitions.sh scripts/authentik-apply-blueprints.sh
@@ -118,6 +120,7 @@ grep -q '^# Build and tooling images$' "$src/versions.env" || fail "deploy/compo
   printf 'PADDOCK_IMAGE=%s\n' "$(image server)"
   printf 'PADDOCK_COMPILER_IMAGE=%s\n' "$(image compiler)"
   printf 'PADDOCK_PGBACKREST_IMAGE=%s\n' "$(image pgbackrest)"
+  printf 'PADDOCK_PG_UPGRADE_IMAGE=%s\n' "$(image pgupgrade)"
 } >"$dir/versions.env"
 chmod 0644 "$dir/versions.env"
 
@@ -186,7 +189,7 @@ for host in controlplane audit lab; do
   fi
   args=()
   for f in $files; do args+=(-f "$dir/$f"); done
-  if ! rendered="$(env -u PADDOCK_IMAGE -u PADDOCK_COMPILER_IMAGE -u PADDOCK_PGBACKREST_IMAGE \
+  if ! rendered="$(env -u PADDOCK_IMAGE -u PADDOCK_COMPILER_IMAGE -u PADDOCK_PGBACKREST_IMAGE -u PADDOCK_PG_UPGRADE_IMAGE \
     docker compose --project-directory "$dir" -p paddock-bundle-check --env-file "$dir/versions.env" \
     --env-file "$dir/$settings" "${args[@]}" --profile '*' config 2>&1)"; then
     printf '%s\n' "$rendered" >&2

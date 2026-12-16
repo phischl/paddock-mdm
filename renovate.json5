@@ -41,17 +41,26 @@
         // pgBackRest writes and restores every backup: a bump needs the backup gates (make restore-drill, the backup
         // acceptance gates).
         "pgbackrest",
+        // The old major's binaries of the image paddock-pg-upgrade (PG_UPGRADE_OLD_PACKAGE): a bump needs
+        // deploy/compose/pg-upgrade/run_test.sh and the CI job upgrade.
+        "postgresql-18",
       ],
       "automerge": false,
       "groupName": null,
       "addLabels": ["gated-pin"],
     },
-    // Matches POSTGRES_IMAGE (Paddock and audit clusters) and AUTHENTIK_POSTGRES_IMAGE (Authentik's own pin, ADR 0064
-    // amendment 2026-12-10 point 5). A major needs the pg_upgrade step of ADR 0064 (decision 8), so 19 stays out until
-    // PDK-1347 moves POSTGRES_IMAGE; Authentik's pin stays below 19.
+    // A PostgreSQL major needs the pg_upgrade step of ADR 0064 and an ADR of its own (ADR 0047 decision 2; plan M23
+    // decision 14). Authentik's pin (AUTHENTIK_POSTGRES_IMAGE, ADR 0064 amendment 2026-12-10 point 5) stays below 19,
+    // the Paddock and audit clusters' pin (POSTGRES_IMAGE) below 20. The depName is the versions.env name without _IMAGE.
     {
       "matchPackageNames": ["postgres"],
+      "matchDepNames": ["AUTHENTIK_POSTGRES"],
       "allowedVersions": "<19",
+    },
+    {
+      "matchPackageNames": ["postgres"],
+      "matchDepNames": ["POSTGRES"],
+      "allowedVersions": "<20",
     },
     {
       "matchPackageNames": ["@playwright/test", "mcr.microsoft.com/playwright"],
@@ -88,6 +97,17 @@
       "datasourceTemplate": "deb",
       "versioningTemplate": "deb",
       "depNameTemplate": "pgbackrest",
+      "registryUrlTemplate": "https://apt.postgresql.org/pub/repos/apt?suite=trixie-pgdg&components=main&binaryArch=amd64",
+    },
+    // The old major's server and client of the image paddock-pg-upgrade: one exact package of the same PGDG suite (plan
+    // M23 decision 9). The package name carries the major, so a bump stays on that major's line.
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^deploy/compose/versions\\.env$/"],
+      "matchStrings": ["(?m)^PG_UPGRADE_OLD_PACKAGE=(?<currentValue>\\S+)$"],
+      "datasourceTemplate": "deb",
+      "versioningTemplate": "deb",
+      "depNameTemplate": "postgresql-18",
       "registryUrlTemplate": "https://apt.postgresql.org/pub/repos/apt?suite=trixie-pgdg&components=main&binaryArch=amd64",
     },
     {

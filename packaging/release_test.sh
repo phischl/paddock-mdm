@@ -46,7 +46,7 @@ done
 
 for v in 0.1.0 0.1.0-alpha.1; do
   check "images of $v" "$(value RELEASE_IMAGES RELEASE_VERSION="$v")" \
-    "server=ghcr.io/phischl/paddock-server:$v compiler=ghcr.io/phischl/paddock-compiler:$v pgbackrest=ghcr.io/phischl/paddock-pgbackrest:$v"
+    "server=ghcr.io/phischl/paddock-server:$v compiler=ghcr.io/phischl/paddock-compiler:$v pgbackrest=ghcr.io/phischl/paddock-pgbackrest:$v pgupgrade=ghcr.io/phischl/paddock-pg-upgrade:$v"
 done
 
 # Tags (plan M7b decisions 4-5): a pre-release only its version; a plain x.y.z also <major>.<minor> and latest only as
@@ -74,19 +74,19 @@ if make -s -C "$root" --no-print-directory release-check RELEASE_VERSION=edge-20
 else got=1; fi
 check "release-check rejects an edge version on the stable channel" "$got" 1
 
-# The printed buildx commands: three multi-platform images, every label of decision 6, never latest for a pre-release.
+# The printed buildx commands: four multi-platform images, every label of decision 6, never latest for a pre-release.
 dry_dir="$(mktemp -d)"
 recipe="$(make -s -C "$root" --no-print-directory release-images RELEASE_VERSION=0.1.0-alpha.1 DRY_RUN=1 \
   RELEASE_DIR="$dry_dir")"
-check "release-images builds three images" \
-  "$(grep -c 'docker buildx build --platform linux/amd64,linux/arm64 --push' <<<"$recipe")" 3
+check "release-images builds four images" \
+  "$(grep -c 'docker buildx build --platform linux/amd64,linux/arm64 --push' <<<"$recipe")" 4
 if grep -q latest <<<"$recipe"; then got=1; else got=0; fi
 check "release-images never tags a pre-release latest" "$got" 0
 for label in source url documentation title description version revision created licenses vendor; do
   check "label org.opencontainers.image.$label on every image" \
-    "$(grep -c "org.opencontainers.image.$label=" <<<"$recipe")" 3
+    "$(grep -c "org.opencontainers.image.$label=" <<<"$recipe")" 4
 done
-check "label io.paddock.channel on every image" "$(grep -c 'io.paddock.channel=stable' <<<"$recipe")" 3
+check "label io.paddock.channel on every image" "$(grep -c 'io.paddock.channel=stable' <<<"$recipe")" 4
 
 # PDK-1144: the module cache downloaded in the release run is the named context of the images built from the compose
 # Dockerfile (server, compiler), not of pgBackRest; without it no command has a build context.
@@ -96,16 +96,22 @@ for image in paddock-server paddock-compiler; do
   check "release-images gives $image the module cache context" \
     "$(grep -c -- "--build-context gomodcache=/x .* -t ghcr.io/phischl/$image:" <<<"$cached")" 1
 done
-check "release-images gives pgbackrest no module cache context" \
-  "$(grep -- '-t ghcr.io/phischl/paddock-pgbackrest:' <<<"$cached" | grep -c -- '--build-context')" 0
+for image in paddock-pgbackrest paddock-pg-upgrade; do
+  check "release-images gives $image no module cache context" \
+    "$(grep -- "-t ghcr.io/phischl/$image:" <<<"$cached" | grep -c -- '--build-context')" 0
+done
+check "release-images builds paddock-pg-upgrade from the pinned PostgreSQL with the old major's package and both minor bounds" \
+  "$(grep -- '-t ghcr.io/phischl/paddock-pg-upgrade:' <<<"$recipe" | grep -- '--build-arg POSTGRES_IMAGE=postgres:' |
+    grep -- '--build-arg AUTHENTIK_POSTGRES_IMAGE=postgres:' | grep -- '--build-arg PG_UPGRADE_OLD_PACKAGE=' |
+    grep -c -- '--build-arg PG_UPGRADE_FROM_MINOR=[0-9]')" 1
 check "release-images passes the context unquoted" "$(grep -c "'gomodcache" <<<"$cached")" 0
 check "release-images without the module cache has no build context" "$(grep -c -- '--build-context' <<<"$recipe")" 0
 
 # The printed cosign commands: every index recursively, one attestation per image and platform, both blobs.
 echo sums >"$dry_dir/SHA256SUMS"
 signing="$(make -s -C "$root" --no-print-directory release-sign RELEASE_VERSION=0.1.0 DRY_RUN=1 RELEASE_DIR="$dry_dir")"
-check "release-sign signs three indexes recursively" "$(grep -c 'sign --yes --recursive' <<<"$signing")" 3
-check "release-sign attests six platform manifests" "$(grep -c 'attest --yes --type spdxjson' <<<"$signing")" 6
+check "release-sign signs four indexes recursively" "$(grep -c 'sign --yes --recursive' <<<"$signing")" 4
+check "release-sign attests eight platform manifests" "$(grep -c 'attest --yes --type spdxjson' <<<"$signing")" 8
 check "release-sign signs SHA256SUMS" \
   "$(grep -c 'sign-blob --yes --bundle /work/SHA256SUMS.sigstore.json /work/SHA256SUMS' <<<"$signing")" 1
 check "release-sign signs the bundle" \

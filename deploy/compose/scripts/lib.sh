@@ -469,7 +469,7 @@ export PADDOCK_PG_MAJOR AUTHENTIK_PG_MAJOR
 
 # Compose prefers the process environment over its env files, and the line above has just exported versions.env; so
 # an operator's .env override of the Paddock images (a mirrored registry, plan M7b decision 12) is applied here.
-for _image_var in PADDOCK_IMAGE PADDOCK_COMPILER_IMAGE PADDOCK_PGBACKREST_IMAGE; do
+for _image_var in PADDOCK_IMAGE PADDOCK_COMPILER_IMAGE PADDOCK_PGBACKREST_IMAGE PADDOCK_PG_UPGRADE_IMAGE; do
   if [[ -f "$COMPOSE_DIR/.env" ]] && grep -q "^${_image_var}=" "$COMPOSE_DIR/.env"; then
     export "$_image_var=$(grep "^${_image_var}=" "$COMPOSE_DIR/.env" | tail -1 | cut -d= -f2-)"
   fi

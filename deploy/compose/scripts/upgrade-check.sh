@@ -483,6 +483,7 @@ upgrade_check() {
     uc_add disk WARN "skipped: no image of this host could be determined"
     uc_add "images pullable" WARN "skipped: no image of this host could be determined"
   fi
+  pgu_check_items "$new" "$old"
   # The stack state is read first (the server report needs it) but printed last, in the plan's order.
   uc_item_running "$old"
   local running_name="${uc_names[-1]}" running_status="${uc_status[-1]}" running_detail="${uc_detail[-1]}"

@@ -180,6 +180,8 @@ case "$cmd" in
   upgrade-check)
     # shellcheck source=../compose/scripts/upgrade-check.sh
     . "$BUNDLE_DIR/scripts/upgrade-check.sh"
+    # shellcheck source=../compose/scripts/pg-upgrade.sh
+    . "$BUNDLE_DIR/scripts/pg-upgrade.sh"
     status=0
     upgrade_check "$BUNDLE_DIR" "$@" || status=$?
     exit "$status"
@@ -190,6 +192,8 @@ case "$cmd" in
     . "$BUNDLE_DIR/scripts/upgrade-check.sh"
     # shellcheck source=../compose/scripts/upgrade.sh
     . "$BUNDLE_DIR/scripts/upgrade.sh"
+    # shellcheck source=../compose/scripts/pg-upgrade.sh
+    . "$BUNDLE_DIR/scripts/pg-upgrade.sh"
     # shellcheck source=../compose/scripts/legacy-alpha8.sh
     . "$BUNDLE_DIR/scripts/legacy-alpha8.sh"
     upgrade_main "$BUNDLE_DIR" "$@"
@@ -658,6 +662,8 @@ case "$cmd" in
   rollback)
     # shellcheck source=../compose/scripts/rollback.sh
     . "$BUNDLE_DIR/scripts/rollback.sh"
+    # shellcheck source=../compose/scripts/pg-upgrade.sh
+    . "$BUNDLE_DIR/scripts/pg-upgrade.sh"
     # shellcheck source=../compose/scripts/legacy-alpha8.sh
     . "$BUNDLE_DIR/scripts/legacy-alpha8.sh"
     # shellcheck source=../compose/scripts/openbao-restore.sh

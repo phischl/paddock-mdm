@@ -26,12 +26,20 @@ case "$1" in
   inspect) printf '%s\n' "${FIXTURE_RUNNING-}" ;;
   manifest) printf '{\n "config": {"size": 1000},\n "layers": [{"size": 1000}]\n}\n' ;;
   info) printf '%s\n' "$FIXTURE_ROOT" ;;
-  run) cat >/dev/null; exit "${FIXTURE_CHECK_EXIT:-0}" ;;
+  run)
+    # paddock-pg-upgrade (plan M23 decision 12): FIXTURE_PG_CHECK_EXIT, and FIXTURE_PG_UPGRADE_FAIL names the volume
+    # whose upgrade fails.
+    case " $* " in
+      *" check --old "*) exit "${FIXTURE_PG_CHECK_EXIT:-0}" ;;
+      *" upgrade --old "*) [[ -z "${FIXTURE_PG_UPGRADE_FAIL:-}" || " $* " != *"${FIXTURE_PG_UPGRADE_FAIL}:"* ]] || exit 1; exit 0 ;;
+    esac
+    cat >/dev/null; exit "${FIXTURE_CHECK_EXIT:-0}" ;;
   image) exit 1 ;;
   compose)
     case " $* " in
       *" config --images "*) printf '%s\n' ghcr.io/x/a:1@sha256:0000 docker.io/x/b:2@sha256:1111 ;;
       *" admin upgrade-check "*) printf '%s\n' "${FIXTURE_NEW_REPORT-PASS  migrations  00104 = 00104}" ;;
+      *" run --rm --no-deps -T pgbackrest stanza-upgrade "*) exit "${FIXTURE_STANZA_EXIT:-0}" ;;
       *" ps -q"*) echo c ;;
       *" ps "*) printf '%s\n' "${FIXTURE_NEW_PS-paddock-api|running|healthy|0}" ;;
       *" config "*) echo '{}' ;;
@@ -78,6 +86,9 @@ case "${1:-}" in
       *" fleet-backup-upload "*) exit "${FIXTURE_S3_EXIT:-0}" ;;
       *" stop pgbackrest pgbackrest-authentik") exit "${FIXTURE_STOP_EXIT:-0}" ;;
       *" pgbackrest-authentik flush") exit "${FIXTURE_FLUSH_EXIT:-0}" ;;
+      *" -T pgbackrest flush") exit "${FIXTURE_PG_FLUSH_EXIT:-0}" ;;
+      *" psql "*"datlocprovider"*) echo c ;;
+      *" psql "*) echo "postgres en_US.utf8 UTF8 on" ;;
       *" paddock-backup backup manifest /backup-repo")
         printf 'key_id=bk-20261101-0a0b0c0d\nstanzas=authentik,paddock\n'
         [[ -z "${FIXTURE_SET_SCHEMA-schema.paddock=104}" ]] || printf '%s\n' "${FIXTURE_SET_SCHEMA-schema.paddock=104}"
@@ -87,6 +98,7 @@ case "${1:-}" in
     ;;
   backup) exit "${FIXTURE_BACKUP_EXIT:-0}" ;;
   up) ;;
+  down) ;;
   *)
     echo "usage: ./paddock <command> [arguments]" >&2
     [[ -n "${FIXTURE_OLD_NO_BACKUP:-}" ]] || echo "  backup now [--kind k]... [--label l] [--wait]" >&2
@@ -103,7 +115,7 @@ setup() {
   mkdir -p "$work/t/new/scripts" "$work/t/old"
   cp -a "$fixtures/new/." "$work/t/new/"
   cp "$here/paddock" "$work/t/new/paddock"
-  for s in lib.sh upgrade-check.sh upgrade.sh rollback.sh legacy-alpha8.sh openbao-restore.sh bundle-seq.sh valkey-headroom.sh object-store-restart.sh; do cp "$scripts/$s" "$work/t/new/scripts/$s"; done
+  for s in lib.sh upgrade-check.sh upgrade.sh rollback.sh pg-upgrade.sh legacy-alpha8.sh openbao-restore.sh bundle-seq.sh valkey-headroom.sh object-store-restart.sh; do cp "$scripts/$s" "$work/t/new/scripts/$s"; done
   # The item reads the running object store; a stub shows that ./paddock check calls it where the host has one.
   # shellcheck disable=SC2016 # the stub expands FIXTURE_CALLS when it runs
   printf '#!/usr/bin/env bash\necho "offboard-users-check" >>"$FIXTURE_CALLS"\necho "PASS  object store: one organization deletion user per policy"\n' \
@@ -766,7 +778,7 @@ if [[ ! -e "$work/t/old/.upgrade-rollback" && -f "$work/t/old/.upgrade-rollback.
 else fail "the old directory's rollback point stays: $(ls -a "$work/t/old")"; fi
 cp "$here/paddock" "$work/t/old/paddock"
 mkdir -p "$work/t/old/scripts"
-for f in lib.sh upgrade-check.sh upgrade.sh rollback.sh legacy-alpha8.sh openbao-restore.sh bundle-seq.sh valkey-headroom.sh object-store-restart.sh; do cp "$scripts/$f" "$work/t/old/scripts/$f"; done
+for f in lib.sh upgrade-check.sh upgrade.sh rollback.sh pg-upgrade.sh legacy-alpha8.sh openbao-restore.sh bundle-seq.sh valkey-headroom.sh object-store-restart.sh; do cp "$scripts/$f" "$work/t/old/scripts/$f"; done
 for f in compose.yaml compose.prod.yaml compose.backup.yaml; do cp "$fixtures/new/$f" "$work/t/old/$f"; done
 echo "Schema: unchanged" >"$work/t/old/RELEASE-NOTES"
 : >"$calls"
@@ -876,6 +888,94 @@ for failing in broker-check buckets; do
   hasnt "a failed $failing does not say nothing changed" 'Nothing changed on the running stack'
 done
 
+# The PostgreSQL major upgrade (plan M23 decision 12): when POSTGRES_IMAGE's major changes, the settings are read from
+# the running cluster, the stack goes down, paddock-pg-upgrade checks and upgrades every cluster of the host, then up,
+# vacuumdb, stanza-upgrade and the post-upgrade backup, all before "completed"; .pg-upgrade records each step.
+pg_setup() {
+  setup "$1" "Schema: migrations 00105–00106 (control-plane database); audit unchanged"
+  sed -i 's/^POSTGRES_IMAGE=postgres:18\.[0-9]*@/POSTGRES_IMAGE=postgres:19.0@/' "$work/t/new/versions.env"
+  grep -q '^POSTGRES_IMAGE=postgres:19\.0@' "$work/t/new/versions.env" || fail "the fixture has no POSTGRES_IMAGE on 18"
+}
+PGCHECK='^docker run .*paddock-pg-upgrade:dev check --old 18 --new 19 --superuser postgres --locale en_US.utf8 --encoding UTF8 --checksums on$'
+PGUP='^docker run .*paddock-pg-upgrade:dev upgrade --old 18 --new 19 '
+OLDDOWN='^old down$'
+STANZA='^docker compose .* run --rm --no-deps -T pgbackrest stanza-upgrade$'
+POSTBACKUP='^docker compose .* paddock-backup backup now --label post-upgrade-0.1.0-alpha.10 --wait$'
+pg_setup controlplane
+run 0 "upgrade to PostgreSQL 19 on the control plane" "$work/t/old" --yes
+pgrec="$work/t/new/.pg-upgrade"
+before "the settings are read from the running cluster after the backup" "$BACKUP" '^old compose exec -T postgres psql '
+before "the tool is pulled while the old release runs" '^docker pull paddock-pg-upgrade:dev$' "$OLDDOWN"
+before "the old release goes down after the settings" '^old compose exec -T postgres psql ' "$OLDDOWN"
+before "the old cluster stops before the last WAL is pushed" '^old compose stop postgres$' '^old compose run --rm --no-deps -T pgbackrest flush$'
+before "the spool is pushed empty before down" '^old compose run --rm --no-deps -T pgbackrest flush$' "$OLDDOWN"
+before "the check runs on the stopped stack" "$OLDDOWN" "$PGCHECK"
+before "the upgrade follows the check" "$PGCHECK" "$PGUP"
+called "the tool runs without network or capabilities, as uid 999, on the cluster's volume" \
+  '^docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 -u 999:999 -v paddock_postgres-data:/var/lib/postgresql paddock-pg-upgrade:dev check '
+before "up follows the upgrade" "$PGUP" "$UP"
+before "vacuumdb after up" "$UP" '^docker compose .* exec -T postgres vacuumdb -U postgres --all --analyze-in-stages --missing-stats-only$'
+before "stanza-upgrade after vacuumdb" '^docker compose .* exec -T postgres vacuumdb ' "$STANZA"
+before "the post-upgrade backup after stanza-upgrade" "$STANZA" "$POSTBACKUP"
+before "the post-upgrade backup before the post-checks" "$POSTBACKUP" '^docker compose .*admin upgrade-check --target-version 0.1.0-alpha.10'
+not_called "Authentik's cluster is not touched" 'authentik-postgres-data|exec -T authentik-postgres'
+if grep -qx 'cluster=postgres volume=postgres-data database=paddock old=18 new=19 superuser=postgres locale=en_US.utf8 encoding=UTF8 checksums=on' "$pgrec" &&
+  [[ "$(grep -oE '^step=[0-9]+' "$pgrec" | paste -sd ' ' -)" == "step=1 step=2 step=3 step=4 step=5 step=6 step=7 step=8" ]] &&
+  ! grep -qvE '^(cluster=.*|step=[1-8] at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$' "$pgrec"; then
+  pass ".pg-upgrade holds the cluster's settings and steps 1 to 8"
+else fail ".pg-upgrade: $(cat "$pgrec" 2>&1)"; fi
+has "the plan names the PostgreSQL steps" 'pg-upgrade +paddock-pg-upgrade upgrade per cluster: PostgreSQL 18 → 19'
+has "the plan names the post-upgrade backup" 'pg-stanza +pgBackRest stanza-upgrade of paddock, then \./paddock backup now --label post-upgrade-0\.1\.0-alpha\.10'
+has "the run completes" 'upgrade: 0\.1\.0-alpha\.9 → 0\.1\.0-alpha\.10 completed'
+
+# Step 3: a failed check starts the old release again; nothing was upgraded.
+pg_setup controlplane
+FIXTURE_PG_CHECK_EXIT=1 run 1 "a failed pg_upgrade --check" "$work/t/old" --yes
+before "the old release starts again after the failed check" "$PGCHECK" '^old up$'
+not_called "no upgrade after a failed check" "$PGUP"
+not_called "no up of the new release" "$UP"
+has "the failure names the unchanged clusters and the resume path" 'The PostgreSQL 18 clusters are unchanged and 0\.1\.0-alpha\.9 was started again'
+if ! grep -q '^step=3 ' "$work/t/new/.pg-upgrade"; then pass ".pg-upgrade records no step 3"; else fail ".pg-upgrade: $(cat "$work/t/new/.pg-upgrade")"; fi
+: >"$calls"
+run 0 "the rerun after the fix continues at the check" "$work/t/old" --yes
+before "the rerun takes the stack down again before the check" "$OLDDOWN" "$PGCHECK"
+not_called "the rerun takes no second pre-upgrade backup" "$BACKUP"
+
+# The old cluster's last WAL cannot be pushed: the old release starts again before anything is checked.
+pg_setup controlplane
+FIXTURE_PG_FLUSH_EXIT=1 run 1 "a failed push of the old cluster's last WAL" "$work/t/old" --yes
+not_called "no down after a failed push" "$OLDDOWN"
+not_called "no check after a failed push" "$PGCHECK"
+called "the old release starts again" '^old up$'
+
+# Step 4 on a lab: the second cluster's upgrade fails; the first one's new directory is removed, the old release runs.
+pg_setup lab
+printf 'PADDOCK_LAB_BACKUP=yes\n' >>"$work/t/old/.env"
+FIXTURE_PG_UPGRADE_FAIL=paddock_audit-postgres-data run 1 "a failed pg_upgrade of the second cluster" "$work/t/old" --yes
+called "the lab upgrades the Paddock cluster" '^docker run .*paddock_postgres-data:/var/lib/postgresql paddock-pg-upgrade:dev upgrade '
+called "the first cluster's new directory is removed" '^docker run .*paddock_postgres-data:/var/lib/postgresql --entrypoint rm paddock-pg-upgrade:dev -rf /var/lib/postgresql/19/docker$'
+not_called "the failing cluster's own run cleans up after itself" 'paddock_audit-postgres-data:/var/lib/postgresql --entrypoint rm'
+before "the old release starts again" '--entrypoint rm' '^old up$'
+not_called "no up of the new release after a failed upgrade" "$UP"
+has "the failure says the old release runs again" 'was started again on them'
+
+# Step 7: a failed stanza-upgrade leaves the new release running and names the rollback.
+pg_setup controlplane
+FIXTURE_STANZA_EXIT=1 run 1 "a failed stanza-upgrade" "$work/t/old" --yes
+called "up ran" "$UP"
+not_called "no post-upgrade backup without the stanza" "$POSTBACKUP"
+not_called "the old release is not started again" '^old up$'
+has "the failure says the new release runs on 19" 'The new release 0\.1\.0-alpha\.10 runs on PostgreSQL 19'
+has "the failure names the rollback onto the kept clusters" "\./paddock rollback $work/t/old: 0\.1\.0-alpha\.9 on the kept clusters"
+hasnt "completed is not printed" 'completed on this host'
+
+# The audit host: its audit index, no pgBackRest.
+pg_setup audit
+run 0 "upgrade to PostgreSQL 19 on the audit host" "$work/t/old" --yes
+called "the audit index is upgraded" '^docker run .*paddock_audit-postgres-data:/var/lib/postgresql paddock-pg-upgrade:dev upgrade '
+not_called "no stanza-upgrade on the audit host" "$STANZA"
+not_called "no Paddock cluster on the audit host" 'paddock_postgres-data'
+
 # Usage and preconditions.
 setup controlplane "Schema: unchanged"
 run 2 "no argument"
@@ -889,7 +989,7 @@ run 2 "a state of another old directory" "$work/t/old" --yes
 
 # build.sh ships the scripts the commands source.
 "$here/build.sh" --version 0.1.0-alpha.7 --channel stable --images local --out "$work/b" >/dev/null 2>&1 || true
-for s in upgrade.sh rollback.sh legacy-alpha8.sh; do
+for s in upgrade.sh rollback.sh pg-upgrade.sh legacy-alpha8.sh; do
   if [[ -f "$work/b/paddock-deploy-0.1.0-alpha.7/scripts/$s" ]]; then pass "bundle ships scripts/$s"; else fail "bundle lacks scripts/$s"; fi
 done
 
