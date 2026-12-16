@@ -1562,16 +1562,18 @@ func (q *Queries) UpdateNetworkWireGuardProfile(ctx context.Context, arg UpdateN
 
 const wireGuardKeyInUse = `-- name: WireGuardKeyInUse :one
 SELECT EXISTS (SELECT 1 FROM network_wireguard_peer
-  WHERE profile_id = $1 AND device_id <> $2 AND public_key = $3)::bool
+  WHERE profile_id = $1 AND device_id <> $2
+    AND (public_key = $3::text OR $3::text = ANY(retired_public_keys)))::bool
 `
 
 type WireGuardKeyInUseParams struct {
 	ProfileID uuid.UUID
 	DeviceID  uuid.UUID
-	PublicKey *string
+	PublicKey string
 }
 
-// Whether another row of the profile holds the key (decision 50 rule 6).
+// Whether another row of the profile holds the key or retired it (decision 50 rule 6): a key retired because it may
+// have been copied never comes back on another device either.
 func (q *Queries) WireGuardKeyInUse(ctx context.Context, arg WireGuardKeyInUseParams) (bool, error) {
 	row := q.db.QueryRow(ctx, wireGuardKeyInUse, arg.ProfileID, arg.DeviceID, arg.PublicKey)
 	var column_1 bool

@@ -105,10 +105,19 @@ func (n *NetworkPeers) recordKey(ctx context.Context, deviceID, profile uuid.UUI
 	return err
 }
 
-// planKey applies the rules of decision 50 to one reported key. It takes the profile's pool lock, so that inside an
-// action its decision holds until the transaction ends.
+// planKey applies the rules of decision 50 to one reported key. It takes the profile's pool lock and the row lock
+// before it reads anything, so that inside an action its decision holds until the transaction ends.
 func planKey(ctx context.Context, q *pgstore.Queries, deviceID, profileID uuid.UUID, k protocol.WireGuardKey) (keyStep, error) {
 	none := keyStep{}
+	if err := q.LockWireGuardPool(ctx, profileID); err != nil {
+		return none, err
+	}
+	row, err := q.GetWireGuardPeerForUpdate(ctx, pgstore.GetWireGuardPeerForUpdateParams{ProfileID: profileID, DeviceID: deviceID})
+	noRow := db.IsNoRows(err)
+	if err != nil && !noRow {
+		return none, err
+	}
+	// Rule 1 is read after the row lock, so a revoke that committed while this check-in waited for the row is seen.
 	received, err := q.ListWireGuardProfilesForDevice(ctx, []uuid.UUID{deviceID})
 	if err != nil {
 		return none, err
@@ -128,17 +137,11 @@ func planKey(ctx context.Context, q *pgstore.Queries, deviceID, profileID uuid.U
 			"profile_id", profileID)
 		return none, nil
 	}
-	if err := q.LockWireGuardPool(ctx, profileID); err != nil {
-		return none, err
-	}
 	sum, fingerprint := network.KeySHA256(raw), network.KeyFingerprint(raw)
-	row, err := q.GetWireGuardPeerForUpdate(ctx, pgstore.GetWireGuardPeerForUpdateParams{ProfileID: profileID, DeviceID: deviceID})
-	if db.IsNoRows(err) {
+	if noRow {
 		return planFirstKey(ctx, q, deviceID, profileID, name, k, sum, fingerprint)
-	} else if err != nil {
-		return none, err
 	}
-	inUse, err := q.WireGuardKeyInUse(ctx, pgstore.WireGuardKeyInUseParams{ProfileID: profileID, DeviceID: deviceID, PublicKey: &k.PublicKey})
+	inUse, err := q.WireGuardKeyInUse(ctx, pgstore.WireGuardKeyInUseParams{ProfileID: profileID, DeviceID: deviceID, PublicKey: k.PublicKey})
 	if err != nil {
 		return none, err
 	}
@@ -197,7 +200,7 @@ func planFirstKey(ctx context.Context, q *pgstore.Queries, deviceID, profileID u
 	if !ok {
 		return keyStep{}, nil // the compiler reports the exhausted pool (decision 29)
 	}
-	inUse, err := q.WireGuardKeyInUse(ctx, pgstore.WireGuardKeyInUseParams{ProfileID: profileID, DeviceID: deviceID, PublicKey: &k.PublicKey})
+	inUse, err := q.WireGuardKeyInUse(ctx, pgstore.WireGuardKeyInUseParams{ProfileID: profileID, DeviceID: deviceID, PublicKey: k.PublicKey})
 	if err != nil {
 		return keyStep{}, err
 	}
@@ -420,6 +423,11 @@ func (n *NetworkPeers) ReinstatePeer(ctx context.Context, profileID, deviceID uu
 		default:
 			return problem.InvalidState.WithDetail("the peer is neither revoked nor blocked by a Lock or Destroy")
 		}
+		// Revocations.Request records a Lock or Destroy under this device lock: taken here first, a request either
+		// committed before and is seen below, or reads its time after this reinstate committed.
+		if _, err := q.LockDevice(ctx, deviceID); err != nil {
+			return notFound(err)
+		}
 		lock, err := q.GetWireGuardLockState(ctx, deviceID)
 		if err != nil {
 			return err
@@ -431,6 +439,10 @@ func (n *NetworkPeers) ReinstatePeer(ctx context.Context, profileID, deviceID uu
 			return problem.InvalidState.WithDetail("the device was destroyed; it returns only by a new enrollment")
 		}
 		rec.SetParam("after", after)
+		if view.BlockingRevocationID.Valid {
+			// The reinstate also lifts the block of this Lock or Destroy, also when it follows a revocation.
+			rec.SetParam("blocking_revocation_id", view.BlockingRevocationID.UUID.String())
+		}
 		return q.ReinstateWireGuardPeer(ctx, pgstore.ReinstateWireGuardPeerParams{ProfileID: profileID, DeviceID: deviceID})
 	})
 }

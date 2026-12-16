@@ -147,8 +147,8 @@ func wgPeerCases(code, verb string, body any) []auditCase {
 // TestWireGuardPeers is the gate of PDK-1345 (plan M22 §3.5a): a device's reported key becomes a peer with an
 // address; an org_auditor API token fetches the list for the gateway with a strong ETag and gets 304 for it, reads
 // the peer list and is forbidden every action; a revoke takes the peer out of the next fetch and makes the profile's
-// gateway_current false until the next fetch; a reinstate raises the epoch; a hand-over renews the key; another
-// organization finds nothing.
+// gateway_current false until the next fetch; a reinstate raises the epoch; a hand-over without rotate_vpn_keys
+// renews the key (the field defaults to true); another organization finds nothing.
 func TestWireGuardPeers(t *testing.T) {
 	u := adminUser(t, "wg-admin")
 	admin := adminStepper(u)
@@ -217,6 +217,33 @@ func TestWireGuardPeers(t *testing.T) {
 	}
 	reportWireGuardKey(t, d, profile, wgDeviceKey(8), 2)
 	wgPeerOf(t, admin.Portal, profile, d.DeviceID, func(r wgPeer) bool { return r.Status == "active" && *r.PublicKey == wgDeviceKey(8) })
+
+	// A hand-over without rotate_vpn_keys renews the device's key (the field defaults to true, decision 55).
+	res = call(t, admin.Portal, http.MethodGet, "/api/v1/devices/"+d.DeviceID, nil)
+	expectStatus(t, res, http.StatusOK, "")
+	var device struct {
+		Hostname string `json:"hostname"`
+	}
+	if err := res.JSON(&device); err != nil {
+		t.Fatal(err)
+	}
+	res = call(t, admin.Portal, http.MethodPost, "/api/v1/devices/"+d.DeviceID+"/hand-over", map[string]any{
+		"new_owner_ids": []string{}, "reason": "wireguard gate hand-over", "confirm_hostname": device.Hostname,
+		"move_login_assignments": false, "rotate_local_admin": false})
+	expectStatus(t, res, http.StatusOK, "")
+	var handover struct {
+		RotatedVPNKeys bool `json:"rotated_vpn_keys"`
+	}
+	if err := res.JSON(&handover); err != nil || !handover.RotatedVPNKeys {
+		t.Fatalf("hand-over without rotate_vpn_keys: %s", res.Body)
+	}
+	renewed := wgPeerOf(t, admin.Portal, profile, d.DeviceID, func(r wgPeer) bool { return r.Status == "awaiting_key" })
+	if renewed.KeyEpoch != 3 || renewed.PublicKey != nil {
+		t.Fatalf("after the hand-over: %+v", renewed)
+	}
+	if res := call(t, gateway, http.MethodGet, profile+"/peers/export", nil); strings.Contains(string(res.Body), wgDeviceKey(8)) {
+		t.Fatal("the export kept the key the hand-over retired")
+	}
 
 	other := login(t, env.Carol)
 	expectStatus(t, call(t, other, http.MethodGet, profile+"/peers/export", nil), http.StatusNotFound, "not_found")

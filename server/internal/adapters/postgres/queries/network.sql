@@ -232,9 +232,11 @@ SELECT pg_advisory_xact_lock(hashtextextended('wireguard_pool:' || CAST(@profile
 SELECT * FROM network_wireguard_peer WHERE profile_id = @profile_id AND device_id = @device_id FOR UPDATE;
 
 -- name: WireGuardKeyInUse :one
--- Whether another row of the profile holds the key (decision 50 rule 6).
+-- Whether another row of the profile holds the key or retired it (decision 50 rule 6): a key retired because it may
+-- have been copied never comes back on another device either.
 SELECT EXISTS (SELECT 1 FROM network_wireguard_peer
-  WHERE profile_id = @profile_id AND device_id <> @device_id AND public_key = @public_key)::bool;
+  WHERE profile_id = @profile_id AND device_id <> @device_id
+    AND (public_key = @public_key::text OR @public_key::text = ANY(retired_public_keys)))::bool;
 
 -- name: ListWireGuardPeerAddresses :many
 SELECT address FROM network_wireguard_peer WHERE profile_id = @profile_id ORDER BY address;

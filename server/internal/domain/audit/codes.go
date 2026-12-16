@@ -2158,9 +2158,9 @@ var registry = map[Code]Definition{
 	CodeNetworkProfilePeerReinstated: {
 		Code: CodeNetworkProfilePeerReinstated, Emitted: true,
 		Description: "An administrator let a device back into a WireGuard profile's list after a step-up (name, device_id, hostname): after a revocation or after a Lock (after). The device must create a new key of the next epoch; its old key stays retired.",
-		Params:      []string{"name", "device_id", "hostname", "after"},
+		Params:      []string{"name", "device_id", "hostname", "after", "blocking_revocation_id"},
 		Outcomes:    adminOutcomes,
-		Note:        "Failure with invalid_state for a peer that is neither revoked nor blocked, while a Lock or Destroy of the device is under way, and after a confirmed Destroy; not_found for an unknown profile or a device without a peer; denied with step_up_required without a fresh step-up.",
+		Note:        "blocking_revocation_id names the finished Lock whose block the reinstate lifted, also after a revocation. Failure with invalid_state for a peer that is neither revoked nor blocked, while a Lock or Destroy of the device is under way, and after a confirmed Destroy; not_found for an unknown profile or a device without a peer; denied with step_up_required without a fresh step-up.",
 	},
 	CodeNetworkProfileKeyRotationRequested: {
 		Code: CodeNetworkProfileKeyRotationRequested, Emitted: true,

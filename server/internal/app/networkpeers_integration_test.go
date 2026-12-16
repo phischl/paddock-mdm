@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/phischl/paddock-mdm/pkg/protocol"
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
@@ -344,6 +345,18 @@ func TestWireGuardKeyRules(t *testing.T) {
 		t.Fatalf("lost key: row %+v, params %v", r, w.lastParams("device.wireguard_key_changed"))
 	}
 
+	if _, err := w.peers.RotatePeerKey(w.admin, profile, a, true); err != nil {
+		t.Fatal(err)
+	}
+	rejections := w.events("device.wireguard_key_rejected")
+	w.report(b, wg(profile, peerKey(4), 1))
+	if w.events("device.wireguard_key_rejected") != rejections+1 || w.lastParams("device.wireguard_key_rejected")["reason"] != "key_in_use" {
+		t.Fatal("device B registered device A's retired key")
+	}
+	if r, _ := w.row(profile, b); *r.key != peerKey(2) {
+		t.Fatal("device B took device A's retired key")
+	}
+
 	if _, err := w.peers.RevokePeer(w.admin, profile, b, "laptop stolen"); err != nil {
 		t.Fatal(err)
 	}
@@ -545,6 +558,19 @@ func TestWireGuardReinstateAfterLock(t *testing.T) {
 	_, err := w.peers.ReinstatePeer(w.admin, profile, destroyed)
 	wantPeerProblem(t, "confirmed destroy", err, "invalid_state", http.StatusConflict)
 
+	both := w.device("both")
+	w.report(both, wg(profile, peerKey(45), 1))
+	if _, err := w.peers.RevokePeer(w.admin, profile, both, "stolen"); err != nil {
+		t.Fatal(err)
+	}
+	lifted := w.revocation(both, "lock", "confirmed")
+	if _, err := w.peers.ReinstatePeer(w.admin, profile, both); err != nil {
+		t.Fatal(err)
+	}
+	if p := w.lastParams("network_profile.peer_reinstated"); p["after"] != "revocation" || p["blocking_revocation_id"] != lifted.String() {
+		t.Fatalf("revoked and blocked: params %v", p)
+	}
+
 	for i, done := range []string{"confirmed", "rejected", "failed", "expired"} {
 		dev := w.device("locked")
 		key := peerKey(byte(50 + i))
@@ -730,5 +756,100 @@ func TestWireGuardHandOver(t *testing.T) {
 			WHERE organization_id = $1 AND code = 'device.handed_over'`, w.org).Scan(&param); err != nil || param != rotate {
 			t.Fatalf("audit param %v, %v", param, err)
 		}
+	}
+}
+
+// waitForLockWait waits until a backend of the test database waits for a row lock.
+func (w *peersWorld) waitForLockWait() {
+	w.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for w.count("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()") == 0 {
+		if time.Now().After(deadline) {
+			w.t.Fatal("no backend waits for the lock")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// heldTx opens a transaction of the superuser on a connection of its own, for a concurrent writer that holds locks.
+func (w *peersWorld) heldTx() pgx.Tx {
+	w.t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, pgtest.SharedPaddock(w.t).Super)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(func() { _ = conn.Close(ctx) })
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return tx
+}
+
+// TestWireGuardReinstateRace (fix round 1): a Lock recorded concurrently with a reinstate, holding the device lock the
+// way Revocations.Request does and with a requested_at before the reinstate started, is seen by the reinstate, which
+// waits for the device lock and refuses with invalid_state instead of clearing the new Lock.
+func TestWireGuardReinstateRace(t *testing.T) {
+	w := newPeersWorld(t)
+	profile := w.profile("10.61.0.0/24", nil)
+	dev := w.device("race")
+	w.report(dev, wg(profile, peerKey(1), 1))
+	if _, err := w.peers.RevokePeer(w.admin, profile, dev, "lost"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	tx := w.heldTx()
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM device WHERE id = $1 FOR UPDATE", dev); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO revocation_request (id, organization_id, device_id, action, status, requested_by, requested_at, reason)
+		VALUES ($1, $2, $3, 'lock', 'requested', $4, now(), 'race')`, uuid.Must(uuid.NewV7()), w.org, dev, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.peers.ReinstatePeer(w.admin, profile, dev)
+		done <- err
+	}()
+	w.waitForLockWait()
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wantPeerProblem(t, "reinstate during a Lock request", <-done, "invalid_state", http.StatusConflict)
+	if v := w.status(profile, dev); v.Status != "revoked" || !v.BlockingRevocationID.Valid {
+		t.Fatalf("after the race: %+v", v)
+	}
+}
+
+// TestWireGuardKeyOnRevokedRow (fix round 1): a check-in that waits for the row while a revoke holds it reads rule 1
+// again once it has the row: its new key is neither stored on the revoked row nor recorded.
+func TestWireGuardKeyOnRevokedRow(t *testing.T) {
+	w := newPeersWorld(t)
+	profile := w.profile("10.62.0.0/24", nil)
+	dev := w.device("revoked")
+	w.report(dev, wg(profile, peerKey(1), 1))
+	ctx := context.Background()
+	tx := w.heldTx()
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `UPDATE network_wireguard_peer SET admin_revoked_at = now(), admin_revoked_reason = 'race',
+		retired_public_keys = retired_public_keys || public_key, public_key = NULL WHERE profile_id = $1 AND device_id = $2`, profile, dev); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- w.reportErr(dev, wg(profile, peerKey(2), 1)) }()
+	w.waitForLockWait()
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := w.row(profile, dev); r.key != nil {
+		t.Fatalf("a key was stored on a revoked row: %v", *r.key)
+	}
+	if n := w.events("device.wireguard_key_changed") + w.events("device.wireguard_key_rejected"); n != 0 {
+		t.Fatalf("%d key events for a revoked row", n)
 	}
 }
