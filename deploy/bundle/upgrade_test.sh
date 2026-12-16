@@ -40,6 +40,9 @@ case "$1" in
       *" config --images "*) printf '%s\n' ghcr.io/x/a:1@sha256:0000 docker.io/x/b:2@sha256:1111 ;;
       *" admin upgrade-check "*) printf '%s\n' "${FIXTURE_NEW_REPORT-PASS  migrations  00104 = 00104}" ;;
       *" run --rm --no-deps -T pgbackrest stanza-upgrade "*) exit "${FIXTURE_STANZA_EXIT:-0}" ;;
+      # The new major's pgBackRest refuses a segment of the old cluster left in the spool, and every segment behind it
+      # waits: the backup on the new major times out on its WAL (exit 82, plan M23 amendment 2026-12-16 b, fix b).
+      *" backup now --label post-upgrade-"*) [[ -z "$(ls -A "${FIXTURE_SPOOL:-/nonexistent}" 2>/dev/null)" ]] || exit 82 ;;
       *" ps -q"*) echo c ;;
       *" ps "*) printf '%s\n' "${FIXTURE_NEW_PS-paddock-api|running|healthy|0}" ;;
       *" config "*) echo '{}' ;;
@@ -86,7 +89,10 @@ case "${1:-}" in
       *" fleet-backup-upload "*) exit "${FIXTURE_S3_EXIT:-0}" ;;
       *" stop pgbackrest pgbackrest-authentik") exit "${FIXTURE_STOP_EXIT:-0}" ;;
       *" pgbackrest-authentik flush") exit "${FIXTURE_FLUSH_EXIT:-0}" ;;
-      *" -T pgbackrest flush") exit "${FIXTURE_PG_FLUSH_EXIT:-0}" ;;
+      *" -T pgbackrest flush")
+        [[ "${FIXTURE_PG_FLUSH_EXIT:-0}" != 0 ]] || rm -f "${FIXTURE_SPOOL:-/nonexistent}"/*
+        exit "${FIXTURE_PG_FLUSH_EXIT:-0}"
+        ;;
       *" psql "*"datlocprovider"*) echo c ;;
       *" psql "*) echo "postgres en_US.utf8 UTF8 on" ;;
       *" paddock-backup backup manifest /backup-repo")
@@ -940,6 +946,15 @@ if ! grep -q '^step=3 ' "$work/t/new/.pg-upgrade"; then pass ".pg-upgrade record
 run 0 "the rerun after the fix continues at the check" "$work/t/old" --yes
 before "the rerun takes the stack down again before the check" "$OLDDOWN" "$PGCHECK"
 not_called "the rerun takes no second pre-upgrade backup" "$BACKUP"
+
+# Fix (b) of plan M23 amendment 2026-12-16 b: a segment of the old cluster left in the spool (archived at its
+# shutdown) is pushed by the old release's pgBackRest before down; left there, the backup on the new major fails.
+pg_setup controlplane
+mkdir -p "$work/spool" && : >"$work/spool/000000010000000000000005"
+FIXTURE_SPOOL="$work/spool" run 0 "a leftover old-major WAL segment is pushed before down" "$work/t/old" --yes
+if [[ -z "$(ls -A "$work/spool")" ]]; then pass "the spool is empty before the upgrade"; else fail "the spool still holds $(ls "$work/spool")"; fi
+before "the push precedes down" '^old compose run --rm --no-deps -T pgbackrest flush$' "$OLDDOWN"
+called "the post-upgrade backup ran on the emptied spool" "$POSTBACKUP"
 
 # The old cluster's last WAL cannot be pushed: the old release starts again before anything is checked.
 pg_setup controlplane

@@ -335,6 +335,10 @@ rc=0
 docker run --rm "${restore_args[@]}" restore --at "2026-11-04 10:30:00+00" --repo-path "$old_path" >/dev/null 2>&1 || rc=$?
 args="$(docker run --rm --entrypoint cat -v "$id-bin:/opt/test-bin" "$image" /opt/test-bin/restore-args)"
 check "restore --at --repo-path succeeds (exit $rc)" "$([[ $rc == 0 ]] && echo 0 || echo 1)"
+# Fix (a) of plan M23 amendment 2026-12-16 b: the other database's archive ends at a segment name of the restored
+# backup's timeline past anything staged; measured against it, as before the fix, the restore failed as incomplete.
+check "after a major upgrade the restore measures the staging against its backup's own archive, not the other database's (exit $rc)" \
+  "$([[ $rc == 0 ]] && echo 0 || echo 1)"
 check "restore --at restores to that time and promotes" \
   "$(grep -q -- '--type=time --target=2026-11-04 10:30:00+00 --target-action=promote' <<<"$args" && echo 0 || echo 1)"
 check "restore --repo-path reads the named key's repository" \
