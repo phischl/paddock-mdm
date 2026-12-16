@@ -690,6 +690,11 @@
       "completed": "Das Konfigurations-Rollout wurde abgeschlossen",
       "stalled": "Die aktuelle Welle des Konfigurations-Rollouts kommt seit {stall_warning_hours, number} Stunden nicht voran: {waiting, number} Geräte warten auf ihr Wartungsfenster, {awaiting_retry, number} auf eine erfolgreiche Wiederholung"
     },
+    "network_profile": {
+      "created": "{actor} hat das Netzwerkprofil {name} ({kind}) angelegt",
+      "updated": "{actor} hat das Netzwerkprofil {name} ({kind}) geändert",
+      "deleted": "{actor} hat das Netzwerkprofil {name} ({kind}) gelöscht"
+    },
     "config_secret": {
       "created": "{actor} hat das Konfigurationsgeheimnis {name} gespeichert",
       "rotated": "{actor} hat den Wert des Konfigurationsgeheimnisses {name} ersetzt (Version {version})",

@@ -61,18 +61,24 @@ const carriedKeyChanged = "key_changed"
 // copy a later compile may carry forward (plan M22 decision 89). drop removes it from the bundle when the device cannot
 // receive its secrets. carry, when set, puts the copy of the device's latest published bundle in its place instead
 // (plan M22 decision 87); it changes nothing when it fails. A network profile carries, because removing it could cut
-// the device off (design contract point 8).
+// the device off (design contract point 8). previous are carrying uses of other resources the device's latest
+// published bundle may contain in this one's place (a Wi-Fi profile of the same name that resolution no longer picks,
+// plan M22 decision 88): when this use cannot get its secrets and the device has none of its own copy, the first of
+// them with a copy is carried instead and this one is dropped.
 type secretUse struct {
 	resource string
 	secrets  []uuid.UUID
 	spec     json.RawMessage
 	drop     func()
 	carry    func(prev json.RawMessage) error
+	previous []secretUse
 }
 
-// bundleSecretUses returns the resources of b that name a configuration secret. No section names one yet; the network
-// section adds its profiles here (plan M22 decision 22).
-func bundleSecretUses(uuid.UUID, *bundle.Bundle) []secretUse { return nil }
+// bundleSecretUses returns the resources of b that name a configuration secret: the Wi-Fi and WireGuard profiles of
+// the network section (plan M22 decision 22).
+func bundleSecretUses(_ uuid.UUID, b *bundle.Bundle, shadowedWiFi map[string][]string) []secretUse {
+	return networkSecretUses(b, shadowedWiFi)
+}
 
 // orgSecrets are an organization's configuration secrets, the sealed values and the published copies of the compiled
 // devices, from the compile's snapshot, plus the values decrypted during the compile round; wipe clears those after
@@ -231,6 +237,15 @@ func (c *Compiler) sealSecrets(ctx context.Context, org uuid.UUID, t compileTarg
 	for _, u := range uses {
 		copied, had := s.published[t.id][u.resource]
 		if !had {
+			cu, err := carryPrevious(u, seal, s.published[t.id], s.sealed[t.id])
+			if err != nil {
+				return sealedSecrets{}, err
+			}
+			if cu != nil {
+				out.drop(u, cu.reason)
+				carried = append(carried, *cu)
+				continue
+			}
 			others = append(others, u)
 			continue
 		}
@@ -248,6 +263,7 @@ func (c *Compiler) sealSecrets(ctx context.Context, org uuid.UUID, t compileTarg
 		}
 	}
 
+	slices.SortFunc(carried, func(a, b carriedUse) int { return strings.Compare(a.use.resource, b.use.resource) })
 	wanted := map[uuid.UUID]bool{}
 	fits := func(ids []uuid.UUID) bool {
 		more := 0
@@ -334,6 +350,26 @@ func (c *Compiler) sealSecrets(ctx context.Context, org uuid.UUID, t compileTarg
 		out.keep = append(out.keep, id)
 	}
 	return out, nil
+}
+
+// carryPrevious returns the use of u.previous to carry in place of u, which the device never had, when u cannot get
+// its secrets (the reason) and the device's latest published bundle contains that previous resource with all the
+// sealed rows its copy references (plan M22 decision 88, resolution switch); else nil.
+func carryPrevious(u secretUse, seal func([]uuid.UUID) (string, error), published map[string]pgstore.ListDevicePublishedSecretUsesRow,
+	sealed map[uuid.UUID]pgstore.ListDeviceSealedSecretsRow,
+) (*carriedUse, error) {
+	for _, p := range u.previous {
+		copied, had := published[p.resource]
+		if !had || p.carry == nil || slices.ContainsFunc(copied.SecretIds, func(id uuid.UUID) bool { _, ok := sealed[id]; return !ok }) {
+			continue
+		}
+		code, err := seal(u.secrets)
+		if err != nil || code == "" {
+			return nil, err
+		}
+		return &carriedUse{use: p, copied: copied, reason: code}, nil
+	}
+	return nil, nil
 }
 
 // compareIDs orders IDs by their canonical text, the order of Bundle.Secrets.

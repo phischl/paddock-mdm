@@ -27,6 +27,7 @@ import (
 	"github.com/phischl/paddock-mdm/pkg/escrow"
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
 	"github.com/phischl/paddock-mdm/server/internal/app"
+	"github.com/phischl/paddock-mdm/server/internal/buildinfo"
 	"github.com/phischl/paddock-mdm/server/internal/bundlesign"
 	"github.com/phischl/paddock-mdm/server/internal/commandsign"
 	"github.com/phischl/paddock-mdm/server/internal/devicecache"
@@ -168,7 +169,7 @@ type Compiler struct {
 	ladderRecheck func(ctx context.Context, org uuid.UUID) (laddered bool, err error)
 	// secretUses names the configuration secrets of a rendered bundle (bundleSecretUses); tests replace it to reference
 	// secrets before a section does.
-	secretUses func(device uuid.UUID, b *bundle.Bundle) []secretUse
+	secretUses func(device uuid.UUID, b *bundle.Bundle, shadowedWiFi map[string][]string) []secretUse
 }
 
 // New creates a compiler.
@@ -372,6 +373,9 @@ func (c *Compiler) readInputs(ctx context.Context, org uuid.UUID, events []state
 			return err
 		}
 		in.keys.Software.approvalGate = c.approvalAgent
+		if in.keys.Network, err = loadNetwork(ctx, q, ids); err != nil {
+			return err
+		}
 		rows, err := q.ListCompileTargets(ctx, ids)
 		if err != nil {
 			return err
@@ -727,6 +731,8 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 	var rebootSection *bundle.Reboot
 	var desktopSection *bundle.Desktop
 	var softwareSection *bundle.SoftwareSpec
+	var networkSection *bundle.Network
+	var shadowedWiFi map[string][]string
 	var warnings []compileWarning
 	agent := bundle.AgentCfg{CheckinIntervalS: CheckinIntervalS}
 	if t.v2 {
@@ -770,6 +776,22 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		}
 		rebootSection = keys.Reboot.section(groups, t.agent, windows)
 		desktopSection = keys.Desktop.section(groups, t.agent)
+		var networkWarnings []compileWarning
+		networkSection, shadowedWiFi, networkWarnings, err = keys.Network.section(t.id, groups)
+		switch {
+		case buildinfo.OlderRelease(t.agent, secretsAgent):
+			// The section names configuration secrets, so only an agent that reads them gets it (plan M22 decision 29).
+			// Its uses still reach sealSecrets, which drops each with secrets_unsupported and never carries it, so the
+			// device shows why it has none (decisions 23 and 87); the section itself is removed after sealing.
+			if err != nil {
+				networkSection, shadowedWiFi = nil, nil
+			}
+		case err != nil:
+			return rendered{}, false, &renderFailure{device: t.id, reason: err.Error() +
+				"; the device keeps its previous bundle until the network profiles are fixed"}, nil
+		default:
+			warnings = append(warnings, networkWarnings...)
+		}
 		bundle.SortResources(resources)
 	}
 	warnings = append(fileWarnings, warnings...)
@@ -788,10 +810,14 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		b.Software = softwareSection
 		b.Reboot = rebootSection
 		b.Desktop = desktopSection
+		b.Network = networkSection
 	}
-	sealed, err := c.sealSecrets(ctx, org, t, c.secretUses(t.id, &b), secrets)
+	sealed, err := c.sealSecrets(ctx, org, t, c.secretUses(t.id, &b, shadowedWiFi), secrets)
 	if err != nil {
 		return rendered{}, false, nil, err
+	}
+	if buildinfo.OlderRelease(t.agent, secretsAgent) {
+		b.Network = nil
 	}
 	warnings = append(warnings, sealed.warnings...)
 	b.Secrets = sealed.list
@@ -846,6 +872,9 @@ type v2Trust struct {
 	Watch *bundle.WatchSpec `json:"-"`
 	// Software is the organization's software catalog and assignments (plan M13a decision 14), not part of the digest.
 	Software *orgSoftware `json:"-"`
+	// Network are the organization's network profiles and the WireGuard entries of the compiled devices (plan M22
+	// decision 29), not part of the digest.
+	Network *orgNetwork `json:"-"`
 }
 
 // keys returns the keys object of v2 bundles — every version of command-signing and the latest of escrow-wrap

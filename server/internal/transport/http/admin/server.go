@@ -50,6 +50,7 @@ type Deps struct {
 	LoginSettings    *app.LoginSettings
 	WatchedUnits     *app.WatchedUnits
 	ConfigSecrets    *app.ConfigSecrets
+	NetworkProfiles  *app.NetworkProfiles
 	LoginHistory     *app.LoginHistory
 	AgentUpdates     *app.AgentUpdates
 	Uninstalls       *app.Uninstalls
@@ -285,6 +286,15 @@ var privileged = map[string]struct {
 	"POST /api/v1/config-secrets":                                          {app.ScopeOrg, app.SpecConfigSecretCreate},
 	"PUT /api/v1/config-secrets/{id}":                                      {app.ScopeOrg, app.SpecConfigSecretRotate},
 	"DELETE /api/v1/config-secrets/{id}":                                   {app.ScopeOrg, app.SpecConfigSecretDelete},
+	"POST /api/v1/network/ca-certificates":                                 {app.ScopeOrg, app.SpecNetworkProfileCreate},
+	"PUT /api/v1/network/ca-certificates/{id}":                             {app.ScopeOrg, app.SpecNetworkProfileUpdate},
+	"DELETE /api/v1/network/ca-certificates/{id}":                          {app.ScopeOrg, app.SpecNetworkProfileDelete},
+	"POST /api/v1/network/wifi-profiles":                                   {app.ScopeOrg, app.SpecNetworkProfileCreate},
+	"PUT /api/v1/network/wifi-profiles/{id}":                               {app.ScopeOrg, app.SpecNetworkProfileUpdate},
+	"DELETE /api/v1/network/wifi-profiles/{id}":                            {app.ScopeOrg, app.SpecNetworkProfileDelete},
+	"POST /api/v1/network/wireguard-profiles":                              {app.ScopeOrg, app.SpecNetworkProfileCreate},
+	"PUT /api/v1/network/wireguard-profiles/{id}":                          {app.ScopeOrg, app.SpecNetworkProfileUpdate},
+	"DELETE /api/v1/network/wireguard-profiles/{id}":                       {app.ScopeOrg, app.SpecNetworkProfileDelete},
 	"PUT /api/v1/settings/updates":                                         {app.ScopeOrg, app.SpecUpdateSettings},
 	"PUT /api/v1/settings/reboot":                                          {app.ScopeOrg, app.SpecRebootSettings},
 	"PUT /api/v1/settings/desktop":                                         {app.ScopeOrg, app.SpecDesktopSettings},
@@ -405,7 +415,7 @@ func NewHandler(d Deps) http.Handler {
 	h := &handlers{
 		groups: d.DeviceGroups, orgs: d.Organizations, accounts: d.Accounts, audit: d.AuditLog, integrity: d.AuditIntegrity, exports: d.AuditExports, deletedAudit: d.DeletedOrgAudit, tokens: d.Tokens,
 		devices: d.Devices, managed: d.Managed, releases: d.Releases, users: d.Users, userOffboardings: d.UserOffboardings, userGroups: d.UserGroups,
-		logins: d.Logins, loginSettings: d.LoginSettings, watchedUnits: d.WatchedUnits, configSecrets: d.ConfigSecrets, loginHistory: d.LoginHistory, agentUpdates: d.AgentUpdates, uninstalls: d.Uninstalls, conversions: d.Conversions, privileges: d.Privileges, commands: d.Commands, handovers: d.Handovers,
+		logins: d.Logins, loginSettings: d.LoginSettings, watchedUnits: d.WatchedUnits, configSecrets: d.ConfigSecrets, network: d.NetworkProfiles, loginHistory: d.LoginHistory, agentUpdates: d.AgentUpdates, uninstalls: d.Uninstalls, conversions: d.Conversions, privileges: d.Privileges, commands: d.Commands, handovers: d.Handovers,
 		localAdmin: d.LocalAdmin, autoinstall: d.Autoinstall, disk: d.Disk, recoveryExports: d.RecoveryExports, revocations: d.Revocations, dms: d.DMS,
 		inventory: d.Inventory, configStatus: d.ConfigStatus, updates: d.Updates, reboot: d.RebootPolicies, desktop: d.DesktopPolicies, rolloutSettings: d.RolloutSettings, configRollouts: d.ConfigRollouts, privacy: d.Privacy, readAudit: d.ReadAudit, attention: d.Attention, findings: d.Findings, notifications: d.Notifications, accountList: d.AccountList, overview: d.Overview, apiTokens: d.APITokens, softwareSources: d.SoftwareSources, softwarePackages: d.SoftwarePackages, softwareCatalog: d.SoftwareCatalog, softwareRequests: d.SoftwareRequests, softwareStatus: d.SoftwareStatus, compileWarnings: d.CompileWarnings, backupTargets: d.BackupTargets, backupSchedule: d.BackupSchedule, backupRuns: d.BackupRuns, backupRestorePlans: d.BackupRestorePlans,
 		securityReview: d.SecurityReview,
@@ -433,7 +443,7 @@ func NewHandler(d Deps) http.Handler {
 		})
 	adminapi.HandlerWithOptions(strict, adminapi.StdHTTPServerOptions{
 		BaseRouter:       api,
-		Middlewares:      []adminapi.MiddlewareFunc{s.refuseHead, s.csrf, s.mcpGuard, limitBody},
+		Middlewares:      []adminapi.MiddlewareFunc{s.refuseUnknownNetworkFields, s.refuseHead, s.csrf, s.mcpGuard, limitBody},
 		ErrorHandlerFunc: s.rejected,
 	})
 	api.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { httpx.WriteProblem(w, r, problem.NotFound) })

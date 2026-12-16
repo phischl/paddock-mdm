@@ -77,6 +77,10 @@ WHERE (sqlc.narg(q_pattern)::text IS NULL
   AND (sqlc.narg(config_secret_id)::uuid IS NULL OR EXISTS (
         SELECT 1 FROM device_published_secret_use u
         WHERE u.device_id = device.id AND u.secret_ids @> ARRAY[sqlc.narg(config_secret_id)::uuid]))
+  -- ca_certificate_id (plan M22 decision 89): the devices whose published bundle still carries the CA certificate.
+  AND (sqlc.narg(ca_certificate_id)::uuid IS NULL OR EXISTS (
+        SELECT 1 FROM device_published_secret_use u
+        WHERE u.device_id = device.id AND u.spec -> 'ca' ->> 'id' = CAST(sqlc.narg(ca_certificate_id)::uuid AS text)))
 ORDER BY
   CASE WHEN @sort::text = 'hostname' THEN hostname END ASC,
   CASE WHEN @sort::text = '-hostname' THEN hostname END DESC,
@@ -126,6 +130,9 @@ SELECT count(*) FROM (
     AND (sqlc.narg(config_secret_id)::uuid IS NULL OR EXISTS (
           SELECT 1 FROM device_published_secret_use u
           WHERE u.device_id = device.id AND u.secret_ids @> ARRAY[sqlc.narg(config_secret_id)::uuid]))
+    AND (sqlc.narg(ca_certificate_id)::uuid IS NULL OR EXISTS (
+          SELECT 1 FROM device_published_secret_use u
+          WHERE u.device_id = device.id AND u.spec -> 'ca' ->> 'id' = CAST(sqlc.narg(ca_certificate_id)::uuid AS text)))
   LIMIT @count_limit
 ) matching;
 
