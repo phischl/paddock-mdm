@@ -501,6 +501,9 @@ var informational = map[audit.Code]bool{
 	"local_admin.rotated":                           true,
 	"local_admin.rotation_failed":                   true,
 	"local_admin.rotation_requested":                true,
+	"network_profile.created":                       true,
+	"network_profile.deleted":                       true,
+	"network_profile.updated":                       true,
 	"notification.checkpoint_sent":                  true,
 	"notification.delivered":                        true,
 	"notification.pseudonym_resolved":               true,
@@ -619,6 +622,27 @@ func TestRuleLevels(t *testing.T) {
 			must.Contains(t, r.Groups, c.group, "rule %d", r.ID)
 			must.Contains(t, r.Groups, "paddock")
 		})
+	}
+}
+
+// TestServiceCycleDuringPackageActivity (PDK-1400): a service stop/start cycle the device could not attribute to
+// package activity fires the lower rule 100917; the same code with reason cycle, or without a reason, stays tamper at 12.
+func TestServiceCycleDuringPackageActivity(t *testing.T) {
+	rules := loadRules(t)
+	decs := loadDecoders(t)
+	for reason, want := range map[string][2]int{
+		"cycle_during_package_activity": {100917, 7}, "cycle": {100910, 12}, "": {100910, 12},
+	} {
+		ev := sampleEvent(audit.CodeDeviceTamperServiceStopped, audit.OutcomeSuccess)
+		ev.Event.Params = map[string]any{"unit": "himmelblaud.service", "state": "inactive"}
+		if reason != "" {
+			ev.Event.Params["reason"] = reason
+		}
+		dec, f := decodeLog(t, decs, frameOf(ev))
+		r := classify(t, rules, dec, f)
+		must.Equal(t, want[0], r.ID, "reason %q", reason)
+		must.Equal(t, want[1], r.Level, "reason %q", reason)
+		must.Contains(t, r.Groups, "paddock_tamper")
 	}
 }
 

@@ -137,6 +137,17 @@ describe('validateAssignment and the icon', () => {
     expect(de.t('software.compileWarnings.codes.bundle_too_large')).toBe('Konfiguration zu groß')
   })
 
+  it('names a refused managed unit in English and German (PDK-1377)', () => {
+    const m = compileWarningMessage({ code: 'unit_refused', params: { unit: 'user@1000.service' } })
+    expect(m.key).toBe('software.compileWarnings.text.unit_refused')
+    const en = createPortalI18n('en').global
+    expect(en.t(m.key, m.args)).toContain('user@1000.service is left out of the configuration of this device')
+    expect(en.t('software.compileWarnings.codes.unit_refused')).toBe('Managed unit refused')
+    const de = createPortalI18n('de').global
+    expect(de.t(m.key, m.args)).toContain('user@1000.service fehlt in der Konfiguration dieses Geräts')
+    expect(de.t('software.compileWarnings.codes.unit_refused')).toBe('Verwaltete Unit abgelehnt')
+  })
+
   it('refuses anything but a PNG of at most 64 KiB', () => {
     expect(iconFileProblem({ type: 'image/png', size: 100 })).toBeNull()
     expect(iconFileProblem({ type: 'image/jpeg', size: 100 })).toBe('software.icon.notPng')

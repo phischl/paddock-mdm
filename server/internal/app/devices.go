@@ -73,6 +73,9 @@ type DeviceQuery struct {
 	// ConfigSecretID selects the devices whose published bundle still names this configuration secret (plan M22
 	// decision 89a).
 	ConfigSecretID *uuid.UUID
+	// CACertificateID selects the devices whose published bundle still carries this CA certificate with a Wi-Fi
+	// profile (plan M22 decision 89).
+	CACertificateID *uuid.UUID
 }
 
 // List returns one page of devices with their status.
@@ -113,7 +116,7 @@ func listDevices(ctx context.Context, q *pgstore.Queries, query DeviceQuery, out
 		QPattern: query.Page.QPattern, States: query.States, DeviceGroupID: group, DiskStates: query.DiskStates, Contacts: query.Contacts,
 		SecurityOverdueWindow: overdue, OwnerID: nullID(query.OwnerID), ComponentOutdated: query.ComponentOutdated, CountLimit: countLimit,
 		EnrollmentMethods: query.EnrollmentMethods, ConfigModes: query.ConfigModes, RebootPending: query.RebootPending,
-		ConfigSecretID: nullID(query.ConfigSecretID),
+		ConfigSecretID: nullID(query.ConfigSecretID), CaCertificateID: nullID(query.CACertificateID),
 	})
 	if err != nil {
 		return fmt.Errorf("count devices: %w", err)
@@ -123,8 +126,9 @@ func listDevices(ctx context.Context, q *pgstore.Queries, query DeviceQuery, out
 		QPattern: query.Page.QPattern, States: query.States, DeviceGroupID: group, DiskStates: query.DiskStates, Contacts: query.Contacts,
 		SecurityOverdueWindow: overdue, OwnerID: nullID(query.OwnerID), ComponentOutdated: query.ComponentOutdated, Sort: query.Page.Sort, SkipRows: query.Page.Offset,
 		MaxRows: query.Page.Limit, EnrollmentMethods: query.EnrollmentMethods, ConfigModes: query.ConfigModes,
-		RebootPending:  query.RebootPending,
-		ConfigSecretID: nullID(query.ConfigSecretID),
+		RebootPending:   query.RebootPending,
+		ConfigSecretID:  nullID(query.ConfigSecretID),
+		CaCertificateID: nullID(query.CACertificateID),
 	})
 	if err != nil {
 		return fmt.Errorf("list devices: %w", err)

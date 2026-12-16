@@ -464,7 +464,19 @@ type TamperServiceStopped struct {
 	// State is inactive, failed or missing for a watched third-party unit (plan M9 decision 40); empty for
 	// orbit.service, which the agent starts again.
 	State string `json:"state,omitempty"`
+	// Reason is TamperServiceCycle or TamperServiceCyclePackageActivity for a unit that runs again but was stopped and
+	// started since the last check (PDK-1400): State is inactive for a stop and start, failed for an automatic restart
+	// after it exited.
+	Reason string `json:"reason,omitempty"`
 }
+
+// Reasons of a tamper.service_stopped for a stop/start cycle between two checks (PDK-1400): TamperServiceCycle outside
+// package activity, TamperServiceCyclePackageActivity during package activity that does not explain the cycle (no
+// changed package ships the unit's binary or a library it maps, and needrestart did not name it).
+const (
+	TamperServiceCycle                = "cycle"
+	TamperServiceCyclePackageActivity = "cycle_during_package_activity"
+)
 
 // EventTypes is the closed set of event types.
 var EventTypes = []string{
@@ -858,4 +870,19 @@ type SoftwareItem struct {
 	Reason         string `json:"reason,omitempty"`
 	Error          string `json:"error,omitempty"`
 	Scope          string `json:"scope,omitempty"`
+}
+
+// NetworkHealth is the network state of the device in the check-in health (health.network, plan M22 §6.1): the
+// public key the device holds for each of its WireGuard profiles. The server stores the keys (ADR 0066 decision 3,
+// PDK-1345); the private keys never leave the device.
+type NetworkHealth struct {
+	WireGuard []WireGuardKey `json:"wireguard"`
+}
+
+// WireGuardKey is the device's public key of one WireGuard profile, standard base64 of 32 bytes, with the key epoch of
+// the bundle it was created for (ADR 0066 decision 2).
+type WireGuardKey struct {
+	ProfileID string `json:"profile_id"`
+	PublicKey string `json:"public_key"`
+	KeyEpoch  int64  `json:"key_epoch"`
 }

@@ -401,7 +401,7 @@ func (ex *configExec) unit(ctx context.Context, c declarative.Change) error {
 		return err
 	}
 	u := (*ex.desired.ManagedUnits)[ex.item(c)]
-	if err := policy.ValidateUnit(u.Unit); err != nil {
+	if err := policy.ValidateManagedUnit(u.Unit); err != nil {
 		return problem.UnitNotAllowed.WithDetail(err.Error())
 	}
 	var err error
@@ -644,6 +644,9 @@ func (ex *configExec) lockedGroupIsEmpty(ctx context.Context, c declarative.Chan
 	}
 	if members > 0 {
 		return problem.InUse.WithDetail(fmt.Sprintf("device group %s still has %d member devices; move them to other groups in the portal first", name, members))
+	}
+	if err := networkProfilesOfGroup(ctx, ex.q, id, name); err != nil {
+		return err
 	}
 	scoped, err := ex.q.CountDeviceGroupScopedRows(ctx, id)
 	if err != nil {

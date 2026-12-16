@@ -58,6 +58,16 @@ func publicBundleFields() map[string]bool {
 		// A sealed configuration secret keeps its ID and version; enc and ciphertext are left out although only the
 		// device's enc.key opens them, so a diagnostics bundle never carries a secret in any form (plan M22 §3.4).
 		"secrets.id", "secrets.version",
+		// The network section names secrets by ID only; a CA certificate, the gateway's public key and the device's
+		// tunnel address are public (plan M22 §6.1). The device's WireGuard private key is never in a bundle.
+		"network.ca_certificates.id", "network.ca_certificates.name", "network.ca_certificates.pem",
+		"network.wifi.id", "network.wifi.name", "network.wifi.ssid", "network.wifi.hidden", "network.wifi.autoconnect",
+		"network.wifi.security", "network.wifi.psk_secret_id", "network.wifi.eap.method", "network.wifi.eap.ca_certificate_id",
+		"network.wifi.eap.domain_suffix_match", "network.wifi.eap.anonymous_identity",
+		"network.wireguard.id", "network.wireguard.name", "network.wireguard.autoconnect", "network.wireguard.address",
+		"network.wireguard.key_epoch", "network.wireguard.dns", "network.wireguard.peer.public_key",
+		"network.wireguard.peer.endpoint", "network.wireguard.peer.allowed_ips", "network.wireguard.peer.persistent_keepalive",
+		"network.wireguard.peer.preshared_key_secret_id",
 		"resources.spec:time.ntp",
 		"resources.spec:file.path", "resources.spec:file.mode", "resources.spec:file.owner", "resources.spec:file.group",
 		"resources.spec:file.content_sha256", "resources.spec:file.triggers",

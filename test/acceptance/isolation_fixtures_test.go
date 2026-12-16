@@ -53,6 +53,8 @@ type isolationWorld struct {
 	globexChangeRequest string
 	// globexCfgItem is a configuration secret of globex (seedGlobexConfigSecret).
 	globexCfgItem string
+	// Globex network profiles (seedGlobexNetwork).
+	globexNetworkCA, globexWiFi, globexWireGuard string
 	// globexCVE is a vulnerability found on globexDevice only (seedGlobexDevices).
 	globexCVE string
 	// globexHold is a package hold of globexDeviceGroup (seedGlobexDevices).
@@ -275,6 +277,23 @@ func seedGlobexConfigSecret(t *testing.T, w *isolationWorld) {
 	w.globexIDs = append(w.globexIDs, w.globexCfgItem)
 }
 
+// seedGlobexNetwork creates a CA certificate, an EAP Wi-Fi profile naming it and a WireGuard profile of globex, all
+// named globex-iso-* and scoped to globex's device group (PDK-1187); they are deleted when the gate ends.
+func seedGlobexNetwork(t *testing.T, w *isolationWorld) {
+	t.Helper()
+	carol := stepper{Portal: w.carol, stepUp: func(t *testing.T) { stepUp(t, w.carol, env.Carol, true) }}
+	create := func(collection string, body map[string]any) string {
+		body["device_group_id"] = w.globexDeviceGroup
+		path := createNetwork(w.top, carol, collection, body)
+		id := strings.TrimPrefix(path, collection+"/")
+		w.globexIDs = append(w.globexIDs, id)
+		return id
+	}
+	w.globexNetworkCA = create(networkCAs, caBody(t, "globex-iso"))
+	w.globexWiFi = create(networkWiFi, eapBody("globex-iso", w.globexNetworkCA))
+	w.globexWireGuard = create(networkWireGuard, wireGuardBody("globex-iso"))
+}
+
 // seedGlobexSoftwareCatalog creates a catalog entry of globex (category globex-iso, using globex's source) with an
 // assignment and an icon (plan M13a decisions 7 to
 // 11); both are deleted with the entry.
@@ -391,8 +410,17 @@ func seedGlobexIdentity(t *testing.T, w *isolationWorld) {
 	})
 	expectStatus(t, res, http.StatusCreated, "")
 	w.globexAssignment = createdID(w.top, w.carol, "/api/v1/profile-assignments", res)
-	// An offboarding that touches nothing in the identity provider: the user has no administrator account.
-	res = call(t, w.carol, http.MethodPost, "/api/v1/users/"+w.globexUser+"/offboard", map[string]any{
+	seedGlobexOffboarding(t, w, w.globexUser, username)
+	w.globexIDs = append(w.globexIDs, w.globexUser, w.globexUserGroup, w.globexProfile, w.globexAssignment)
+}
+
+// seedGlobexOffboarding offboards a globex user, touching nothing in the identity provider: the user has no
+// administrator account. It also runs right before the user-offboardings list is checked (listSeeds): the development
+// stack counts the retention days in seconds, so a finished record seeded with the other fixtures is purged before a
+// long gate reaches the route.
+func seedGlobexOffboarding(t *testing.T, w *isolationWorld, userID, username string) {
+	t.Helper()
+	res := call(t, w.carol, http.MethodPost, "/api/v1/users/"+userID+"/offboard", map[string]any{
 		"steps": []string{"revoke_api_tokens"}, "reason": "isolation gate", "confirm_username": username,
 	})
 	expectStatus(t, res, http.StatusOK, "")
@@ -403,7 +431,29 @@ func seedGlobexIdentity(t *testing.T, w *isolationWorld) {
 		t.Fatal(err)
 	}
 	w.globexOffboarding = offboarding.ID
-	w.globexIDs = append(w.globexIDs, w.globexUser, w.globexUserGroup, w.globexProfile, w.globexAssignment, w.globexOffboarding)
+	w.globexIDs = append(w.globexIDs, w.globexOffboarding)
+}
+
+// seedGlobexFreshOffboarding creates a further globex user and offboards it, so the offboarding list has a record
+// that the retention has not reached yet.
+func seedGlobexFreshOffboarding(t *testing.T, w *isolationWorld) {
+	t.Helper()
+	username := "globex-iso-" + uniqueSuffix() + "@globex.test"
+	res := call(t, w.carol, http.MethodPost, "/api/v1/users", map[string]string{
+		"username": username, "display_name": "globex-iso user",
+	})
+	expectStatus(t, res, http.StatusCreated, "")
+	var created struct {
+		User struct {
+			ID string `json:"id"`
+		} `json:"user"`
+	}
+	if err := res.JSON(&created); err != nil {
+		t.Fatal(err)
+	}
+	deleteOnCleanup(w.top, w.carol, "/api/v1/users/"+created.User.ID)
+	w.globexIDs = append(w.globexIDs, created.User.ID)
+	seedGlobexOffboarding(t, w, created.User.ID, username)
 }
 
 // seedGlobexOwnersAndLogins makes, as carol, globexUser the owner of globexDevice and switches login history on
@@ -727,6 +777,34 @@ var isolationFixtures = map[string]isolationFixture{
 	"GET /api/v1/accounts": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
 		return "/api/v1/accounts?page_size=100", nil
 	}},
+	"GET /api/v1/network/ca-certificates": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
+		return networkCAs + "?page_size=100", nil
+	}},
+	"POST /api/v1/network/ca-certificates": {kind: isoOwn, request: func(t *testing.T, _ *isolationWorld) (string, any) {
+		return networkCAs, caBody(t, "acme-iso")
+	}},
+	"GET /api/v1/network/ca-certificates/{id}":    itemFixture(func(w *isolationWorld) string { return networkCAs + "/" + w.globexNetworkCA }, nil),
+	"PUT /api/v1/network/ca-certificates/{id}":    itemFixture(func(w *isolationWorld) string { return networkCAs + "/" + w.globexNetworkCA }, map[string]any{"name": "acme-iso", "pem": "x"}),
+	"DELETE /api/v1/network/ca-certificates/{id}": itemFixture(func(w *isolationWorld) string { return networkCAs + "/" + w.globexNetworkCA }, nil),
+	"GET /api/v1/network/wifi-profiles": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
+		return networkWiFi + "?page_size=100", nil
+	}},
+	// Naming globex's CA certificate is refused like naming one that does not exist.
+	"POST /api/v1/network/wifi-profiles": {kind: isoOwnRefused, refusal: "invalid_request", request: func(_ *testing.T, w *isolationWorld) (string, any) {
+		return networkWiFi, eapBody("acme-iso", w.globexNetworkCA)
+	}},
+	"GET /api/v1/network/wifi-profiles/{id}":    itemFixture(func(w *isolationWorld) string { return networkWiFi + "/" + w.globexWiFi }, nil),
+	"PUT /api/v1/network/wifi-profiles/{id}":    itemFixture(func(w *isolationWorld) string { return networkWiFi + "/" + w.globexWiFi }, map[string]any{"name": "acme-iso", "ssid": "x", "security": "wpa_psk"}),
+	"DELETE /api/v1/network/wifi-profiles/{id}": itemFixture(func(w *isolationWorld) string { return networkWiFi + "/" + w.globexWiFi }, nil),
+	"GET /api/v1/network/wireguard-profiles": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
+		return networkWireGuard + "?page_size=100", nil
+	}},
+	"POST /api/v1/network/wireguard-profiles": {kind: isoOwn, request: func(*testing.T, *isolationWorld) (string, any) {
+		return networkWireGuard, wireGuardBody("acme-iso")
+	}},
+	"GET /api/v1/network/wireguard-profiles/{id}":    itemFixture(func(w *isolationWorld) string { return networkWireGuard + "/" + w.globexWireGuard }, nil),
+	"PUT /api/v1/network/wireguard-profiles/{id}":    itemFixture(func(w *isolationWorld) string { return networkWireGuard + "/" + w.globexWireGuard }, wireGuardBody("acme-iso")),
+	"DELETE /api/v1/network/wireguard-profiles/{id}": itemFixture(func(w *isolationWorld) string { return networkWireGuard + "/" + w.globexWireGuard }, nil),
 	"GET /api/v1/software-sources": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
 		return softwareSources + "?page_size=100", nil
 	}},
@@ -1335,10 +1413,13 @@ var listIsolationQueries = map[string][]url.Values{
 		{"q": {"carol"}},
 		{"role": {"org_admin"}, "sort": {"username"}, "page_size": {"100"}},
 	},
-	"/api/v1/managed-units":     {{"q": {"globex-iso"}}},
-	"/api/v1/package-holds":     {{"q": {"globex-iso"}}, {"sort": {"-created_at"}, "page_size": {"100"}}},
-	"/api/v1/software-sources":  {{"q": {"globex-iso"}}, {"sort": {"-updated_at"}, "page_size": {"100"}}},
-	"/api/v1/software-packages": {{"q": {"globex-iso"}}, {"architecture": {"amd64"}, "sort": {"-uploaded_at"}, "page_size": {"100"}}},
+	"/api/v1/managed-units":              {{"q": {"globex-iso"}}},
+	"/api/v1/package-holds":              {{"q": {"globex-iso"}}, {"sort": {"-created_at"}, "page_size": {"100"}}},
+	"/api/v1/software-sources":           {{"q": {"globex-iso"}}, {"sort": {"-updated_at"}, "page_size": {"100"}}},
+	"/api/v1/network/ca-certificates":    {{"q": {"globex-iso"}}, {"sort": {"-updated_at"}, "page_size": {"100"}}},
+	"/api/v1/network/wifi-profiles":      {{"q": {"globex-iso"}}, {"sort": {"-ssid"}, "page_size": {"100"}}},
+	"/api/v1/network/wireguard-profiles": {{"q": {"globex-iso"}}, {"sort": {"-updated_at"}, "page_size": {"100"}}},
+	"/api/v1/software-packages":          {{"q": {"globex-iso"}}, {"architecture": {"amd64"}, "sort": {"-uploaded_at"}, "page_size": {"100"}}},
 	"/api/v1/software-catalog": {
 		{"q": {"globex-iso"}},
 		{"sort": {"-updated_at"}, "page_size": {"100"}},
@@ -1474,6 +1555,7 @@ func currentPrivacySettings(t *testing.T, p *env.Portal) map[string]any {
 // retention purges within minutes.
 var listSeeds = map[string]func(t *testing.T, w *isolationWorld){
 	"/api/v1/devices/{id}/logins":      seedGlobexLogin,
+	"/api/v1/user-offboardings":        seedGlobexFreshOffboarding,
 	"/api/v1/devices/{id}/bundles":     seedGlobexBundleVersion,
 	"/api/v1/audit/verification-runs":  seedGlobexVerificationRun,
 	"/api/v1/audit/manifests":          seedGlobexManifest,
