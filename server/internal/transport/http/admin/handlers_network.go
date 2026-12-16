@@ -219,13 +219,16 @@ func (h *handlers) CreateNetworkWireGuardProfile(ctx context.Context, req admina
 		Headers: adminapi.CreateNetworkWireGuardProfile201ResponseHeaders{Location: &loc}}, nil
 }
 
-// GetNetworkWireGuardProfile answers one WireGuard profile.
+// GetNetworkWireGuardProfile answers one WireGuard profile with the state of its list for the gateway (decision 53).
 func (h *handlers) GetNetworkWireGuardProfile(ctx context.Context, req adminapi.GetNetworkWireGuardProfileRequestObject) (adminapi.GetNetworkWireGuardProfileResponseObject, error) {
-	p, err := h.network.GetWireGuardProfile(ctx, req.Id)
+	d, err := h.networkPeers.GetWireGuardDetail(ctx, req.Id)
 	if err != nil {
 		return nil, err
 	}
-	return adminapi.GetNetworkWireGuardProfile200JSONResponse(toNetworkWireGuard(p)), nil
+	out := toNetworkWireGuard(d.Profile)
+	current := d.GatewayCurrent()
+	out.PeersEtag, out.ExportedEtag, out.ExportedAt, out.GatewayCurrent = &d.PeersETag, d.Profile.ExportedEtag, utcPtr(d.Profile.ExportedAt), &current
+	return adminapi.GetNetworkWireGuardProfile200JSONResponse(out), nil
 }
 
 // UpdateNetworkWireGuardProfile replaces a WireGuard profile (org_admin with a step-up).

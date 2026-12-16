@@ -1,0 +1,259 @@
+package acceptance
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/phischl/paddock-mdm/pkg/protocol"
+	"github.com/phischl/paddock-mdm/test/acceptance/devicesim"
+	"github.com/phischl/paddock-mdm/test/acceptance/internal/env"
+)
+
+// wgPeer is one row of GET …/peers.
+type wgPeer struct {
+	DeviceID             string  `json:"device_id"`
+	Address              string  `json:"address"`
+	PublicKey            *string `json:"public_key"`
+	KeyEpoch             int64   `json:"key_epoch"`
+	Status               string  `json:"status"`
+	BlockingRevocationID *string `json:"blocking_revocation_id"`
+}
+
+func wgDeviceKey(b byte) string {
+	return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32))
+}
+
+// reportWireGuardKey checks d in with a WireGuard key for profile (path …/wireguard-profiles/<id>), as the agent of
+// PDK-1188 reports it in health.network.
+func reportWireGuardKey(t *testing.T, d *devicesim.Device, profile, key string, epoch int64) {
+	t.Helper()
+	id := strings.TrimPrefix(profile, networkWireGuard+"/")
+	health, err := json.Marshal(map[string]any{"reconcile": "ok",
+		"network": protocol.NetworkHealth{WireGuard: []protocol.WireGuardKey{{ProfileID: id, PublicKey: key, KeyEpoch: epoch}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Health = health
+	if _, res, err := d.Checkin(testContext(t, time.Minute)); err != nil || res.Status != http.StatusOK {
+		t.Fatalf("checkin: %v HTTP %d %s", err, res.Status, res.Body)
+	}
+}
+
+// wgPeerOf polls the peer list of profile until dev's row satisfies cond.
+func wgPeerOf(t *testing.T, p *env.Portal, profile, dev string, cond func(wgPeer) bool) wgPeer {
+	t.Helper()
+	var found wgPeer
+	eventually(t, "peer "+dev, 2*time.Minute, func() bool {
+		res := call(t, p, http.MethodGet, profile+"/peers?page_size=100", nil)
+		expectStatus(t, res, http.StatusOK, "")
+		var page struct{ Items []wgPeer }
+		if err := res.JSON(&page); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range page.Items {
+			if r.DeviceID == dev && cond(r) {
+				found = r
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+// wgActivePeer enrolls a device, reports a key for profile and waits until its peer is active.
+func wgActivePeer(t *testing.T, s stepper, profile string, key byte) *devicesim.Device {
+	t.Helper()
+	d := activeDevice(t, s.Portal, "", "wg-peer-"+uniqueSuffix())
+	d.AgentVersion, d.SchemaVersions = networkAgent, []int{1, 2}
+	reportWireGuardKey(t, d, profile, wgDeviceKey(key), 1)
+	wgPeerOf(t, s.Portal, profile, d.DeviceID, func(r wgPeer) bool { return r.Status == "active" })
+	return d
+}
+
+// wireGuardPeerAuditCases are the cases of the WireGuard peer operations (plan M22 decisions 51 and 54, PDK-1345).
+var wireGuardPeerAuditCases = map[string][]auditCase{
+	"GET /api/v1/network/wireguard-profiles/{id}/peers/export": {
+		{"success", func(t *testing.T, w *auditWorld) {
+			s := adminStepper(adminUser(t, "a3-wg"))
+			profile := newWireGuard(t, s)
+			res := call(t, w.bob, http.MethodGet, profile+"/peers/export", nil)
+			expectStatus(t, res, http.StatusOK, "")
+			expectOneEvent(t, w.alice, res.RequestID, "network_profile.peers_exported", "success")
+		}},
+		{"not found", func(t *testing.T, w *auditWorld) {
+			res := call(t, w.bob, http.MethodGet, networkWireGuard+"/"+uuid.NewString()+"/peers/export", nil)
+			expectStatus(t, res, http.StatusNotFound, "not_found")
+			expectOneEvent(t, w.alice, res.RequestID, "network_profile.peers_exported", "failure")
+		}},
+	},
+	"POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/revoke": wgPeerCases("network_profile.peer_revoked", "revoke",
+		map[string]any{"reason": "acceptance"}),
+	"POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/reinstate": wgPeerCases("network_profile.peer_reinstated", "reinstate", nil),
+	"POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/rotate-key": wgPeerCases("network_profile.key_rotation_requested",
+		"rotate-key", map[string]any{"immediate": false}),
+	"POST /api/v1/network/wireguard-profiles/{id}/rotate-keys": networkItemCases("network_profile.key_rotation_requested",
+		networkWireGuard, http.MethodPost, http.StatusOK, newWireGuard, func(*testing.T) any { return nil }),
+}
+
+// wgPeerCases are the cases of an action on one peer: success (reinstate after a revoke), a device without a peer,
+// an operator and a session without a step-up.
+func wgPeerCases(code, verb string, body any) []auditCase {
+	return []auditCase{
+		{"success", func(t *testing.T, w *auditWorld) {
+			s := adminStepper(adminUser(t, "a3-wg"))
+			profile := newWireGuard(t, s)
+			d := wgActivePeer(t, s, profile, 1)
+			if verb == "reinstate" {
+				s.stepUp(t)
+				expectStatus(t, call(t, s.Portal, http.MethodPost, profile+"/peers/"+d.DeviceID+"/revoke",
+					map[string]any{"reason": "acceptance"}), http.StatusOK, "")
+			}
+			s.stepUp(t)
+			res := call(t, s.Portal, http.MethodPost, profile+"/peers/"+d.DeviceID+"/"+verb, body)
+			expectStatus(t, res, http.StatusOK, "")
+			expectOneEvent(t, w.alice, res.RequestID, code, "success")
+		}},
+		{"not found", func(t *testing.T, w *auditWorld) {
+			s := adminStepper(adminUser(t, "a3-wg"))
+			profile := newWireGuard(t, s)
+			s.stepUp(t)
+			res := call(t, s.Portal, http.MethodPost, profile+"/peers/"+uuid.NewString()+"/"+verb, body)
+			expectStatus(t, res, http.StatusNotFound, "not_found")
+			expectOneEvent(t, w.alice, res.RequestID, code, "failure")
+		}},
+		{"wrong role", func(t *testing.T, w *auditWorld) {
+			res := call(t, w.bob, http.MethodPost, networkWireGuard+"/"+uuid.NewString()+"/peers/"+uuid.NewString()+"/"+verb, body)
+			expectStatus(t, res, http.StatusForbidden, "forbidden")
+			expectOneEvent(t, w.alice, res.RequestID, code, "denied")
+		}},
+		{"no step-up", func(t *testing.T, w *auditWorld) {
+			res := call(t, login(t, env.Alice), http.MethodPost, networkWireGuard+"/"+uuid.NewString()+"/peers/"+uuid.NewString()+"/"+verb, body)
+			expectStatus(t, res, http.StatusForbidden, "step_up_required")
+			expectOneEvent(t, w.alice, res.RequestID, code, "denied")
+		}},
+	}
+}
+
+// TestWireGuardPeers is the gate of PDK-1345 (plan M22 §3.5a): a device's reported key becomes a peer with an
+// address; an org_auditor API token fetches the list for the gateway with a strong ETag and gets 304 for it, reads
+// the peer list and is forbidden every action; a revoke takes the peer out of the next fetch and makes the profile's
+// gateway_current false until the next fetch; a reinstate raises the epoch; a hand-over renews the key; another
+// organization finds nothing.
+func TestWireGuardPeers(t *testing.T) {
+	u := adminUser(t, "wg-admin")
+	admin := adminStepper(u)
+	profile := newWireGuard(t, admin)
+	d := wgActivePeer(t, admin, profile, 7)
+	peer := wgPeerOf(t, admin.Portal, profile, d.DeviceID, func(r wgPeer) bool { return r.Status == "active" })
+	if peer.Address != "10.77.0.2" || peer.PublicKey == nil || *peer.PublicKey != wgDeviceKey(7) {
+		t.Fatalf("peer %+v", peer)
+	}
+
+	token := createAPIToken(t, admin.Portal, u.username, "org_auditor")
+	gateway := tokenPortal(t, token.Secret)
+	res := call(t, gateway, http.MethodGet, profile+"/peers/export", nil)
+	expectStatus(t, res, http.StatusOK, "")
+	sum := sha256.Sum256(res.Body)
+	etag := `"` + hex.EncodeToString(sum[:]) + `"`
+	if res.Header.Get("ETag") != etag || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/plain") ||
+		!strings.Contains(string(res.Body), "PublicKey = "+wgDeviceKey(7)+"\nAllowedIPs = 10.77.0.2/32\n") {
+		t.Fatalf("export ETag %q, body %s", res.Header.Get("ETag"), res.Body)
+	}
+	if bytes.Contains(bytes.ToLower(res.Body), []byte("presharedkey")) {
+		t.Fatal("the export holds a preshared key")
+	}
+	notModified := doWithHeader(t, gateway, profile+"/peers/export", "If-None-Match", etag)
+	if notModified.Status != http.StatusNotModified || len(notModified.Body) != 0 {
+		t.Fatalf("If-None-Match: HTTP %d", notModified.Status)
+	}
+	expectStatus(t, call(t, gateway, http.MethodGet, profile+"/peers", nil), http.StatusOK, "")
+	for _, verb := range []string{"revoke", "reinstate", "rotate-key"} {
+		expectStatus(t, call(t, gateway, http.MethodPost, profile+"/peers/"+d.DeviceID+"/"+verb, map[string]any{"reason": "x"}),
+			http.StatusForbidden, "")
+	}
+	expectStatus(t, call(t, gateway, http.MethodPost, profile+"/rotate-keys", nil), http.StatusForbidden, "")
+
+	current := func() bool {
+		res := call(t, admin.Portal, http.MethodGet, profile, nil)
+		expectStatus(t, res, http.StatusOK, "")
+		var p struct {
+			GatewayCurrent bool `json:"gateway_current"`
+		}
+		if err := res.JSON(&p); err != nil {
+			t.Fatal(err)
+		}
+		return p.GatewayCurrent
+	}
+	if !current() {
+		t.Fatal("gateway_current false after the export")
+	}
+	admin.stepUp(t)
+	expectStatus(t, call(t, admin.Portal, http.MethodPost, profile+"/peers/"+d.DeviceID+"/revoke", map[string]any{"reason": "gate"}),
+		http.StatusOK, "")
+	if current() {
+		t.Fatal("gateway_current true after a revoke")
+	}
+	res = call(t, gateway, http.MethodGet, profile+"/peers/export", nil)
+	if strings.Contains(string(res.Body), wgDeviceKey(7)) || !current() {
+		t.Fatalf("after the revoke: body %s", res.Body)
+	}
+
+	admin.stepUp(t)
+	res = call(t, admin.Portal, http.MethodPost, profile+"/peers/"+d.DeviceID+"/reinstate", nil)
+	expectStatus(t, res, http.StatusOK, "")
+	var reinstated wgPeer
+	if err := res.JSON(&reinstated); err != nil || reinstated.KeyEpoch != 2 || reinstated.Status != "awaiting_key" {
+		t.Fatalf("reinstate %+v, %v", reinstated, err)
+	}
+	reportWireGuardKey(t, d, profile, wgDeviceKey(8), 2)
+	wgPeerOf(t, admin.Portal, profile, d.DeviceID, func(r wgPeer) bool { return r.Status == "active" && *r.PublicKey == wgDeviceKey(8) })
+
+	other := login(t, env.Carol)
+	expectStatus(t, call(t, other, http.MethodGet, profile+"/peers/export", nil), http.StatusNotFound, "not_found")
+	expectStatus(t, call(t, other, http.MethodGet, profile+"/peers", nil), http.StatusNotFound, "not_found")
+}
+
+// doWithHeader sends a GET with one extra header.
+func doWithHeader(t *testing.T, p *env.Portal, path, header, value string) env.Response {
+	t.Helper()
+	client := *p.Client
+	base := client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	client.Transport = headerTransport{base: base, header: header, value: value}
+	q := &env.Portal{User: p.User, Client: &client}
+	return call(t, q, http.MethodGet, path, nil)
+}
+
+type headerTransport struct {
+	base          http.RoundTripper
+	header, value string
+}
+
+func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set(h.header, h.value)
+	return h.base.RoundTrip(r)
+}
+
+// listContractWireGuard is a WireGuard profile of acme with two active peers, the parent of the peer list in
+// TestListContract; it returns the profile's ID.
+func listContractWireGuard(t *testing.T) string {
+	t.Helper()
+	s := adminStepper(adminUser(t, "list-wg"))
+	profile := newWireGuard(t, s)
+	wgActivePeer(t, s, profile, 3)
+	wgActivePeer(t, s, profile, 4)
+	return strings.TrimPrefix(profile, networkWireGuard+"/")
+}

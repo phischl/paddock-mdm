@@ -316,6 +316,13 @@ func (d *Devices) transition(ctx context.Context, spec ActionSpec, action device
 		if err != nil || !activates {
 			return err
 		}
+		// A device released from quarantine may have been copied: it returns to the VPN gateways only with new keys
+		// (plan M22 decision 55).
+		if action == device.ActionReleaseQuarantine {
+			if err := RenewVPNKeys(ctx, q, id); err != nil {
+				return err
+			}
+		}
 		return guard.check(ctx, q, rec, id)
 	})
 	return out, err

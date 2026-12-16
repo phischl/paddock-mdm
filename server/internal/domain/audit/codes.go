@@ -253,6 +253,8 @@ const (
 	CodeDeviceClockDriftCleared      Code = "device.clock_drift_cleared"
 	CodeDeviceOSReleaseChanged       Code = "device.os_release_changed"
 	CodeDeviceSecretsKeyChanged      Code = "device.secrets_key_changed"
+	CodeDeviceWireGuardKeyChanged    Code = "device.wireguard_key_changed"
+	CodeDeviceWireGuardKeyRejected   Code = "device.wireguard_key_rejected"
 	CodeAuditChainVerified           Code = "audit.chain_verified"
 	CodeAuditChainVerificationFailed Code = "audit.chain_verification_failed"
 	CodeAdminRoleGranted             Code = "admin.role_granted"
@@ -290,6 +292,12 @@ const (
 	CodeNetworkProfileCreated Code = "network_profile.created"
 	CodeNetworkProfileUpdated Code = "network_profile.updated"
 	CodeNetworkProfileDeleted Code = "network_profile.deleted"
+	// WireGuard peers (plan M22 §3.5a, ADR 0066, PDK-1345).
+	CodeNetworkProfilePeersExported        Code = "network_profile.peers_exported"
+	CodeNetworkProfilePeerAdded            Code = "network_profile.peer_added"
+	CodeNetworkProfilePeerRevoked          Code = "network_profile.peer_revoked"
+	CodeNetworkProfilePeerReinstated       Code = "network_profile.peer_reinstated"
+	CodeNetworkProfileKeyRotationRequested Code = "network_profile.key_rotation_requested"
 
 	// Privacy settings per organization (ADR 0032 §2, plan M10 §6.4).
 	CodeSettingsPrivacyChanged Code = "settings.privacy_changed"
@@ -822,7 +830,7 @@ var registry = map[Code]Definition{
 	CodeDeviceHandedOver: {
 		Code: CodeDeviceHandedOver, Emitted: true,
 		Description: "An administrator or operator handed a device over to other people: the owners were replaced, optionally the direct login assignments of the previous owners moved to the new owners, and optionally a rotation of the local administrator password requested. Nothing on the device is deleted: the previous user's files stay on its disk.",
-		Params:      []string{"hostname", "handover_id", "previous_owners", "new_owners", "move_login_assignments", "rotate_local_admin", "reason", "command_id"},
+		Params:      []string{"hostname", "handover_id", "previous_owners", "new_owners", "move_login_assignments", "rotate_local_admin", "rotated_vpn_keys", "reason", "command_id"},
 		Outcomes:    adminOutcomes,
 		Note:        "previous_owners and new_owners are user names. Failure with invalid_state unless the device is active and has no open uninstall or lock or destroy request; invalid_request when confirm_hostname does not match or a new owner is unknown.",
 	},
@@ -1796,6 +1804,20 @@ var registry = map[Code]Definition{
 		Outcomes:    []Outcome{OutcomeSuccess},
 		Note:        "A fingerprint is the first 8 hex characters of the SHA-256 of the 32-byte public key; no other key material is recorded. The first key a device reports is stored without an event; it recompiles the device too.",
 	},
+	CodeDeviceWireGuardKeyChanged: {
+		Code: CodeDeviceWireGuardKeyChanged, Emitted: true,
+		Description: "A device reported a new public WireGuard key for a profile and the server stored it (actor: the device). cause is rotation when the server asked for a new key or held none, unrequested when the device replaced its key on its own, for example after losing it. The previous key is retired and the device is recompiled; the list for the gateway carries the new key.",
+		Params:      []string{"profile_id", "profile", "cause", "key_epoch", "key_fingerprint", "previous_fingerprint"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "A fingerprint is the first 8 hex characters of the SHA-256 of the 32 key bytes; no other key material is recorded. previous_fingerprint is absent when the row held no key. The private key never leaves the device.",
+	},
+	CodeDeviceWireGuardKeyRejected: {
+		Code: CodeDeviceWireGuardKeyRejected, Emitted: true,
+		Description: "A device reported a public WireGuard key the server did not store (actor: the device): wrong_epoch (the key was made for another key epoch than the server expects), retired_key (the device's own earlier key, retired by a rotation, revocation or hand-over) or key_in_use (another device of the profile holds it). Recorded once per distinct key.",
+		Params:      []string{"profile_id", "profile", "reason", "key_fingerprint"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "A fingerprint is the first 8 hex characters of the SHA-256 of the 32 key bytes. A device outside the profile's audience, with a revoked peer or blocked by a Lock or Destroy request is ignored without an event.",
+	},
 	CodeAuditChainVerified: {
 		Code: CodeAuditChainVerified, Emitted: true,
 		Description: "The audit writer verified the organization's hash chain for from_day..to_day: every manifest exists, is signed by audit-chain, links to the previous day and lists exactly the indexed objects, and every object's SHA-256 matches (actor: system audit-writer).",
@@ -2111,6 +2133,41 @@ var registry = map[Code]Definition{
 		Params:      []string{"kind", "name", "peers"},
 		Outcomes:    adminOutcomes,
 		Note:        "peers only for a WireGuard profile. Failure with in_use for a CA certificate a Wi-Fi profile names, not_found for an unknown profile; denied with step_up_required without a fresh step-up.",
+	},
+	CodeNetworkProfilePeersExported: {
+		Code: CodeNetworkProfilePeersExported, Emitted: true,
+		Description: "Someone fetched the list of a WireGuard profile's peers for the VPN gateway (name); the profile records it as exported. etag is the first 12 hex characters of the list's ETag, peers the number of peers in it. A fetch that already holds the current list (If-None-Match) is answered 304 without an event.",
+		Params:      []string{"name", "etag", "peers"},
+		Outcomes:    adminOutcomes,
+		Note:        "Open to every organization role, API tokens included (a gateway fetches with an org_auditor token). The list holds hostnames, tunnel addresses and public keys; never a preshared key. Failure with not_found for an unknown profile.",
+	},
+	CodeNetworkProfilePeerAdded: {
+		Code: CodeNetworkProfilePeerAdded, Emitted: true,
+		Description: "A device reported its first public WireGuard key for a profile (actor: the device) and received a tunnel address from the profile's pool (name, device_id, address). The gateway lets it in from its next fetch of the list.",
+		Params:      []string{"name", "device_id", "address", "key_fingerprint"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "key_fingerprint is the first 8 hex characters of the SHA-256 of the 32 key bytes. Recorded once per device and profile.",
+	},
+	CodeNetworkProfilePeerRevoked: {
+		Code: CodeNetworkProfilePeerRevoked, Emitted: true,
+		Description: "An administrator took a device out of a WireGuard profile's list for the gateway after a step-up (name, device_id, hostname, reason). Its key is retired; it returns only when reinstated, with a new key.",
+		Params:      []string{"name", "device_id", "hostname", "reason", "key_fingerprint"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_state for a revoked peer, not_found for an unknown profile or a device without a peer, invalid_request for a reason outside 1-500 characters; denied with step_up_required without a fresh step-up.",
+	},
+	CodeNetworkProfilePeerReinstated: {
+		Code: CodeNetworkProfilePeerReinstated, Emitted: true,
+		Description: "An administrator let a device back into a WireGuard profile's list after a step-up (name, device_id, hostname): after a revocation or after a Lock (after). The device must create a new key of the next epoch; its old key stays retired.",
+		Params:      []string{"name", "device_id", "hostname", "after"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_state for a peer that is neither revoked nor blocked, while a Lock or Destroy of the device is under way, and after a confirmed Destroy; not_found for an unknown profile or a device without a peer; denied with step_up_required without a fresh step-up.",
+	},
+	CodeNetworkProfileKeyRotationRequested: {
+		Code: CodeNetworkProfileKeyRotationRequested, Emitted: true,
+		Description: "An administrator asked for new WireGuard keys after a step-up: of one device (scope peer, device_id, immediate) or of every device of the profile whose peer is not revoked (scope profile, peers). Without immediate the gateway keeps the old key until the new one arrives; with immediate the old key leaves the list at once.",
+		Params:      []string{"name", "scope", "device_id", "hostname", "immediate", "peers"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_state for a revoked peer, not_found for an unknown profile or a device without a peer; denied with step_up_required without a fresh step-up.",
 	},
 	CodeNotificationReplayed: {
 		Code: CodeNotificationReplayed, Emitted: true,

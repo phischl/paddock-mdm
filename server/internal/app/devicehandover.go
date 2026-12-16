@@ -59,6 +59,8 @@ type HandOverInput struct {
 	ConfirmHostname      string
 	MoveLoginAssignments bool
 	RotateLocalAdmin     bool
+	// RotateVPNKeys gives every WireGuard profile of the device a new key (plan M22 decision 55).
+	RotateVPNKeys bool
 }
 
 // Hand-over reasons are bounded like the uninstall reason.
@@ -68,8 +70,9 @@ const (
 )
 
 // HandOver replaces the owners of an active device and, as asked, moves the direct login assignments of the previous
-// owners to the new ones and requests a new local administrator password (audited: device.handed_over). It deletes
-// nothing on the device: the previous user's files stay on its disk (plan M20 decision 32).
+// owners to the new ones and requests a new local administrator password and new VPN keys (audited:
+// device.handed_over). It deletes nothing on the device: the previous user's files stay on its disk (plan M20 decision
+// 32).
 func (h *DeviceHandovers) HandOver(ctx context.Context, deviceID uuid.UUID, in HandOverInput) (pgstore.DeviceHandover, error) {
 	spec := SpecDeviceHandOver
 	spec.Target = &audit.Target{Type: "device", ID: deviceID.String()}
@@ -86,6 +89,7 @@ func (h *DeviceHandovers) HandOver(ctx context.Context, deviceID uuid.UUID, in H
 			rec.SetParam("hostname", dev.Hostname)
 			rec.SetParam("move_login_assignments", in.MoveLoginAssignments)
 			rec.SetParam("rotate_local_admin", in.RotateLocalAdmin)
+			rec.SetParam("rotated_vpn_keys", in.RotateVPNKeys)
 			rec.SetParam("reason", in.Reason)
 			if err := h.checkHandOver(ctx, q, dev, in); err != nil {
 				return err
@@ -123,6 +127,11 @@ func (h *DeviceHandovers) HandOver(ctx context.Context, deviceID uuid.UUID, in H
 			}
 			if in.RotateLocalAdmin {
 				if _, err := issueCommand(ctx, q, rec, deviceID, command.TypeRotateAdminPassword, nil, h.now(), nil); err != nil {
+					return err
+				}
+			}
+			if in.RotateVPNKeys {
+				if err := RenewVPNKeys(ctx, q, deviceID); err != nil {
 					return err
 				}
 			}
@@ -256,7 +265,7 @@ func insertHandover(ctx context.Context, q *pgstore.Queries, dev pgstore.Device,
 	return q.InsertDeviceHandover(ctx, pgstore.InsertDeviceHandoverParams{
 		ID: uuid.Must(uuid.NewV7()), OrganizationID: dev.OrganizationID, DeviceID: dev.ID, PreviousOwners: prev, NewOwners: nextJSON,
 		Reason: in.Reason, MovedLoginAssignments: in.MoveLoginAssignments, RotatedLocalAdmin: in.RotateLocalAdmin,
-		CreatedBy: p.ID, CreatedByName: p.Display,
+		RotatedVpnKeys: in.RotateVPNKeys, CreatedBy: p.ID, CreatedByName: p.Display,
 	})
 }
 

@@ -148,6 +148,23 @@ as for a damaged header (`docs/operations/disk-recovery.md`):
 device does not lock again by itself. A Destroy cannot be restored: its escrow is gone (the recovery endpoints answer
 404).
 
+## VPN peers (WireGuard)
+
+A Lock or Destroy request takes the device out of the peer list of every WireGuard profile from the moment it is
+recorded, in status `requested`, before any approval, issuance or delivery (plan M22 decision 58). The list is
+evaluated at every fetch of `GET /api/v1/network/wireguard-profiles/{id}/peers/export`; nothing is queued or
+recompiled for it. **Bound:** the device is absent from the first fetch the gateway makes after the request was
+recorded, so the time until the gateway drops the peer is at most the gateway's own fetch interval (for example 60
+seconds for a fetch every minute). The profile shows `gateway_current: false` until that fetch.
+
+The device's own configuration still carries the WireGuard profile until its next compile; it cannot use it, because
+the gateway no longer accepts its key.
+
+Only the requester's cancellation brings the device back by itself, with the key it had. After a confirmed,
+rejected, failed or expired Lock the peer stays out until an administrator reinstates it
+(`POST …/peers/{device_id}/reinstate`); the device then returns only with a new key. A confirmed Destroy cannot be
+reinstated. A self-lock of the dead man's switch does not change a peer.
+
 ## Dead man's switch
 
 Portal → *Dead man's switch* (`GET`/`PUT /api/v1/settings/dms`, organization administrators). When it is on, every

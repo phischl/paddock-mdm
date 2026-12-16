@@ -9,6 +9,8 @@ func TestNetworkProfilesOutsideRegistry(t *testing.T) {
 		"createNetworkCACertificate", "updateNetworkCACertificate", "deleteNetworkCACertificate",
 		"createNetworkWiFiProfile", "updateNetworkWiFiProfile", "deleteNetworkWiFiProfile",
 		"createNetworkWireGuardProfile", "updateNetworkWireGuardProfile", "deleteNetworkWireGuardProfile",
+		"revokeNetworkWireGuardPeer", "reinstateNetworkWireGuardPeer", "rotateNetworkWireGuardPeerKey",
+		"rotateNetworkWireGuardProfileKeys",
 	} {
 		if _, ok := operations[name]; ok {
 			t.Errorf("%s is in the change-request registry", name)

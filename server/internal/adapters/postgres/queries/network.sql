@@ -203,3 +203,182 @@ ORDER BY d.id, w.id;
 SELECT w.id, masklen(w.address_pool)::int AS prefix_length,
   (SELECT count(*) FROM network_wireguard_peer p WHERE p.profile_id = w.id)::bigint AS peers
 FROM network_wireguard_profile w ORDER BY w.id;
+
+-- WireGuard peers (PDK-1345, plan M22 §3.5a).
+
+-- name: ListEffectiveWireGuardPeers :many
+-- The peers the gateway lets in (decision 49): exactly this condition decides the list, evaluated at every read, so a
+-- retire, an uninstall, a quarantine, leaving the profile's group, a revocation and a Lock or Destroy request take
+-- effect at the next fetch without a write of their own (decisions 56 and 58).
+SELECT p.device_id, d.hostname, p.address, p.public_key::text AS public_key
+FROM network_wireguard_peer p
+JOIN device d ON d.id = p.device_id
+JOIN network_wireguard_profile w ON w.id = p.profile_id
+WHERE p.profile_id = @profile_id
+  AND p.public_key IS NOT NULL AND p.admin_revoked_at IS NULL AND d.state = 'active' AND d.uninstalled_at IS NULL
+  AND (w.device_group_id IS NULL OR EXISTS (SELECT 1 FROM device_group_member m
+    WHERE m.device_group_id = w.device_group_id AND m.device_id = p.device_id))
+  AND NOT EXISTS (SELECT 1 FROM revocation_request r
+    WHERE r.device_id = p.device_id AND r.action IN ('lock','destroy') AND r.status <> 'cancelled'
+      AND r.requested_at > COALESCE(p.lock_cleared_at, '-infinity'::timestamptz))
+ORDER BY p.address;
+
+-- name: LockWireGuardPool :exec
+-- Serializes the address allocation of one profile (decision 50). An advisory lock instead of FOR UPDATE on the
+-- profile row: the worker that allocates holds no UPDATE privilege on the profile, which FOR UPDATE would require.
+SELECT pg_advisory_xact_lock(hashtextextended('wireguard_pool:' || CAST(@profile_id::uuid AS text), 0));
+
+-- name: GetWireGuardPeerForUpdate :one
+SELECT * FROM network_wireguard_peer WHERE profile_id = @profile_id AND device_id = @device_id FOR UPDATE;
+
+-- name: WireGuardKeyInUse :one
+-- Whether another row of the profile holds the key (decision 50 rule 6).
+SELECT EXISTS (SELECT 1 FROM network_wireguard_peer
+  WHERE profile_id = @profile_id AND device_id <> @device_id AND public_key = @public_key)::bool;
+
+-- name: ListWireGuardPeerAddresses :many
+SELECT address FROM network_wireguard_peer WHERE profile_id = @profile_id ORDER BY address;
+
+-- name: InsertWireGuardPeer :one
+INSERT INTO network_wireguard_peer (profile_id, device_id, organization_id, address, public_key, key_updated_at,
+  rejected_key_sha256)
+VALUES (@profile_id, @device_id, @organization_id, @address, sqlc.narg(public_key),
+  CASE WHEN sqlc.narg(public_key)::text IS NULL THEN NULL ELSE now() END, sqlc.narg(rejected_key_sha256))
+RETURNING *;
+
+-- name: StoreWireGuardPeerKey :one
+-- Decision 50 rule 7: the previous key joins the retired keys, of which the newest 32 are kept.
+UPDATE network_wireguard_peer SET
+  retired_public_keys = CASE WHEN public_key IS NULL THEN retired_public_keys
+    ELSE (retired_public_keys || public_key)[greatest(cardinality(retired_public_keys) - 30, 1):] END,
+  public_key = @public_key, key_updated_at = now(), rotation_requested_at = NULL
+WHERE profile_id = @profile_id AND device_id = @device_id
+RETURNING *;
+
+-- name: SetWireGuardPeerRejectedKey :exec
+UPDATE network_wireguard_peer SET rejected_key_sha256 = @rejected_key_sha256
+WHERE profile_id = @profile_id AND device_id = @device_id;
+
+-- name: RevokeWireGuardPeer :exec
+-- Decision 54 revoke: the stored key joins the retired keys and is cleared.
+UPDATE network_wireguard_peer SET admin_revoked_at = now(), admin_revoked_by = sqlc.narg(admin_revoked_by),
+  admin_revoked_reason = @admin_revoked_reason,
+  retired_public_keys = CASE WHEN public_key IS NULL THEN retired_public_keys
+    ELSE (retired_public_keys || public_key)[greatest(cardinality(retired_public_keys) - 30, 1):] END,
+  public_key = NULL
+WHERE profile_id = @profile_id AND device_id = @device_id;
+
+-- name: ReinstateWireGuardPeer :exec
+-- Decision 54 reinstate: Lock and Destroy requests recorded up to now no longer block the row; the device comes back
+-- only with a new key of the next epoch.
+UPDATE network_wireguard_peer SET admin_revoked_at = NULL, admin_revoked_by = NULL, admin_revoked_reason = NULL,
+  lock_cleared_at = now(), key_epoch = key_epoch + 1,
+  retired_public_keys = CASE WHEN public_key IS NULL THEN retired_public_keys
+    ELSE (retired_public_keys || public_key)[greatest(cardinality(retired_public_keys) - 30, 1):] END,
+  public_key = NULL
+WHERE profile_id = @profile_id AND device_id = @device_id;
+
+-- name: RotateWireGuardPeerKey :exec
+-- Decision 54 rotate-key: immediate also retires and clears the stored key at once.
+UPDATE network_wireguard_peer SET key_epoch = key_epoch + 1, rotation_requested_at = now(),
+  retired_public_keys = CASE WHEN NOT @immediate::bool OR public_key IS NULL THEN retired_public_keys
+    ELSE (retired_public_keys || public_key)[greatest(cardinality(retired_public_keys) - 30, 1):] END,
+  public_key = CASE WHEN @immediate::bool THEN NULL ELSE public_key END
+WHERE profile_id = @profile_id AND device_id = @device_id;
+
+-- name: RotateWireGuardProfileKeys :execrows
+-- Decision 54 rotate-keys: the non-immediate rotation of every row of the profile that is not revoked.
+UPDATE network_wireguard_peer SET key_epoch = key_epoch + 1, rotation_requested_at = now()
+WHERE profile_id = @profile_id AND admin_revoked_at IS NULL;
+
+-- name: RenewWireGuardPeersOfDevice :execrows
+-- Decision 55: the immediate rotation of every row of the device that is not revoked (hand-over, quarantine resolved).
+UPDATE network_wireguard_peer SET key_epoch = key_epoch + 1, rotation_requested_at = now(),
+  retired_public_keys = CASE WHEN public_key IS NULL THEN retired_public_keys
+    ELSE (retired_public_keys || public_key)[greatest(cardinality(retired_public_keys) - 30, 1):] END,
+  public_key = NULL
+WHERE device_id = @device_id AND admin_revoked_at IS NULL;
+
+-- name: GetWireGuardLockState :one
+-- The Lock and Destroy requests of a device as reinstate weighs them (decision 54): open is a request that is still
+-- under way; destroyed is a confirmed Destroy, after which the device returns only by a new enrollment.
+SELECT
+  EXISTS (SELECT 1 FROM revocation_request r WHERE r.device_id = @device_id AND r.action IN ('lock','destroy')
+    AND r.status IN ('requested','approved','issued','delivered'))::bool AS open,
+  EXISTS (SELECT 1 FROM revocation_request r WHERE r.device_id = @device_id AND r.action = 'destroy'
+    AND r.status = 'confirmed')::bool AS destroyed;
+
+-- name: SetWireGuardProfileExported :exec
+UPDATE network_wireguard_profile SET exported_etag = @exported_etag, exported_at = now() WHERE id = @id;
+
+-- name: ListWireGuardPeers :many
+-- Decision 52: every row of the profile with its status, in the precedence revoked, lock_requested, device_inactive,
+-- outside_audience, awaiting_key, active; blocking_revocation_id is the newest request that blocks it (decision 58).
+SELECT v.device_id, v.hostname, v.address, v.public_key, v.key_epoch, v.key_updated_at, v.admin_revoked_at,
+  v.admin_revoked_reason, v.blocking_revocation_id, v.status::text AS status
+FROM (
+  SELECT b.device_id, b.hostname, b.address, b.public_key, b.key_epoch, b.key_updated_at, b.admin_revoked_at,
+    b.admin_revoked_reason, b.blocking_revocation_id,
+    CASE WHEN b.admin_revoked_at IS NOT NULL THEN 'revoked'
+      WHEN b.blocking_revocation_id IS NOT NULL THEN 'lock_requested'
+      WHEN b.state <> 'active' OR b.uninstalled_at IS NOT NULL THEN 'device_inactive'
+      WHEN NOT b.in_audience THEN 'outside_audience'
+      WHEN b.public_key IS NULL THEN 'awaiting_key'
+      ELSE 'active' END AS status
+  FROM (
+    SELECT p.device_id, d.hostname, p.address, p.public_key, p.key_epoch, p.key_updated_at, p.admin_revoked_at,
+      p.admin_revoked_reason, d.state, d.uninstalled_at,
+      (w.device_group_id IS NULL OR EXISTS (SELECT 1 FROM device_group_member m
+        WHERE m.device_group_id = w.device_group_id AND m.device_id = p.device_id)) AS in_audience,
+      rb.id AS blocking_revocation_id
+    FROM network_wireguard_peer p
+    JOIN device d ON d.id = p.device_id
+    JOIN network_wireguard_profile w ON w.id = p.profile_id
+    LEFT JOIN revocation_request rb ON rb.id = (SELECT r.id FROM revocation_request r
+      WHERE r.device_id = p.device_id AND r.action IN ('lock','destroy') AND r.status <> 'cancelled'
+        AND r.requested_at > COALESCE(p.lock_cleared_at, '-infinity'::timestamptz)
+      ORDER BY r.requested_at DESC, r.id DESC LIMIT 1)
+    WHERE p.profile_id = @profile_id
+  ) b
+) v
+WHERE (sqlc.narg(q_pattern)::text IS NULL OR v.hostname ILIKE sqlc.narg(q_pattern)::text ESCAPE '\')
+  AND (sqlc.narg(statuses)::text[] IS NULL OR v.status = ANY(sqlc.narg(statuses)::text[]))
+  AND (sqlc.narg(device_id)::uuid IS NULL OR v.device_id = sqlc.narg(device_id)::uuid)
+ORDER BY
+  CASE WHEN @sort::text = 'hostname' THEN v.hostname END ASC,
+  CASE WHEN @sort::text = '-hostname' THEN v.hostname END DESC,
+  CASE WHEN @sort::text = 'address' THEN v.address END ASC,
+  CASE WHEN @sort::text = '-address' THEN v.address END DESC,
+  CASE WHEN @sort::text = 'key_updated_at' THEN v.key_updated_at END ASC,
+  CASE WHEN @sort::text = '-key_updated_at' THEN v.key_updated_at END DESC,
+  v.device_id
+LIMIT @max_rows OFFSET @skip_rows;
+
+-- name: CountWireGuardPeers :one
+-- The status of ListWireGuardPeers, derived the same way.
+SELECT count(*) FROM (
+  SELECT 1 FROM (
+    SELECT b.hostname,
+      CASE WHEN b.admin_revoked_at IS NOT NULL THEN 'revoked'
+        WHEN b.blocked THEN 'lock_requested'
+        WHEN b.state <> 'active' OR b.uninstalled_at IS NOT NULL THEN 'device_inactive'
+        WHEN NOT b.in_audience THEN 'outside_audience'
+        WHEN b.public_key IS NULL THEN 'awaiting_key'
+        ELSE 'active' END AS status
+    FROM (
+      SELECT d.hostname, p.public_key, p.admin_revoked_at, d.state, d.uninstalled_at,
+        (w.device_group_id IS NULL OR EXISTS (SELECT 1 FROM device_group_member m
+          WHERE m.device_group_id = w.device_group_id AND m.device_id = p.device_id)) AS in_audience,
+        EXISTS (SELECT 1 FROM revocation_request r
+          WHERE r.device_id = p.device_id AND r.action IN ('lock','destroy') AND r.status <> 'cancelled'
+            AND r.requested_at > COALESCE(p.lock_cleared_at, '-infinity'::timestamptz)) AS blocked
+      FROM network_wireguard_peer p
+      JOIN device d ON d.id = p.device_id
+      JOIN network_wireguard_profile w ON w.id = p.profile_id
+      WHERE p.profile_id = @profile_id
+    ) b
+  ) v
+  WHERE (sqlc.narg(q_pattern)::text IS NULL OR v.hostname ILIKE sqlc.narg(q_pattern)::text ESCAPE '\')
+    AND (sqlc.narg(statuses)::text[] IS NULL OR v.status = ANY(sqlc.narg(statuses)::text[]))
+  LIMIT @count_limit
+) matching;

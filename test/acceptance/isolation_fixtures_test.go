@@ -774,6 +774,19 @@ var isolationFixtures = map[string]isolationFixture{
 	"GET /api/v1/network/wireguard-profiles/{id}":    itemFixture(func(w *isolationWorld) string { return networkWireGuard + "/" + w.globexWireGuard }, nil),
 	"PUT /api/v1/network/wireguard-profiles/{id}":    itemFixture(func(w *isolationWorld) string { return networkWireGuard + "/" + w.globexWireGuard }, wireGuardBody("acme-iso")),
 	"DELETE /api/v1/network/wireguard-profiles/{id}": itemFixture(func(w *isolationWorld) string { return networkWireGuard + "/" + w.globexWireGuard }, nil),
+	// WireGuard peers (PDK-1345): globex's profile is not_found for acme, with or without a device of globex.
+	"GET /api/v1/network/wireguard-profiles/{id}/peers":        itemFixture(func(w *isolationWorld) string { return networkWireGuard + "/" + w.globexWireGuard + "/peers" }, nil),
+	"GET /api/v1/network/wireguard-profiles/{id}/peers/export": itemFixture(func(w *isolationWorld) string { return networkWireGuard + "/" + w.globexWireGuard + "/peers/export" }, nil),
+	"POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/revoke": itemFixture(func(w *isolationWorld) string {
+		return networkWireGuard + "/" + w.globexWireGuard + "/peers/" + w.globexDevice + "/revoke"
+	}, map[string]any{"reason": "acme-iso"}),
+	"POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/reinstate": itemFixture(func(w *isolationWorld) string {
+		return networkWireGuard + "/" + w.globexWireGuard + "/peers/" + w.globexDevice + "/reinstate"
+	}, nil),
+	"POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/rotate-key": itemFixture(func(w *isolationWorld) string {
+		return networkWireGuard + "/" + w.globexWireGuard + "/peers/" + w.globexDevice + "/rotate-key"
+	}, map[string]any{"immediate": true}),
+	"POST /api/v1/network/wireguard-profiles/{id}/rotate-keys": itemFixture(func(w *isolationWorld) string { return networkWireGuard + "/" + w.globexWireGuard + "/rotate-keys" }, nil),
 	"GET /api/v1/software-sources": {kind: isoList, request: func(*testing.T, *isolationWorld) (string, any) {
 		return softwareSources + "?page_size=100", nil
 	}},

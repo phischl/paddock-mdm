@@ -632,6 +632,7 @@ type DeviceHandover struct {
 	CreatedBy               uuid.UUID
 	CreatedByName           string
 	CreatedAt               time.Time
+	RotatedVpnKeys          bool
 }
 
 type DeviceIdentityKey struct {
