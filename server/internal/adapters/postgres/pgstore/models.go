@@ -926,6 +926,70 @@ type ManagedUnit struct {
 	UpdatedAt      time.Time
 }
 
+type NetworkCaCertificate struct {
+	ID                uuid.UUID
+	OrganizationID    uuid.UUID
+	DeviceGroupID     uuid.NullUUID
+	Name              string
+	Pem               string
+	FingerprintSha256 string
+	NotAfter          time.Time
+	UpdatedAt         time.Time
+	UpdatedBy         uuid.NullUUID
+}
+
+type NetworkWifiProfile struct {
+	ID             uuid.UUID
+	OrganizationID uuid.UUID
+	DeviceGroupID  uuid.NullUUID
+	Name           string
+	Ssid           string
+	Hidden         bool
+	Autoconnect    bool
+	Security       string
+	PskSecretID    uuid.NullUUID
+	Eap            json.RawMessage
+	UpdatedAt      time.Time
+	UpdatedBy      uuid.NullUUID
+}
+
+type NetworkWireguardPeer struct {
+	ProfileID           uuid.UUID
+	DeviceID            uuid.UUID
+	OrganizationID      uuid.UUID
+	Address             netip.Addr
+	PublicKey           *string
+	KeyEpoch            int64
+	KeyUpdatedAt        *time.Time
+	RotationRequestedAt *time.Time
+	RetiredPublicKeys   []string
+	RejectedKeySha256   *string
+	AdminRevokedAt      *time.Time
+	AdminRevokedBy      uuid.NullUUID
+	AdminRevokedReason  *string
+	LockClearedAt       *time.Time
+	CreatedAt           time.Time
+}
+
+type NetworkWireguardProfile struct {
+	ID                      uuid.UUID
+	OrganizationID          uuid.UUID
+	DeviceGroupID           uuid.NullUUID
+	Name                    string
+	AddressPool             netip.Prefix
+	Dns                     []string
+	Autoconnect             bool
+	PeerPublicKey           string
+	PeerEndpoint            string
+	PeerAllowedIps          []string
+	PeerPersistentKeepalive int32
+	PresharedKeySecretID    uuid.NullUUID
+	ExportedEtag            *string
+	ExportedAt              *time.Time
+	UpdatedAt               time.Time
+	UpdatedBy               uuid.NullUUID
+}
+
 type NotificationDelivery struct {
 	ID             uuid.UUID
 	DestinationID  uuid.UUID

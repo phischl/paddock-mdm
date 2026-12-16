@@ -32,9 +32,9 @@ var canonicalUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 // ErrSecretMissing is returned by OpenSecret for an ID the bundle carries no secret for.
 var ErrSecretMissing = errors.New("bundle: secret not in the bundle")
 
-// secretReferences are the IDs of the secrets the bundle's resources name. No section names one yet; the network
-// section adds its references here (plan M22 decision 22).
-func secretReferences(*Bundle) []string { return nil }
+// secretReferences are the IDs of the secrets the bundle names: the passphrases and preshared keys of the network
+// section (plan M22 decision 22).
+func secretReferences(b *Bundle) []string { return networkSecretReferences(b.Network) }
 
 // validateSecrets checks the secrets list: canonical IDs in strictly ascending order, a positive version, non-empty
 // standard base64 fields, and a canonical device ID whenever there is a secret.
