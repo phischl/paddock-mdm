@@ -204,8 +204,7 @@ func (n *Network) GuardProbe(ctx context.Context, reached bool) {
 		// The guard took the connection down on purpose; a pending reactivation must not bring it back (decision 99
 		// point 6).
 		if r, ok := rec.WireGuard[c.profileID]; ok {
-			r.ReactivateAttempts, r.ReactivateNotBefore, r.ReactivateLeftDown = 0, nil, false
-			rec.WireGuard[c.profileID] = r
+			rec.WireGuard[c.profileID] = clearReactivation(r)
 		}
 		if !open {
 			hold := int64(0)
