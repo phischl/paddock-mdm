@@ -1,7 +1,17 @@
 -- name: LockDeviceBundleSeq :one
 -- The compiler replaces a device's warnings only while the device still has the bundle its compile saw (PDK-918). The
--- lock conflicts with SetDeviceBundleSeq, so no other compile publishes a bundle for the device in between.
-SELECT bundle_seq FROM device WHERE id = @id FOR NO KEY UPDATE;
+-- lock conflicts with SetDeviceBundleSeq, so no other compile publishes a bundle for the device in between. Among
+-- compiles at the same bundle_seq, compile_warnings_read_at holds the snapshot stamp of the last writer (PDK-923).
+SELECT bundle_seq, compile_warnings_read_at FROM device WHERE id = @id FOR NO KEY UPDATE;
+
+-- name: CompileReadAt :one
+-- The stamp of a compile's snapshot read, which orders its warning write against compiles at the same bundle_seq
+-- (PDK-923); the database clock, so compiler replicas share one clock.
+SELECT clock_timestamp()::timestamptz AS read_at;
+
+-- name: SetCompileWarningsReadAt :exec
+-- The compiler stores the snapshot stamp of the compile whose warnings a device now holds (PDK-923).
+UPDATE device SET compile_warnings_read_at = @read_at WHERE id = @id;
 
 -- name: DeleteCompileWarnings :exec
 -- The compiler replaces the warnings of the devices it compiled (PDK-918).

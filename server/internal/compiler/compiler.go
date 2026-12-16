@@ -318,6 +318,9 @@ type orgInputs struct {
 	latest map[uuid.UUID][]byte
 	// secrets are the organization's configuration secrets and the targets' sealed values.
 	secrets *orgSecrets
+	// readAt is the database clock at the start of the snapshot read; it orders the warning writes of compiles that
+	// saw the same bundle_seq (PDK-923).
+	readAt time.Time
 }
 
 // readInputs reads the inputs of the devices in the scopes of events in one read-only snapshot and closes it before it
@@ -328,6 +331,10 @@ func (c *Compiler) readInputs(ctx context.Context, org uuid.UUID, events []state
 	// One snapshot for every read of the round: a change set and its rollout commit together, so the definitions, the
 	// update settings and the overlay never come from different sides of a staged apply or of a rollout's revert.
 	err := c.pool.InOrgSnapshot(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+		var err error
+		if in.readAt, err = q.CompileReadAt(ctx); err != nil {
+			return fmt.Errorf("read compile stamp: %w", err)
+		}
 		identity := &identityLoader{q: q}
 		ids, forced, err := expand(ctx, q, events, identity)
 		if err != nil || len(ids) == 0 {
@@ -487,7 +494,7 @@ func (c *Compiler) compileOrgOnce(ctx context.Context, org uuid.UUID, events []s
 		if failure != nil {
 			failures = append(failures, *failure)
 		} else {
-			warnings[t.id] = deviceWarnings{seq: t.seq, warnings: r.warnings, tooLarge: r.tooLarge}
+			warnings[t.id] = deviceWarnings{seq: t.seq, warnings: r.warnings, tooLarge: r.tooLarge, readAt: in.readAt}
 		}
 		// A blocked device is recorded too: its compile was attempted with these values, and the failure is
 		// recorded once, not on every reconcile round.
@@ -524,7 +531,7 @@ func (c *Compiler) compileOrgOnce(ctx context.Context, org uuid.UUID, events []s
 		}
 		for _, r := range todo {
 			if slices.Contains(committed, r.device) {
-				warnings[r.device] = deviceWarnings{seq: r.oldSeq + 1, warnings: r.warnings}
+				warnings[r.device] = deviceWarnings{seq: r.oldSeq + 1, warnings: r.warnings, readAt: in.readAt}
 			} else {
 				delete(warnings, r.device)
 			}
