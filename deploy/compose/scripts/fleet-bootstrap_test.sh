@@ -71,6 +71,7 @@ fi
 # sets $port. It runs in this shell, not in $(…), so cleanup knows its pid, and it exits on its own after 30 s so an
 # aborted run leaks nothing.
 listen() {
+  local portfile="$tmp/port.$((${#listeners[@]} + 1))"
   python3 -c '
 import socket, sys, time
 deadline = time.monotonic() + 30
@@ -85,11 +86,23 @@ while time.monotonic() < deadline:
         c.recv(4096); c.sendall(sys.argv[1].encode()); c.close()
     else:
         time.sleep(max(0, deadline - time.monotonic()))
-' "$1" >"$tmp/port" 2>/dev/null </dev/null &
-  listeners+=("$!")
-  for _ in $(seq 1 50); do [[ -s "$tmp/port" ]] && break; sleep 0.1; done
-  port="$(cat "$tmp/port")"
-  : >"$tmp/port"
+' "$1" >"$portfile" 2>/dev/null </dev/null &
+  local pid=$!
+  listeners+=("$pid")
+  # The interpreter start can take many seconds on a loaded host; only a newline-terminated line is a complete port,
+  # and a dead listener ends the wait at once. One file per listener, so no late write can leak into the next one.
+  port=""
+  local _
+  for _ in $(seq 1 600); do
+    if read -r port <"$portfile" 2>/dev/null; then break; fi
+    port=""
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if [[ -z "$port" ]]; then
+    echo "FAIL listener ${#listeners[@]}: no port within 60 s (listener pid $pid alive: $(kill -0 "$pid" 2>/dev/null && echo yes || echo no))"
+    failures=$((failures + 1))
+  fi
 }
 
 if command -v python3 >/dev/null && command -v timeout >/dev/null; then

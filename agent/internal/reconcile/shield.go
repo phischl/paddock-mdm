@@ -114,6 +114,9 @@ type NSSShield struct {
 	// Now and After are the clock (nil: time.Now, time.After).
 	Now   func() time.Time
 	After func(time.Duration) <-chan time.Time
+	// Actions records every hold, so that the login reconciler does not report its stop and start as a cycle once
+	// the marker is gone (PDK-1400); nil: holds are not recorded.
+	Actions *UnitActions
 
 	sem     chan struct{}
 	semOnce sync.Once
@@ -408,6 +411,8 @@ func (s *NSSShield) hold(ctx context.Context, action string, start time.Time) er
 	if err := s.writeMarker(m); err != nil {
 		return err
 	}
+	// Up to the latest end, until settle knows the real one: a holder that dies leaves the restart to the timer.
+	s.Actions.Record(himmelblauUnits, m.StartedAt, m.StartedAt.Add(s.markerBound()))
 	s.cancelTimer(ctx)
 	delay := strconv.FormatInt(int64((s.maxHold()+orDefault(s.TimerGrace, NSSShieldTimerGrace))/time.Second), 10) + "s"
 	if out, exit, err := s.Sys.SystemdRun(ctx, nil, "--unit="+NSSShieldTimer, "--on-active="+delay,
@@ -444,6 +449,9 @@ func (s *NSSShield) writeMarker(m shieldMarker) error {
 // that the agent retries the start without reporting the hold again.
 func (s *NSSShield) settle(m shieldMarker, restoreErr error) {
 	if restoreErr == nil {
+		if !m.StartedAt.IsZero() {
+			s.Actions.Record(himmelblauUnits, m.StartedAt, s.now())
+		}
 		if err := s.Sys.Remove(NSSShieldMarker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			slog.Error("removing the shield marker failed", "error", err)
 		}
