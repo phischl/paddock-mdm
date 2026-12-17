@@ -102,6 +102,8 @@ export const auditCodes = [
   'device.logins_suspended',
   'device.logins_suspension_applied',
   'device.name_changed',
+  'device.network_profile_disabled',
+  'device.network_profile_enabled',
   'device.os_release_changed',
   'device.owners_changed',
   'device.presumed_self_locked',
