@@ -163,7 +163,7 @@ rb_restore() {
   declare -F restore_stop_writers >/dev/null ||
     restore_die "the old release's restore.sh has no restore_stop_writers; nothing was changed"
   eval "rb_restore_stop_writers() $(declare -f restore_stop_writers | tail -n +2)"
-  # shellcheck disable=SC2317 # called by the old release's restore_run
+  # shellcheck disable=SC2317,SC2329 # called by the old release's restore_run
   restore_stop_writers() {
     echo restore >"$RB_PHASE"
     rb_restore_stop_writers
@@ -197,7 +197,7 @@ rb_pg_restore_authentik_only() {
     declare -F "$f" >/dev/null || restore_die "the old release's restore.sh has no $f; nothing was changed"
   done
   [[ -n "${RESTORE_PG_SCRIPT:-}" ]] || restore_die "the old release's restore.sh has no RESTORE_PG_SCRIPT; nothing was changed"
-  # shellcheck disable=SC2317 # called by the old release's restore_run
+  # shellcheck disable=SC2317,SC2329 # called by the old release's restore_run
   restore_postgres() {
     local v pg_at=()
     # shellcheck disable=SC2034 # read by the old release's restore.sh

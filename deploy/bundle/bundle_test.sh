@@ -585,7 +585,7 @@ rr_rc=0
 rr_out="$( (. "$compose_src/scripts/lib.sh" && run_redacted bash -c 'echo out; echo "password=hunter2" >&2; exit 7') 2>&1)" || rr_rc=$?
 [[ $rr_rc == 7 && "$rr_out" == *out* && "$rr_out" == *"password=<redacted>"* && "$rr_out" != *hunter2* ]] &&
   pass "run_redacted keeps stdout and the exit code and redacts stderr" || fail "run_redacted: exit $rr_rc, $rr_out"
-if tar -tzf "$work/a/paddock-deploy-0.0.0-test.tar.gz" | grep -q 'compose.backup-targets'; then
+if grep -q 'compose.backup-targets' < <(tar -tzf "$work/a/paddock-deploy-0.0.0-test.tar.gz"); then
   fail "the tarball ships compose.backup-targets.yaml"
 else
   pass "the tarball does not ship compose.backup-targets.yaml"
@@ -746,7 +746,7 @@ grep -q -- "--user 0:0 --network none --cap-drop ALL --read-only .* backup resol
   pass "apply resolves every local target below the root in a container without network and capabilities" ||
   fail "resolve-local: $(grep resolve-local "$FAKE_DOCKER_LOG")"
 grep -q "admin backup-targets render --local-root /srv/paddock-backup" "$FAKE_DOCKER_LOG" &&
-  ! grep "admin backup-targets render" "$FAKE_DOCKER_LOG" | grep -q -- "compose.backup-targets" &&
+  ! grep -q -- "compose.backup-targets" < <(grep "admin backup-targets render" "$FAKE_DOCKER_LOG") &&
   pass "the render runs without the target volumes and with the local root" || fail "render: $(grep render "$FAKE_DOCKER_LOG")"
 grep -qx "volume rm paddock_backup-target-$smb-r2-0123456789ab" "$FAKE_DOCKER_LOG" && grep -qx "volume rm paddock_backup-target-$gone-r5-0123456789ab" "$FAKE_DOCKER_LOG" &&
   ! grep -q "volume rm paddock_$smbv\|volume rm paddock_$locv\|volume rm paddock_postgres-data" "$FAKE_DOCKER_LOG" &&
@@ -815,12 +815,12 @@ mv "$work/targets.aside" "$targets_file"
 : >"$FAKE_DOCKER_LOG"
 paddock_t backup now --wait
 grep -q "run --rm --no-deps -T paddock-backup backup now --wait" "$FAKE_DOCKER_LOG" &&
-  ! grep "backup now" "$FAKE_DOCKER_LOG" | grep -q "compose.backup-targets" &&
+  ! grep -q "compose.backup-targets" < <(grep "backup now" "$FAKE_DOCKER_LOG") &&
   pass "backup now runs in a one-off paddock-backup without the target volumes" || fail "backup now: $(cat "$FAKE_DOCKER_LOG")"
 : >"$FAKE_DOCKER_LOG"
 FAKE_REVISIONS="$smb=4 $nfs=1 $loc=1" paddock_t check --online
 grep -q -- "prod-check --host controlplane .* --online --backup-revisions-file $smb=3 $nfs=1 $loc=1 --backup-revisions-db $smb=4 $nfs=1 $loc=1" "$FAKE_DOCKER_LOG" &&
-  ! grep "config --format json" "$FAKE_DOCKER_LOG" | grep -q "compose.backup-targets" &&
+  ! grep -q "compose.backup-targets" < <(grep "config --format json" "$FAKE_DOCKER_LOG") &&
   ! grep -q -- "--network paddock_audit-store" "$FAKE_DOCKER_LOG" &&
   pass "check --online compares the file's revisions with the database's and leaves the targets file out" ||
   fail "check --online: $(grep -e prod-check -e 'config --format' "$FAKE_DOCKER_LOG")"
@@ -1041,7 +1041,7 @@ if command -v strace >/dev/null && strace -f -qq -o /dev/null true 2>/dev/null; 
     pass "a render above 64 KiB never reaches a temp file" ||
     fail "large render: exit $rc, $(grep -c 'sh-thd' "$work/heredoc.trace") temp file(s), $out"
 else
-  sed -n '/^  backup-target)$/,/^    ;;$/p' "$bundle/paddock" | grep -q '<<<' &&
+  grep -q '<<<' < <(sed -n '/^  backup-target)$/,/^    ;;$/p' "$bundle/paddock") &&
     fail "backup-target apply feeds the render through a here-string" ||
     pass "backup-target apply feeds the render through pipes (strace not available)"
 fi

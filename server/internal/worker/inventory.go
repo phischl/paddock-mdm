@@ -65,7 +65,7 @@ var metricClaimWatchSuppressed = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 
 var metricPreviousHosts = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "paddock_inventory_previous_hosts_total",
-	Help: "Left inventory hosts the sync round handled, by result: removed from Fleet, released because another device uses them, failed or unavailable (ADR 0057).",
+	Help: "Left inventory hosts the sync round handled, by result: removed from Fleet, released because another device uses them, failed, unavailable, or ended because the reference names no Fleet host (ADR 0057).",
 }, []string{"result"})
 
 var metricBindingsSuspended = prometheus.NewGauge(prometheus.GaugeOpts{
@@ -591,6 +591,10 @@ func (i *Inventory) removeLeftHosts(ctx context.Context, now time.Time) error {
 		attrs := []any{"organization_id", h.OrganizationID, "device_id", h.DeviceID, "host", h.Host}
 		outcome, err := i.sync.RemoveLeftInventoryHost(systemContext(ctx, h.OrganizationID, "inventory-sync"), h, i.admin)
 		switch {
+		// Before the generic success and problem.InvalidState: an invalid reference is a success of its own.
+		case err == nil && outcome == app.LeftHostRefInvalid:
+			metricPreviousHosts.WithLabelValues("ref_invalid").Inc()
+			slog.WarnContext(ctx, "inventory left host names no Fleet host; reservation ended", append(attrs, "reason", h.Reason)...)
 		case err == nil && outcome == app.LeftHostInUse:
 			metricPreviousHosts.WithLabelValues("in_use").Inc()
 			slog.InfoContext(ctx, "inventory left host released", attrs...)

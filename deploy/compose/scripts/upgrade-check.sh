@@ -92,6 +92,24 @@ uc_item_adjacent() {
   fi
 }
 
+# uc_item_schema_history <old dir>: a rollback to a release without the backup set's schema history (plan M19 D2)
+# would rewrite the manifest without it (plan M19 amendment 2026-12-15 a, PDK-1197). The restore preflight of D2
+# (schema.exact) shipped with the writer, so the old bundle's restore.sh tells without a container.
+uc_item_schema_history() {
+  local env="$1/.env" host v
+  host="$(uc_dotenv_value "$env" PADDOCK_HOST)"
+  v="$(uc_version "$1")"
+  if [[ "$host" == audit ]]; then
+    uc_add "backup schema history" INFO "n/a on the audit host: it runs no backup role"
+  elif [[ "$host" == lab && "$(uc_dotenv_value "$env" PADDOCK_LAB_BACKUP)" != yes ]]; then
+    uc_add "backup schema history" INFO "n/a: this lab host takes no backups"
+  elif grep -qsF 'schema.exact' "$1/scripts/restore.sh"; then
+    uc_add "backup schema history" PASS "$v records the schema history in the backup set: it survives a rollback"
+  else
+    uc_add "backup schema history" FAIL "$v predates the backup schema history: after a rollback to it the backup set would no longer record which schema ran when; upgrade through 0.1.0-alpha.12 first"
+  fi
+}
+
 # uc_item_notes <new dir>
 uc_item_notes() {
   local notes="$1/RELEASE-NOTES" upgrade agents
@@ -475,6 +493,7 @@ upgrade_check() {
 
   uc_item_verified "$old"
   uc_item_adjacent "$new" "$old"
+  uc_item_schema_history "$old"
   uc_item_notes "$new"
   uc_item_env "$new" "$old" "$files"
   uc_item_secrets "$new" "$old" "$files"
