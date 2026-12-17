@@ -50,8 +50,15 @@ WHERE status IN ('pending','delivered') AND expires_at > @now AND (not_before IS
 ORDER BY issued_at, id;
 
 -- name: ExpireDeviceCommands :many
+-- One batch of at most @max_rows open commands whose lifetime ended (PDK-1393). Unordered, because every batch of the
+-- pass expires at the same now and an ORDER BY would sort the whole backlog per batch; the ARRAY keeps the update on
+-- primary key lookups where an IN subquery lets the planner hash-join a scan of the whole backlog. The outer conditions
+-- repeat the inner ones so a command that finished while the statement waited for its row lock keeps its result.
 UPDATE device_command SET status = 'expired', finished_at = @now::timestamptz
-WHERE status IN ('pending','delivered') AND expires_at <= @now::timestamptz
+WHERE id = ANY(ARRAY(SELECT c.id FROM device_command c
+                     WHERE c.status IN ('pending','delivered') AND c.expires_at <= @now::timestamptz
+                     LIMIT @max_rows))
+  AND status IN ('pending','delivered') AND expires_at <= @now::timestamptz
 RETURNING id, device_id;
 
 -- name: MarkDeviceCommandsDelivered :execrows

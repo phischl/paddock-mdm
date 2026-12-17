@@ -68,17 +68,29 @@ func (q *Queries) DeleteExpiredDeviceCommands(ctx context.Context, cutoff time.T
 
 const expireDeviceCommands = `-- name: ExpireDeviceCommands :many
 UPDATE device_command SET status = 'expired', finished_at = $1::timestamptz
-WHERE status IN ('pending','delivered') AND expires_at <= $1::timestamptz
+WHERE id = ANY(ARRAY(SELECT c.id FROM device_command c
+                     WHERE c.status IN ('pending','delivered') AND c.expires_at <= $1::timestamptz
+                     LIMIT $2))
+  AND status IN ('pending','delivered') AND expires_at <= $1::timestamptz
 RETURNING id, device_id
 `
+
+type ExpireDeviceCommandsParams struct {
+	Now     time.Time
+	MaxRows int32
+}
 
 type ExpireDeviceCommandsRow struct {
 	ID       uuid.UUID
 	DeviceID uuid.UUID
 }
 
-func (q *Queries) ExpireDeviceCommands(ctx context.Context, now time.Time) ([]ExpireDeviceCommandsRow, error) {
-	rows, err := q.db.Query(ctx, expireDeviceCommands, now)
+// One batch of at most @max_rows open commands whose lifetime ended (PDK-1393). Unordered, because every batch of the
+// pass expires at the same now and an ORDER BY would sort the whole backlog per batch; the ARRAY keeps the update on
+// primary key lookups where an IN subquery lets the planner hash-join a scan of the whole backlog. The outer conditions
+// repeat the inner ones so a command that finished while the statement waited for its row lock keeps its result.
+func (q *Queries) ExpireDeviceCommands(ctx context.Context, arg ExpireDeviceCommandsParams) ([]ExpireDeviceCommandsRow, error) {
+	rows, err := q.db.Query(ctx, expireDeviceCommands, arg.Now, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}

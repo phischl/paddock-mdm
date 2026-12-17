@@ -19,6 +19,7 @@ func (h *handlers) HandOverDevice(ctx context.Context, req adminapi.HandOverDevi
 		NewOwnerIDs: b.NewOwnerIds, Reason: b.Reason, ConfirmHostname: b.ConfirmHostname,
 		MoveLoginAssignments: b.MoveLoginAssignments == nil || *b.MoveLoginAssignments,
 		RotateLocalAdmin:     b.RotateLocalAdmin == nil || *b.RotateLocalAdmin,
+		RotateVPNKeys:        b.RotateVpnKeys == nil || *b.RotateVpnKeys,
 	}
 	row, err := h.handovers.HandOver(ctx, req.Id, in)
 	if err != nil {
@@ -58,7 +59,7 @@ func (h *handlers) ListDeviceHandovers(ctx context.Context, req adminapi.ListDev
 func toDeviceHandover(r pgstore.DeviceHandover) adminapi.DeviceHandover {
 	return adminapi.DeviceHandover{
 		Id: r.ID, DeviceId: r.DeviceID, PreviousOwners: toHandoverOwners(r.PreviousOwners), NewOwners: toHandoverOwners(r.NewOwners),
-		Reason: r.Reason, MovedLoginAssignments: r.MovedLoginAssignments, RotatedLocalAdmin: r.RotatedLocalAdmin,
+		Reason: r.Reason, MovedLoginAssignments: r.MovedLoginAssignments, RotatedLocalAdmin: r.RotatedLocalAdmin, RotatedVpnKeys: r.RotatedVpnKeys,
 		BootPinChanged: r.BootPinChanged, PreviousUserDataHandled: r.PreviousUserDataHandled, CreatedByName: r.CreatedByName,
 		CreatedAt: r.CreatedAt.UTC(),
 	}
