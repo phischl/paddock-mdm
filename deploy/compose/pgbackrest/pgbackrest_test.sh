@@ -323,7 +323,9 @@ docker run --rm -i -u 0 --entrypoint sh -v "$id-bin:/bin-vol" "$image" \
 case " $* " in
   *" restore "*) echo "$PGBACKREST_REPO1_PATH $*" >/opt/test-bin/restore-args
     echo "P00   INFO: repo1: restore backup set 20261104-100000F, recovery will start at 2026-11-04 10:00:00" ;;
-  *" info "*) echo '[{"backup":[{"label":"20261104-100000F","archive":{"start":"000000010000000000000003"}}],"archive":[{"max":"000000020000000000000001"}]}]' ;;
+  # As pgBackRest prints it after a major upgrade (plan M23 decision 13): one archive per cluster, the archive of the
+  # restored backup's database first, the other one's segment names past it.
+  *" info "*) echo '[{"archive":[{"database":{"id":1,"repo-key":1},"id":"18-1","max":"000000020000000000000001","min":"000000010000000000000001"},{"database":{"id":2,"repo-key":1},"id":"19-2","max":"00000001000000000000000A","min":"000000010000000000000008"}],"backup":[{"archive":{"start":"000000010000000000000003"},"database":{"id":1,"repo-key":1},"label":"20261104-100000F"}]}]' ;;
   *" archive-get "*) exit 1 ;;
 esac
 WRAPPER
@@ -333,6 +335,10 @@ rc=0
 docker run --rm "${restore_args[@]}" restore --at "2026-11-04 10:30:00+00" --repo-path "$old_path" >/dev/null 2>&1 || rc=$?
 args="$(docker run --rm --entrypoint cat -v "$id-bin:/opt/test-bin" "$image" /opt/test-bin/restore-args)"
 check "restore --at --repo-path succeeds (exit $rc)" "$([[ $rc == 0 ]] && echo 0 || echo 1)"
+# Fix (a) of plan M23 amendment 2026-12-16 b: the other database's archive ends at a segment name of the restored
+# backup's timeline past anything staged; measured against it, as before the fix, the restore failed as incomplete.
+check "after a major upgrade the restore measures the staging against its backup's own archive, not the other database's (exit $rc)" \
+  "$([[ $rc == 0 ]] && echo 0 || echo 1)"
 check "restore --at restores to that time and promotes" \
   "$(grep -q -- '--type=time --target=2026-11-04 10:30:00+00 --target-action=promote' <<<"$args" && echo 0 || echo 1)"
 check "restore --repo-path reads the named key's repository" \
@@ -397,9 +403,9 @@ docker run --rm -i -u 0 --entrypoint sh -v "$id-tl:/bin-vol" "$image" \
 #!/bin/sh
 case " $* " in
   *" restore "*) echo "P00   INFO: repo1: restore backup set 20261104-110000F, recovery will start at 2026-11-04 11:00:00" ;;
-  *" --set=20261104-110000F "*) echo '[{"backup":[{"label":"20261104-110000F","archive":{"start":"000000020000000000000005"}}]}]' ;;
-  *" --set=20261104-100000F "*) echo '[{"backup":[{"label":"20261104-100000F","archive":{"start":"000000010000000000000003"}}]}]' ;;
-  *" info "*) echo '[{"backup":[{"label":"20261104-100000F","archive":{"start":"000000010000000000000003"}},{"label":"20261104-110000F","archive":{"start":"000000020000000000000005"}}],"archive":[{"max":"000000020000000000000006"}]}]' ;;
+  *" --set=20261104-110000F "*) echo '[{"backup":[{"archive":{"start":"000000020000000000000005"},"database":{"id":1,"repo-key":1},"label":"20261104-110000F"}]}]' ;;
+  *" --set=20261104-100000F "*) echo '[{"backup":[{"archive":{"start":"000000010000000000000003"},"database":{"id":1,"repo-key":1},"label":"20261104-100000F"}]}]' ;;
+  *" info "*) echo '[{"archive":[{"database":{"id":1,"repo-key":1},"id":"18-1","max":"000000020000000000000006","min":"000000010000000000000001"}],"backup":[{"archive":{"start":"000000010000000000000003"},"database":{"id":1,"repo-key":1},"label":"20261104-100000F"},{"archive":{"start":"000000020000000000000005"},"database":{"id":1,"repo-key":1},"label":"20261104-110000F"}]}]' ;;
   *" archive-get "*)
     name="$(echo "$*" | sed 's/.* archive-get \([^ ]*\) .*/\1/')"
     echo "$name" >>/opt/test-bin/gets

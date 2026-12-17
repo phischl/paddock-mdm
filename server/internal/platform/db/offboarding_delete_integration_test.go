@@ -20,6 +20,7 @@ func offboardingFixture(ctx context.Context, t *testing.T, super *pgx.Conn, unit
 	t.Helper()
 	org, group, devA, devB := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	cs1, cs2, cs3 := uuid.New(), uuid.New(), uuid.New()
+	secret, wg := uuid.New(), uuid.New()
 	changeSet := `INSERT INTO change_set (id, organization_id, actor, source, created_n, updated_n, deleted_n, sections,
 		plan, reverts_change_set_id) VALUES ($1, $2, '{}', 'session', 0, 0, 0, '{}', '{}', $3)`
 	for _, x := range []struct {
@@ -39,6 +40,18 @@ func offboardingFixture(ctx context.Context, t *testing.T, super *pgx.Conn, unit
 		{changeSet, []any{cs3, org, cs2}},
 		{"INSERT INTO watched_unit (organization_id, unit) SELECT $1, 'u' || g || '.service' FROM generate_series(1, $2) g",
 			[]any{org, units}},
+		// Network profiles that name a secret and the device group, and a peer of a device (PDK-1187): their
+		// delete_order comes before the secret's, the group's and the device's (plan M22 decision 48).
+		{"INSERT INTO config_secret (id, organization_id, name, ciphertext) VALUES ($1, $2, 'psk', 'vault:v1:x')", []any{secret, org}},
+		{`INSERT INTO network_ca_certificate (id, organization_id, device_group_id, name, pem, fingerprint_sha256, not_after)
+			VALUES ($1, $2, $3, 'ca', 'pem', 'f', now())`, []any{uuid.New(), org, group}},
+		{`INSERT INTO network_wifi_profile (id, organization_id, device_group_id, name, ssid, security, psk_secret_id)
+			VALUES ($1, $2, $3, 'wifi', 'Office', 'wpa_psk', $4)`, []any{uuid.New(), org, group, secret}},
+		{`INSERT INTO network_wireguard_profile (id, organization_id, device_group_id, name, address_pool, peer_public_key,
+			peer_endpoint, peer_allowed_ips, preshared_key_secret_id) VALUES ($1, $2, $3, 'vpn', '10.9.0.0/24', 'k', 'h:1', '{}', $4)`,
+			[]any{wg, org, group, secret}},
+		{`INSERT INTO network_wireguard_peer (profile_id, device_id, organization_id, address) VALUES ($1, $2, $3, '10.9.0.2')`,
+			[]any{wg, devA, org}},
 	} {
 		if _, err := super.Exec(ctx, x.sql, x.args...); err != nil {
 			t.Fatalf("%s: %v", x.sql, err)

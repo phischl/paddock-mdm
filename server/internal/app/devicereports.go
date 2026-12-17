@@ -35,6 +35,7 @@ import (
 type DeviceReports struct {
 	runner *ActionRunner
 	org    *db.OrgPool
+	peers  *NetworkPeers
 	now    func() time.Time
 	// afterClockRead runs in the clock drift claim after it read the clock state and before it updates the episode
 	// (tests of the race with a concurrent check-in, PDK-418).
@@ -43,7 +44,7 @@ type DeviceReports struct {
 
 // NewDeviceReports creates the use cases.
 func NewDeviceReports(runner *ActionRunner, org *db.OrgPool) *DeviceReports {
-	return &DeviceReports{runner: runner, org: org, now: time.Now}
+	return &DeviceReports{runner: runner, org: org, peers: NewNetworkPeers(runner, org), now: time.Now}
 }
 
 // RecordFleetReport records the device token and the announced enrollment reset a heartbeat carries for the active
@@ -123,7 +124,8 @@ func secretsKeyFingerprint(key []byte) string {
 
 // RecordStatus materializes a heartbeat into device_status; an older heartbeat never overwrites a newer one. A heartbeat
 // that shows a restarted event counter is recorded first (plan M8b decision 22); afterwards the clock drift of the
-// device is evaluated (decision 14).
+// device is evaluated (decision 14). The WireGuard keys the check-in reports go to NetworkPeers.RecordKeys (plan M22
+// decision 50); those of a suspected clone's heartbeat are not weighed.
 func (d *DeviceReports) RecordStatus(ctx context.Context, hb ingest.Heartbeat) error {
 	if err := d.detectEventSeqReset(ctx, hb); err != nil {
 		return err
@@ -181,10 +183,26 @@ func (d *DeviceReports) RecordStatus(ctx context.Context, hb ingest.Heartbeat) e
 	if err := d.recordOSRelease(ctx, hb); err != nil {
 		return err
 	}
+	if keys := healthWireGuardKeys(health); len(keys) > 0 && !hb.CloneSuspected {
+		if err := d.peers.RecordKeys(ctx, hb.DeviceID, keys); err != nil {
+			return err
+		}
+	}
 	if !raise && !clear {
 		return nil
 	}
 	return d.recordClockDrift(ctx, hb.DeviceID, raise)
+}
+
+// healthWireGuardKeys reads health.network.wireguard of a check-in; an unreadable report reads as none.
+func healthWireGuardKeys(health json.RawMessage) []protocol.WireGuardKey {
+	var h struct {
+		Network *protocol.NetworkHealth `json:"network"`
+	}
+	if json.Unmarshal(health, &h) != nil || h.Network == nil {
+		return nil
+	}
+	return h.Network.WireGuard
 }
 
 // reportedReboot is the restart a check-in reports (plan M20 decision 18): required is reboot_required; the other

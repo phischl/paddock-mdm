@@ -612,7 +612,10 @@
       "clock_drift": "The clock of the device {target} differs from the server's by {offset_s, number} seconds (threshold {threshold_s, number} seconds)",
       "clock_drift_cleared": "The clock of the device {target} is back within {threshold_s, number} seconds of the server's",
       "os_release_changed": "The operating system of the device {target} changed from {old_id} {old_version_id} to {new_id} {new_version_id}",
-      "secrets_key_changed": "The encryption key of the device {target} changed from {old_fingerprint} to {new_fingerprint}"
+      "secrets_key_changed": "The encryption key of the device {target} changed from {old_fingerprint} to {new_fingerprint}",
+      "vpn_reinstated": "{actor} reinstated the VPN access of the device {target}: {cleared, number} blocking requests cleared, {peers, number} WireGuard peers need a new key",
+      "wireguard_key_changed": "The device {target} reported a new WireGuard key {key_fingerprint} for the profile {profile} ({cause})",
+      "wireguard_key_rejected": "The WireGuard key {key_fingerprint} the device {target} reported for the profile {profile} was rejected ({reason})"
     },
     "revocation": {
       "requested": "{actor} requested to {action, select, lock {lock} destroy {destroy} other {revoke}} {hostname}",
@@ -689,6 +692,16 @@
       "resumed": "{actor} resumed the configuration rollout",
       "completed": "The configuration rollout was completed",
       "stalled": "The current wave of the configuration rollout made no progress for {stall_warning_hours, number} hours: {waiting, number} devices wait for their maintenance window, {awaiting_retry, number} await a successful retry"
+    },
+    "network_profile": {
+      "created": "{actor} defined the {kind} network profile {name}",
+      "updated": "{actor} changed the {kind} network profile {name}",
+      "deleted": "{actor} deleted the {kind} network profile {name}",
+      "peers_exported": "{actor} fetched the peer list of the WireGuard profile {name} ({peers, number} peers)",
+      "peer_added": "The device {device_id} joined the WireGuard profile {name} with the address {address}",
+      "peer_revoked": "{actor} revoked the device {hostname} in the WireGuard profile {name}",
+      "peer_reinstated": "{actor} reinstated the device {hostname} in the WireGuard profile {name}",
+      "key_rotation_requested": "{actor} requested new WireGuard keys in the profile {name}"
     },
     "config_secret": {
       "created": "{actor} stored the configuration secret {name}",
@@ -2930,7 +2943,9 @@
       "fleetd_silent": "fleetd silent",
       "agent_binary_changed": "Agent binary unknown",
       "reboot_overdue": "Restart overdue",
-      "bundle_too_large": "Configuration too large"
+      "bundle_too_large": "Configuration too large",
+      "trigger_failed": "Change trigger failed",
+      "secrets_carried": "Older network profile"
     },
     "action": {
       "stale_warning": "Open device",
@@ -2957,7 +2972,9 @@
       "fleetd_silent": "Open device",
       "agent_binary_changed": "Open device",
       "reboot_overdue": "Open device",
-      "bundle_too_large": "Open device"
+      "bundle_too_large": "Open device",
+      "trigger_failed": "Open device",
+      "secrets_carried": "Open device"
     },
     "more": "+{count}",
     "empty": {

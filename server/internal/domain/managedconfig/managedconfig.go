@@ -203,6 +203,13 @@ func Resolve(files []File, units []Unit, groups []uuid.UUID) Effective {
 	return e
 }
 
+// ResolveBy applies the rules of Resolve to other definitions scoped to the organization or a device group (the network
+// profiles, plan M22 decision 25): key returns a definition's resource key, its ID and its device group (nil for the
+// organization).
+func ResolveBy[T any](defs []T, groups []uuid.UUID, key func(T) (string, uuid.UUID, *uuid.UUID)) ([]T, []Conflict) {
+	return resolve(defs, groups, key)
+}
+
 func resolve[T any](defs []T, groups []uuid.UUID, key func(T) (string, uuid.UUID, *uuid.UUID)) ([]T, []Conflict) {
 	type candidates struct {
 		org    []T

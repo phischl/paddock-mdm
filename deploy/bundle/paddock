@@ -180,6 +180,8 @@ case "$cmd" in
   upgrade-check)
     # shellcheck source=../compose/scripts/upgrade-check.sh
     . "$BUNDLE_DIR/scripts/upgrade-check.sh"
+    # shellcheck source=../compose/scripts/pg-upgrade.sh
+    . "$BUNDLE_DIR/scripts/pg-upgrade.sh"
     status=0
     upgrade_check "$BUNDLE_DIR" "$@" || status=$?
     exit "$status"
@@ -190,6 +192,8 @@ case "$cmd" in
     . "$BUNDLE_DIR/scripts/upgrade-check.sh"
     # shellcheck source=../compose/scripts/upgrade.sh
     . "$BUNDLE_DIR/scripts/upgrade.sh"
+    # shellcheck source=../compose/scripts/pg-upgrade.sh
+    . "$BUNDLE_DIR/scripts/pg-upgrade.sh"
     # shellcheck source=../compose/scripts/legacy-alpha8.sh
     . "$BUNDLE_DIR/scripts/legacy-alpha8.sh"
     upgrade_main "$BUNDLE_DIR" "$@"
@@ -566,6 +570,8 @@ case "$cmd" in
         die "a local backup target no longer resolves below PADDOCK_BACKUP_LOCAL_ROOT (see above); fix the directory or the target, then ./paddock backup-target apply"
     fi
     backup_host && remove_seq_leftovers "$BUNDLE_DIR"
+    # A cluster of another major in a PostgreSQL volume: up would start an empty database beside it (plan M23).
+    "$BUNDLE_DIR/scripts/pg-major-guard.sh" || exit 1
     run_redacted compose "${profiles[@]}" up -d
     "$BUNDLE_DIR/scripts/caddy-config-sync.sh"
     # The blueprints in order before the wait: paddock-api becomes ready only once the portal's providers exist (plan
@@ -676,6 +682,8 @@ case "$cmd" in
   rollback)
     # shellcheck source=../compose/scripts/rollback.sh
     . "$BUNDLE_DIR/scripts/rollback.sh"
+    # shellcheck source=../compose/scripts/pg-upgrade.sh
+    . "$BUNDLE_DIR/scripts/pg-upgrade.sh"
     # shellcheck source=../compose/scripts/legacy-alpha8.sh
     . "$BUNDLE_DIR/scripts/legacy-alpha8.sh"
     # shellcheck source=../compose/scripts/openbao-restore.sh

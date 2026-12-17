@@ -25,6 +25,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the image paddock-pg-upgrade reads the previous v* tag's PostgreSQL pin (from-minor.sh)
       - uses: ./.github/actions/free-disk
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -34,7 +36,7 @@ jobs:
       - name: Go modules for the image builds
         run: cd server && go mod download
       - name: Local images and bundle
-        run: PADDOCK_CI_GOMODCACHE="$(go env GOMODCACHE)/cache/download" make image image-compiler image-pgbackrest bundle
+        run: PADDOCK_CI_GOMODCACHE="$(go env GOMODCACHE)/cache/download" make image image-compiler image-pgbackrest image-pg-upgrade bundle
       - name: Disk usage after the image build
         run: |
           df -h /

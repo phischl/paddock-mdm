@@ -1697,7 +1697,7 @@ paths:
         default_sort: hostname
         search: [hostname, name, hardware_uuid, owners.username, owners.display_name, hardware.serial]
         filters: [state, device_group_id, disk_state, contact, security_updates, owner_id, component_outdated, enrollment_method,
-          config_mode, reboot_pending, config_secret_id]
+          config_mode, reboot_pending, config_secret_id, ca_certificate_id]
       parameters:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PageSize"
@@ -1764,6 +1764,13 @@ paths:
             Only devices whose published configuration still names this configuration secret, freshly or in a network
             profile carried in its earlier version (plan M22 decision 89a). These are the devices that keep the secret
             from being deleted. A secret of another organization matches nothing.
+          schema: { type: string, format: uuid }
+        - name: ca_certificate_id
+          in: query
+          description: >-
+            Only devices whose published configuration still carries this CA certificate with a Wi-Fi profile kept in
+            its earlier version (plan M22 decision 89). These are the devices that keep the CA certificate from being
+            deleted once no Wi-Fi profile names it. A CA certificate of another organization matches nothing.
           schema: { type: string, format: uuid }
       responses:
         "200":
@@ -2288,7 +2295,8 @@ paths:
         are replaced by new_owner_ids (0 to 10 users), with move_login_assignments (default true) the previous
         owners' direct login assignments are removed and the new owners' added (group assignments stay; the directory
         group follows as for the login assignment), and with rotate_local_admin (default true) a
-        rotate_admin_password command is issued. The hand-over records a checklist of what Paddock cannot do (boot_pin_changed,
+        rotate_admin_password command is issued; with rotate_vpn_keys (default true) every WireGuard profile of the
+        device needs a new key, and its old keys leave the gateways' lists at once. The hand-over records a checklist of what Paddock cannot do (boot_pin_changed,
         previous_user_data_handled). Paddock deletes, moves and changes nothing on the device: the previous user's
         files stay on its disk and the previous user still knows the boot PIN; to keep the new user from the
         previous user's data, reinstall the device. The hand-over changes owners and login assignments only, which
@@ -2317,6 +2325,41 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
         "409": { $ref: "#/components/responses/Problem" }
         "422": { $ref: "#/components/responses/Problem" }
+  /api/v1/devices/{id}/reinstate-vpn:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: reinstateDeviceVPN
+      x-paddock-step-up: true
+      tags: [devices]
+      description: |
+        Roles: org_admin. Reinstates the device's VPN access once for every WireGuard profile (plan M22 decision 98):
+        the finished Lock and Destroy requests that block it (rejected, failed, expired, a confirmed Lock) are cleared
+        by their IDs, and every peer of the device that is not revoked needs a new key of the next epoch. cleared is
+        the number of requests newly cleared, peers the number of peers renewed. A Lock or Destroy recorded later
+        blocks again. 409 invalid_state while a Lock or Destroy of the device is under way, after a confirmed Destroy
+        (the device returns only by a new enrollment) and when no Lock or Destroy blocks the device. 404 not_found for
+        an unknown device or another organization's. Needs a step-up within the last 5 minutes (403
+        step_up_required). Not available through a change request.
+      x-paddock-audit: device.vpn_reinstated
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      responses:
+        "200":
+          description: What the reinstatement cleared and renewed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cleared, peers]
+                properties:
+                  cleared: { type: integer }
+                  peers: { type: integer }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
   /api/v1/devices/{id}/handovers:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -3539,6 +3582,577 @@ paths:
         "403": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
         "409": { $ref: "#/components/responses/Problem" }
+
+  /api/v1/network/ca-certificates:
+    get:
+      operationId: listNetworkCACertificates
+      tags: [managed-config]
+      description: |
+        Roles: org_admin, org_operator, org_auditor. CA certificates the devices of the organization or of a device group trust and EAP profiles name (plan M22 decisions 25 and 26). A device gets one certificate per name: a device group's over the organization's, the smallest ID among several groups.
+      x-paddock-list:
+        sort: [name, not_after, updated_at]
+        default_sort: name
+        search: [name]
+        filters: [device_group_id]
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/NetworkCACertificateSort"
+        - $ref: "#/components/parameters/Search"
+        - $ref: "#/components/parameters/DeviceGroupFilter"
+      responses:
+        "200":
+          description: One page.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkCACertificatePage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+    post:
+      operationId: createNetworkCACertificate
+      x-paddock-step-up: true
+      tags: [managed-config]
+      description: |
+        Roles: org_admin. Defines the profile; its devices receive it with their next bundle. A body that breaks the
+        validation rules, carries an unknown field, or names a device group, configuration secret or CA certificate the
+        organization does not have is 422 invalid_request; a name in use in the same scope is 409 name_taken. Needs a
+        step-up within the last 5 minutes (403 step_up_required); API tokens never have one. Not available through a
+        change request.
+      x-paddock-audit: network_profile.created
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NetworkCACertificateWrite" }
+      responses:
+        "201":
+          description: Created.
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkCACertificate" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /api/v1/network/ca-certificates/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getNetworkCACertificate
+      tags: [managed-config]
+      description: "Roles: org_admin, org_operator, org_auditor. 404 not_found when it is unknown or another organization's."
+      responses:
+        "200":
+          description: The profile.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkCACertificate" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+    put:
+      operationId: updateNetworkCACertificate
+      x-paddock-step-up: true
+      tags: [managed-config]
+      description: |
+        Roles: org_admin. Replaces every field of the profile with the rules of the create. Needs a step-up
+        within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
+      x-paddock-audit: network_profile.updated
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NetworkCACertificateWrite" }
+      responses:
+        "200":
+          description: The changed profile.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkCACertificate" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+    delete:
+      operationId: deleteNetworkCACertificate
+      x-paddock-step-up: true
+      tags: [managed-config]
+      description: |
+        Roles: org_admin. Deletes the CA certificate; its devices remove it with their next bundle. 409 in_use while a
+        Wi-Fi profile names it, and while a device's published configuration still carries it with a Wi-Fi profile
+        kept in its earlier version (plan M22 decision 89): the detail then gives the number of those devices, the
+        first of them, the device list filter ca_certificate_id that lists them all and the way out. Replacing a
+        profile's CA stays possible. Needs a step-up within the last 5 minutes (403 step_up_required). 404 not_found
+        when it is unknown or another organization's.
+      x-paddock-audit: network_profile.deleted
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      responses:
+        "204":
+          description: Deleted.
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /api/v1/network/wifi-profiles:
+    get:
+      operationId: listNetworkWiFiProfiles
+      tags: [managed-config]
+      description: |
+        Roles: org_admin, org_operator, org_auditor. Wi-Fi profiles of the organization or of a device group; a passphrase is a configuration secret named by ID (plan M22 decisions 25 and 26). A device gets one profile per name: a device group's over the organization's, the smallest ID among several groups.
+      x-paddock-list:
+        sort: [name, ssid, updated_at]
+        default_sort: name
+        search: [name, ssid]
+        filters: [device_group_id]
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/NetworkWiFiProfileSort"
+        - $ref: "#/components/parameters/Search"
+        - $ref: "#/components/parameters/DeviceGroupFilter"
+      responses:
+        "200":
+          description: One page.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkWiFiProfilePage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+    post:
+      operationId: createNetworkWiFiProfile
+      x-paddock-step-up: true
+      tags: [managed-config]
+      description: |
+        Roles: org_admin. Defines the profile; its devices receive it with their next bundle. A body that breaks the
+        validation rules, carries an unknown field, or names a device group, configuration secret or CA certificate the
+        organization does not have is 422 invalid_request; a name in use in the same scope is 409 name_taken. Needs a
+        step-up within the last 5 minutes (403 step_up_required); API tokens never have one. Not available through a
+        change request.
+      x-paddock-audit: network_profile.created
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NetworkWiFiProfileWrite" }
+      responses:
+        "201":
+          description: Created.
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkWiFiProfile" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /api/v1/network/wifi-profiles/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getNetworkWiFiProfile
+      tags: [managed-config]
+      description: "Roles: org_admin, org_operator, org_auditor. 404 not_found when it is unknown or another organization's."
+      responses:
+        "200":
+          description: The profile.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkWiFiProfile" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+    put:
+      operationId: updateNetworkWiFiProfile
+      x-paddock-step-up: true
+      tags: [managed-config]
+      description: |
+        Roles: org_admin. Replaces every field of the profile with the rules of the create. Needs a step-up
+        within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
+      x-paddock-audit: network_profile.updated
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NetworkWiFiProfileWrite" }
+      responses:
+        "200":
+          description: The changed profile.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkWiFiProfile" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+    delete:
+      operationId: deleteNetworkWiFiProfile
+      x-paddock-step-up: true
+      tags: [managed-config]
+      description: |
+        Roles: org_admin. Deletes the profile; its devices remove it with their next bundle. Needs a step-up
+        within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
+      x-paddock-audit: network_profile.deleted
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      responses:
+        "204":
+          description: Deleted.
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /api/v1/network/wireguard-profiles:
+    get:
+      operationId: listNetworkWireGuardProfiles
+      tags: [managed-config]
+      description: |
+        Roles: org_admin, org_operator, org_auditor. WireGuard profiles; the name is unique in the organization and a device gets every profile whose audience contains it (plan M22 decisions 25 and 26). A device creates its own key pair; the server never holds a private key.
+      x-paddock-list:
+        sort: [name, updated_at]
+        default_sort: name
+        search: [name]
+        filters: [device_group_id]
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/NetworkWireGuardProfileSort"
+        - $ref: "#/components/parameters/Search"
+        - $ref: "#/components/parameters/DeviceGroupFilter"
+      responses:
+        "200":
+          description: One page.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkWireGuardProfilePage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+    post:
+      operationId: createNetworkWireGuardProfile
+      x-paddock-step-up: true
+      tags: [managed-config]
+      description: |
+        Roles: org_admin. Defines the profile; its devices receive it with their next bundle. A body that breaks the
+        validation rules, carries an unknown field, or names a device group, configuration secret or CA certificate the
+        organization does not have is 422 invalid_request; a name in use in the same scope is 409 name_taken. Needs a
+        step-up within the last 5 minutes (403 step_up_required); API tokens never have one. Not available through a
+        change request.
+      x-paddock-audit: network_profile.created
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NetworkWireGuardProfileWrite" }
+      responses:
+        "201":
+          description: Created.
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkWireGuardProfile" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /api/v1/network/wireguard-profiles/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getNetworkWireGuardProfile
+      tags: [managed-config]
+      description: "Roles: org_admin, org_operator, org_auditor. 404 not_found when it is unknown or another organization's."
+      responses:
+        "200":
+          description: The profile.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkWireGuardProfile" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+    put:
+      operationId: updateNetworkWireGuardProfile
+      x-paddock-step-up: true
+      tags: [managed-config]
+      description: |
+        Roles: org_admin. Replaces every field of the profile with the rules of the create. device_group_id and address_pool never change after creation: another value is 422 invalid_request. Needs a step-up
+        within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
+      x-paddock-audit: network_profile.updated
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NetworkWireGuardProfileWrite" }
+      responses:
+        "200":
+          description: The changed profile.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkWireGuardProfile" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+    delete:
+      operationId: deleteNetworkWireGuardProfile
+      x-paddock-step-up: true
+      tags: [managed-config]
+      description: |
+        Roles: org_admin. Deletes the profile; its devices remove it with their next bundle. Its peers end with it. Needs a step-up
+        within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
+      x-paddock-audit: network_profile.deleted
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      responses:
+        "204":
+          description: Deleted.
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /api/v1/network/wireguard-profiles/{id}/peers:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: listNetworkWireGuardPeers
+      tags: [managed-config]
+      description: |
+        Roles: org_admin, org_operator, org_auditor. Every peer row of the profile (plan M22 decision 52): the device,
+        its tunnel address, its public key (null while awaited), its key epoch and the administrator's revocation.
+        status, in this precedence: revoked (an administrator revoked the peer), lock_requested (a Lock or Destroy
+        request of the device blocks it; blocking_revocation_id names the newest), device_inactive (the device is not
+        active or uninstalled), outside_audience (the device left the profile's group), awaiting_key, active. Only an
+        active peer is in the list for the gateway. q matches the hostname. 404 not_found when the profile is unknown
+        or another organization's.
+      x-paddock-list:
+        sort: [hostname, address, key_updated_at]
+        default_sort: address
+        search: [hostname]
+        filters: [status]
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/NetworkWireGuardPeerSort"
+        - $ref: "#/components/parameters/Search"
+        - name: status
+          in: query
+          description: Repeatable.
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: { $ref: "#/components/schemas/NetworkWireGuardPeerStatus" }
+      responses:
+        "200":
+          description: One page.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkWireGuardDevicePeerPage" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+  /api/v1/network/wireguard-profiles/{id}/peers/export:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: exportNetworkWireGuardPeers
+      x-paddock-mcp: { expose: false }
+      tags: [managed-config]
+      description: |
+        Roles: org_admin, org_operator, org_auditor; API tokens included, so the VPN gateway fetches with an
+        org_auditor token (plan M22 decision 51). The list of the peers the gateway lets in, in WireGuard
+        configuration syntax: a header line, then one [Peer] block per peer sorted by address (a comment with hostname
+        and device ID, PublicKey, AllowedIPs = <address>/32), blocks separated by one empty line. Never a preshared
+        key. The list is evaluated at every fetch: a retired, uninstalled or quarantined device, one that left the
+        profile's group, a revoked peer and a device with a Lock or Destroy request are absent from the next fetch,
+        without any other step. ETag is the SHA-256 of the body; a request whose If-None-Match names it gets 304
+        without a body and is not recorded. Every 200 is recorded as network_profile.peers_exported and marks the
+        profile's list as exported (gateway_current). 404 not_found when the profile is unknown or another
+        organization's.
+      x-paddock-audit: network_profile.peers_exported
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: The list for the gateway.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            text/plain; charset=utf-8:
+              schema: { type: string }
+        "304":
+          description: The caller holds the current list.
+          headers:
+            ETag: { schema: { type: string } }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+  /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/revoke:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - $ref: "#/components/parameters/NetworkPeerDeviceId"
+    post:
+      operationId: revokeNetworkWireGuardPeer
+      x-paddock-step-up: true
+      tags: [managed-config]
+      description: |
+        Roles: org_admin. Takes the device out of the profile's list for the gateway (plan M22 decision 54): its key is
+        retired; it returns only by reinstate, with a new key. reason 1-500 characters (422 invalid_request
+        otherwise). 409 invalid_state for a revoked peer; 404 not_found for an unknown profile or a device without a
+        peer. Needs a step-up within the last 5 minutes (403 step_up_required); API tokens never have one. Not
+        available through a change request.
+      x-paddock-audit: network_profile.peer_revoked
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NetworkWireGuardPeerRevokeRequest" }
+      responses:
+        "200":
+          description: The peer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkWireGuardDevicePeer" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/reinstate:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - $ref: "#/components/parameters/NetworkPeerDeviceId"
+    post:
+      operationId: reinstateNetworkWireGuardPeer
+      x-paddock-step-up: true
+      tags: [managed-config]
+      description: |
+        Roles: org_admin. Ends an administrator's revocation of the peer (plan M22 decisions 54 and 98): the key epoch
+        is raised and the old key stays retired, so the device returns only with a new key. It does not end a Lock or
+        Destroy block: a peer reinstated while one blocks the device keeps the status lock_requested until
+        reinstateDeviceVPN. 409 invalid_state for a peer that is not revoked. 404 not_found for an unknown profile or a
+        device without a peer. Needs a step-up within the last 5 minutes (403 step_up_required). Not available through
+        a change request.
+      x-paddock-audit: network_profile.peer_reinstated
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      responses:
+        "200":
+          description: The peer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkWireGuardDevicePeer" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+  /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/rotate-key:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - $ref: "#/components/parameters/NetworkPeerDeviceId"
+    post:
+      operationId: rotateNetworkWireGuardPeerKey
+      x-paddock-step-up: true
+      tags: [managed-config]
+      description: |
+        Roles: org_admin. Asks the device for a new key of the next epoch (plan M22 decision 54). Without immediate
+        the gateway keeps the old key until the new one arrives; with immediate the old key leaves the list at once.
+        409 invalid_state for a revoked peer; 404 not_found for an unknown profile or a device without a peer. Needs a
+        step-up within the last 5 minutes (403 step_up_required). Not available through a change request.
+      x-paddock-audit: network_profile.key_rotation_requested
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NetworkWireGuardPeerRotateRequest" }
+      responses:
+        "200":
+          description: The peer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkWireGuardDevicePeer" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+  /api/v1/network/wireguard-profiles/{id}/rotate-keys:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: rotateNetworkWireGuardProfileKeys
+      x-paddock-step-up: true
+      tags: [managed-config]
+      description: |
+        Roles: org_admin. Asks every device of the profile whose peer is not revoked for a new key (plan M22 decision
+        54); the gateway keeps each old key until its new one arrives. peers is the number of rows rotated. 404
+        not_found when the profile is unknown or another organization's. Needs a step-up within the last 5 minutes (403
+        step_up_required). Not available through a change request.
+      x-paddock-audit: network_profile.key_rotation_requested
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      responses:
+        "200":
+          description: The number of peers asked for a new key.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [peers]
+                properties:
+                  peers: { type: integer }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
 
   /api/v1/settings/watched-units:
     get:
@@ -5086,10 +5700,14 @@ paths:
         resource_id and reason: secrets_unsupported for a missing key, secrets_key_invalid, secrets_unavailable, or
         key_changed when the carried value was sealed to a key the device has since replaced and cannot be opened),
         while the rest of the bundle stays current; it is never carried for secrets_truncated or an agent before
-        0.1.0-alpha.13 (plan M22 decisions 87 and 91). A stored managed unit that Paddock no longer manages (a
-        session- or system-critical unit or one of its aliases) is left out with unit_refused (params unit; plan M22
-        decision 72). A warning names the assignment and catalog entry it concerns, or none when it concerns the device
-        only.
+        0.1.0-alpha.13 (plan M22 decisions 87 and 91). The network section records address_pool_exhausted (a
+        WireGuard profile's pool has no free address for the device; the profile is delivered without an address;
+        params profile_id), network_profile_conflict (several of the device's groups define a CA certificate or Wi-Fi
+        profile of one name; the smallest ID applies; params kind, resource_id, losers) and network_ca_missing (a
+        Wi-Fi profile names a CA certificate that does not apply to the device and is left out; params resource_id,
+        ca_certificate_id). A stored managed unit that Paddock no longer manages (a session- or system-critical unit
+        or one of its aliases) is left out with unit_refused (params unit; plan M22 decision 72). A warning names the
+        assignment and catalog entry it concerns, or none when it concerns the device only.
         The search matches the hostname and the code. A device, assignment or entry of another organization matches
         nothing.
       x-paddock-list:
@@ -9652,6 +10270,43 @@ components:
         type: string
         enum: [name, -name, category, -category, created_at, -created_at, updated_at, -updated_at]
         default: name
+    NetworkCACertificateSort:
+      name: sort
+      in: query
+      description: Sort field; "-" prefix sorts descending. The id is the tie-breaker.
+      schema:
+        type: string
+        enum: [name, -name, not_after, -not_after, updated_at, -updated_at]
+        default: name
+    NetworkWiFiProfileSort:
+      name: sort
+      in: query
+      description: Sort field; "-" prefix sorts descending. The id is the tie-breaker.
+      schema:
+        type: string
+        enum: [name, -name, ssid, -ssid, updated_at, -updated_at]
+        default: name
+    NetworkWireGuardProfileSort:
+      name: sort
+      in: query
+      description: Sort field; "-" prefix sorts descending. The id is the tie-breaker.
+      schema:
+        type: string
+        enum: [name, -name, updated_at, -updated_at]
+        default: name
+    NetworkWireGuardPeerSort:
+      name: sort
+      in: query
+      description: Sort field; "-" prefix sorts descending. The device id is the tie-breaker.
+      schema:
+        type: string
+        enum: [hostname, -hostname, address, -address, key_updated_at, -key_updated_at]
+        default: address
+    NetworkPeerDeviceId:
+      name: device_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     ConfigSecretSort:
       name: sort
       in: query
@@ -11763,7 +12418,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/Device"
         - type: object
-          required: [groups, identity_keys, logins_suspended, login_assignment, schema_versions, login_management, login_status, sudo_flavor, presumed_self_locked_at, presumed_lost_at, config_status]
+          required: [groups, identity_keys, logins_suspended, login_assignment, schema_versions, login_management, login_status, sudo_flavor, presumed_self_locked_at, presumed_lost_at, config_status, vpn_blocking_revocation_id]
           properties:
             groups:
               type: array
@@ -11801,6 +12456,14 @@ components:
               description: |
                 Since when the device is presumed lost: it has been silent for longer than the organization's critical
                 staleness threshold (plan M5b decision 10); null otherwise, cleared by its next contact.
+            vpn_blocking_revocation_id:
+              type: string
+              format: uuid
+              nullable: true
+              description: |
+                The newest Lock or Destroy request that blocks the device's VPN access in every WireGuard profile
+                (plan M22 decision 98), also when the device has no peer; null when none blocks it. An org_admin ends
+                a finished one with reinstateDeviceVPN.
     ResourceState:
       type: string
       enum: [applied, failed, pending, drift_corrected]
@@ -12928,11 +13591,11 @@ components:
         hostname: { type: string }
         assignment_id: { type: string, format: uuid, nullable: true, description: "The software assignment the warning concerns; null when it concerns the device only." }
         catalog_entry_id: { type: string, format: uuid, nullable: true, description: "The catalog entry of that assignment." }
-        code: { type: string, description: "audience_truncated, flatpak_forbidden, flatpak_users_truncated, agent_too_old, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated, secrets_carried, bundle_too_large or unit_refused; the list of codes may grow." }
+        code: { type: string, description: "audience_truncated, flatpak_forbidden, flatpak_users_truncated, agent_too_old, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated, secrets_carried, bundle_too_large, unit_refused, address_pool_exhausted, network_profile_conflict or network_ca_missing; the list of codes may grow." }
         params:
           type: object
           additionalProperties: true
-          description: The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version, the secrets_ codes resource_id, secrets_carried also reason, bundle_too_large bytes and limit, unit_refused unit); never user names or secret values.
+          description: The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version, the secrets_ codes resource_id, secrets_carried also reason, bundle_too_large bytes and limit, unit_refused unit, address_pool_exhausted profile_id, network_profile_conflict kind, resource_id and losers, network_ca_missing resource_id and ca_certificate_id); never user names or secret values.
         created_at: { type: string, format: date-time, description: The compile that recorded the warning. }
     ConfigSecret:
       type: object
@@ -12957,6 +13620,201 @@ components:
       required: [value]
       properties:
         value: { type: string, format: byte, writeOnly: true, description: "The new value, standard base64; 1 to 4096 bytes decoded. Never returned." }
+    NetworkCACertificate:
+      type: object
+      required: [id, name, device_group_id, pem, fingerprint_sha256, not_after, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        device_group_id: { type: string, format: uuid, nullable: true, description: null = every device. }
+        pem: { type: string }
+        fingerprint_sha256: { type: string, description: Lower-case hex SHA-256 of the DER certificate. }
+        not_after: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    NetworkCACertificateWrite:
+      type: object
+      additionalProperties: false
+      required: [name, pem]
+      properties:
+        name: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }
+        device_group_id: { type: string, format: uuid, nullable: true, description: null or absent = every device. }
+        pem: { type: string, description: Exactly one PEM certificate of a CA (basic constraints with CA set). }
+    NetworkEAP:
+      type: object
+      additionalProperties: false
+      description: WPA-Enterprise settings. Each user enters their own identity and password; the profile stores neither.
+      required: [method, ca_certificate_id, domain_suffix_match]
+      properties:
+        method: { type: string, enum: [peap, ttls] }
+        ca_certificate_id: { type: string, format: uuid, description: A CA certificate of the organization. }
+        domain_suffix_match: { type: string, description: The DNS name the RADIUS server's certificate must end in. }
+        anonymous_identity: { type: string, maxLength: 128 }
+    NetworkWiFiProfile:
+      type: object
+      required: [id, name, device_group_id, ssid, hidden, autoconnect, security, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        device_group_id: { type: string, format: uuid, nullable: true, description: null = every device. }
+        ssid: { type: string }
+        hidden: { type: boolean }
+        autoconnect: { type: boolean }
+        security: { type: string, enum: [wpa_psk, wpa_eap] }
+        psk_secret_id: { type: string, format: uuid, description: "wpa_psk: the configuration secret holding the passphrase. Never the value." }
+        eap: { $ref: "#/components/schemas/NetworkEAP" }
+        updated_at: { type: string, format: date-time }
+    NetworkWiFiProfileWrite:
+      type: object
+      additionalProperties: false
+      required: [name, ssid, security]
+      properties:
+        name: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }
+        device_group_id: { type: string, format: uuid, nullable: true, description: null or absent = every device. }
+        ssid: { type: string, description: "1 to 32 bytes, no control characters." }
+        hidden: { type: boolean, default: false }
+        autoconnect: { type: boolean, default: true }
+        security: { type: string, enum: [wpa_psk, wpa_eap], description: "wpa_psk requires psk_secret_id; wpa_eap requires eap." }
+        psk_secret_id: { type: string, format: uuid, description: A configuration secret of the organization. }
+        eap: { $ref: "#/components/schemas/NetworkEAP" }
+    NetworkWireGuardPeer:
+      type: object
+      additionalProperties: false
+      description: The gateway of a WireGuard profile.
+      required: [public_key, endpoint, allowed_ips]
+      properties:
+        public_key: { type: string, description: "The gateway's public key, standard base64 of 32 bytes." }
+        endpoint: { type: string, description: "host:port of the gateway." }
+        allowed_ips:
+          type: array
+          minItems: 1
+          maxItems: 32
+          items: { type: string }
+          description: CIDRs routed through the tunnel. When they cover every IPv4 or every IPv6 address together (0.0.0.0/0, ::/0, or halves such as 0.0.0.0/1 with 128.0.0.0/1), autoconnect must be false.
+        persistent_keepalive: { type: integer, minimum: 0, maximum: 600, default: 0 }
+        preshared_key_secret_id: { type: string, format: uuid, description: A configuration secret of the organization holding the preshared key. Never the value. }
+    NetworkWireGuardProfile:
+      type: object
+      required: [id, name, device_group_id, address_pool, dns, autoconnect, peer, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        device_group_id: { type: string, format: uuid, nullable: true, description: null = every device. Never changes. }
+        address_pool: { type: string, description: The IPv4 pool of the tunnel addresses. Never changes. }
+        dns: { type: array, items: { type: string } }
+        autoconnect: { type: boolean }
+        peer: { $ref: "#/components/schemas/NetworkWireGuardPeer" }
+        updated_at: { type: string, format: date-time }
+        peers_etag:
+          type: string
+          readOnly: true
+          description: Detail only. The ETag of the current list for the gateway (64 hex characters, unquoted).
+        exported_etag:
+          type: string
+          nullable: true
+          readOnly: true
+          description: Detail only. The ETag of the list the gateway fetched last; null before the first fetch.
+        exported_at: { type: string, format: date-time, nullable: true, readOnly: true, description: Detail only. }
+        gateway_current:
+          type: boolean
+          readOnly: true
+          description: Detail only. The gateway fetched the current list (exported_etag equals peers_etag).
+    NetworkWireGuardProfileWrite:
+      type: object
+      additionalProperties: false
+      required: [name, address_pool, peer]
+      properties:
+        name: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }
+        device_group_id: { type: string, format: uuid, nullable: true, description: "null or absent = every device; cannot change after creation." }
+        address_pool: { type: string, description: "An IPv4 CIDR in network form between /16 and /28; cannot change after creation." }
+        dns:
+          type: array
+          maxItems: 8
+          items: { type: string }
+          description: IP addresses of DNS servers for the tunnel.
+        autoconnect: { type: boolean, default: false }
+        peer: { $ref: "#/components/schemas/NetworkWireGuardPeer" }
+    NetworkWireGuardPeerStatus:
+      type: string
+      enum: [revoked, lock_requested, device_inactive, outside_audience, awaiting_key, active]
+    NetworkWireGuardDevicePeer:
+      type: object
+      description: A device's peer row in a WireGuard profile (plan M22 decision 52). Never a private key.
+      required: [device_id, hostname, address, public_key, key_epoch, key_updated_at, admin_revoked_at,
+        admin_revoked_reason, blocking_revocation_id, status]
+      properties:
+        device_id: { type: string, format: uuid }
+        hostname: { type: string }
+        address: { type: string, description: The tunnel address. }
+        public_key: { type: string, nullable: true, description: The device's public key; null while awaited. }
+        key_epoch: { type: integer, format: int64 }
+        key_updated_at: { type: string, format: date-time, nullable: true }
+        admin_revoked_at: { type: string, format: date-time, nullable: true }
+        admin_revoked_reason: { type: string, nullable: true }
+        blocking_revocation_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The newest Lock or Destroy request that blocks the peer.
+        status: { $ref: "#/components/schemas/NetworkWireGuardPeerStatus" }
+    NetworkWireGuardDevicePeerPage:
+      type: object
+      required: [items, page, page_size, total, total_capped, sort]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/NetworkWireGuardDevicePeer" }
+        page: { type: integer }
+        page_size: { type: integer }
+        total: { type: integer, description: "Matching items, counted up to 10000." }
+        total_capped: { type: boolean, description: "More than 10000 items match; total is 10000." }
+        sort: { type: string, description: Applied sort. }
+    NetworkWireGuardPeerRevokeRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    NetworkWireGuardPeerRotateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        immediate: { type: boolean, default: false, description: Retire the old key at once instead of when the new one arrives. }
+    NetworkCACertificatePage:
+      type: object
+      required: [items, page, page_size, total, total_capped, sort]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/NetworkCACertificate" }
+        page: { type: integer }
+        page_size: { type: integer }
+        total: { type: integer, description: "Matching items, counted up to 10000." }
+        total_capped: { type: boolean, description: "More than 10000 items match; total is 10000." }
+        sort: { type: string, description: Applied sort. }
+    NetworkWiFiProfilePage:
+      type: object
+      required: [items, page, page_size, total, total_capped, sort]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/NetworkWiFiProfile" }
+        page: { type: integer }
+        page_size: { type: integer }
+        total: { type: integer, description: "Matching items, counted up to 10000." }
+        total_capped: { type: boolean, description: "More than 10000 items match; total is 10000." }
+        sort: { type: string, description: Applied sort. }
+    NetworkWireGuardProfilePage:
+      type: object
+      required: [items, page, page_size, total, total_capped, sort]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/NetworkWireGuardProfile" }
+        page: { type: integer }
+        page_size: { type: integer }
+        total: { type: integer, description: "Matching items, counted up to 10000." }
+        total_capped: { type: boolean, description: "More than 10000 items match; total is 10000." }
+        sort: { type: string, description: Applied sort. }
     ConfigSecretPage:
       type: object
       required: [items, page, page_size, total, total_capped, sort]
@@ -13112,7 +13970,7 @@ components:
              login_apply_failed, sudo_apply_failed, revocation_pending, revocation_expired, agent_rollback_pending,
              agent_not_running, uninstall_pending, config_behind, disk_conversion_failed, clock_drift, event_gap, report_only,
               software_requests_open, patch_sla_breached, baseline_failed, fleetd_silent, agent_binary_changed,
-              reboot_overdue, bundle_too_large]
+              reboot_overdue, bundle_too_large, trigger_failed, secrets_carried]
     Attention:
       type: object
       required: [id, kind, device_id, hostname, since, detail, finding]
@@ -13126,10 +13984,10 @@ components:
         kind: { $ref: "#/components/schemas/AttentionKind" }
         device_id: { type: string, format: uuid }
         hostname: { type: string }
-        since: { type: string, format: date-time, description: When the condition began (for disk and agent the last contact; for a pending rollback the first rollback_failed report; for agent_not_running when the stopped agent was reported; for config_behind when the newest bundle was compiled; for clock_drift when the drift was first measured; for event_gap when the gap was reported; for report_only when the device enrolled; for software_requests_open when the oldest open request was made; for patch_sla_breached when the first of the device's findings exceeded its severity's SLA; for baseline_failed when the first of the device's baseline results had failed for 24 hours; for fleetd_silent when the silence of fleetd was reported; for agent_binary_changed when the unknown agent binary was reported; for bundle_too_large when the compiler first refused the device's next bundle as too large). }
+        since: { type: string, format: date-time, description: When the condition began (for disk and agent the last contact; for a pending rollback the first rollback_failed report; for agent_not_running when the stopped agent was reported; for config_behind when the newest bundle was compiled; for clock_drift when the drift was first measured; for event_gap when the gap was reported; for report_only when the device enrolled; for software_requests_open when the oldest open request was made; for patch_sla_breached when the first of the device's findings exceeded its severity's SLA; for baseline_failed when the first of the device's baseline results had failed for 24 hours; for fleetd_silent when the silence of fleetd was reported; for agent_binary_changed when the unknown agent binary was reported; for bundle_too_large when the compiler first refused the device's next bundle as too large; for trigger_failed when the device last reported the failing trigger; for secrets_carried when the device first got an older version of a network profile because its secret could not be sealed). }
         detail:
           type: string
-          description: "disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as \"<applied> < <newest>\"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as \"<seconds> s\" (server time minus device time); event_gap: the missing event sequence numbers as \"<from>-<to>\"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; baseline_failed: the number of the device's baseline checks failing for more than 24 hours; reboot_overdue: the whole days the restart has been pending (since: when it crossed the device's resolved deadline_days); bundle_too_large: the size bound in bytes of the refused bundle envelope; otherwise empty."
+          description: "disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as \"<applied> < <newest>\"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as \"<seconds> s\" (server time minus device time); event_gap: the missing event sequence numbers as \"<from>-<to>\"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; baseline_failed: the number of the device's baseline checks failing for more than 24 hours; reboot_overdue: the whole days the restart has been pending (since: when it crossed the device's resolved deadline_days); bundle_too_large: the size bound in bytes of the refused bundle envelope; trigger_failed: the number of the device's resources failing because their change trigger fails; secrets_carried: the number of network profiles the device runs in an older version because their secret could not be sealed; otherwise empty."
     FindingKind:
       type: string
       enum: [tamper, attention]
@@ -14699,6 +15557,10 @@ components:
         confirm_hostname: { type: string }
         move_login_assignments: { type: boolean, default: true }
         rotate_local_admin: { type: boolean, default: true }
+        rotate_vpn_keys:
+          type: boolean
+          default: true
+          description: Give every WireGuard profile of the device a new key; the old keys leave the gateways' lists at once.
     DeviceHandoverChecklist:
       type: object
       required: [boot_pin_changed, previous_user_data_handled]
@@ -14715,7 +15577,7 @@ components:
     DeviceHandover:
       type: object
       required: [id, device_id, previous_owners, new_owners, reason, moved_login_assignments, rotated_local_admin,
-        boot_pin_changed, previous_user_data_handled, created_by_name, created_at]
+        rotated_vpn_keys, boot_pin_changed, previous_user_data_handled, created_by_name, created_at]
       properties:
         id: { type: string, format: uuid }
         device_id: { type: string, format: uuid }
@@ -14728,6 +15590,7 @@ components:
         reason: { type: string }
         moved_login_assignments: { type: boolean }
         rotated_local_admin: { type: boolean }
+        rotated_vpn_keys: { type: boolean }
         boot_pin_changed: { type: boolean }
         previous_user_data_handled: { type: boolean }
         created_by_name: { type: string }

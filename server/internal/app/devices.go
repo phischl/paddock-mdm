@@ -73,6 +73,9 @@ type DeviceQuery struct {
 	// ConfigSecretID selects the devices whose published bundle still names this configuration secret (plan M22
 	// decision 89a).
 	ConfigSecretID *uuid.UUID
+	// CACertificateID selects the devices whose published bundle still carries this CA certificate with a Wi-Fi
+	// profile (plan M22 decision 89).
+	CACertificateID *uuid.UUID
 }
 
 // List returns one page of devices with their status.
@@ -113,7 +116,7 @@ func listDevices(ctx context.Context, q *pgstore.Queries, query DeviceQuery, out
 		QPattern: query.Page.QPattern, States: query.States, DeviceGroupID: group, DiskStates: query.DiskStates, Contacts: query.Contacts,
 		SecurityOverdueWindow: overdue, OwnerID: nullID(query.OwnerID), ComponentOutdated: query.ComponentOutdated, CountLimit: countLimit,
 		EnrollmentMethods: query.EnrollmentMethods, ConfigModes: query.ConfigModes, RebootPending: query.RebootPending,
-		ConfigSecretID: nullID(query.ConfigSecretID),
+		ConfigSecretID: nullID(query.ConfigSecretID), CaCertificateID: nullID(query.CACertificateID),
 	})
 	if err != nil {
 		return fmt.Errorf("count devices: %w", err)
@@ -123,8 +126,9 @@ func listDevices(ctx context.Context, q *pgstore.Queries, query DeviceQuery, out
 		QPattern: query.Page.QPattern, States: query.States, DeviceGroupID: group, DiskStates: query.DiskStates, Contacts: query.Contacts,
 		SecurityOverdueWindow: overdue, OwnerID: nullID(query.OwnerID), ComponentOutdated: query.ComponentOutdated, Sort: query.Page.Sort, SkipRows: query.Page.Offset,
 		MaxRows: query.Page.Limit, EnrollmentMethods: query.EnrollmentMethods, ConfigModes: query.ConfigModes,
-		RebootPending:  query.RebootPending,
-		ConfigSecretID: nullID(query.ConfigSecretID),
+		RebootPending:   query.RebootPending,
+		ConfigSecretID:  nullID(query.ConfigSecretID),
+		CaCertificateID: nullID(query.CACertificateID),
 	})
 	if err != nil {
 		return fmt.Errorf("list devices: %w", err)
@@ -157,6 +161,9 @@ type DeviceDetail struct {
 	ComponentTargets map[string]string
 	// ConfigStatus counts the device's resources per apply status (plan M11 decision 14); zeros without rows.
 	ConfigStatus pgstore.CountDeviceResourceStatusRow
+	// VPNBlockingRevocationID is the newest Lock or Destroy request that blocks the device's VPN access in every
+	// WireGuard profile (plan M22 decision 98 point 8); invalid when none does.
+	VPNBlockingRevocationID uuid.NullUUID
 }
 
 // LoginManagement reports whether the device's agent supports bundle schema v2 (login and sudo, plan M3a decision
@@ -240,6 +247,13 @@ func loadDeviceDetail(ctx context.Context, q *pgstore.Queries, id uuid.UUID) (De
 	if out.ConfigStatus, err = q.CountDeviceResourceStatus(ctx, id); err != nil {
 		return out, err
 	}
+	blocking, err := q.GetDeviceVPNBlockingRevocation(ctx, id)
+	switch {
+	case err == nil:
+		out.VPNBlockingRevocationID = uuid.NullUUID{UUID: blocking, Valid: true}
+	case !db.IsNoRows(err):
+		return out, err
+	}
 	out.Login, err = loadLoginAssignment(ctx, q, id)
 	return out, err
 }
@@ -311,6 +325,13 @@ func (d *Devices) transition(ctx context.Context, spec ActionSpec, action device
 		out, err = TransitionDevice(ctx, q, rec, action, id)
 		if err != nil || !activates {
 			return err
+		}
+		// A device released from quarantine may have been copied: it returns to the VPN gateways only with new keys
+		// (plan M22 decision 55).
+		if action == device.ActionReleaseQuarantine {
+			if _, err := RenewVPNKeys(ctx, q, id); err != nil {
+				return err
+			}
 		}
 		return guard.check(ctx, q, rec, id)
 	})

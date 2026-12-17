@@ -782,6 +782,33 @@ func (p *BackupPool) SystemIdentifier(ctx context.Context) (int64, error) {
 	return id, err
 }
 
+// InstallationID returns the backup set's installation identity recorded in backup_installation (plan M23 amendment
+// 2026-12-16 c); found is false while no row exists.
+func (p *BackupPool) InstallationID(ctx context.Context) (id string, found bool, err error) {
+	err = p.p.QueryRow(ctx, "SELECT installation_id::text FROM backup_installation").Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return id, true, nil
+}
+
+// RecordInstallationID writes the installation identity once (source: "manifest", "upgrade" or "system_identifier") and returns
+// the recorded one: when another process wrote it first, its value, so that every writer agrees.
+func (p *BackupPool) RecordInstallationID(ctx context.Context, id, source string) (string, error) {
+	if _, err := p.p.Exec(ctx, `INSERT INTO backup_installation (installation_id, source) VALUES ($1, $2)
+		ON CONFLICT (id) DO NOTHING`, id, source); err != nil {
+		return "", err
+	}
+	got, found, err := p.InstallationID(ctx)
+	if err == nil && !found {
+		err = errors.New("db: backup_installation has no row after the insert")
+	}
+	return got, err
+}
+
 // BundleSeqHighWater returns the highest device.bundle_seq of every organization (0 without devices) through the
 // SECURITY DEFINER function paddock_backup_bundle_seq_high_water: the role reads no device row itself.
 func (p *BackupPool) BundleSeqHighWater(ctx context.Context) (int64, error) {
