@@ -66,10 +66,10 @@ SELECT count(*) FROM (
          OR (device_status.reboot_pending_since IS NOT NULL) = $11::boolean)
     AND ($12::uuid IS NULL OR EXISTS (
           SELECT 1 FROM device_published_secret_use u
-          WHERE u.device_id = device.id AND u.secret_ids @> ARRAY[$12::uuid]))
+          WHERE u.device_id = device.id AND device.state IN ('active', 'quarantined') AND u.secret_ids @> ARRAY[$12::uuid]))
     AND ($13::uuid IS NULL OR EXISTS (
           SELECT 1 FROM device_published_secret_use u
-          WHERE u.device_id = device.id AND u.spec -> 'ca' ->> 'id' = CAST($13::uuid AS text)))
+          WHERE u.device_id = device.id AND device.state IN ('active', 'quarantined') AND u.spec -> 'ca' ->> 'id' = CAST($13::uuid AS text)))
   LIMIT $14
 ) matching
 `
@@ -741,11 +741,11 @@ WHERE ($1::text IS NULL
   -- config_secret_id (plan M22 decision 89a): the devices whose published bundle still names the secret.
   AND ($12::uuid IS NULL OR EXISTS (
         SELECT 1 FROM device_published_secret_use u
-        WHERE u.device_id = device.id AND u.secret_ids @> ARRAY[$12::uuid]))
+        WHERE u.device_id = device.id AND device.state IN ('active', 'quarantined') AND u.secret_ids @> ARRAY[$12::uuid]))
   -- ca_certificate_id (plan M22 decision 89): the devices whose published bundle still carries the CA certificate.
   AND ($13::uuid IS NULL OR EXISTS (
         SELECT 1 FROM device_published_secret_use u
-        WHERE u.device_id = device.id AND u.spec -> 'ca' ->> 'id' = CAST($13::uuid AS text)))
+        WHERE u.device_id = device.id AND device.state IN ('active', 'quarantined') AND u.spec -> 'ca' ->> 'id' = CAST($13::uuid AS text)))
 ORDER BY
   CASE WHEN $14::text = 'hostname' THEN hostname END ASC,
   CASE WHEN $14::text = '-hostname' THEN hostname END DESC,

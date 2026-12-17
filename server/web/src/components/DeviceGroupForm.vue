@@ -4,9 +4,13 @@ import { useI18n } from 'vue-i18n'
 import { hasErrors, validateDeviceGroup } from '../lib/validation'
 import { useProblemText } from '../lib/problems'
 import RebootPolicyFields from './RebootPolicyFields.vue'
-import type { AgentUpdatePolicy, DeviceGroupStaleness, DiskUnlockMode, GroupRebootPolicy, RebootSettingsInput } from '../api/client'
+import DesktopPolicyFields from './DesktopPolicyFields.vue'
+import type {
+  AgentUpdatePolicy, DesktopSettingsInput, DeviceGroupStaleness, DiskUnlockMode, GroupDesktopPolicy, GroupRebootPolicy, RebootSettingsInput,
+} from '../api/client'
 import type { DeviceGroupInput } from '../lib/deviceGroupPage'
 import { laptopStaleness } from '../lib/deviceGroups'
+import { defaultDesktopPolicy, desktopInput, idleLockError } from '../lib/desktop'
 import { defaultRebootPolicy, validateReboot } from '../lib/reboot'
 import { maxCriticalH, maxWarningH, validateStaleness } from '../lib/updates'
 
@@ -21,11 +25,14 @@ const props = withDefaults(
     /** The restart policy override is a separate resource of an existing group: only the edit form shows it. */
     showReboot?: boolean
     initialRebootPolicy?: GroupRebootPolicy | null
+    /** The desktop policy override (plan M22 decision 44) is a separate resource of an existing group as well. */
+    showDesktop?: boolean
+    initialDesktopPolicy?: GroupDesktopPolicy | null
     problem?: string
     idPrefix?: string
     pending?: boolean
   }>(),
-  { initialName: '', initialDescription: '', initialStaleness: null, initialAgentUpdatePolicy: null, initialDiskUnlockMode: null, showReboot: false, initialRebootPolicy: null, problem: '', idPrefix: 'device-group', pending: false },
+  { initialName: '', initialDescription: '', initialStaleness: null, initialAgentUpdatePolicy: null, initialDiskUnlockMode: null, showReboot: false, initialRebootPolicy: null, showDesktop: false, initialDesktopPolicy: null, problem: '', idPrefix: 'device-group', pending: false },
 )
 const emit = defineEmits<{
   submit: [form: DeviceGroupInput]
@@ -57,6 +64,11 @@ const rebootPolicy = ref<RebootSettingsInput>(
     : { ...defaultRebootPolicy },
 )
 const rebootInvalid = computed(() => props.showReboot && rebootOverride.value && hasErrors(validateReboot(rebootPolicy.value)))
+const desktopOverride = ref(props.initialDesktopPolicy !== null)
+const desktopPolicy = ref<DesktopSettingsInput>(
+  props.initialDesktopPolicy ? desktopInput(props.initialDesktopPolicy) : { ...defaultDesktopPolicy, enabled: true },
+)
+const desktopInvalid = computed(() => props.showDesktop && desktopOverride.value && !!idleLockError(desktopPolicy.value))
 const diskUnlockMode = ref<DiskUnlockMode | null>(props.initialDiskUnlockMode)
 const unlockItems = computed(() => [
   { value: null, title: t('deviceGroups.inherit') },
@@ -78,13 +90,14 @@ const criticalError = computed(() => (touched.value && stalenessErrors.value.cri
 
 function submit(): void {
   touched.value = true
-  if (hasErrors(errors.value) || hasErrors(stalenessErrors.value) || rebootInvalid.value) return
+  if (hasErrors(errors.value) || hasErrors(stalenessErrors.value) || rebootInvalid.value || desktopInvalid.value) return
   emit('submit', {
     name: name.value, description: description.value,
     staleness: override.value ? { warning_h: Number(warningH.value), critical_h: Number(criticalH.value) } : null,
     agent_update_policy: agentUpdatePolicy.value,
     disk_unlock_mode: diskUnlockMode.value,
     ...(props.showReboot ? { reboot_policy: rebootOverride.value ? { ...rebootPolicy.value } : null } : {}),
+    ...(props.showDesktop ? { desktop_policy: desktopOverride.value ? { ...desktopPolicy.value } : null } : {}),
   })
 }
 </script>
@@ -202,6 +215,30 @@ function submit(): void {
       />
       <p class="pd-type-caption pd-muted">
         {{ t('reboot.group.hint') }}
+      </p>
+    </fieldset>
+    <fieldset
+      v-if="showDesktop"
+      class="pd-group-staleness"
+      data-testid="group-desktop"
+    >
+      <legend>{{ t('desktop.group.title') }}</legend>
+      <v-switch
+        :id="idPrefix + '-desktop-override'"
+        v-model="desktopOverride"
+        :label="t('desktop.group.override')"
+        color="primary"
+        hide-details
+        data-testid="group-desktop-override"
+      />
+      <DesktopPolicyFields
+        v-if="desktopOverride"
+        v-model="desktopPolicy"
+        :id-prefix="idPrefix + '-desktop'"
+        :show-errors="touched"
+      />
+      <p class="pd-type-caption pd-muted">
+        {{ t('desktop.group.hint') }}
       </p>
     </fieldset>
     <p

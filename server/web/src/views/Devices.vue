@@ -7,11 +7,14 @@ import StatusChip from '../components/StatusChip.vue'
 import TimeCell from '../components/TimeCell.vue'
 import type { Device } from '../api/client'
 import {
-  allGroups, componentFilter, configModeFilter, contactFilter, enrollmentMethodFilter, groupFilter, listDevices, ownerFilter, ownerNames, rebootPendingFilter, securityFilter, stateFilter,
+  allGroups, componentFilter, configModeFilter, contactFilter, enrollmentMethodFilter, groupFilter, listDevices, ownerFilter, ownerNames,
+  rebootPendingFilter, securityFilter, stateFilter,
 } from '../lib/devices'
+import { allConfigSecrets } from '../lib/configSecrets'
+import { allCACertificates } from '../lib/network'
 import { paneQuery } from '../lib/deviceHealth'
 import { diskStateFilter } from '../lib/disk'
-import type { ListColumn } from '../lib/listQuery'
+import type { ListColumn, ListParams } from '../lib/listQuery'
 import { deviceStatus, encryptionStatus } from '../lib/status'
 import { allUsers } from '../lib/users'
 import { useSessionStore } from '../stores/session'
@@ -22,10 +25,17 @@ const router = useRouter()
 const session = useSessionStore()
 const groups = ref<{ id: string; name: string }[]>([])
 const users = ref<{ id: string; username: string }[]>([])
+const secrets = ref<{ id: string; name: string }[]>([])
+const caCertificates = ref<{ id: string; name: string }[]>([])
 onMounted(async () => {
-  const [g, u] = await Promise.all([allGroups(), allUsers()])
+  // Only organization administrators may list the secrets; the others never get the in-use link to that filter.
+  const [g, u, s, c] = await Promise.all([
+    allGroups(), allUsers(), session.canDelete ? allConfigSecrets().catch(() => []) : Promise.resolve([]), allCACertificates().catch(() => []),
+  ])
   groups.value = g
   users.value = u
+  secrets.value = s
+  caCertificates.value = c
 })
 
 /**
@@ -48,6 +58,41 @@ const filters = computed(() => [
   stateFilter, contactFilter, groupFilter(groups.value), diskStateFilter, securityFilter, ownerFilter(users.value), componentFilter,
   enrollmentMethodFilter, configModeFilter, rebootPendingFilter,
 ])
+/**
+ * The devices that keep a configuration secret or a CA certificate from being deleted (plan M22 decisions 89 and 89a):
+ * the in-use alert links here with the item's ID in the query. One closable chip names the item; it is not one of the
+ * list's filters, whose selection would show the ID.
+ */
+const carriedKeys = ['config_secret_id', 'ca_certificate_id'] as const
+const carriedQuery = computed(() => {
+  const out: Partial<Record<(typeof carriedKeys)[number], string>> = {}
+  for (const k of carriedKeys) if (typeof route.query[k] === 'string') out[k] = route.query[k] as string
+  return out
+})
+const carried = computed(() => {
+  const q = carriedQuery.value
+  if (q.config_secret_id) {
+    const name = secrets.value.find((x) => x.id === q.config_secret_id)?.name ?? q.config_secret_id
+    return { key: 'config_secret_id', label: t('devices.carriesSecret', { name }) }
+  }
+  if (q.ca_certificate_id) {
+    const name = caCertificates.value.find((x) => x.id === q.ca_certificate_id)?.name ?? q.ca_certificate_id
+    return { key: 'ca_certificate_id', label: t('devices.carriesCA', { name }) }
+  }
+  return null
+})
+function fetchDevices(p: ListParams) {
+  const q = carriedQuery.value
+  return listDevices({
+    ...p, ...(q.config_secret_id ? { config_secret_id: [q.config_secret_id] } : {}), ...(q.ca_certificate_id ? { ca_certificate_id: [q.ca_certificate_id] } : {}),
+  })
+}
+function clearCarried(key: string): void {
+  const query = { ...route.query }
+  delete query[key]
+  void router.replace({ query })
+}
+
 const columns: ListColumn[] = [
   { key: 'hostname', title: 'devices.hostname', sortable: true },
   { key: 'state', title: 'devices.state', sortable: true, role: 'status' },
@@ -67,9 +112,19 @@ const columns: ListColumn[] = [
 <template>
   <section class="page">
     <h1>{{ t('devices.title') }}</h1>
+    <v-chip
+      v-if="carried"
+      closable
+      :close-label="t('list.clearFilters')"
+      data-testid="device-carried-filter"
+      @click:close="clearCarried(carried.key)"
+    >
+      {{ carried.label }}
+    </v-chip>
     <DataList
+      :key="JSON.stringify(carriedQuery)"
       :columns="columns"
-      :fetch="listDevices"
+      :fetch="fetchDevices"
       :filters="filters"
       searchable
       default-sort="hostname"

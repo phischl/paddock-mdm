@@ -1,0 +1,22 @@
+# Managed by Paddock. Do not edit: local changes are reverted.
+[connection]
+id=paddock-corp
+uuid=cf96a55a-9efe-519d-8828-07f999f895ac
+type=wifi
+autoconnect=false
+[wifi]
+ssid=Corp
+hidden=true
+[wifi-security]
+key-mgmt=wpa-eap
+[802-1x]
+eap=ttls;
+phase2-auth=pap
+ca-cert=/usr/local/share/ca-certificates/paddock/net-corp-ca.crt
+domain-suffix-match=radius.example.com
+anonymous-identity=anon@example.com
+password-flags=1
+[ipv4]
+method=auto
+[ipv6]
+method=auto

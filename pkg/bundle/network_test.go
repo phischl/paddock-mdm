@@ -8,6 +8,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -87,11 +88,16 @@ func TestValidateNetwork(t *testing.T) {
 		"allowed ips 33":        {func(n *Network) { n.WireGuard[0].Peer.AllowedIPs = make([]string, 33) }, "1 to 32"},
 		"allowed ip host bits":  {func(n *Network) { n.WireGuard[0].Peer.AllowedIPs = []string{"10.20.0.1/16"} }, "network form"},
 		"keepalive":             {func(n *Network) { n.WireGuard[0].Peer.PersistentKeepalive = 601 }, "persistent_keepalive"},
-		"dns":                   {func(n *Network) { n.WireGuard[0].DNS = []string{"resolver"} }, "not an IP"},
+		"dns":                   {func(n *Network) { n.WireGuard[0].DNS = []string{"resolver"} }, "not an IPv4 address"},
+		"dns ipv6":              {func(n *Network) { n.WireGuard[0].DNS = []string{"fd00::53"} }, `dns: "fd00::53" is not an IPv4 address`},
+		"allowed ips ipv6":      {func(n *Network) { n.WireGuard[0].Peer.AllowedIPs = []string{"fd00::/8"} }, "not an IPv4 CIDR"},
 		"default route manual":  {func(n *Network) { n.WireGuard[0].Peer.AllowedIPs = []string{"0.0.0.0/0"} }, ""},
 		"default route auto": {func(n *Network) {
 			n.WireGuard[0].Peer.AllowedIPs, n.WireGuard[0].Autoconnect = []string{"10.0.0.0/8", "::/0"}, true
-		}, "autoconnect must be false"},
+		}, `peer.allowed_ips: "::/0" is not an IPv4 CIDR in network form`},
+		"ipv4 default route auto": {func(n *Network) {
+			n.WireGuard[0].Peer.AllowedIPs, n.WireGuard[0].Autoconnect = []string{"0.0.0.0/0"}, true
+		}, "autoconnect must be false when peer.allowed_ips cover every IPv4 address (such as 0.0.0.0/0)"},
 		"preshared key id": {func(n *Network) { n.WireGuard[0].Peer.PresharedKeySecretID = "x" }, "canonical"},
 	}
 	for name, tc := range cases {
@@ -187,12 +193,48 @@ func TestDefaultRoute(t *testing.T) {
 	if err := ValidateWireGuardPeer(peer, nil, true); err == nil || !strings.Contains(err.Error(), "autoconnect must be false") {
 		t.Errorf("split IPv4 default route with autoconnect: %v", err)
 	}
+	// Decision 97: an IPv6 split is refused as an IPv6 CIDR before the default-route rule, with or without autoconnect.
 	peer.AllowedIPs = []string{"::/1", "8000::/1"}
-	if err := ValidateWireGuardPeer(peer, nil, true); err == nil {
-		t.Error("split IPv6 default route with autoconnect accepted")
+	for _, auto := range []bool{true, false} {
+		if err := ValidateWireGuardPeer(peer, nil, auto); err == nil || err.Error() != `peer.allowed_ips: "::/1" is not an IPv4 CIDR in network form` {
+			t.Errorf("split IPv6 default route, autoconnect %v: %v", auto, err)
+		}
 	}
-	if err := ValidateWireGuardPeer(peer, nil, false); err != nil {
-		t.Errorf("split IPv6 default route without autoconnect: %v", err)
+	peer.AllowedIPs = []string{"::/0"}
+	if err := ValidateWireGuardPeer(peer, nil, false); err == nil || err.Error() != `peer.allowed_ips: "::/0" is not an IPv4 CIDR in network form` {
+		t.Errorf("::/0 without autoconnect: %v", err)
+	}
+}
+
+// TestWireGuardInterfaceName holds the test vectors of plan M22 decision 94.
+func TestWireGuardInterfaceName(t *testing.T) {
+	for id, want := range map[string]string{
+		"0193c1a2-7b3c-7d4e-8f90-1a2b3c4d5e6f": "wg-0bf9e28e",
+		"0193c1a2-7b3c-7d4e-8f90-1a2b3c4d5e70": "wg-b9124b01",
+		"0193c1a2-7b3c-7d4e-8f90-000000012156": "wg-81f15e0f",
+		"0193c1a2-7b3c-7d4e-8f90-0000000192d3": "wg-81f15e0f",
+	} {
+		if got := WireGuardInterfaceName(id); got != want {
+			t.Errorf("WireGuardInterfaceName(%s) = %s, want %s", id, got, want)
+		}
+	}
+}
+
+// TestWireGuardIPv4Only: DNS servers and allowed IPs of a WireGuard profile are IPv4 only (plan M22 decisions 96 and 97).
+func TestWireGuardIPv4Only(t *testing.T) {
+	peer := NetworkWireGuardPeer{PublicKey: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", Endpoint: "vpn.example.org:51820",
+		AllowedIPs: []string{"10.0.0.0/8"}}
+	for dns, ok := range map[string]bool{"fd00::53": false, "::ffff:10.0.0.1": false, "10.0.0.1": true} {
+		err := ValidateWireGuardPeer(peer, []string{dns}, false)
+		if want := fmt.Sprintf("dns: %q is not an IPv4 address", dns); (err == nil) != ok || (!ok && err.Error() != want) {
+			t.Errorf("dns %s: %v", dns, err)
+		}
+	}
+	for cidr, ok := range map[string]bool{"fd00::/8": false, "::/0": false, "::ffff:10.0.0.0/104": false, "10.0.0.1/8": false, "10.0.0.0/8": true} {
+		err := ValidateAllowedIPs([]string{cidr})
+		if want := fmt.Sprintf("allowed_ips: %q is not an IPv4 CIDR in network form", cidr); (err == nil) != ok || (!ok && err.Error() != want) {
+			t.Errorf("allowed_ips %s: %v", cidr, err)
+		}
 	}
 }
 
@@ -206,6 +248,22 @@ func TestValidateSSIDControlCharacters(t *testing.T) {
 	for _, ssid := range []string{"Office", "Büro WLAN", "x y~", "\x80\xff"} {
 		if err := ValidateSSID(ssid); err != nil {
 			t.Errorf("ValidateSSID(%q) = %v", ssid, err)
+		}
+	}
+}
+
+// TestValidateEndpointRefusesInjection (PDK-1188 review 3 finding 2): an endpoint goes into a NetworkManager keyfile,
+// so an IPv6 zone and any space or control byte are refused.
+func TestValidateEndpointRefusesInjection(t *testing.T) {
+	for _, e := range []string{"[fe80::1%x\nallowed-ips=0.0.0.0/0;]:51820", "[fe80::1%eth0]:51820", "vpn.example.org :51820",
+		"vpn.example.org:51820\n", "vpn\texample.org:51820", "vpn.example.org:5182\x7f"} {
+		if err := ValidateEndpoint(e); err == nil {
+			t.Errorf("%q accepted", e)
+		}
+	}
+	for _, e := range []string{"vpn.example.org:51820", "[2001:db8::1]:51820", "192.0.2.1:51820"} {
+		if err := ValidateEndpoint(e); err != nil {
+			t.Errorf("%q: %v", e, err)
 		}
 	}
 }

@@ -1,5 +1,6 @@
 // Package apply applies a verified bundle to the device (plan M2b decisions 9 and 10, M3b decision 6): resources in
-// the order hostname (the bundle's hostname section, plan M8h decision 14) → time → file → systemd_unit → updates
+// the order hostname (the bundle's hostname section, plan M8h decision 14) → time → file → network (the bundle's
+// network section, plan M22 decision 31) → systemd_unit → updates
 // (the bundle's updates section, plan M5b decision 5) → software (the bundle's software section, plan M13a decision
 // 26) → login → sudo,
 // then the inventory section (plan M5a decision 5) and the watch section (plan M9 decision 40), each independently (an
@@ -28,7 +29,7 @@ var SchemaVersions = []int{bundle.SchemaVersion, bundle.SchemaVersion2}
 // order is the apply order of resource types: units may depend on files; sudo rights follow the login component
 // that resolves their users. The updates, software and hostname sections take the places of their types
 // (bundle.TypeUpdates, …); the hostname comes first so that everything after it runs under the device's name.
-var order = []string{bundle.TypeHostname, bundle.TypeTime, bundle.TypeFile, bundle.TypeSystemdUnit, bundle.TypeUpdates, bundle.TypeSoftware, bundle.TypeDesktop,
+var order = []string{bundle.TypeHostname, bundle.TypeTime, bundle.TypeFile, reconcile.NetworkID, bundle.TypeSystemdUnit, bundle.TypeUpdates, bundle.TypeSoftware, bundle.TypeDesktop,
 	bundle.TypeLogin, bundle.TypeSudo}
 
 // ResourceError is one entry of Report.Errors.
@@ -71,6 +72,7 @@ type Applier struct {
 	updates   *reconcile.Updates
 	software  *reconcile.Software
 	desktop   *reconcile.Desktop
+	network   *reconcile.Network
 	file      *reconcile.File
 	login     *reconcile.Login
 	inventory *reconcile.Inventory
@@ -90,6 +92,13 @@ func (a *Applier) WithInventory(inv *reconcile.Inventory) *Applier {
 // removes packages (its server is never reachable).
 func (a *Applier) WithSoftware(s *reconcile.Software) *Applier {
 	a.software = s
+	return a
+}
+
+// WithNetwork sets the reconciler of the bundle's network section; without it the applier uses one without the
+// device's encryption key, which holds every profile that needs a secret.
+func (a *Applier) WithNetwork(n *reconcile.Network) *Applier {
+	a.network = n
 	return a
 }
 
@@ -158,6 +167,7 @@ func New(sys reconcile.System, managed *reconcile.Managed, events *reconcile.Eve
 		updates:  &reconcile.Updates{Sys: sys, Events: events},
 		software: &reconcile.Software{Sys: sys, Events: events},
 		desktop:  &reconcile.Desktop{Sys: sys},
+		network:  &reconcile.Network{Sys: sys},
 		recs: map[string]reconcile.Reconciler{
 			bundle.TypeFile: file, bundle.TypeSystemdUnit: &reconcile.Unit{Sys: sys}, bundle.TypeTime: &reconcile.Time{Sys: sys},
 			bundle.TypeLogin: login, bundle.TypeSudo: &reconcile.Sudo{Sys: sys, Events: events},
@@ -179,6 +189,12 @@ func (a *Applier) sorted(b *bundle.Bundle, keep func(bundle.Resource) bool) []bu
 		}
 		if typ == bundle.TypeSoftware {
 			if r, ok := a.softwareResource(b); ok && keep(r) {
+				out = append(out, r)
+			}
+			continue
+		}
+		if typ == reconcile.NetworkID {
+			if r, ok := a.networkResource(b); ok && keep(r) {
 				out = append(out, r)
 			}
 			continue
@@ -250,6 +266,16 @@ func (a *Applier) desktopResource(b *bundle.Bundle) (bundle.Resource, bool) {
 	return r, err == nil
 }
 
+// networkResource is the network section as a resource; without the section, an empty one while the reconciler's
+// files or keys are still on the device, so that it removes them (plan M22 decision 31).
+func (a *Applier) networkResource(b *bundle.Bundle) (bundle.Resource, bool) {
+	if b.Network == nil && !a.network.Residue() {
+		return bundle.Resource{}, false
+	}
+	r, err := reconcile.NetworkResource(b)
+	return r, err == nil
+}
+
 // reconciler returns the reconciler of a resource type of bundle b.
 func (a *Applier) reconciler(b *bundle.Bundle, typ string) (reconcile.Reconciler, bool) {
 	if typ == bundle.TypeHostname {
@@ -269,6 +295,9 @@ func (a *Applier) reconciler(b *bundle.Bundle, typ string) (reconcile.Reconciler
 	}
 	if typ == bundle.TypeDesktop {
 		return a.desktop, true
+	}
+	if typ == reconcile.NetworkID {
+		return a.network, true
 	}
 	rec, ok := a.recs[typ]
 	return rec, ok

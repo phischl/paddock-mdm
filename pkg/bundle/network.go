@@ -1,8 +1,10 @@
 package bundle
 
 import (
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -115,6 +117,13 @@ func ValidWireGuardKey(s string) bool {
 
 // ValidateEndpoint checks a WireGuard endpoint: host:port with a DNS name or an IP address and a port of 1 to 65535.
 func ValidateEndpoint(s string) error {
+	// The agent writes the endpoint into a NetworkManager keyfile: a control character or a space could end the value
+	// there (PDK-1188 review 3).
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] == 0x7f {
+			return errors.New("endpoint must not contain spaces or control characters")
+		}
+	}
 	host, port, err := net.SplitHostPort(s)
 	if err != nil {
 		return errors.New("endpoint must be host:port")
@@ -122,24 +131,34 @@ func ValidateEndpoint(s string) error {
 	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 || strconv.Itoa(p) != port {
 		return errors.New("endpoint port must be 1 to 65535")
 	}
-	if _, err := netip.ParseAddr(host); err != nil && !ValidDNSName(host) {
+	if a, err := netip.ParseAddr(host); err == nil && a.Zone() != "" {
+		return errors.New("endpoint host must not carry an IPv6 zone")
+	} else if err != nil && !ValidDNSName(host) {
 		return errors.New("endpoint host must be a DNS name or an IP address")
 	}
 	return nil
 }
 
-// ValidateAllowedIPs checks the allowed IPs of a WireGuard peer: 1 to 32 CIDRs in network form.
+// ValidateAllowedIPs checks the allowed IPs of a WireGuard peer: 1 to 32 IPv4 CIDRs in network form. The tunnel is
+// IPv4 only, so an IPv6 CIDR could never be routed through it (plan M22 decision 97).
 func ValidateAllowedIPs(ips []string) error {
 	if len(ips) < 1 || len(ips) > MaxWireGuardAllowedIPs {
 		return fmt.Errorf("allowed_ips must list 1 to %d CIDRs", MaxWireGuardAllowedIPs)
 	}
 	for _, s := range ips {
 		p, err := netip.ParsePrefix(s)
-		if err != nil || p != p.Masked() {
-			return fmt.Errorf("allowed_ips: %q is not a CIDR in network form", s)
+		if err != nil || p != p.Masked() || !p.Addr().Is4() {
+			return fmt.Errorf("allowed_ips: %q is not an IPv4 CIDR in network form", s)
 		}
 	}
 	return nil
+}
+
+// WireGuardInterfaceName returns "wg-" and the first 8 hex digits of the SHA-256 of the canonical profile ID (plan M22
+// decision 94): a UUID v7's leading digits are a timestamp that two profiles created close together share.
+func WireGuardInterfaceName(profileID string) string {
+	sum := sha256.Sum256([]byte(profileID))
+	return "wg-" + hex.EncodeToString(sum[:4])
 }
 
 // DefaultRoute reports whether allowed IPs together route every IPv4 or every IPv6 address through the tunnel: 0.0.0.0/0
@@ -285,12 +304,13 @@ func ValidateWireGuardPeer(p NetworkWireGuardPeer, dns []string, autoconnect boo
 		return fmt.Errorf("dns must list at most %d servers", MaxWireGuardDNS)
 	}
 	for _, d := range dns {
-		if _, err := netip.ParseAddr(d); err != nil {
-			return fmt.Errorf("dns: %q is not an IP address", d)
+		// The tunnel is IPv4 only (plan M22 decision 96); an IPv4-mapped IPv6 address is refused as well.
+		if a, err := netip.ParseAddr(d); err != nil || !a.Is4() {
+			return fmt.Errorf("dns: %q is not an IPv4 address", d)
 		}
 	}
 	if autoconnect && DefaultRoute(p.AllowedIPs) {
-		return errors.New("autoconnect must be false when peer.allowed_ips cover every IPv4 or IPv6 address (such as 0.0.0.0/0 or ::/0)")
+		return errors.New("autoconnect must be false when peer.allowed_ips cover every IPv4 address (such as 0.0.0.0/0)")
 	}
 	return nil
 }

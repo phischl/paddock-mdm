@@ -12,7 +12,7 @@ import type { AuditEvent, EnrollmentTokenCreated } from '../api/client'
 
 const global = { plugins: [createPortalI18n(), vuetify] }
 const file = (patch: Partial<FileInput> = {}): FileInput => ({
-  groupID: null, path: '/etc/motd', mode: '0644', owner: 'root', group: 'root', content: 'hi', ...patch,
+  groupID: null, path: '/etc/motd', mode: '0644', owner: 'root', group: 'root', content: 'hi', encoding: 'text', triggers: [], ...patch,
 })
 
 describe('device lifecycle actions', () => {

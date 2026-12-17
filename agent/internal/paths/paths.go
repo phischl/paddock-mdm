@@ -8,6 +8,10 @@ import "path/filepath"
 // agent's delete_self_lock and the removal helper both delete it.
 const SelfLockFile = "/var/lib/paddock/revoke/self-lock.dsse"
 
+// NetworkDir holds the network reconciler's record and the device's WireGuard private keys (0700 root; plan M22
+// decisions 31 and 32).
+const NetworkDir = "/var/lib/paddock/network"
+
 // DMSIssueFile is the login-screen warning of the dead man's switch; the agent writes and removes it, the removal
 // helper removes it.
 const DMSIssueFile = "/etc/issue.d/80-paddock-dms.issue"
