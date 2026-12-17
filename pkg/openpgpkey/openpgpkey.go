@@ -74,8 +74,33 @@ type Key struct {
 	UserIDs []string
 	// Subkeys lists the public subkeys in packet order.
 	Subkeys []Params
+	// SigningSubkeys lists the subkeys whose newest binding signature claims the signing capability (key flag 0x02;
+	// without a key flags subpacket, every subkey whose algorithm can sign), in packet order. The claims are NOT
+	// verified, as for Expires.
+	SigningSubkeys []SigningSubkey
 	// Keyring is the binary (dearmored) transferable public key, exactly as read.
 	Keyring []byte
+}
+
+// SigningSubkey is a subkey that claims the signing capability, with the expiry its newest binding signature
+// advertises.
+type SigningSubkey struct {
+	Params
+	Created time.Time
+	// Expires is nil when the binding signature advertises no expiry. Display-only and unverified, like Key.Expires.
+	Expires *time.Time
+}
+
+// NewestSigningSubkey returns the signing subkey created last, nil when the key has none. That is the subkey a signer
+// uses, so it is the one whose expiry decides when signatures stop being producible.
+func (k *Key) NewestSigningSubkey() *SigningSubkey {
+	var newest *SigningSubkey
+	for i := range k.SigningSubkeys {
+		if s := &k.SigningSubkeys[i]; newest == nil || s.Created.After(newest.Created) {
+			newest = s
+		}
+	}
+	return newest
 }
 
 // Params are the inspected public parameters of a primary key or subkey. The reader accepts every value RFC 9580
@@ -328,6 +353,10 @@ type selfCert struct {
 	created time.Time
 	expiry  uint32
 	primary bool
+	// flags and hasFlags carry the key flags subpacket (RFC 4880 §5.2.3.21) of a subkey binding signature.
+	flags    byte
+	hasFlags bool
+	binding  bool
 }
 
 // section is the part of a transferable public key a signature packet attaches to (RFC 4880 §11.1).
@@ -364,6 +393,8 @@ func parsePackets(raw []byte) (*Key, error) {
 	k.Fingerprint = strings.ToUpper(hex.EncodeToString(fp))
 
 	var uids []userID
+	var bindings []*selfCert
+	var subCreated []time.Time
 	sec := sectionPrimary
 	for packets := 1; len(rest) > 0; {
 		if packets++; packets > MaxPackets {
@@ -396,18 +427,26 @@ func parsePackets(raw []byte) (*Key, error) {
 			if len(k.Subkeys) == MaxSubkeys {
 				return nil, notKey(fmt.Sprintf("more than %d subkeys", MaxSubkeys))
 			}
-			params, _, err := inspectKeyMaterial(p.body, false)
+			params, subTime, err := inspectKeyMaterial(p.body, false)
 			if err != nil {
 				return nil, err
 			}
 			k.Subkeys = append(k.Subkeys, params)
+			bindings = append(bindings, nil)
+			subCreated = append(subCreated, subTime)
 			sec = sectionSubkey
 		case tagSignature:
 			sig, err := inspectSignature(p.body, fp)
 			if err != nil {
 				return nil, err
 			}
-			if sec == sectionUser && sig != nil {
+			if sec == sectionSubkey && sig != nil && sig.binding {
+				b := &bindings[len(bindings)-1]
+				if *b == nil || !sig.created.Before((*b).created) {
+					*b = sig
+				}
+			}
+			if sec == sectionUser && sig != nil && !sig.binding {
 				u := &uids[len(uids)-1]
 				if u.best == nil || !sig.created.Before(u.best.created) {
 					u.best = sig
@@ -423,6 +462,25 @@ func parsePackets(raw []byte) (*Key, error) {
 	if cert := primaryCert(uids); cert != nil && cert.expiry != 0 {
 		exp := k.Created.Add(time.Duration(cert.expiry) * time.Second)
 		k.Expires = &exp
+	}
+	for i, params := range k.Subkeys {
+		b := bindings[i]
+		if b == nil {
+			continue
+		}
+		signs := canSign(params.Algorithm)
+		if b.hasFlags {
+			signs = b.flags&keyFlagSign != 0
+		}
+		if !signs {
+			continue
+		}
+		s := SigningSubkey{Params: params, Created: subCreated[i]}
+		if b.expiry != 0 {
+			exp := s.Created.Add(time.Duration(b.expiry) * time.Second)
+			s.Expires = &exp
+		}
+		k.SigningSubkeys = append(k.SigningSubkeys, s)
 	}
 	// A clone, so a caller that reuses its input buffer cannot change the keyring after the fingerprint was taken.
 	k.Keyring = bytes.Clone(raw)
@@ -650,6 +708,9 @@ func inspectKeyMaterial(body []byte, primary bool) (Params, time.Time, error) {
 const (
 	subCreated        = 2
 	subKeyExpiry      = 9
+	subKeyFlags       = 27
+	sigSubkeyBinding  = 0x18
+	keyFlagSign       = 0x02
 	subIssuerKeyID    = 16
 	subPrimaryUserID  = 25
 	subIssuerFP       = 33
@@ -662,8 +723,8 @@ const (
 )
 
 // inspectSignature bounds a signature packet and, for a user ID certification that names the primary key as issuer,
-// returns the unverified creation time, key expiration and primary user ID flag from its hashed area. It returns nil
-// for every other signature. The algorithm-specific signature values are skipped unparsed.
+// or a subkey binding signature, returns the unverified creation time, key expiration, primary user ID flag and key
+// flags from its hashed area. It returns nil for every other signature. The algorithm-specific signature values are skipped unparsed.
 func inspectSignature(body []byte, fp []byte) (*selfCert, error) {
 	if len(body) < 1 {
 		return nil, notKey("empty signature packet")
@@ -693,6 +754,10 @@ func inspectSignature(body []byte, fp []byte) (*selfCert, error) {
 			if len(v) == 4 {
 				cert.expiry = binary.BigEndian.Uint32(v)
 			}
+		case subKeyFlags:
+			if len(v) >= 1 {
+				cert.flags, cert.hasFlags = v[0], true
+			}
 		case subPrimaryUserID:
 			cert.primary = len(v) == 1 && v[0] != 0
 		case subIssuerFP:
@@ -712,10 +777,21 @@ func inspectSignature(body []byte, fp []byte) (*selfCert, error) {
 	if err != nil {
 		return nil, err
 	}
-	if sigType < sigCertGeneric || sigType > sigCertPositive || !issuer {
+	cert.binding = sigType == sigSubkeyBinding
+	if !cert.binding && (sigType < sigCertGeneric || sigType > sigCertPositive) || !issuer {
 		return nil, nil
 	}
 	return cert, nil
+}
+
+// canSign reports whether the algorithm can produce signatures, the fallback for a binding signature without key
+// flags.
+func canSign(a Algorithm) bool {
+	switch a {
+	case ElGamal, ECDH, X25519, X448:
+		return false
+	}
+	return true
 }
 
 // walkSubpackets calls fn for each subpacket of one area (RFC 4880 §5.2.3.1).

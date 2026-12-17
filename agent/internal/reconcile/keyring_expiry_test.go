@@ -1,6 +1,9 @@
 package reconcile_test
 
 import (
+	"bytes"
+	"crypto/sha1" // #nosec G505 -- see testKey.
+	"encoding/binary"
 	"fmt"
 	"os"
 	"os/exec"
@@ -44,6 +47,16 @@ func checkKeyExpiry(root string, files []string, now time.Time) (checked int, lo
 		}
 		checked++
 		keyID := k.Fingerprint[len(k.Fingerprint)-16:]
+		// A signer uses the newest signing subkey, so its expiry decides when signatures stop verifying; an older
+		// expired subkey does not matter.
+		if s := k.NewestSigningSubkey(); s != nil && s.Expires != nil {
+			sub := s.Expires.UTC()
+			logs = append(logs, fmt.Sprintf("%s: newest signing subkey of %s expires %s", f, keyID, sub.Format("2006-01-02")))
+			if left := sub.Sub(now); left < keyExpiryBound {
+				failures = append(failures, fmt.Sprintf("%s: signing subkey of key %s expires %s, %d days left, bound %d days (rotate it: docs/operations/supply-chain.md)",
+					f, keyID, sub.Format("2006-01-02"), int(left.Hours()/24), int(keyExpiryBound.Hours()/24)))
+			}
+		}
 		if k.Expires == nil {
 			logs = append(logs, fmt.Sprintf("%s: key %s has no expiry", f, keyID))
 			continue
@@ -67,8 +80,7 @@ func repoRoot(t *testing.T) string {
 	return strings.TrimSpace(string(out))
 }
 
-// TestEmbeddedKeysNotNearExpiry fails when a shipped key expires in fewer than 270 days. Only the primary key's expiry
-// is read: pkg/openpgpkey does not expose subkey expiry, and himmelblau.gpg carries no subkey.
+// TestEmbeddedKeysNotNearExpiry fails when a shipped key, or its newest signing subkey, expires in fewer than 270 days.
 func TestEmbeddedKeysNotNearExpiry(t *testing.T) {
 	root := repoRoot(t)
 	checked, logs, failures, err := checkKeyExpiry(root, embeddedKeyFiles, time.Now())
@@ -162,4 +174,76 @@ func isKnownKeyFile(f string) bool {
 		}
 	}
 	return false
+}
+
+// testKey builds a synthetic transferable public key with one signing subkey that expires subkeyExpiry seconds after
+// its creation; no signature in it is valid, which the reader never checks.
+func testKey(subkeyExpiry uint32) []byte {
+	pkt := func(tag byte, body []byte) []byte {
+		out := []byte{0xC0 | tag, 255, 0, 0, 0, 0}
+		binary.BigEndian.PutUint32(out[2:], uint32(len(body)))
+		return append(out, body...)
+	}
+	keyBody := func(created time.Time) []byte {
+		b := []byte{4, 0, 0, 0, 0, 27}
+		binary.BigEndian.PutUint32(b[1:], uint32(created.Unix()))
+		return append(b, make([]byte, 32)...)
+	}
+	sub := func(typ byte, v ...byte) []byte { return append([]byte{byte(len(v) + 1), typ}, v...) }
+	u32 := func(v uint32) []byte { return binary.BigEndian.AppendUint32(nil, v) }
+	sig := func(sigType byte, hashed []byte) []byte {
+		b := []byte{4, sigType, 27, 10, byte(len(hashed) >> 8), byte(len(hashed))}
+		b = append(b, hashed...)
+		return pkt(2, append(b, 0, 0, 0, 0))
+	}
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	primary := pkt(6, keyBody(created))
+	fp := sha1.New() // #nosec G401 -- the v4 fingerprint is defined as SHA-1; the test only needs the issuer to match.
+	fpInput := keyBody(created)
+	fp.Write([]byte{0x99, byte(len(fpInput) >> 8), byte(len(fpInput))})
+	fp.Write(fpInput)
+	issuer := sub(33, append([]byte{4}, fp.Sum(nil)...)...)
+	binding := append(sub(2, u32(uint32(created.Unix()))...), sub(27, 0x02)...)
+	binding = append(binding, issuer...)
+	if subkeyExpiry != 0 {
+		binding = append(binding, sub(9, u32(subkeyExpiry)...)...)
+	}
+	return bytes.Join([][]byte{primary, pkt(13, []byte("test")), pkt(14, keyBody(created)), sig(0x18, binding)}, nil)
+}
+
+// TestSigningSubkeyExpiryIsChecked is the regression for subkeys that the check used to ignore: the primary key never
+// expires, the signing subkey does.
+func TestSigningSubkeyExpiryIsChecked(t *testing.T) {
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	day := uint32(24 * 3600)
+	cases := []struct {
+		name   string
+		expiry uint32
+		fail   bool
+	}{
+		{"subkey expires inside the bound", 345 * day, true},
+		{"subkey expires far away", 1000 * day, false},
+		{"subkey without expiry", 0, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "k.gpg"), testKey(tc.expiry), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			checked, _, failures, err := checkKeyExpiry(dir, []string{"k.gpg"}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if checked != 1 {
+				t.Fatalf("checked %d, want 1", checked)
+			}
+			if tc.fail != (len(failures) > 0) {
+				t.Fatalf("failures = %v, want failure: %v", failures, tc.fail)
+			}
+			if tc.fail && !strings.Contains(failures[0], "signing subkey") {
+				t.Fatalf("message does not name the subkey: %s", failures[0])
+			}
+		})
+	}
 }
