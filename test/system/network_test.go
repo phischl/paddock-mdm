@@ -1,0 +1,532 @@
+package system
+
+import (
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestNetworkGates is the network gate of plan M22 §8 with its amendments (decisions 94–101; PDK-1192 addenda) on each
+// VM, from a fresh base-installed. The VPN gateway is a WireGuard interface in a network namespace of the VM, applied
+// from the export with the runbook's reference sync script (network.go). The cases run in order on one device:
+//   - profiles: a CA, a WPA-PSK and a WPA-EAP Wi-Fi profile and two WireGuard profiles created back to back reach the
+//     device with the expected properties, the passphrase is the secret's value, the two interfaces have different
+//     names, and the device's key is the key of the peer list and of the running interface;
+//   - EAP identity: a connection to an EAP access point (mac80211_hwsim and hostapd) with the identity a user enters
+//     leaves Paddock's keyfile without identity= and two drift passes report no drift;
+//   - rotation (keepalive 0, without and with immediate) while the tunnel is up: the running interface takes the new
+//     key by itself with interface name, UUID and autoconnect unchanged; after the gateway's sync a ping from the VM
+//     answers within 90 s and the gateway's handshake is newer than the sync;
+//   - rotation with keepalive 25 and no traffic: the gateway's handshake is newer than the sync within 60 s;
+//   - probe (first VM only, logged for the result document): whether `nmcli device reapply` takes over a new key;
+//   - a Destroy request (never approved) takes the device out of the export within a minute, its cancellation brings
+//     it back;
+//   - an administrator's revocation removes keyfile, key file and interface;
+//   - the stack unreachable with a healthy tunnel: the guard's probe fails, the tunnel is up again with its
+//     autoconnect, and no network.profile_disabled is reported;
+//   - guard hold end: routes that cover the server and a dead endpoint → disabled after three failed check-ins,
+//     attention, the endpoint repaired during the real first hold of 300 s → active within 60 s after its end,
+//     enabled (connected), attention ends;
+//   - guard hold end after the user's connect and disconnect during the hold → still down 60 s after its end;
+//   - uninstall: leave on the first VM (Wi-Fi keyfiles and CA kept), reset on the second (nothing kept), the VPN gone;
+//   - on the last VM, from a fresh install: a reboot while the removal's report is retried brings no Paddock VPN back.
+//
+// A connection made by hand (named paddock-handmade, without Paddock's header) stays unchanged throughout.
+func TestNetworkGates(t *testing.T) {
+	order := vms(t)
+	forEachVM(t, func(t *testing.T, s *Stack, vm *VM) {
+		idx := slices.Index(order, vm.Name)
+		vm.Fresh()
+		d := Install(t, s, vm, debDir(s))
+		g := newNetGate(t, d, idx)
+		var w netWorld
+		run := func(name string, fn func(t *testing.T)) bool {
+			return t.Run(name, func(t *testing.T) { d.Bind(t); fn(t) })
+		}
+		if !run("profiles", func(t *testing.T) { w = g.profiles(t) }) {
+			return
+		}
+		run("EAP identity is the user's", func(t *testing.T) { g.eapIdentity(t, w) })
+		run("rotation while the tunnel is up", func(t *testing.T) {
+			g.rotateUp(t, w.p0, false, true)
+			g.rotateUp(t, w.p0, true, true)
+		})
+		run("rotation with keepalive 25", func(t *testing.T) { g.rotateUp(t, w.p25, false, false) })
+		if idx == 0 {
+			run("probe: device reapply", func(t *testing.T) { g.probeReapply(t, w.p0) })
+		}
+		run("Destroy request blocks the peer", func(t *testing.T) { g.destroyBlocks(t, w.p0) })
+		run("administrator's revocation", func(t *testing.T) { g.revoke(t, w.p25) })
+		run("server unreachable", func(t *testing.T) { g.serverDown(t, w.p0) })
+		run("remove the VPN profiles", func(t *testing.T) {
+			for _, p := range []*wgProfile{w.p0, w.p25} {
+				g.remove(t, p.path())
+			}
+			Until(t, vm.Name+": keyfile of "+w.p0.Name+" removed", 8*time.Minute, 5*time.Second, g.checkinTick(), func() bool {
+				return !g.exists(w.p0.keyfile())
+			})
+		})
+		var guarded *wgProfile
+		if !run("guard: hold end", func(t *testing.T) { guarded = g.holdEnd(t) }) {
+			return
+		}
+		run("guard: hold end after the user's disconnect", func(t *testing.T) { g.holdEndUserDown(t, guarded) })
+		run("uninstall", func(t *testing.T) {
+			g.remove(t, guarded.path())
+			mode := "leave"
+			if idx%2 == 1 {
+				mode = "reset"
+			}
+			g.uninstall(t, w, mode)
+		})
+		if idx == len(order)-1 {
+			vm.Fresh()
+			d2 := Install(t, s, vm, debDir(s))
+			g2 := newNetGate(t, d2, idx)
+			t.Run("reboot during the removal report", func(t *testing.T) { d2.Bind(t); g2.rebootInReportWindow(t) })
+		}
+	})
+}
+
+// netWorld are the resources of the profiles case that later cases use.
+type netWorld struct {
+	ca                  testCA
+	caName, psk, eap    string // names of the CA and of the two Wi-Fi profiles
+	eapSSID, passphrase string
+	p0, p25             *wgProfile // keepalive 0 and keepalive 25
+}
+
+// profiles creates the CA, the two Wi-Fi profiles and two WireGuard profiles back to back and checks them on the VM.
+func (g *netGate) profiles(t *testing.T) netWorld {
+	w := netWorld{
+		caName: "gate-" + g.run + "-ca", psk: "gate-" + g.run + "-psk", eap: "gate-" + g.run + "-eap",
+		eapSSID: "paddock-gate-" + g.run, passphrase: "gate-" + unique() + unique(),
+		ca: newTestCA(t, "radius."+g.run+".gate.test"),
+	}
+	caID := g.create(t, "/api/v1/network/ca-certificates", map[string]any{"name": w.caName, "device_group_id": g.Group, "pem": w.ca.CAPEM})
+	sealed := g.create(t, "/api/v1/config-secrets", map[string]any{
+		"name": "gate-" + g.run + "-wifi", "value": base64.StdEncoding.EncodeToString([]byte(w.passphrase)),
+	})
+	g.create(t, "/api/v1/network/wifi-profiles", map[string]any{
+		"name": w.psk, "device_group_id": g.Group, "ssid": "paddock-psk-" + g.run, "security": "wpa_psk", "psk_secret_id": sealed,
+	})
+	g.create(t, "/api/v1/network/wifi-profiles", map[string]any{
+		"name": w.eap, "device_group_id": g.Group, "ssid": w.eapSSID, "security": "wpa_eap", "autoconnect": false,
+		"eap": map[string]any{"method": "peap", "ca_certificate_id": caID, "domain_suffix_match": "gate.test"},
+	})
+	w.p0 = g.wireguard(t, wgOptions{keepalive: 0, autoconnect: true})
+	w.p25 = g.wireguard(t, wgOptions{keepalive: 25, autoconnect: true})
+
+	pskFile := keyfileDir + "/paddock-" + w.psk + ".nmconnection"
+	Until(t, g.Name+": Wi-Fi keyfiles", 6*time.Minute, 5*time.Second, g.checkinTick(), func() bool {
+		return g.exists(pskFile) && g.exists(keyfileDir+"/paddock-"+w.eap+".nmconnection")
+	})
+	if got := g.MustRoot("nmcli -g connection.type,802-11-wireless.ssid,802-11-wireless-security.key-mgmt connection show paddock-" + w.psk); got != "802-11-wireless\npaddock-psk-"+g.run+"\nwpa-psk" {
+		t.Errorf("Wi-Fi profile %s: %q", w.psk, got)
+	}
+	if g.MustRoot("sed -n 's/^psk=//p' "+pskFile) != w.passphrase {
+		t.Error("the passphrase in the Wi-Fi keyfile is not the secret's value")
+	}
+	if got := g.MustRoot("nmcli -g 802-11-wireless-security.key-mgmt,802-1x.eap,802-1x.domain-suffix-match,802-1x.password-flags connection show paddock-" + w.eap); !strings.HasPrefix(got, "wpa-eap\npeap\ngate.test\n") {
+		t.Errorf("EAP profile %s: %q", w.eap, got)
+	}
+	caFile := caDir + "/net-" + w.caName + ".crt"
+	pemLine := strings.Split(w.ca.CAPEM, "\n")[1]
+	if !g.exists(caFile) || g.MustRoot("grep -cF "+shellQuote(pemLine)+" /etc/ssl/certs/ca-certificates.crt || true") == "0" {
+		t.Errorf("CA %s is not trusted system-wide", w.caName)
+	}
+
+	for _, p := range []*wgProfile{w.p0, w.p25} {
+		g.bring(t, p)
+		if got := g.MustRoot("nmcli -g connection.type,ipv4.method connection show " + p.connection()); got != "wireguard\nmanual" {
+			t.Errorf("%s: %q", p.connection(), got)
+		}
+		key := g.deviceKey(t, p)
+		if running := g.runningKey(g.iface(p)); running != key {
+			t.Errorf("%s: the interface runs key %s, the key file holds %s", p.Name, fingerprint(running), fingerprint(key))
+		}
+		if !strings.Contains(g.export(t, p), "PublicKey = "+key) {
+			t.Errorf("%s: the export lacks the device's key", p.Name)
+		}
+	}
+	if a, b := g.iface(w.p0), g.iface(w.p25); a == "" || a == b {
+		t.Errorf("two profiles created back to back have interface names %q and %q", a, b)
+	}
+	g.requireHandmade(t, "after the profiles arrived")
+	return w
+}
+
+// eapIdentity connects to an EAP access point with the identity entered for the connection, as GNOME's dialog
+// returns it to NetworkManager (here nmcli's secret agent, which asks the same identity and password), and expects
+// two drift passes to leave Paddock's keyfile as written and to report no drift (PDK-1192 addendum of PDK-1188's
+// review). A drift is a stop condition: it is reported to the architect.
+func (g *netGate) eapIdentity(t *testing.T, w netWorld) {
+	dir := gwStateDir + "/eap"
+	g.MustRoot("install -d -m 0700 " + dir)
+	g.MustRootIn([]byte(w.ca.CAPEM), "cat >"+dir+"/ca.pem")
+	g.MustRootIn([]byte(w.ca.ServerPEM), "cat >"+dir+"/server.pem")
+	g.MustRootIn([]byte(w.ca.ServerKeyPEM), "umask 077 && cat >"+dir+"/server.key")
+	userPass := unique() + unique()
+	g.MustRootIn([]byte("* PEAP\n\"gate-user\" MSCHAPV2 \""+userPass+"\" [2]\n"), "umask 077 && cat >"+dir+"/eap_user")
+	g.MustRootIn([]byte("802-1x.identity:gate-user\n802-1x.password:"+userPass+"\n"), "umask 077 && cat >"+dir+"/eap.pass")
+	conf := "driver=nl80211\nssid=" + w.eapSSID + "\nhw_mode=g\nchannel=1\nieee8021x=1\neap_server=1\n" +
+		"eap_user_file=" + dir + "/eap_user\nca_cert=" + dir + "/ca.pem\nserver_cert=" + dir + "/server.pem\n" +
+		"private_key=" + dir + "/server.key\nwpa=2\nwpa_key_mgmt=WPA-EAP\nrsn_pairwise=CCMP\n"
+	g.MustRootIn([]byte(conf), "cat >"+dir+"/hostapd.conf.in")
+	ap := g.MustRootIn([]byte(`set -eu
+dir=$1
+modprobe mac80211_hwsim radios=2 2>/dev/null || {
+	DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q "linux-modules-extra-$(uname -r)" >/dev/null
+	modprobe mac80211_hwsim radios=2
+}
+for _ in $(seq 30); do
+	[ "$(ls /sys/class/net | grep -c '^wlan')" -ge 2 ] && break
+	sleep 1
+done
+ap=$(ls /sys/class/net | grep '^wlan' | sort | head -n1)
+nmcli device set "$ap" managed no
+{ echo "interface=$ap"; cat "$dir/hostapd.conf.in"; } >"$dir/hostapd.conf"
+hostapd -B -P "$dir/hostapd.pid" "$dir/hostapd.conf" >/dev/null
+echo "$ap"
+`), "bash -s -- "+dir)
+	t.Logf("%s: access point on %s", g.Name, ap)
+	Until(t, g.Name+": SSID "+w.eapSSID+" visible", 2*time.Minute, 5*time.Second, nil, func() bool {
+		return strings.Contains(g.MustRoot("nmcli device wifi rescan >/dev/null 2>&1; nmcli -t -f SSID device wifi list 2>/dev/null || true"), w.eapSSID)
+	})
+
+	keyfile := keyfileDir + "/paddock-" + w.eap + ".nmconnection"
+	sum := g.MustRoot("sha256sum " + keyfile + " | cut -c1-64")
+	drift := g.networkDrift()
+	if out, err := g.SSH(t.Context(), nil, "sudo nmcli --wait 90 connection up paddock-"+w.eap+" passwd-file "+dir+"/eap.pass"); err != nil {
+		t.Fatalf("%s: connect to the EAP access point: %v: %s", g.Name, err, out)
+	}
+	WaitLogged(t, "two drift passes of 30 s after the EAP connection", 75*time.Second)
+	g.Checkin()
+	WaitLogged(t, "the check-in that carries a drift event", 60*time.Second)
+	if got := g.MustRoot("sha256sum " + keyfile + " | cut -c1-64"); got != sum || g.MustRoot("grep -c '^identity=' "+keyfile+" || true") != "0" {
+		t.Fatalf("stop condition: NetworkManager wrote the user's identity into Paddock's keyfile %s; report to the architect:\n%s",
+			keyfile, g.MustRoot("grep -v '^psk=\\|^password=' "+keyfile))
+	}
+	if now := g.networkDrift(); len(now) != len(drift) {
+		t.Fatalf("stop condition: drift of the network resource after a user's EAP connection (%d new events); report to the architect",
+			len(now)-len(drift))
+	}
+	if g.MustRoot("nmcli -t -f NAME connection show --active | grep -cx paddock-"+w.eap+" || true") != "1" {
+		t.Errorf("the EAP connection did not stay active through the drift passes")
+	}
+	g.MustRoot("nmcli connection down paddock-" + w.eap + " >/dev/null; kill \"$(cat " + dir + "/hostapd.pid)\"")
+}
+
+// rotateUp requests a new key for the device while the profile's tunnel is up (plan M22 decision 99): the running
+// interface takes it with no action on the VM and keeps its name, UUID and autoconnect. With ping, a ping sent from
+// the VM after the gateway's sync answers within 90 s; without (keepalive 25, no traffic), the keepalive alone
+// handshakes within 60 s. Either way the gateway's handshake with the new key is newer than the sync.
+func (g *netGate) rotateUp(t *testing.T, p *wgProfile, immediate, ping bool) {
+	if !g.active(p) || !g.pings(p) {
+		t.Fatalf("%s: the tunnel of %s does not work before the rotation", g.Name, p.Name)
+	}
+	iface, facts, old := g.iface(p), g.connFacts(p), g.runningKey(g.iface(p))
+	interfaces := g.MustRoot("ip -o link show type wireguard | wc -l")
+	g.s.StepUp(t)
+	g.s.Call(t, http.MethodPost, p.path()+"/peers/"+g.ID+"/rotate-key", map[string]any{"immediate": immediate}, http.StatusOK)
+	var fresh string
+	Until(t, g.Name+": new key file of "+p.Name, 8*time.Minute, 5*time.Second, g.checkinTick(), func() bool {
+		fresh = g.deviceKey(t, p)
+		return fresh != "" && fresh != old
+	})
+	// Stop condition of decision 99: connection up does not take over the new key.
+	Until(t, g.Name+": "+iface+" runs the new key (stop condition of decision 99 when it does not)", time.Minute, 3*time.Second, nil,
+		func() bool { return g.runningKey(iface) == fresh })
+	if got := g.connFacts(p); got != facts {
+		t.Errorf("%s: interface name, UUID or autoconnect changed with the rotation: %q, was %q", p.Name, got, facts)
+	}
+	if n := g.MustRoot("ip -o link show type wireguard | grep -c ': " + iface + ":' || true"); n != "1" {
+		t.Errorf("%s interfaces named %s, want 1", n, iface)
+	}
+	if got := g.MustRoot("ip -o link show type wireguard | wc -l"); got != interfaces {
+		t.Errorf("%s WireGuard interfaces after the rotation, %s before", got, interfaces)
+	}
+	g.waitPeerKey(t, p, fresh)
+	synced := g.sync(t, p)
+	if strings.Contains(g.export(t, p), old) {
+		t.Errorf("%s: the old key is still in the export", p.Name)
+	}
+	limit := 60 * time.Second
+	if ping {
+		g.waitPing(t, p, 90*time.Second)
+		limit = 10 * time.Second
+	}
+	Until(t, g.Name+": gateway handshake with the new key of "+p.Name, limit, 3*time.Second, nil, func() bool {
+		return g.handshake(p, fresh) > synced
+	})
+}
+
+// probeReapply answers once whether `nmcli device reapply` alone takes over a new private key (plan M22 decision 99,
+// probe for the result document; not a pass criterion). The agent is stopped meanwhile and the keyfile restored, so
+// nothing of it reaches Paddock.
+func (g *netGate) probeReapply(t *testing.T, p *wgProfile) {
+	iface := g.iface(p)
+	original := g.MustRoot("cat " + p.keyfile())
+	g.Must("sudo systemctl stop paddock-supervisor && ! pgrep -x paddockd")
+	t.Cleanup(func() {
+		g.MustRootIn([]byte(original+"\n"), "cat >"+p.keyfile()+" && nmcli connection reload && nmcli --wait 30 connection up "+p.connection()+" >/dev/null")
+		g.Must("sudo systemctl start paddock-supervisor")
+	})
+	private, public := wgKeyPair(t)
+	out, err := g.SSH(t.Context(), []byte(private), "k=$(cat) && sudo sed -i \"s|^private-key=.*|private-key=$k|\" "+p.keyfile()+
+		" && sudo nmcli connection reload && sudo nmcli device reapply "+iface)
+	took := err == nil && g.runningKey(iface) == public
+	t.Logf("PROBE (plan M22 decision 99, for the result document): on %s `nmcli device reapply %s` took over the new private key: %v (reapply: %v %s)",
+		g.Name, iface, took, err, strings.TrimSpace(out))
+}
+
+// destroyBlocks requests a Destroy, which waits for a second administrator and is never issued, and cancels it: the
+// device leaves the export within a minute and returns after the cancellation (plan M22 decision 58). A Lock would do
+// the same, but it is approved at once and reaches the issuer within seconds, so a cancellation "before issuance"
+// would race a real Lock of the VM.
+func (g *netGate) destroyBlocks(t *testing.T, p *wgProfile) {
+	host := g.Must("hostname")
+	if !strings.Contains(g.export(t, p), g.ID) {
+		t.Fatalf("%s: the device is not in the export before the request", p.Name)
+	}
+	g.s.StepUp(t)
+	req := g.s.ID(t, g.s.Call(t, http.MethodPost, "/api/v1/devices/"+g.ID+"/destroy", map[string]any{
+		"confirm_hostname": host, "reason": "network gate " + g.run,
+	}, http.StatusCreated))
+	cancelled := false
+	t.Cleanup(func() {
+		if !cancelled {
+			g.s.StepUp(t)
+			g.s.cleanupCall(t, http.MethodPost, "/api/v1/revocation-requests/"+req+"/cancel", http.StatusOK, http.StatusConflict)
+		}
+	})
+	Until(t, g.Name+": out of the export after the Destroy request", time.Minute, 5*time.Second, nil, func() bool {
+		return !strings.Contains(g.export(t, p), g.ID)
+	})
+	if r := g.peer(t, p); r.Status != "lock_requested" {
+		t.Errorf("peer status %q during the request, want lock_requested", r.Status)
+	}
+	g.s.StepUp(t)
+	g.s.Call(t, http.MethodPost, "/api/v1/revocation-requests/"+req+"/cancel", map[string]any{"confirm_hostname": host}, http.StatusOK)
+	cancelled = true
+	Until(t, g.Name+": back in the export after the cancellation", time.Minute, 5*time.Second, nil, func() bool {
+		return strings.Contains(g.export(t, p), g.ID)
+	})
+	// A compile between request and cancellation removes the profile from the device; it then returns with a new key.
+	g.bring(t, p)
+}
+
+// revoke revokes the device's peer: keyfile, key file and interface leave the device, the device leaves the export.
+func (g *netGate) revoke(t *testing.T, p *wgProfile) {
+	iface := g.iface(p)
+	g.s.StepUp(t)
+	g.s.Call(t, http.MethodPost, p.path()+"/peers/"+g.ID+"/revoke", map[string]any{"reason": "network gate " + g.run}, http.StatusOK)
+	if strings.Contains(g.export(t, p), g.ID) {
+		t.Errorf("%s: the revoked device is still in the export", p.Name)
+	}
+	Until(t, g.Name+": "+p.Name+" removed from the device", 8*time.Minute, 5*time.Second, g.checkinTick(), func() bool {
+		return !g.exists(p.keyfile()) && !g.exists(p.keyPath()) && !g.exists("/sys/class/net/"+iface)
+	})
+	if r := g.peer(t, p); r.Status != "revoked" {
+		t.Errorf("peer status %q after the revocation, want revoked", r.Status)
+	}
+	g.requireHandmade(t, "after the revocation")
+}
+
+// serverDown makes the stack unreachable while the tunnel works: the guard takes the tunnel down after three failed
+// check-ins, its probe fails, and it brings the tunnel up again with its autoconnect; nothing is reported.
+func (g *netGate) serverDown(t *testing.T, p *wgProfile) {
+	if !g.active(p) {
+		t.Fatalf("%s is not active", p.connection())
+	}
+	seen := g.eventIDs("device.network_profile_disabled")
+	blockStack(g.Device, true)
+	t.Cleanup(func() { blockStack(g.Device, false) })
+	Until(t, g.Name+": the guard's probe failed", 15*time.Minute, 10*time.Second, g.checkinTick(), func() bool {
+		_, failed := g.guard(t, p)
+		return failed != nil
+	})
+	Until(t, g.Name+": "+p.connection()+" up again after the failed probe", 2*time.Minute, 5*time.Second, nil, func() bool { return g.active(p) })
+	if got := g.MustRoot("nmcli -g connection.autoconnect connection show " + p.connection()); got != "yes" {
+		t.Errorf("autoconnect %q after the failed probe, want yes", got)
+	}
+	if series, _ := g.guard(t, p); series != nil {
+		t.Errorf("a guard series for %s after a failed probe: %+v", p.Name, *series)
+	}
+	blockStack(g.Device, false)
+	g.Checkin()
+	WaitLogged(t, "a check-in after the outage, which would carry a profile_disabled", 90*time.Second)
+	if ev := g.newEvents("device.network_profile_disabled", seen, nil); len(ev) != 0 {
+		t.Errorf("network.profile_disabled reported for an unreachable server: %v", ev[0].Params)
+	}
+	g.requireHandmade(t, "after the outage")
+}
+
+// vmNow is the VM's clock in Unix seconds: the guard's times are the VM's.
+func (g *netGate) vmNow(t *testing.T) int64 {
+	t.Helper()
+	n, err := strconv.ParseInt(g.Must("date +%s"), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// waitDisabled waits for the device's new network.profile_disabled of p and returns the guard's series.
+func (g *netGate) waitDisabled(t *testing.T, p *wgProfile, seen []string) *guardSeries {
+	t.Helper()
+	ev := g.waitNewEvent(t, "device.network_profile_disabled", seen, 20*time.Minute, func(params map[string]any) bool {
+		return params["profile_id"] == p.ID
+	})
+	if ev["reason"] != "server_unreachable" || fmt.Sprint(ev["hold_seconds"]) != "300" {
+		t.Errorf("network.profile_disabled %v, want reason server_unreachable, hold_seconds 300", ev)
+	}
+	series, _ := g.guard(t, p)
+	if series == nil || series.HoldUntil == nil || series.HoldStartedAt == nil {
+		t.Fatalf("%s: no running hold for %s after profile_disabled: %+v", g.Name, p.Name, series)
+	}
+	if d := series.HoldUntil.Sub(*series.HoldStartedAt); d != 300*time.Second {
+		t.Errorf("first hold of %s, want 300 s", d)
+	}
+	return series
+}
+
+// watchHold polls until the hold's end that NetworkManager neither brings the held connection up nor moves its
+// activation time past the hold's start (stop conditions of decision 101).
+func (g *netGate) watchHold(t *testing.T, p *wgProfile, series *guardSeries) {
+	t.Helper()
+	start, end := series.HoldStartedAt.Unix(), series.HoldUntil.Unix()
+	t.Logf("%s: hold of %s until %s", g.Name, p.Name, series.HoldUntil.UTC().Format(time.TimeOnly))
+	for g.vmNow(t) < end-5 {
+		if g.active(p) {
+			t.Fatalf("stop condition (decision 101): NetworkManager brought the held connection %s up by itself", p.connection())
+		}
+		if ts := g.nmTimestamp(p); ts > start {
+			t.Fatalf("stop condition (decision 101): connection.timestamp %d moved past the hold's start %d without an activation", ts, start)
+		}
+		time.Sleep(10 * time.Second)
+	}
+}
+
+// holdEnd is the guard case with the real first hold: a profile whose routes cover the server and whose endpoint is
+// dead is taken down, the device is listed under attention, the endpoint is repaired during the hold, and the hold's
+// end brings the connection up within 60 s, a check-in succeeds through it and the attention entry ends.
+func (g *netGate) holdEnd(t *testing.T) *wgProfile {
+	seen := g.eventIDs("device.network_profile_disabled")
+	enabled := g.eventIDs("device.network_profile_enabled")
+	p := g.wireguard(t, wgOptions{autoconnect: true, coverServer: true})
+	g.waitKeyfile(t, p)
+	series := g.waitDisabled(t, p, seen)
+	Until(t, g.Name+": attention lists the held profile", 2*time.Minute, 10*time.Second, nil, func() bool { return g.attentionListed(t) })
+	if got := g.MustRoot("nmcli -g connection.autoconnect connection show " + p.connection()); got != "no" {
+		t.Errorf("autoconnect %q during the hold, want no", got)
+	}
+	g.requireHandmade(t, "after the guard took the tunnel down")
+
+	g.waitPeerKey(t, p, g.deviceKey(t, p))
+	g.startGateway(p)
+	g.sync(t, p)
+	g.watchHold(t, p, series)
+	deadline := series.HoldUntil.Unix() + 60
+	for !g.active(p) {
+		if g.vmNow(t) > deadline {
+			t.Fatalf("stop condition (decision 101): %s not active 60 s after the hold's end", p.connection())
+		}
+		time.Sleep(3 * time.Second)
+	}
+	ev := g.waitNewEvent(t, "device.network_profile_enabled", enabled, 10*time.Minute, func(params map[string]any) bool {
+		return params["profile_id"] == p.ID
+	})
+	if ev["reason"] != "connected" {
+		t.Errorf("network.profile_enabled %v, want reason connected", ev)
+	}
+	Until(t, g.Name+": attention entry ended", 2*time.Minute, 10*time.Second, nil, func() bool { return !g.attentionListed(t) })
+	g.waitPing(t, p, 90*time.Second)
+	return p
+}
+
+// holdEndUserDown kills the profile's endpoint again; during the new series' hold the user connects and, 5 s later,
+// disconnects: the hold's end brings nothing up, so the connection is still down 60 s after it.
+func (g *netGate) holdEndUserDown(t *testing.T, p *wgProfile) {
+	seen := g.eventIDs("device.network_profile_disabled")
+	g.stopGateway(p)
+	series := g.waitDisabled(t, p, seen)
+	g.Must("sudo nmcli --wait 30 connection up " + p.connection() + " >/dev/null && sleep 5 && sudo nmcli connection down " + p.connection() + " >/dev/null")
+	end := series.HoldUntil.Unix() + 60
+	for g.vmNow(t) <= end {
+		if g.active(p) {
+			t.Fatalf("%s: %s came up after the user's disconnect during the hold", g.Name, p.connection())
+		}
+		time.Sleep(10 * time.Second)
+	}
+	g.requireHandmade(t, "after the second hold")
+}
+
+// uninstall removes Paddock from the device in mode (leave or reset) with an active VPN, the two Wi-Fi profiles and the
+// CA on it (plan M22 decision 100): the report arrives; the VPN is gone in both modes; leave keeps the Wi-Fi keyfiles
+// and the CA, reset keeps nothing of them; the hand-made connection stays.
+func (g *netGate) uninstall(t *testing.T, w netWorld, mode string) {
+	p := g.wireguard(t, wgOptions{autoconnect: true})
+	g.bring(t, p)
+	iface := g.iface(p)
+	kept := []string{
+		keyfileDir + "/paddock-" + w.psk + ".nmconnection", keyfileDir + "/paddock-" + w.eap + ".nmconnection",
+		caDir + "/net-" + w.caName + ".crt",
+	}
+	for _, f := range kept {
+		if !g.exists(f) {
+			t.Fatalf("%s missing before the removal", f)
+		}
+	}
+	g.RequestUninstall(mode, nil, http.StatusOK)
+	report := g.WaitRetired(t, 20*time.Minute)
+	t.Logf("%s: device.uninstalled (%s) %v", g.Name, mode, report)
+	if steps, _ := report["steps"].(map[string]any); steps != nil && steps["network_profiles"] != "after_report" {
+		t.Errorf("steps.network_profiles %v, want after_report", steps["network_profiles"])
+	}
+	Until(t, g.Name+": the VPN removed after the report", 5*time.Minute, 5*time.Second, nil, func() bool {
+		return !g.exists(p.keyfile()) && !g.exists(netDir) && !g.exists("/sys/class/net/"+iface)
+	})
+	for _, f := range kept {
+		if have := g.exists(f); have != (mode == "leave") {
+			t.Errorf("mode %s: %s present %v", mode, f, have)
+		}
+	}
+	g.requireHandmade(t, "after the removal")
+}
+
+// rebootInReportWindow starts a removal (leave) with an active autoconnect VPN while the stack is unreachable and
+// reboots while the helper retries the report: after the boot no Paddock WireGuard interface exists and the keyfile,
+// if still there, says autoconnect=false (plan M22 Amendment 2026-12-17 b).
+func (g *netGate) rebootInReportWindow(t *testing.T) {
+	p := g.wireguard(t, wgOptions{autoconnect: true})
+	g.bring(t, p)
+	iface := g.iface(p)
+	t.Cleanup(func() {
+		g.s.cleanupCall(t, http.MethodPost, "/api/v1/devices/"+g.ID+"/retire", http.StatusOK, http.StatusConflict)
+	})
+	g.RequestUninstall("leave", nil, http.StatusOK)
+	Until(t, g.Name+": the removal accepted", 5*time.Minute, 5*time.Second, g.checkinTick(), func() bool {
+		return g.exists("/root/paddock-uninstall/plan.json")
+	})
+	blockStack(g.Device, true)
+	Until(t, g.Name+": the helper reached the report", 20*time.Minute, 10*time.Second, nil, func() bool {
+		return g.MustRoot("grep -cx 'autoconnect=false' "+p.keyfile()+" 2>/dev/null || true") == "1" && !g.active(p)
+	})
+	WaitLogged(t, "the helper retries the report", 45*time.Second)
+	g.RebootWithPassphrase(t)
+	if g.exists("/sys/class/net/" + iface) {
+		t.Fatalf("stop condition (Amendment 2026-12-17 b): %s is up after the boot", iface)
+	}
+	if g.exists(p.keyfile()) {
+		if got := g.MustRoot("nmcli -g connection.autoconnect connection show " + p.connection()); got != "no" {
+			t.Errorf("autoconnect %q after the boot, want no", got)
+		}
+	}
+	g.requireHandmade(t, "after the reboot")
+}
