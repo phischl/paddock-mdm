@@ -2369,8 +2369,13 @@ PDK-1420 are folded into PDK-1346. One addition each for PDK-1191 and PDK-1192.
         agent runs no `up` during a hold. At the hold's end the keyfile is written and reloaded as above, but
         **no `up` is run for a series with `user_activated`**: a connection the user connected is either still
         active (nothing to do) or was disconnected by the user again (it stays down). The flag is cleared when
-        a new round of the series starts. Not seen, accepted: a connect and disconnect that both fall between
-        two reads (under 30 seconds); that connection is brought up at the hold's end.
+        a new round of the series starts. **Second signal, for a connect and disconnect that both fall between
+        two reads:** the series stores `hold_started_at` (the time the hold was set, after the guard's own
+        `down`), and at the hold's end, before an `up`, the agent reads NetworkManager's time of the last
+        successful activation (`nmcli -g connection.timestamp connection show uuid <u>`, seconds since the
+        epoch). The `up` is skipped as well when that time is later than `hold_started_at`; a time later than
+        the current time (a clock step) counts as later. When the value cannot be read (error, non-zero exit,
+        empty, `0` or not a number), the agent logs it and decides by `user_activated` alone.
         When that `up` fails, the profile gets the pending state of decision 99 with `reactivate_left_down =
         true`, and the retry rules of decision 99 point 5 apply (60 s, 300 s, 900 s, `reactivate_failed` in the
         next pass's result). Decision 99 point 6 is narrowed accordingly: the pending state is cleared and no
@@ -2429,6 +2434,7 @@ type networkGuard struct {
 //   PendingEvent   string     `json:"pending_event,omitempty"`    // "disabled" | "enabled:<reason>"
 //   PendingEventAt *time.Time `json:"pending_event_at,omitempty"` // occurred_at of that event
 //   UserActivated  bool       `json:"user_activated,omitempty"`   // seen active during the running hold
+//   HoldStartedAt  *time.Time `json:"hold_started_at,omitempty"`  // set with HoldUntil
 
 // agent/internal/uninstall: step value of the report
 const stepAfterReport = "after_report"
@@ -2476,7 +2482,10 @@ WHERE d.state = 'active' AND s.network_state IS NOT NULL AND n.profiles > 0
   `autoconnect=true`, `connection reload`, active list, `--wait 30 connection up uuid <u>`; connection active
   (the user connected) → no `up`. (10b) During the hold a tick sees the connection active (`user_activated`
   saved), a later tick sees it inactive; the hold ends → keyfile and reload as in (10), **no `up`**; the next
-  round of the series starts with the flag cleared. (10c) Never seen active during the hold → `up` as in (10). (11) That `up` fails → pending with `reactivate_left_down`, the next apply pass
+  round of the series starts with the flag cleared. (10c) Never seen active during the hold and `connection.timestamp` before the hold start → `up` as in (10).
+  (10d) Never seen active by a tick, `connection.timestamp` after `hold_started_at` → no `up`; the same with a
+  timestamp later than the current time. (10e) The timestamp read fails, or returns `0` or an empty value → a
+  log line, and the decision of (10b) and (10c) by the flag alone. (11) That `up` fails → pending with `reactivate_left_down`, the next apply pass
   after 60 s runs `up` and reports `reactivate_failed` until it succeeds. (12) A profile with `autoconnect:
   false` in a series → never an `up`. (13) During a running hold a pending reactivation is cleared and no `up`
   runs (decision 99 point 6 as narrowed). (14) Restart between down and probe: a new `Network` with `probe_down`
@@ -2498,7 +2507,9 @@ WHERE d.state = 'active' AND s.network_state IS NOT NULL AND n.profiles > 0
 - **§8 gates (PDK-1192, `TestNetworkGates`, both VMs).** *Hold end:* guard case with an `autoconnect` profile and
   the real first hold of 300 seconds (no test switch shortens it), endpoint repaired during the hold → within 60
   seconds after the hold's end the connection is active without any action on the VM, a check-in succeeds, the attention
-  entry ends. *Uninstall, `leave`:* a VM with a Paddock Wi-Fi keyfile, a CA and an active WireGuard profile →
+  entry ends. *Hold end, user disconnected:* the same, but during the hold the test runs `nmcli connection up`
+  and, 5 seconds later, `nmcli connection down` on the VM → 60 seconds after the hold's end the connection is
+  still down. *Uninstall, `leave`:* a VM with a Paddock Wi-Fi keyfile, a CA and an active WireGuard profile →
   the server has the device's `agent.uninstalled`, the WireGuard connection and keyfile are gone, the Wi-Fi
   keyfile and the CA file exist. *Uninstall, `reset`:* nothing of the three is left, and the report arrived.
 - **§9, F-12-13 (org_admin, device user; decision 100).** Given a laptop whose only network is a Wi-Fi profile
@@ -2514,10 +2525,13 @@ WHERE d.state = 'active' AND s.network_state IS NOT NULL AND n.profiles > 0
   agent was restarted while it was testing whether the VPN was the cause, the VPN is not left switched off
   without an entry in the portal.
 - **§11 (stop conditions).** On a test VM the connection is not active 60 seconds after `nmcli connection up` at
-  a hold's end, or NetworkManager brings a held connection (`autoconnect=false`) up by itself during a hold; the
+  a hold's end, or NetworkManager brings a held connection (`autoconnect=false`) up by itself during a hold, or sets
+  `connection.timestamp` to a time after the hold start without an activation (on the guard's `down`, on a reload
+  or on a keyfile rewrite); the
   attention function's tuple budget is exceeded with the new branch; `Execute` cannot run a step after `h.report`
   without changing the event's schema.
-- **§12 (risks).** (1) A tunnel is taken down before a report that may still fail; the device then has no VPN
+- **§12 (risks).** (4) When NetworkManager's activation time cannot be read, a connect and disconnect that both
+  fall inside one 30-second tick of a hold are not seen, and that connection is brought up at the hold's end. (1) A tunnel is taken down before a report that may still fail; the device then has no VPN
   and is still enrolled on the server until an administrator retires it. Accepted: the removal was ordered. (2) In `leave` the Wi-Fi passphrases stay readable for root on the device,
   as they were. (3) A device that is reinstalled without having sent `profile_enabled` leaves its last
   `network_state` on the old device row; that row is retired with the device.
