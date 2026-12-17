@@ -98,16 +98,23 @@ func TestValidateWireGuard(t *testing.T) {
 		"pool ipv6":            {func(w *WireGuard) { w.AddressPool = "fd00::/112" }, "IPv4"},
 		"default route manual": {func(w *WireGuard) { w.Peer.AllowedIPs = []string{"0.0.0.0/0"} }, ""},
 		"default route auto": {func(w *WireGuard) { w.Peer.AllowedIPs, w.Autoconnect = []string{"0.0.0.0/0"}, true },
-			"autoconnect must be false"},
+			"autoconnect must be false when peer.allowed_ips cover every IPv4 address (such as 0.0.0.0/0)"},
+		// Plan M22 decision 97: IPv6 CIDRs are refused before the default-route rule, with or without autoconnect.
 		"ipv6 default route auto": {func(w *WireGuard) { w.Peer.AllowedIPs, w.Autoconnect = []string{"::/0"}, true },
-			"autoconnect must be false"},
+			`peer.allowed_ips: "::/0" is not an IPv4 CIDR in network form`},
+		"ipv6 default route manual": {func(w *WireGuard) { w.Peer.AllowedIPs = []string{"0.0.0.0/0", "::/0"} },
+			`peer.allowed_ips: "::/0" is not an IPv4 CIDR in network form`},
 		"split ipv4 default route auto": {func(w *WireGuard) {
 			w.Peer.AllowedIPs, w.Autoconnect = []string{"0.0.0.0/1", "128.0.0.0/1"}, true
 		}, "autoconnect must be false"},
 		"split ipv6 default route auto": {func(w *WireGuard) {
 			w.Peer.AllowedIPs, w.Autoconnect = []string{"::/1", "8000::/1"}, true
-		}, "autoconnect must be false"},
+		}, `peer.allowed_ips: "::/1" is not an IPv4 CIDR in network form`},
+		"ipv6 dns":                   {func(w *WireGuard) { w.DNS = []string{"fd00::53"} }, `dns: "fd00::53" is not an IPv4 address`},
+		"ipv4 dns":                   {func(w *WireGuard) { w.DNS = []string{"10.0.0.1"} }, ""},
 		"split default route manual": {func(w *WireGuard) { w.Peer.AllowedIPs = []string{"0.0.0.0/1", "128.0.0.0/1"} }, ""},
+		"endpoint zone":              {func(w *WireGuard) { w.Peer.Endpoint = "[fe80::1%eth0]:51820" }, "IPv6 zone"},
+		"endpoint newline":           {func(w *WireGuard) { w.Peer.Endpoint = "vpn.example.org:51820\nx=y" }, "control characters"},
 		"gateway key":                {func(w *WireGuard) { w.Peer.PublicKey = "short" }, "32 bytes"},
 	}
 	for name, tc := range cases {

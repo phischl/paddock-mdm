@@ -61,6 +61,9 @@ type Deps struct {
 	// Software is the software reconciler of Applier; New gives it the server's reachability, and its status goes
 	// into the health report after every pass (plan M13a decisions 25 and 27). Nil: no software report.
 	Software *reconcile.Software
+	// Network is the network reconciler of Applier; its WireGuard public keys go into the check-in (plan M22 decision
+	// 32). Nil: no network report.
+	Network *reconcile.Network
 	// Shield holds himmelblaud stopped around the package transactions of the reconcilers and of self-service
 	// (PDK-983); Run finishes a hold an earlier agent process left behind. Nil: no shield.
 	Shield *reconcile.NSSShield
@@ -205,6 +208,12 @@ type Agent struct {
 	lastSoftwareDigest string
 	lastSoftwareFullAt time.Time
 	softwarePending    string
+	// lastNetworkDigest and lastNetworkSentAt are the WireGuard keys the server has (plan M22 decision 32);
+	// networkPending is the digest of the keys the check-in in flight carries ("" for none) while networkInFlight.
+	lastNetworkDigest string
+	lastNetworkSentAt time.Time
+	networkPending    string
+	networkInFlight   bool
 	// diagnosticsJobs feeds the diagnostics worker, one collection at a time; diagnosticsDone returns its results to
 	// the loop (plan M12 decision 10).
 	diagnosticsJobs chan diagnosticsJob
@@ -244,13 +253,17 @@ func Load(l paths.Layout) (Deps, error) {
 	pkgSys := reconcile.Shielded{System: sys, Shield: shield}
 	inventory := &reconcile.Inventory{Sys: pkgSys, Events: events, Download: c.Download, BundlesURL: BundlesURL(cfg.ServerURL)}
 	software := &reconcile.Software{Sys: pkgSys, Events: events}
+	network := &reconcile.Network{Sys: sys, EncryptionKey: func() ([]byte, error) {
+		k, _, err := identity.LoadOrCreateGuardedEncryptionKey(l.EncryptionKey())
+		return k.Private, err
+	}}
 	integ := integrity.New(l, sys)
 	d := Deps{
 		Layout: l, Config: cfg, Trust: trust, Key: key, Client: c, Events: events, Sys: sys, Accounts: sys, Inventory: inventory,
-		Software: software, Shield: shield, Integrity: integ,
+		Software: software, Network: network, Shield: shield, Integrity: integ,
 		Applier: apply.New(pkgSys, managed, events).WithInventory(inventory).
 			WithWatch(&reconcile.Watch{Sys: sys, Events: events, Actions: actions,
-				Runs: &reconcile.UnitRuns{Sys: sys, Path: reconcile.WatchRunsRecord}}).WithSoftware(software).WithNSSShield(shield).
+				Runs: &reconcile.UnitRuns{Sys: sys, Path: reconcile.WatchRunsRecord}}).WithSoftware(software).WithNetwork(network).WithNSSShield(shield).
 			WithUnitActions(actions).WithLoginRuns(&reconcile.UnitRuns{Sys: sys, Path: reconcile.LoginRunsRecord}).WithFileGuard(integ),
 	}
 	if l.Root == "" || l.Root == "/" {
@@ -605,6 +618,7 @@ func (a *Agent) Cycle(ctx context.Context) time.Duration {
 		a.secretsKeySent = req.SecretsPublicKey
 	}
 	a.softwareDelivered()
+	a.networkDelivered()
 	if err := a.checkedIn(resp); err != nil {
 		slog.ErrorContext(ctx, "storing check-in state failed", "error", err)
 		a.setError(err.Error())
@@ -636,6 +650,7 @@ func (a *Agent) checkinRequest(ctx context.Context) protocol.CheckinRequest {
 	a.refreshHostname(ctx)
 	report := a.d.Health.Report()
 	a.softwareCheckin(ctx, &report)
+	a.networkCheckin(&report)
 	health, err := json.Marshal(report)
 	if err != nil {
 		health = nil

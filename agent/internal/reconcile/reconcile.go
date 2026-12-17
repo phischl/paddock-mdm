@@ -93,6 +93,12 @@ type System interface {
 	Dconf(ctx context.Context, args ...string) (output string, exit int, err error)
 	// UpdateCACertificates runs update-ca-certificates without arguments (plan M22 decision 11).
 	UpdateCACertificates(ctx context.Context) (output string, exit int, err error)
+	// Nmcli runs nmcli (connection reload, connection down uuid <uuid>, --wait 30 connection up uuid <uuid>, the
+	// active connections; plan M22 decisions 31 and 99).
+	Nmcli(ctx context.Context, args ...string) (stdout string, exit int, err error)
+	// WritePrivateFile writes a file like WriteFileAtomic with mode 0600, owned by root, and creates missing parents
+	// with mode 0700 (the network record and the WireGuard key files, plan M22 decisions 31 and 32).
+	WritePrivateFile(path string, data []byte) error
 	// Gpasswd runs gpasswd (-d <user> <group>).
 	Gpasswd(ctx context.Context, args ...string) (output string, exit int, err error)
 	// Rename renames a file within the file system (rename(2)).
