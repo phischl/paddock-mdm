@@ -465,6 +465,9 @@ func ensureNetwork(ctx context.Context, p *env.Portal, s *seed) error {
 			s.NetworkIDs[kind] = out.ID
 			say("network %s: %s", kind, out.ID)
 		case http.StatusConflict:
+			if res.ProblemCode() != "name_taken" {
+				return "", fmt.Errorf("POST %s: HTTP 409 (%s), want name_taken", path, res.ProblemCode())
+			}
 			if s.NetworkIDs[kind] == "" {
 				return "", fmt.Errorf("POST %s: HTTP 409 and no ID in the seed", path)
 			}

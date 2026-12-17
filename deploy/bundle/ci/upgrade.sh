@@ -261,7 +261,21 @@ config_secrets_key_present() {
 # (without a secret) apply to, got its bundle without the network section and one agent_too_old compile warning for
 # each of them (plan M22 decision 104). The previous release's simulator decodes a bundle with its own schema, so the
 # warnings are the evidence that the section was left out.
-old_agent_warned() { probe_env "$UPGRADEPROBE" network-warnings --state "$W/seed"; }
+old_agent_warned() {
+  if ! prev_lacks_network "$prev_version"; then
+    echo "old_agent_warned skipped: previous release already ships network profiles"
+    return 0
+  fi
+  probe_env "$UPGRADEPROBE" network-warnings --state "$W/seed"
+}
+# prev_lacks_network <version>: succeeds for a previous release before 0.1.0-alpha.13, whose agent gets no network
+# section; from alpha.13 on the agent receives the profiles and no agent_too_old warning is due.
+prev_lacks_network() {
+  case "$1" in
+    0.1.0-alpha.[0-9] | 0.1.0-alpha.1[0-2]) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
 # compiler_acl_current: the candidate's Valkey enforces its own ACL (PDK-1328a). The entrypoint renders the ACL only at
 # container start, so a container that was not recreated keeps the previous release's rules and the new time-ticket
@@ -501,7 +515,9 @@ upgraded_probes() {
     echo "upgrade: the escrow reveal is skipped (UPGRADE_SKIP_REVEAL=1); it must run before a release tag" >&2
     annotate warning "escrow reveal skipped (UPGRADE_SKIP_REVEAL=1)"
   fi
-  seeded "$3" --touch "$4" --network "${reveal[@]}"
+  network_opt=()
+  if prev_lacks_network "$prev_version"; then network_opt=(--network); fi
+  seeded "$3" --touch "$4" "${network_opt[@]}" "${reveal[@]}"
   step "$1.3 $2: the device of v$prev_version"
   device_checks_in "$W/bin/upgradesim-prev" "$4"
   old_agent_warned
