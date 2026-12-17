@@ -51,10 +51,12 @@ new_bundle() {
   cp "$here/../compose/scripts/upgrade-check.sh" "$1/scripts/upgrade-check.sh"
   cp "$here/../compose/scripts/pg-upgrade.sh" "$1/scripts/pg-upgrade.sh"
 }
-# old_bundle <dir>: a writable copy of the old fixture.
+# old_bundle <dir>: a writable copy of the old fixture, with this tree's restore.sh as a real old bundle ships it (the
+# item "backup schema history" reads it; the read-only fixture itself has none).
 old_bundle() {
-  mkdir -p "$1"
+  mkdir -p "$1/scripts"
   cp -a "$fixtures/old/." "$1/"
+  cp "$here/../compose/scripts/restore.sh" "$1/scripts/restore.sh"
 }
 tree_sum() { (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum); }
 
@@ -104,6 +106,7 @@ if [[ "$before" == "$after" ]]; then pass "the command wrote nothing into either
 
 has "old bundle verified PASS" '^PASS +old bundle verified'
 has "versions adjacent PASS" '^PASS +versions adjacent +0.1.0-alpha.8 is the release directly before 0.1.0-alpha.9'
+has "backup schema history FAIL without scripts/restore.sh" '^FAIL +backup schema history +0.1.0-alpha.8 predates the backup schema history: .*upgrade through 0.1.0-alpha.12 first$'
 has "release notes PASS with the lines" '^PASS +release notes +Upgrade: from 0.1.0-alpha.8: automatic; Agents: supports'
 has "env FAIL names the key and its comment" '^FAIL +env +add to .env before the upgrade: PADDOCK_SMTP_HOST \(The new mail relay of the notifier\. It must accept TLS\.\)'
 hasnt "env does not list keys with a default" 'PADDOCK_LOG_LEVEL \('
@@ -129,6 +132,9 @@ if [[ "$(head -c 10 <<<"$out")" == '{"items":[' && "$out" == *',"exit":1}' ]] &&
   grep -q '"name":"env","status":"FAIL","detail":"add to .env' <<<"$out"; then pass "--json document"; else
   fail "--json document: $out"
 fi
+if grep -qE '"name":"versions adjacent","status":"[A-Z]+","detail":"[^"]*"\},\{"name":"backup schema history","status":"FAIL","detail":"0\.1\.0-alpha\.8 predates' <<<"$out"; then
+  pass "--json has backup schema history directly after versions adjacent"
+else fail "--json item order: $out"; fi
 
 # Old .env complete, plus an unknown key (env WARN; a key an earlier release retired counts as unknown) and a key
 # this release retired (env INFO), no FAIL left except the generated secrets (provided here).
@@ -147,6 +153,7 @@ has "a set key whose default this release changed is a WARN" '^WARN +env +change
 hasnt "a default an earlier release changed is not reported" 'default of .*PADDOCK_LOG_LEVEL'
 has "secrets PASS" '^PASS +secrets '
 has "auto-unseal with shares PASS" '^PASS +openbao unseal path'
+has "backup schema history PASS with the marker in restore.sh" '^PASS +backup schema history +0.1.0-alpha.8 records the schema history in the backup set: it survives a rollback$'
 has "table ends with no FAIL" 'upgrade check: no FAIL'
 run 0 "--json without FAIL" "$work/old2" --json
 if [[ "$out" == *',"exit":0}' ]]; then pass "--json exit 0"; else fail "--json exit: $out"; fi
@@ -162,6 +169,21 @@ out="$(cd "$work/new" && ./paddock upgrade-check "$work/oldlab" 2>&1)" || true
 has "a lab's changed default points at lab-install.md" \
   '^WARN +env +changed default on a lab: this release changed what PADDOCK_CHANGED_SETTING PADDOCK_EDGE_TRUSTED_PROXIES must name; do not remove the lines, set each again as docs/operations/lab-install.md sections 4 and 5'
 hasnt "a lab is not told to remove the line" 'remove the line to take the new default'
+has "backup schema history n/a on a lab without backups" '^INFO +backup schema history +n/a: this lab host takes no backups$'
+printf 'PADDOCK_LAB_BACKUP=yes\n' >>"$work/oldlab/.env"
+out="$(cd "$work/new" && ./paddock upgrade-check "$work/oldlab" 2>&1)" || true
+has "backup schema history PASS on a lab with backups" '^PASS +backup schema history +0.1.0-alpha.8 records the schema history'
+
+# The old release's restore.sh lacks the preflight of the schema history: the item fails and names the release to
+# upgrade through; everything else of the complete installation passes.
+old_bundle "$work/oldsh"
+cp -a "$work/old2/.secrets" "$work/oldsh/"
+cp "$work/old2/.env" "$work/oldsh/.env"
+grep -vF 'schema.exact' "$here/../compose/scripts/restore.sh" >"$work/oldsh/scripts/restore.sh"
+run 1 "old restore.sh without the schema history" "$work/oldsh"
+has "backup schema history FAIL names 0.1.0-alpha.12" '^FAIL +backup schema history +0.1.0-alpha.8 predates the backup schema history: after a rollback to it the backup set would no longer record which schema ran when; upgrade through 0.1.0-alpha.12 first$'
+has "the only FAIL is the schema history" '^FAIL +backup schema history'
+hasnt "no other FAIL" '^FAIL +(old bundle verified|versions adjacent|env|secrets|disk|images pullable|server report) '
 
 # Adjacency: a two-step jump names the intermediate release; a newer or equal old version fails.
 old_bundle "$work/old3"
@@ -227,6 +249,7 @@ sed -i 's/^PADDOCK_HOST=.*/PADDOCK_HOST=audit/' "$work/old5/.env"
 run 1 "audit host" "$work/old5"
 has "server report n/a on audit" '^INFO +server report +n/a on the audit host'
 has "unseal path n/a on audit" '^INFO +openbao unseal path +n/a on the audit host'
+has "backup schema history n/a on audit" '^INFO +backup schema history +n/a on the audit host: it runs no backup role$'
 if [[ ! -s "$work/compose.log" ]]; then pass "the audit host's stack is not asked for a report"; else fail "compose log: $(cat "$work/compose.log")"; fi
 
 # The PostgreSQL major upgrade (plan M23 decision 11): rows only when POSTGRES_IMAGE's major changes; FAIL below

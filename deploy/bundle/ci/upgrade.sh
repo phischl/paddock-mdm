@@ -17,9 +17,12 @@
 #       assert-buckets.sh, checksums only);
 #    5  probes: the hosts, the hardening, every seeded object with its ID, the audit count, the chain verification, the
 #       API token, the escrowed password revealed with a step-up, the old device's check-in and events, a new device;
+#       5.5 the candidate's backup role recorded its schema as the set's newest (plan M19 amendment 2026-12-15 a);
 #    6  ./paddock rollback --yes on the control plane (the backup key on stdin), then on the audit host (the
 #       candidate's audit writer reads what the previous control plane sends, never the other way round);
-#    7  probes on the previous release: the pre-upgrade set;
+#    7  probes on the previous release: the pre-upgrade set; 7.3 the backup schema history read with the previous
+#       release's bundle after a backup of its own: the rollback point reports the previous schema, the point at
+#       which the candidate ran the candidate's, both exact, and the previous schema is the newest;
 #       After a candidate that moves POSTGRES_IMAGE to the next major (plan M23 decision 15): 4.4 both Paddock clusters
 #       on it and Authentik's on its pin, 7.4 the previous release on the kept clusters with the new major's
 #       rolled-back directory and one backup of its own, 8.5 the new major again beside that directory; in 4.4, 7.4
@@ -28,7 +31,9 @@
 #       .env and .secrets/ again, carries the raised high-water file into the bundle-seq/ its release handed to uid 999
 #       (PDK-980) and takes its own pre-upgrade backup (rollback.sh); the object store is planted again (the rollback
 #       restores no RustFS user or policy) and the bucket bootstrap is asserted as in step 4;
-#    9  the probes of step 5 on the release upgraded again;
+#    9  the probes of step 5 on the release upgraded again; 9.5 the backup schema history read with the candidate's
+#       bundle: the points of 7.3 report the same, the point after the rollback the previous schema, and the
+#       candidate's schema is the newest again;
 #   10  restore drill, backup: a confirmed backup key, the local target, ./paddock backup now --label ci --wait;
 #   11  restore drill, loss and restore: ./paddock down --volumes, ./paddock secrets, ./paddock restore --from --at;
 #   12  probes again.
@@ -503,6 +508,55 @@ upgraded_probes() {
   if [[ -n "$agent_artifacts" ]]; then smoke_agent_release "$agent_artifacts"; fi
 }
 
+# --- the backup schema history (plan M19 amendment 2026-12-15 a point 3, PDK-1197) -------------------------------------
+# Steps 5.5, 7.3 and 9.5 read one backup set with the candidate's bundle and the previous release's: a manifest that
+# release N cannot parse would make it start a new history, and the abandoned period would report the old schema.
+
+# set_schema [<at>]: the schema.* lines of the set's manifest through the bundle of CP_DIR (use_prev / use_cand), read
+# as upgrade.sh's ug_set_schema reads them; with <at>, for that point in time (also schema.exact).
+set_schema() {
+  local out at_arg=()
+  if [[ -n "${1:-}" ]]; then at_arg=(--at "$1"); fi
+  out="$(cp_paddock compose --profile paddock run --rm --no-deps -T -e PADDOCK_LOG_LEVEL=error paddock-backup \
+    backup manifest "${at_arg[@]}" /backup-repo </dev/null)" || return 1
+  grep '^schema\.' <<<"$out"
+}
+
+# bundle_schema: the Paddock schema version the bundle of CP_DIR embeds (its `migrate --version` line `paddock <n>`).
+bundle_schema() {
+  local out n
+  out="$(cp_paddock compose --profile paddock run --rm --no-deps -T -e PADDOCK_LOG_LEVEL=error paddock-backup \
+    migrate --version </dev/null)" || fail "migrate --version failed in $CP_DIR: $out"
+  n="$(sed -n 's/^paddock \([0-9][0-9]*\)$/\1/p' <<<"$out" | head -n 1)"
+  [[ -n "$n" ]] || fail "migrate --version in $CP_DIR named no Paddock schema: $out"
+  echo "$n"
+}
+
+# newest_schema_is <n>: polls set_schema every 5 s, at most WAIT_TIMEOUT seconds, until the set's newest Paddock
+# schema is <n>: the running release's backup role has written the manifest.
+newest_schema_is() {
+  local out="" i
+  for ((i = 0; i < (WAIT_TIMEOUT + 4) / 5; i++)); do
+    out="$(set_schema 2>&1)" || true
+    if grep -qx "schema\.paddock=$1" <<<"$out"; then
+      echo "backup set: newest schema paddock=$1"
+      return 0
+    fi
+    sleep 5
+  done
+  fail "the backup set's newest schema is not paddock=$1 within $WAIT_TIMEOUT s; last read: $(tr '\n' ' ' <<<"$out")"
+}
+
+# schema_at_is <at> <n>: the set reports the Paddock schema <n> at <at>, and knows it (schema.exact=true).
+schema_at_is() {
+  local out
+  out="$(set_schema "$1" 2>&1)" || fail "backup manifest --at $1 failed in $CP_DIR: $(tr '\n' ' ' <<<"$out")"
+  if ! grep -qx "schema\.paddock=$2" <<<"$out" || ! grep -qx 'schema\.exact=true' <<<"$out"; then
+    fail "the backup set at $1 does not report schema.paddock=$2 with schema.exact=true: $(tr '\n' ' ' <<<"$out")"
+  fi
+  echo "backup set at $1: schema paddock=$2, exact"
+}
+
 # install_traps: finish on every exit. A TERM (the workflow's timeout) or an INT exits non-zero through finish, which
 # collects the logs; without these traps bash would run finish with the status 0 of the interrupted command and report
 # a pass.
@@ -544,6 +598,7 @@ step "1.8 previous: probes"
 hosts_healthy
 smoke_agent_release "$(prev_artifacts_staged "$prev_artifacts")"
 start_unsealer
+prev_schema="$(bundle_schema)"
 
 # --- 2 seed ----------------------------------------------------------------------------------------------------------
 step "2 seed"
@@ -592,6 +647,13 @@ fi
 
 # --- 5 probes --------------------------------------------------------------------------------------------------------
 upgraded_probes 5 probes upgraded "phase=upgraded"
+step "5.5 probes: the backup role recorded the candidate's schema"
+use_cand
+cand_schema="$(bundle_schema)"
+newest_schema_is "$cand_schema"
+history_pre_at="$(sed -n 's/^at=//p' "$W/cand/cp/.upgrade-rollback" | tail -n 1)"
+[[ -n "$history_pre_at" ]] || fail "the control plane's .upgrade-rollback records no at= line"
+history_new_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # --- 6 rollback ------------------------------------------------------------------------------------------------------
 step "6.1 rollback: control plane"
@@ -615,6 +677,14 @@ if [[ "$pg_prev" != "$pg_cand" ]]; then
   pg_rolled_back_kept "$pg_cand"
   backup_and_mirror ci-after-rollback "$ci_installation" >/dev/null
 fi
+step "7.3 previous again: the backup schema history"
+use_prev
+# Without a major change block 7 takes no backup of its own; the history needs one by the previous release.
+if [[ "$pg_prev" == "$pg_cand" ]]; then cp_paddock backup now --label history --wait </dev/null; fi
+newest_schema_is "$prev_schema"
+schema_at_is "$history_pre_at" "$prev_schema"
+schema_at_is "$history_new_at" "$cand_schema"
+history_back_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # --- 8 upgrade again -------------------------------------------------------------------------------------------------
 prev_hw="$(prev_high_water)"
@@ -630,6 +700,12 @@ fi
 
 # --- 9 probes after the upgrade again --------------------------------------------------------------------------------
 upgraded_probes 9 "probes after the upgrade again" upgraded-again "phase=upgraded-again"
+step "9.5 upgrade-again: the backup schema history"
+use_cand
+newest_schema_is "$cand_schema"
+schema_at_is "$history_pre_at" "$prev_schema"
+schema_at_is "$history_new_at" "$cand_schema"
+schema_at_is "$history_back_at" "$prev_schema"
 
 # --- 10 restore drill: backup ----------------------------------------------------------------------------------------
 step "10 restore drill: backup"
