@@ -121,8 +121,21 @@ if backups && [[ -n "$(compose ps -q --status running postgres </dev/null 2>/dev
     die "the spool of stanza paddock could not be pushed (does the backup role run? start the stack as it was, then make pg-upgrade again); nothing was changed"
   }
 fi
-echo "+ compose stop -t $PGU_STOP_S (every service; no container, network or volume is removed)"
-compose --profile '*' stop -t "$PGU_STOP_S" </dev/null || die "cannot stop the stack; nothing was changed"
+# Only the PostgreSQL clusters get PGU_STOP_S for their shutdown checkpoint; every other service stops first with
+# Docker's default, as in production: a service that ignored TERM held the whole stop for PGU_STOP_S (PDK-1414).
+services="$(compose --profile '*' config --services </dev/null)" || die "cannot list the services; nothing was changed"
+clusters=() rest=()
+for s in $services; do
+  case "$s" in
+    postgres | audit-postgres | authentik-postgres) clusters+=("$s") ;;
+    *) rest+=("$s") ;;
+  esac
+done
+echo "+ compose stop (every service but the clusters; no container, network or volume is removed)"
+((${#rest[@]} == 0)) || compose --profile '*' stop "${rest[@]}" </dev/null || die "cannot stop the stack; nothing was changed"
+echo "+ compose stop -t $PGU_STOP_S ${clusters[*]}"
+((${#clusters[@]} == 0)) || compose --profile '*' stop -t "$PGU_STOP_S" "${clusters[@]}" </dev/null ||
+  die "cannot stop the stack; nothing was changed"
 
 for mode in check upgrade; do
   done_lines=()

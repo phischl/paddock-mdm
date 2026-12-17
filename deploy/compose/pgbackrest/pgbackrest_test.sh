@@ -3,7 +3,7 @@
 # built by `make image-pgbackrest`): two containers that share the lock path on a volume cannot back up the same stanza
 # at once (the second exits 50, and flock(1) sees the lock), `verify --output=text --verbose` reports a backup set with a missing file as
 # "status: error" while its exit code stays 0; and run.sh on the local posix repository (plan M15 decision 17): serve
-# waits without the key file, refuses a repository that holds the stanza for another cluster until its
+# waits without the key file, ends on TERM at once (waiting or idle, exit 143, PDK-1414), refuses a repository that holds the stanza for another cluster until its
 # `stanza-upgrade` runs, verifies the whole stanza after a full backup and writes verify-ok (the new backup alone when
 # the whole verify does not finish in time, then verify-ok stays), starts a new stanza with a full backup at once
 # (with --start-fast, a scheduled full without) when schedule.env names a new key's path, `restore` passes --at and --repo-path to pgBackRest, and `verify` writes
@@ -195,6 +195,17 @@ wait_log() {
   return 1
 }
 
+# stop_serve: `docker stop -t 30` of the serve container; prints the milliseconds it took and the container's exit code.
+# serve is PID 1 and must end on TERM by itself instead of being killed at the end of the grace period (PDK-1414).
+stop_serve() {
+  local t0 t1
+  t0="$(date +%s%N)"
+  docker stop -t 30 "$id-serve" >/dev/null
+  t1="$(date +%s%N)"
+  echo "$(((t1 - t0) / 1000000)) $(docker inspect -f '{{.State.ExitCode}}' "$id-serve")"
+}
+stopped_fast() { read -r ms code <<<"$1"; ((ms <= 3000 && code == 143)) && echo 0 || echo 1; }
+
 docker run -d --name "$id-serve" "${run_sh_args[@]}" serve >/dev/null
 rc=0
 wait_log "$id-serve" "waiting for the backup key" 30 || rc=1
@@ -205,8 +216,12 @@ check "serve logs the wait once, not every round" \
 marker=0
 docker run --rm --entrypoint test -v "$id-state2:/state" "$image" -e /state/repo-path || marker=$?
 check "without the key serve touches no repository" "$([[ $marker != 0 ]] && echo 0 || echo 1)"
+stopped="$(stop_serve)"
+check "serve waiting for the key ends on TERM within 3 s with 143 (ms exit: $stopped)" "$(stopped_fast "$stopped")"
+docker rm -f "$id-serve" >/dev/null
 
 runtime "$old_path" 86400
+docker run -d --name "$id-serve" "${run_sh_args[@]}" serve >/dev/null
 refused=1
 wait_log "$id-serve" "holds stanza test for another cluster" 60 && refused=0
 for _ in $(seq 1 30); do
@@ -314,6 +329,14 @@ check "a request made while a full ran gets a full that starts after it" "$answe
 backups="$(docker run --rm --entrypoint cat -v "$id-rec:/rec" "$image" /rec/backup-args 2>/dev/null || true)"
 check "a requested full passes --start-fast (decisions-alpha13 M25)" \
   "$(tail -n 1 <<<"$backups" | grep -q -- '--type=full --start-fast' && echo 0 || echo 1)"
+# With the key and no full due serve idles between rounds; a stop there ends at once as well.
+docker run -d --name "$id-serve" "${rec_args[@]}" serve >/dev/null
+sleep 5
+stopped="$(stop_serve)"
+docker rm -f "$id-serve" >/dev/null
+idle="$(docker run --rm --entrypoint cat -v "$id-rec:/rec" "$image" /rec/backup-args 2>/dev/null || true)"
+check "serve idling with the key ends on TERM within 3 s with 143 (ms exit: $stopped)" "$(stopped_fast "$stopped")"
+check "... without a backup in between" "$([[ "$idle" == "$backups" ]] && echo 0 || echo 1)"
 
 # restore --at and --repo-path: a pgbackrest earlier in PATH records what run.sh passes and plays an archive without
 # further segments.
