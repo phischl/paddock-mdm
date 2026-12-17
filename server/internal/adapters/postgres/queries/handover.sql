@@ -2,9 +2,9 @@
 
 -- name: InsertDeviceHandover :one
 INSERT INTO device_handover (id, organization_id, device_id, previous_owners, new_owners, reason,
-  moved_login_assignments, rotated_local_admin, created_by, created_by_name)
+  moved_login_assignments, rotated_local_admin, rotated_vpn_keys, created_by, created_by_name)
 VALUES (@id, @organization_id, @device_id, @previous_owners, @new_owners, @reason, @moved_login_assignments,
-  @rotated_local_admin, @created_by, @created_by_name)
+  @rotated_local_admin, @rotated_vpn_keys, @created_by, @created_by_name)
 RETURNING *;
 
 -- name: GetDeviceHandover :one
