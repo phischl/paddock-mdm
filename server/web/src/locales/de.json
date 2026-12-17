@@ -165,6 +165,9 @@
     "stepUpChip": "Bestätigt bis {time}"
   },
   "nav": {
+    "network": "Netzwerk",
+    "secrets": "Geheimnisse",
+    "desktop": "Desktop-Richtlinie",
     "deviceGroups": "Gerätegruppen",
     "diagnostics": "Diagnose",
     "audit": "Audit-Protokoll",
@@ -319,6 +322,11 @@
     }
   },
   "validation": {
+    "resourceName": "Kleinbuchstaben, Ziffern und Bindestriche, 1 bis 63 Zeichen, beginnend mit einem Buchstaben oder einer Ziffer.",
+    "fileTooLarge": "Die Datei ist größer als 512 KiB, die Obergrenze einer verwalteten Datei.",
+    "fileMissing": "Wählen Sie eine Datei zum Hochladen.",
+    "triggersTooMany": "Eine Datei löst höchstens vier Aktionen aus.",
+    "triggerUnitInvalid": "Nenne eine Service-Unit, zum Beispiel nginx.service.",
     "nameRequired": "Geben Sie einen Namen ein.",
     "nameTooLong": "Der Name darf höchstens 100 Zeichen lang sein.",
     "descriptionTooLong": "Die Beschreibung darf höchstens 1000 Zeichen lang sein.",
@@ -1044,6 +1052,18 @@
     "back": "Zur Startseite"
   },
   "devices": {
+    "carriesSecret": "Geräte, deren Konfiguration das Geheimnis {name} noch nennt",
+    "carriesCA": "Geräte, deren Konfiguration das CA-Zertifikat {name} noch trägt",
+    "secretFilter": "Konfigurationsgeheimnis",
+    "caFilter": "CA-Zertifikat",
+    "vpnBlock": {
+      "blocked": "Der VPN-Zugang ist gesperrt: Eine Sperr- oder Löschanforderung dieses Geräts hält es aus jedem WireGuard-Profil heraus.",
+      "action": "VPN-Zugang wiederherstellen",
+      "title": "VPN-Zugang von {hostname} wiederherstellen?",
+      "confirm": "Die abgeschlossene Sperr- oder Löschanforderung sperrt das Gerät nicht mehr, und jedes WireGuard-Profil fordert vom Gerät einen neuen Schlüssel an.",
+      "done": "VPN-Zugang wiederhergestellt. {peers, plural, one {Ein Profil erneuert seinen Schlüssel.} other {{peers, number} Profile erneuern ihre Schlüssel.}}",
+      "invalidState": "Der VPN-Zugang kann jetzt nicht wiederhergestellt werden: Eine Sperrung oder Löschung dieses Geräts läuft noch, eine Löschung wurde bestätigt (das Gerät kehrt nur durch eine neue Registrierung zurück), oder nichts sperrt seinen VPN-Zugang."
+    },
     "updateAgent": {
       "label": "Agent jetzt aktualisieren",
       "title": "Agent jetzt aktualisieren",
@@ -1078,6 +1098,8 @@
       "none": "Kein Besitzer zugewiesen."
     },
     "handover": {
+      "rotateVpn": "Neue VPN-Schlüssel",
+      "rotateVpnHint": "Jedes WireGuard-Profil des Geräts braucht einen neuen Schlüssel; die alten Schlüssel verlassen die Listen der Gateways sofort.",
       "title": "Übergaben",
       "action": "Übergeben",
       "notice": "Paddock ändert, wem dieses Gerät gehört und wer sich anmelden darf. Auf dem Gerät wird nichts gelöscht: Die Dateien des bisherigen Nutzers bleiben auf der Festplatte, und der bisherige Nutzer kennt weiterhin die Boot-PIN. Wenn der neue Nutzer die Daten des bisherigen nicht erreichen darf, installieren Sie das Gerät stattdessen neu.",
@@ -2347,6 +2369,32 @@
     }
   },
   "managedFiles": {
+    "encoding": {
+      "label": "Inhalt",
+      "hint": "Text wird hier bearbeitet; eine hochgeladene Datei wird unverändert gespeichert, zum Beispiel ein Zertifikat im DER-Format oder ein Schlüsselbund.",
+      "text": "Text",
+      "base64": "Hochgeladene Datei"
+    },
+    "upload": {
+      "label": "Datei",
+      "hint": "Höchstens {max, number} KiB. Der Browser liest die Datei und sendet sie beim Speichern.",
+      "size": "{name}: {bytes, number} Byte"
+    },
+    "triggers": {
+      "title": "Nach einer Änderung",
+      "kinds": {
+        "systemd_daemon_reload": "systemd-Konfiguration neu laden",
+        "update_ca_certificates": "Zertifikatsspeicher neu aufbauen (update-ca-certificates)",
+        "dconf_update": "dconf-Datenbank aktualisieren",
+        "reload_unit": "Dienst neu laden",
+        "restart_unit": "Dienst neu starten"
+      },
+      "unit": "Service-Unit",
+      "unitHint": "Zum Beispiel nginx.service. Sitzungs- und systemkritische Units werden abgelehnt.",
+      "hint": "Das Gerät führt jede gewählte Aktion einmal aus, nachdem die Datei angelegt, geändert oder entfernt wurde."
+    },
+    "caUntrusted": "Dieses Zertifikat wird geschrieben, aber nicht vertraut: Ohne „Zertifikatsspeicher neu aufbauen“ übernimmt das Gerät es nicht.",
+    "tierNote": "Eine hochgeladene Datei, eine Datei mit Aktionen und ein Zertifikat unter dem CA-Verzeichnis brauchen einen Organisationsadministrator und eine frische Identitätsbestätigung.",
     "tier": {
       "ordinary": "Gewöhnlich",
       "sensitive": "Sensibel",
@@ -2916,6 +2964,9 @@
     }
   },
   "attention": {
+    "details": {
+      "bundle_too_large": "{bytes, number} Byte"
+    },
     "title": "Handlungsbedarf",
     "summary": "Geräte, die einen Administrator brauchen, nach Gerät gruppiert mit ihren offenen Befunden. Öffnen Sie das Gerät, um es außer Betrieb zu nehmen, zu sperren oder freizugeben.",
     "kind": "Befund",
@@ -4188,6 +4239,15 @@
       "code": "Hinweis",
       "openEntry": "Anwendung öffnen",
       "codes": {
+        "agent_too_old": "Agent zu alt",
+        "secrets_unsupported": "Kein Geräteschlüssel",
+        "secrets_key_invalid": "Geräteschlüssel unbrauchbar",
+        "secrets_unavailable": "Geheimnis nicht verfügbar",
+        "secrets_truncated": "Zu viele Geheimnisse",
+        "secrets_carried": "Älteres Netzwerkprofil",
+        "address_pool_exhausted": "Adressbereich erschöpft",
+        "network_profile_conflict": "Netzwerkprofil-Konflikt",
+        "network_ca_missing": "CA-Zertifikat fehlt",
         "audience_truncated": "Zu viele Benutzer angeboten",
         "flatpak_forbidden": "Flatpak verboten",
         "flatpak_users_truncated": "Zu viele Benutzer als Ziel",
@@ -4195,6 +4255,15 @@
         "unit_refused": "Verwaltete Unit abgelehnt"
       },
       "text": {
+        "agent_too_old": "{resource} fehlt auf diesem Gerät: Es braucht Agent {required_version} oder neuer.",
+        "secrets_unsupported": "{resource_id} fehlt auf diesem Gerät: Das Gerät hat noch keinen Verschlüsselungsschlüssel gemeldet, deshalb können seine Geheimnisse nicht für es versiegelt werden.",
+        "secrets_key_invalid": "{resource_id} fehlt auf diesem Gerät: Seine Geheimnisse können nicht für den gemeldeten Schlüssel des Geräts versiegelt werden.",
+        "secrets_unavailable": "{resource_id} fehlt auf diesem Gerät: Ein Geheimnis, das es nennt, kann zum Versiegeln nicht gelesen werden.",
+        "secrets_truncated": "{resource_id} fehlt auf diesem Gerät: Seine Ressourcen nennen mehr Geheimnisse, als eine Konfiguration trägt.",
+        "secrets_carried": "{resource_id} bleibt auf diesem Gerät in seiner früheren Fassung: {reason, select, key_changed {das Gerät hat seinen Schlüssel ersetzt und kann den früheren Wert erst öffnen, wenn ein neuer für es versiegelt ist} secrets_unsupported {das Gerät hat keinen Verschlüsselungsschlüssel gemeldet} secrets_key_invalid {seine Geheimnisse können nicht für den Geräteschlüssel versiegelt werden} secrets_unavailable {ein Geheimnis, das es nennt, kann zum Versiegeln nicht gelesen werden} other {seine Geheimnisse können nicht versiegelt werden}}. Reparieren Sie das Gerät (Schlüssel oder Agent), oder entfernen Sie das Profil oder nehmen Sie das Gerät aus seiner Zielgruppe.",
+        "address_pool_exhausted": "Der Adressbereich des WireGuard-Profils {profile_id} hat keine freie Adresse für dieses Gerät.",
+        "network_profile_conflict": "Mehrere Gerätegruppen dieses Geräts definieren ein Netzwerkelement gleichen Namens ({kind}); es gilt das mit der kleinsten ID: {resource_id}.",
+        "network_ca_missing": "{resource_id} fehlt auf diesem Gerät: Das CA-Zertifikat, das es nennt, gilt für das Gerät nicht.",
         "audience_truncated": "Die Anwendung wird auf diesem Gerät {users} Benutzern angeboten; die Konfiguration enthält die ersten {kept} nach Benutzernamen, den übrigen wird sie nicht angeboten.",
         "flatpak_forbidden": "{flatpak_ref} fehlt auf diesem Gerät, weil eine Zuweisung Flatpak dort verbietet oder deinstalliert.",
         "flatpak_users_truncated": "{flatpak_ref} hat auf diesem Gerät {users} Benutzer als Ziel; die Konfiguration enthält die ersten {kept} nach Benutzernamen.",
@@ -4496,5 +4565,242 @@
     "notice": "Mit der Vier-Augen-Freigabe wird eine Änderung, die Administratorrechte auf Geräten gewährt oder eine sensible Datei schreibt, erst wirksam, wenn ein zweiter Organisationsadministrator zugestimmt hat. Anträge laufen nach 7 Tagen ab. Verliert Ihre Organisation ihren zweiten Administrator, kann der Plattformbetreiber die Freigabe ausschalten.",
     "readOnly": "Nur Organisationsadministratoren können diese Einstellung ändern.",
     "saved": "Gespeichert."
+  },
+  "desktop": {
+    "title": "Desktop-Richtlinie",
+    "intro": "Bildschirmsperre, Wechseldatenträger und Datenschutz-Einstellungen des GNOME-Desktops auf den Geräten der Organisation. Ein Gerät übernimmt den strengsten Wert dieser Richtlinie und der Abweichungen seiner Gerätegruppen; eine Einstellung wirkt ab der nächsten Anmeldung des Benutzers.",
+    "legend": "GNOME-Desktop",
+    "enabled": "Desktop verwalten",
+    "enabledHint": "Aus: Paddock überlässt die Desktop-Einstellungen dem Gerät.",
+    "fields": {
+      "idle_lock_minutes": "Bildschirm nach Inaktivität sperren",
+      "lock_on_suspend": "Bildschirm beim Ruhezustand sperren",
+      "hide_lock_screen_notifications": "Benachrichtigungen auf dem Sperrbildschirm ausblenden",
+      "disable_automount": "Wechseldatenträger nicht automatisch einbinden",
+      "removable_media_read_only": "Wechseldatenträger nur lesbar",
+      "disable_location": "Ortungsdienste aus",
+      "disable_telemetry": "Problem- und Nutzungsberichte aus",
+      "hide_user_list": "Benutzerliste auf dem Anmeldebildschirm ausblenden"
+    },
+    "notices": {
+      "idle_lock_minutes": "Der Benutzer merkt: Nach so vielen Minuten ohne Eingabe sperrt sich der Bildschirm und fragt nach dem Passwort. Leer überlässt die Sperre dem Benutzer.",
+      "lock_on_suspend": "Der Benutzer merkt: Nach dem Zuklappen oder dem Ruhezustand fragt das Gerät nach dem Passwort.",
+      "hide_lock_screen_notifications": "Der Benutzer merkt: Der Sperrbildschirm zeigt keine Nachrichteninhalte.",
+      "disable_automount": "Der Benutzer merkt: Ein USB-Stick erscheint in der Dateiverwaltung, öffnet sich aber erst per Klick, und nichts startet von selbst.",
+      "removable_media_read_only": "Der Benutzer merkt: Dateien auf USB-Sticks und Speicherkarten lassen sich lesen, aber nicht speichern oder löschen.",
+      "disable_location": "Der Benutzer merkt: Karten, Wetter und Zeitzone finden den Standort nicht mehr von selbst.",
+      "disable_telemetry": "Der Benutzer merkt nichts: GNOME sendet keine Problem- und Nutzungsberichte mehr.",
+      "hide_user_list": "Der Benutzer merkt: Der Anmeldebildschirm fragt nach dem Benutzernamen, statt Konten aufzulisten."
+    },
+    "idleLockRange": "Zwischen {min} und {max} Minuten, oder leer.",
+    "groupsHint": "Eine Gerätegruppe kann diese Richtlinie in ihren Einstellungen abweichend festlegen; es gilt der strengste Wert aller zutreffenden Richtlinien.",
+    "readOnly": "Nur Organisationsadministratoren und Operatoren können die Desktop-Richtlinie ändern.",
+    "saved": "Desktop-Richtlinie gespeichert. Sie wirkt ab der nächsten Anmeldung der Benutzer.",
+    "group": {
+      "title": "Desktop-Richtlinie",
+      "override": "Eigene Desktop-Richtlinie für diese Gruppe",
+      "hint": "Die Geräte der Gruppe übernehmen den strengsten Wert aus der Richtlinie der Organisation und den Richtlinien ihrer Gruppen."
+    }
+  },
+  "secrets": {
+    "title": "Geheimnisse",
+    "intro": "WLAN-Passphrasen und vorinstallierte VPN-Schlüssel, die Netzwerkprofile nennen. Ein Wert lässt sich eingeben und ersetzen, nie lesen: Der Server hält ihn verschlüsselt und liefert ihn für den eigenen Schlüssel jedes Geräts versiegelt aus.",
+    "create": "Geheimnis hinzufügen",
+    "createTitle": "Geheimnis hinzufügen",
+    "replace": "Wert ersetzen",
+    "replaceTitle": "Wert von {name} ersetzen",
+    "replaceLabel": "Wert ersetzen: {name}",
+    "created": "Geheimnis {name} hinzugefügt.",
+    "replaced": "Der Wert von {name} wurde ersetzt; die Geräte erhalten ihn mit ihrer nächsten Konfiguration.",
+    "version": "Version",
+    "replacedAt": "Wert ersetzt",
+    "value": "Wert",
+    "valueHint": "Wird nie wieder angezeigt. 1 bis 4096 Byte.",
+    "valueInvalid": "Geben Sie einen Wert von 1 bis 4096 Byte ein.",
+    "nameHint": "Kleinbuchstaben, Ziffern und Bindestriche.",
+    "nameTaken": "Ein Geheimnis mit diesem Namen gibt es bereits.",
+    "reenter": "Ihre Identität ist bestätigt. Der Wert wird während der Bestätigung nie aufbewahrt; geben Sie ihn deshalb erneut ein und speichern Sie.",
+    "deleteTitle": "Geheimnis löschen",
+    "deleteConfirm": "Das Geheimnis {name} löschen? Die Geräte verlieren die daraus versiegelten Werte.",
+    "inUseProfile": "Das Geheimnis {name} wird noch von einem Netzwerkprofil genannt. Wählen Sie in diesem Profil zuerst ein anderes Geheimnis.",
+    "empty": {
+      "title": "Keine Geheimnisse",
+      "description": "Fügen Sie hier ein Geheimnis hinzu oder beim Anlegen eines WLAN- oder VPN-Profils."
+    }
+  },
+  "network": {
+    "title": "Netzwerk",
+    "intro": "CA-Zertifikate, WLAN- und VPN-Profile, die die Geräte mit ihrer Konfiguration erhalten. Nur Organisationsadministratoren ändern sie.",
+    "tabs": {
+      "ca": "CA-Zertifikate",
+      "wifi": "WLAN",
+      "wireguard": "VPN"
+    },
+    "autoconnect": "Automatisch verbinden",
+    "reenter": "Ihre Identität ist bestätigt. Prüfen Sie das Formular und speichern Sie erneut; der Wert eines neuen Geheimnisses wird während der Bestätigung nie aufbewahrt, geben Sie ihn deshalb erneut ein.",
+    "inUse": {
+      "all": "{count, plural, one {Das Gerät anzeigen} other {Alle {count, number} Geräte anzeigen}}",
+      "devices": "{name} steht noch in der veröffentlichten Konfiguration {count, plural, one {eines Geräts} other {von {count, number} Geräten}}:",
+      "more": "und {count, number} weitere",
+      "wayOut": "Diese Geräte tragen den Wert in ihrer aktuellen oder einer früheren Konfiguration; eine frühere Fassung behalten sie, solange die aktuelle nicht für sie versiegelt werden kann. Nehmen Sie die Geräte aus der Zielgruppe des Profils oder entfernen Sie das Profil, oder reparieren Sie Geräte mit einer früheren Fassung (Verschlüsselungsschlüssel oder Agent). Einen Wert zu ersetzen bleibt währenddessen möglich."
+    },
+    "secret": {
+      "existing": "Vorhandenes Geheimnis",
+      "new": "Neues Geheimnis",
+      "choose": "Geheimnis",
+      "none": "Keines",
+      "name": "Name des neuen Geheimnisses",
+      "required": "Wählen Sie ein Geheimnis."
+    },
+    "ca": {
+      "create": "CA-Zertifikat hinzufügen",
+      "createTitle": "CA-Zertifikat hinzufügen",
+      "editTitle": "CA-Zertifikat bearbeiten",
+      "deleteTitle": "CA-Zertifikat löschen",
+      "deleteConfirm": "Das CA-Zertifikat {name} löschen? Seine Geräte entfernen es mit ihrer nächsten Konfiguration.",
+      "nameTaken": "Dieser Name wird bereits von einem CA-Zertifikat desselben Geltungsbereichs verwendet.",
+      "pem": "Zertifikat (PEM)",
+      "pemHint": "Genau ein CA-Zertifikat, beginnend mit -----BEGIN CERTIFICATE-----.",
+      "pemInvalid": "Fügen Sie ein PEM-Zertifikat ein.",
+      "fingerprint": "SHA-256-Fingerabdruck",
+      "notAfter": "Gültig bis",
+      "inUseProfile": "Das CA-Zertifikat {name} wird noch von einem WLAN-Profil genannt. Wählen Sie in diesem Profil zuerst ein anderes CA-Zertifikat.",
+      "empty": {
+        "title": "Keine CA-Zertifikate",
+        "description": "Fügen Sie die CA hinzu, die das Zertifikat Ihres RADIUS-Servers signiert hat, um WPA-Enterprise zu nutzen."
+      }
+    },
+    "wifi": {
+      "create": "WLAN-Profil hinzufügen",
+      "createTitle": "WLAN-Profil hinzufügen",
+      "editTitle": "WLAN-Profil bearbeiten",
+      "deleteTitle": "WLAN-Profil löschen",
+      "deleteConfirm": "Das WLAN-Profil {name} löschen? Seine Geräte entfernen es mit ihrer nächsten Konfiguration.",
+      "nameTaken": "Dieser Name wird bereits von einem WLAN-Profil desselben Geltungsbereichs oder von einem VPN-Profil verwendet.",
+      "ssid": "Netzwerkname (SSID)",
+      "ssidInvalid": "1 bis 32 Byte, keine Steuerzeichen.",
+      "hidden": "Verborgenes Netzwerk",
+      "security": "Sicherheit",
+      "securities": {
+        "wpa_psk": "WPA-Personal (Passphrase)",
+        "wpa_eap": "WPA-Enterprise (802.1X)"
+      },
+      "passphrase": "Passphrase",
+      "eapMethod": "EAP-Methode",
+      "caCertificate": "CA-Zertifikat des RADIUS-Servers",
+      "caRequired": "Wählen Sie ein CA-Zertifikat.",
+      "domainSuffix": "Servername endet auf",
+      "domainSuffixHint": "Der DNS-Name, auf den das Zertifikat des RADIUS-Servers enden muss, zum Beispiel radius.example.com.",
+      "domainRequired": "Geben Sie den Servernamen ein.",
+      "anonymousIdentity": "Anonyme Identität (optional)",
+      "eapHint": "Jeder Benutzer gibt seine eigene Identität und sein Passwort am Gerät ein; das Profil speichert keines von beiden.",
+      "empty": {
+        "title": "Keine WLAN-Profile",
+        "description": "Ein WLAN-Profil verbindet die Geräte mit einem Funknetz."
+      }
+    },
+    "wireguard": {
+      "create": "VPN-Profil hinzufügen",
+      "createTitle": "VPN-Profil hinzufügen",
+      "editTitle": "VPN-Profil bearbeiten",
+      "deleteTitle": "VPN-Profil löschen",
+      "deleteConfirm": "Das VPN-Profil {name} löschen? Seine Geräte entfernen es mit ihrer nächsten Konfiguration, und seine Peers enden mit ihm. Entfernen Sie die Peers des Profils auch aus der Konfiguration des Gateways: Paddock kann das Gateway nicht ändern.",
+      "nameTaken": "Dieser Name wird bereits von einem anderen VPN-Profil oder von einem WLAN-Profil verwendet.",
+      "topology": "Der Server von Paddock muss für die Geräte ohne dieses VPN erreichbar sein. Ein Server, der nur über dieses VPN erreichbar ist, wird nicht unterstützt: Ein Gerät, das den Tunnel verliert, verlöre auch seine Konfiguration.",
+      "runbook": "Anleitung zu Netzwerkprofilen",
+      "fixed": "Nach dem Anlegen nicht änderbar.",
+      "addressPool": "Adressbereich",
+      "addressPoolHint": "Ein IPv4-Netz zwischen /16 und /28 für die Tunneladressen der Geräte, zum Beispiel 10.99.0.0/24.",
+      "poolInvalid": "Geben Sie ein IPv4-Netz ein, zum Beispiel 10.99.0.0/24.",
+      "dns": "DNS-Server",
+      "dnsHint": "Nur IPv4-Adressen. Der VPN-Tunnel überträgt IPv4.",
+      "dnsTooMany": "Höchstens acht DNS-Server.",
+      "gateway": "Gateway",
+      "publicKey": "Öffentlicher Schlüssel des Gateways",
+      "publicKeyInvalid": "Geben Sie den öffentlichen Schlüssel des Gateways ein (44 Zeichen Base64).",
+      "endpoint": "Endpunkt",
+      "endpointHint": "Host und Port des Gateways, zum Beispiel vpn.example.com:51820.",
+      "endpointInvalid": "Geben Sie host:port ein.",
+      "allowedIps": "Erlaubte IPs",
+      "allowedIpsHint": "IPv4-Netze in CIDR-Form, zum Beispiel 10.20.0.0/16. IPv6-Netze werden nicht unterstützt: Der VPN-Tunnel überträgt nur IPv4.",
+      "allowedIpsInvalid": "Geben Sie 1 bis 32 Netze ein.",
+      "keepalive": "Persistent Keepalive",
+      "seconds": "Sekunden",
+      "keepaliveHint": "0 = aus. Setzen Sie 25, wenn Geräte aus dem Netz hinter dem Gateway erreichbar sein müssen, auch direkt nach einem Schlüsselwechsel.",
+      "keepaliveRange": "Zwischen 0 und 600 Sekunden.",
+      "autoconnectDefaultRoute": "Nicht verfügbar, solange die erlaubten IPs jede Adresse durch den Tunnel leiten: Ein Gerät schickte dann von selbst seinen ganzen Verkehr dorthin.",
+      "presharedKey": "Vorinstallierter Schlüssel (optional)",
+      "empty": {
+        "title": "Keine VPN-Profile",
+        "description": "Ein VPN-Profil verbindet die Geräte mit einem WireGuard-Gateway; jedes Gerät erzeugt seinen eigenen Schlüssel."
+      }
+    },
+    "gateway": {
+      "title": "Liste für das Gateway",
+      "never": "nie",
+      "behind": "Das Gateway hat die aktuelle Peer-Liste nicht abgerufen. Letzter Abruf: {at}.",
+      "current": "Das Gateway hat die aktuelle Peer-Liste abgerufen. Letzter Abruf: {at}.",
+      "seen": "Paddock sieht den Download, nicht die Konfiguration des Gateways.",
+      "export": "Peer-Liste herunterladen",
+      "pull": "Das Gateway ruft die Liste mit einem API-Token der Rolle Auditor von dieser URL ab:"
+    },
+    "peers": {
+      "reinstateBlocked": "Wartet: Eine Sperr- oder Löschanforderung sperrt dieses Gerät. Stellen Sie zuerst seinen VPN-Zugang am Gerät wieder her; eine noch laufende Anforderung oder eine bestätigte Löschung hält die Sperre aufrecht.",
+      "title": "Peers",
+      "status": "Status",
+      "statuses": {
+        "revoked": "Widerrufen",
+        "lock_requested": "Sperrung oder Löschung angefordert",
+        "device_inactive": "Gerät nicht aktiv",
+        "outside_audience": "Außerhalb der Gerätegruppe",
+        "awaiting_key": "Wartet auf den Schlüssel",
+        "active": "Aktiv"
+      },
+      "address": "Adresse",
+      "fingerprint": "Schlüssel-Fingerabdruck",
+      "keyUpdatedAt": "Letzter Schlüsselwechsel",
+      "noKey": "noch kein Schlüssel",
+      "lockRequested": "Eine Sperrung oder Löschung dieses Geräts wurde angefordert.",
+      "openRequest": "Anforderung öffnen",
+      "deviceReinstate": "VPN-Zugang am Gerät wiederherstellen",
+      "interruption": "Der Tunnel des Geräts ist unterbrochen, bis das Gateway die neue Liste abgerufen hat.",
+      "invalidState": "Das ist für den Peer in seinem aktuellen Zustand nicht möglich. Laden Sie die Liste neu.",
+      "rotatedAll": "{count, plural, one {Ein Gerät wurde um einen neuen Schlüssel gebeten.} other {{count, number} Geräte wurden um einen neuen Schlüssel gebeten.}}",
+      "done": {
+        "revoke": "{hostname} wurde widerrufen.",
+        "reinstate": "{hostname} wurde wiederhergestellt und kehrt mit einem neuen Schlüssel zurück.",
+        "rotate-key": "{hostname} wurde um einen neuen Schlüssel gebeten."
+      },
+      "revoke": {
+        "title": "{hostname} widerrufen?",
+        "message": "Das Gerät verlässt die Liste für das Gateway, und sein Schlüssel wird stillgelegt. Es kehrt nur durch Wiederherstellen zurück, mit einem neuen Schlüssel.",
+        "label": "Widerrufen",
+        "reason": "Begründung",
+        "aria": "{hostname} widerrufen"
+      },
+      "reinstate": {
+        "title": "{hostname} wiederherstellen?",
+        "message": "Der Widerruf endet, und das Gerät kehrt mit einem neuen Schlüssel zurück; der alte Schlüssel bleibt stillgelegt.",
+        "label": "Wiederherstellen",
+        "aria": "{hostname} wiederherstellen"
+      },
+      "rotate": {
+        "title": "Neuer Schlüssel für {hostname}?",
+        "message": "Das Gerät erzeugt einen neuen Schlüssel. Ohne „Sofort“ behält das Gateway den alten Schlüssel, bis der neue eintrifft.",
+        "label": "Neuer Schlüssel",
+        "aria": "Neuer Schlüssel für {hostname}",
+        "immediate": "Sofort",
+        "immediateHint": "Der alte Schlüssel verlässt die Liste sofort, zum Beispiel wenn er kompromittiert sein könnte."
+      },
+      "rotateAll": {
+        "title": "Neue Schlüssel für alle Geräte von {name}?",
+        "message": "Jedes nicht widerrufene Gerät des Profils erzeugt einen neuen Schlüssel; das Gateway behält jeden alten Schlüssel, bis sein neuer eintrifft.",
+        "label": "Neue Schlüssel für alle Geräte"
+      },
+      "empty": {
+        "title": "Keine Peers",
+        "description": "Ein Gerät wird zum Peer mit seiner ersten Konfiguration, die dieses Profil enthält."
+      }
+    }
   }
 }
