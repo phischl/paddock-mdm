@@ -505,7 +505,10 @@ run_hist() {
   sleep() { :; }
   cp_paddock() {
     case "$*" in
-      *" paddock-backup backup manifest --at "*" /backup-repo") printf '%b\n' "$STUB_MANIFEST_AT" ;;
+      *" paddock-backup backup manifest --at "*" /backup-repo")
+        printf '%b\n' "$STUB_MANIFEST_AT"
+        return "${STUB_AT_EXIT:-0}"
+        ;;
       *" paddock-backup backup manifest /backup-repo")
         echo read >>"$STUB_READS"
         printf '%b\n' "$STUB_MANIFEST"
@@ -536,6 +539,16 @@ else pass "schema_at_is fails without schema.exact"; fi
 if out="$(STUB_MANIFEST_AT="$head_lines\nschema.paddock=1660\nschema.exact=true" hist schema_at_is 2026-12-17T09:00:00Z 166 2>&1)"; then
   failed "schema_at_is passes on a version with the wanted one as a prefix: $out"
 else pass "schema_at_is compares whole lines"; fi
+if out="$(STUB_MANIFEST_AT="$head_lines" hist schema_at_is 2026-12-17T09:00:00Z 166 2>&1)"; then
+  failed "schema_at_is passes without a schema line: $out"
+elif [[ "$out" == *"printed no schema. line"* ]]; then pass "schema_at_is names a manifest without a schema line"; else
+  failed "schema_at_is, no schema line: $out"
+fi
+if out="$(STUB_MANIFEST_AT='refused: the point is outside the set' STUB_AT_EXIT=1 hist schema_at_is 2026-12-17T09:00:00Z 166 2>&1)"; then
+  failed "schema_at_is passes on a failed read: $out"
+elif [[ "$out" == *"backup manifest --at 2026-12-17T09:00:00Z failed"* && "$out" == *"outside the set"* ]]; then
+  pass "schema_at_is names a failed read and its output"
+else failed "schema_at_is, failed read: $out"; fi
 
 rm -f "$work/reads"
 if out="$(STUB_MANIFEST="$head_lines\nschema.audit=40\nschema.paddock=164" hist newest_schema_is 166 2>&1)"; then

@@ -182,8 +182,9 @@ cp "$work/old2/.env" "$work/oldsh/.env"
 grep -vF 'schema.exact' "$here/../compose/scripts/restore.sh" >"$work/oldsh/scripts/restore.sh"
 run 1 "old restore.sh without the schema history" "$work/oldsh"
 has "backup schema history FAIL names 0.1.0-alpha.12" '^FAIL +backup schema history +0.1.0-alpha.8 predates the backup schema history: after a rollback to it the backup set would no longer record which schema ran when; upgrade through 0.1.0-alpha.12 first$'
-has "the only FAIL is the schema history" '^FAIL +backup schema history'
-hasnt "no other FAIL" '^FAIL +(old bundle verified|versions adjacent|env|secrets|disk|images pullable|server report) '
+if [[ "$(grep -cE '^FAIL ' <<<"$out")" == 1 ]]; then pass "the only FAIL is the schema history"; else
+  fail "more than the schema history FAILs: $(grep -E '^FAIL ' <<<"$out" | tr '\n' ';')"
+fi
 
 # Adjacency: a two-step jump names the intermediate release; a newer or equal old version fails.
 old_bundle "$work/old3"

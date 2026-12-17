@@ -513,13 +513,14 @@ upgraded_probes() {
 # release N cannot parse would make it start a new history, and the abandoned period would report the old schema.
 
 # set_schema [<at>]: the schema.* lines of the set's manifest through the bundle of CP_DIR (use_prev / use_cand), read
-# as upgrade.sh's ug_set_schema reads them; with <at>, for that point in time (also schema.exact).
+# as upgrade.sh's ug_set_schema reads them; with <at>, for that point in time (also schema.exact). Exit 1 when the
+# command fails, 2 when it prints no schema line.
 set_schema() {
   local out at_arg=()
   if [[ -n "${1:-}" ]]; then at_arg=(--at "$1"); fi
   out="$(cp_paddock compose --profile paddock run --rm --no-deps -T -e PADDOCK_LOG_LEVEL=error paddock-backup \
-    backup manifest "${at_arg[@]}" /backup-repo </dev/null)" || return 1
-  grep '^schema\.' <<<"$out"
+    backup manifest "${at_arg[@]}" /backup-repo </dev/null)" || { printf '%s\n' "$out"; return 1; }
+  grep '^schema\.' <<<"$out" || { printf '%s\n' "$out"; return 2; }
 }
 
 # bundle_schema: the Paddock schema version the bundle of CP_DIR embeds (its `migrate --version` line `paddock <n>`).
@@ -549,8 +550,10 @@ newest_schema_is() {
 
 # schema_at_is <at> <n>: the set reports the Paddock schema <n> at <at>, and knows it (schema.exact=true).
 schema_at_is() {
-  local out
-  out="$(set_schema "$1" 2>&1)" || fail "backup manifest --at $1 failed in $CP_DIR: $(tr '\n' ' ' <<<"$out")"
+  local out rc=0
+  out="$(set_schema "$1" 2>&1)" || rc=$?
+  ((rc != 1)) || fail "backup manifest --at $1 failed in $CP_DIR: $(tr '\n' ' ' <<<"$out")"
+  ((rc != 2)) || fail "backup manifest --at $1 in $CP_DIR printed no schema. line: $(tr '\n' ' ' <<<"$out")"
   if ! grep -qx "schema\.paddock=$2" <<<"$out" || ! grep -qx 'schema\.exact=true' <<<"$out"; then
     fail "the backup set at $1 does not report schema.paddock=$2 with schema.exact=true: $(tr '\n' ' ' <<<"$out")"
   fi
