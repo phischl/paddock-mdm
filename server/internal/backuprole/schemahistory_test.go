@@ -86,6 +86,55 @@ func TestManifestSchemaHistoryDowngradeUsesGeneratedAt(t *testing.T) {
 	}
 }
 
+// TestManifestSchemaHistorySurvivesRollbackRoundTrip: upgrade, rollback, upgrade again on one repository (schema 164,
+// 166, 164, 166): the abandoned newer-schema period keeps its entry, so a point in it reports the newer schema and a
+// point after the rollback the older one, both exact (plan M19 amendment 2026-12-15 a point 1, PDK-1197).
+func TestManifestSchemaHistorySurvivesRollbackRoundTrip(t *testing.T) {
+	f := newFixture(t)
+	f.confirmKey()
+	installed := f.now.Add(-48 * time.Hour)
+	f.store.schema, f.store.schemaSince = 164, installed
+	f.round(t)
+	g0 := f.manifest(t).GeneratedAt
+
+	f.now = f.now.Add(2 * time.Hour)
+	t1 := f.now.Add(-time.Hour)
+	f.store.schema, f.store.schemaSince = 166, t1
+	f.round(t)
+
+	f.now = f.now.Add(2 * time.Hour)
+	f.store.schema, f.store.schemaSince = 164, f.now.Add(-time.Hour)
+	f.round(t)
+	g2 := f.manifest(t).GeneratedAt
+
+	f.now = f.now.Add(2 * time.Hour)
+	t3 := f.now.Add(-time.Hour)
+	f.store.schema, f.store.schemaSince = 166, t3
+	f.round(t)
+	m := f.manifest(t)
+	if !g0.Before(t1) || !t1.Before(g2) || !g2.Before(t3) || !t3.Before(m.GeneratedAt) {
+		t.Fatalf("times out of order: g0 %v t1 %v g2 %v t3 %v g3 %v", g0, t1, g2, t3, m.GeneratedAt)
+	}
+	wantHistory(t, m.SchemaHistory, paddockSchema(installed, 164), paddockSchema(t1, 166), paddockSchema(g2, 164),
+		paddockSchema(t3, 166))
+	for _, c := range []struct {
+		name string
+		at   time.Time
+		want int
+	}{
+		{"the upgraded period", t1.Add(30 * time.Minute), 166},
+		{"just before the rollback", g2.Add(-time.Second), 166},
+		{"after the rollback", g2.Add(30 * time.Minute), 164},
+		{"just before the upgrade again", t3.Add(-time.Second), 164},
+		{"after the upgrade again", t3.Add(time.Second), 166},
+	} {
+		got, exact := backupset.SchemaAt(m.SchemaHistory, c.at)
+		if got["paddock"] != c.want || !exact {
+			t.Errorf("%s (%v): schema %v exact %v, want paddock %d exact", c.name, c.at, got, exact, c.want)
+		}
+	}
+}
+
 // TestManifestSchemaHistoryFallsBackToPreviousManifest: when the apply time cannot be read, the new entry starts at
 // the previous manifest's generated_at, which is earlier than the change.
 func TestManifestSchemaHistoryFallsBackToPreviousManifest(t *testing.T) {

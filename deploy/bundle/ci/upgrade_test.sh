@@ -497,5 +497,82 @@ if got="$(bam ci-upgraded "$ci_id")" && [[ "$got" == "$ci_id" ]]; then pass "its
   failed "backup_and_mirror with want: $got"
 fi
 
+# --- the backup schema history (PDK-1197) ---------------------------------------------------------------------------
+# run_hist runs in the shell that sourced upgrade.sh: cp_paddock answers `backup manifest` with STUB_MANIFEST (or, with
+# --at, STUB_MANIFEST_AT) and `migrate --version` with STUB_VERSION, and counts the manifest reads in STUB_READS.
+# shellcheck disable=SC2317 # the stubs are called by the helpers
+run_hist() {
+  sleep() { :; }
+  cp_paddock() {
+    case "$*" in
+      *" paddock-backup backup manifest --at "*" /backup-repo")
+        printf '%b\n' "$STUB_MANIFEST_AT"
+        return "${STUB_AT_EXIT:-0}"
+        ;;
+      *" paddock-backup backup manifest /backup-repo")
+        echo read >>"$STUB_READS"
+        printf '%b\n' "$STUB_MANIFEST"
+        return "${STUB_EXIT:-0}"
+        ;;
+      *" paddock-backup migrate --version") printf '%b\n' "$STUB_VERSION" ;;
+      *) return 9 ;;
+    esac
+  }
+  "$@"
+}
+hist() { STUB_READS="$work/reads" WAIT_TIMEOUT=10 lib run_hist "$@"; }
+head_lines='installation_id=x\ngenerated_at=2026-12-17T10:00:00Z\nstanzas=authentik,paddock'
+if out="$(STUB_MANIFEST_AT="$head_lines\nschema.audit=40\nschema.paddock=166\nschema.exact=true" hist schema_at_is 2026-12-17T09:00:00Z 166 2>&1)" &&
+  [[ "$out" == *"schema paddock=166, exact"* ]]; then
+  pass "schema_at_is passes on the version and schema.exact=true"
+else failed "schema_at_is, both lines: $out"; fi
+if out="$(STUB_MANIFEST_AT="$head_lines\nschema.paddock=164\nschema.exact=true" hist schema_at_is 2026-12-17T09:00:00Z 166 2>&1)"; then
+  failed "schema_at_is passes on another version: $out"
+elif [[ "$out" == *"does not report schema.paddock=166"* && "$out" == *"schema.paddock=164"* ]]; then
+  pass "schema_at_is fails on another version and shows what it read"
+else failed "schema_at_is, other version: $out"; fi
+if out="$(STUB_MANIFEST_AT="$head_lines\nschema.paddock=166\nschema.exact=false" hist schema_at_is 2026-12-17T09:00:00Z 166 2>&1)"; then
+  failed "schema_at_is passes on schema.exact=false: $out"
+else pass "schema_at_is fails on schema.exact=false"; fi
+if out="$(STUB_MANIFEST_AT="$head_lines\nschema.paddock=166" hist schema_at_is 2026-12-17T09:00:00Z 166 2>&1)"; then
+  failed "schema_at_is passes without schema.exact: $out"
+else pass "schema_at_is fails without schema.exact"; fi
+if out="$(STUB_MANIFEST_AT="$head_lines\nschema.paddock=1660\nschema.exact=true" hist schema_at_is 2026-12-17T09:00:00Z 166 2>&1)"; then
+  failed "schema_at_is passes on a version with the wanted one as a prefix: $out"
+else pass "schema_at_is compares whole lines"; fi
+if out="$(STUB_MANIFEST_AT="$head_lines" hist schema_at_is 2026-12-17T09:00:00Z 166 2>&1)"; then
+  failed "schema_at_is passes without a schema line: $out"
+elif [[ "$out" == *"printed no schema. line"* ]]; then pass "schema_at_is names a manifest without a schema line"; else
+  failed "schema_at_is, no schema line: $out"
+fi
+if out="$(STUB_MANIFEST_AT='refused: the point is outside the set' STUB_AT_EXIT=1 hist schema_at_is 2026-12-17T09:00:00Z 166 2>&1)"; then
+  failed "schema_at_is passes on a failed read: $out"
+elif [[ "$out" == *"backup manifest --at 2026-12-17T09:00:00Z failed"* && "$out" == *"outside the set"* ]]; then
+  pass "schema_at_is names a failed read and its output"
+else failed "schema_at_is, failed read: $out"; fi
+
+rm -f "$work/reads"
+if out="$(STUB_MANIFEST="$head_lines\nschema.audit=40\nschema.paddock=164" hist newest_schema_is 166 2>&1)"; then
+  failed "newest_schema_is passes on another newest schema: $out"
+elif [[ "$out" == *"not paddock=166 within 10 s"* && "$out" == *"schema.paddock=164"* ]] && (($(wc -l <"$work/reads") == 2)); then
+  pass "newest_schema_is fails after the timeout with the last output"
+else failed "newest_schema_is, timeout ($(wc -l <"$work/reads" 2>/dev/null) reads): $out"; fi
+if out="$(STUB_MANIFEST="$head_lines\nschema.paddock=166" STUB_EXIT=1 hist newest_schema_is 166 2>&1)"; then
+  failed "newest_schema_is passes on a failed read that printed the schema: $out"
+elif [[ "$out" == *"not paddock=166 within 10 s; last read (exit 1)"* && "$out" == *"schema.paddock=166"* ]]; then
+  pass "newest_schema_is does not count a failed read, and shows its exit and output"
+else failed "newest_schema_is, failed read: $out"; fi
+if out="$(STUB_MANIFEST="$head_lines\nschema.paddock=166" hist newest_schema_is 166 2>&1)" && [[ "$out" == *"newest schema paddock=166"* ]]; then
+  pass "newest_schema_is passes once the manifest holds the schema"
+else failed "newest_schema_is, present: $out"; fi
+
+if out="$(STUB_VERSION='paddock 166\naudit 40' hist bundle_schema 2>&1)" && [[ "$out" == 166 ]]; then
+  pass "bundle_schema prints the Paddock schema alone"
+else failed "bundle_schema: $out"; fi
+if out="$(STUB_VERSION='audit 40' hist bundle_schema 2>&1)"; then failed "bundle_schema passes without a paddock line: $out"
+elif [[ "$out" == *"named no Paddock schema"* ]]; then pass "bundle_schema fails without a paddock <n> line"; else
+  failed "bundle_schema, no line: $out"
+fi
+
 ((failures == 0)) || { echo "upgrade-ci: $failures check(s) failed" >&2; exit 1; }
 echo "upgrade-ci: all checks passed"
