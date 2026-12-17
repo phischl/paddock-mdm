@@ -536,16 +536,17 @@ bundle_schema() {
 # newest_schema_is <n>: polls set_schema every 5 s, at most WAIT_TIMEOUT seconds, until the set's newest Paddock
 # schema is <n>: the running release's backup role has written the manifest.
 newest_schema_is() {
-  local out="" i
+  local out="" i rc
   for ((i = 0; i < (WAIT_TIMEOUT + 4) / 5; i++)); do
-    out="$(set_schema 2>&1)" || true
-    if grep -qx "schema\.paddock=$1" <<<"$out"; then
+    rc=0
+    out="$(set_schema 2>&1)" || rc=$?
+    if ((rc == 0)) && grep -qx "schema\.paddock=$1" <<<"$out"; then
       echo "backup set: newest schema paddock=$1"
       return 0
     fi
     sleep 5
   done
-  fail "the backup set's newest schema is not paddock=$1 within $WAIT_TIMEOUT s; last read: $(tr '\n' ' ' <<<"$out")"
+  fail "the backup set's newest schema is not paddock=$1 within $WAIT_TIMEOUT s; last read (exit $rc): $(tr '\n' ' ' <<<"$out")"
 }
 
 # schema_at_is <at> <n>: the set reports the Paddock schema <n> at <at>, and knows it (schema.exact=true).

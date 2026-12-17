@@ -512,6 +512,7 @@ run_hist() {
       *" paddock-backup backup manifest /backup-repo")
         echo read >>"$STUB_READS"
         printf '%b\n' "$STUB_MANIFEST"
+        return "${STUB_EXIT:-0}"
         ;;
       *" paddock-backup migrate --version") printf '%b\n' "$STUB_VERSION" ;;
       *) return 9 ;;
@@ -556,6 +557,11 @@ if out="$(STUB_MANIFEST="$head_lines\nschema.audit=40\nschema.paddock=164" hist 
 elif [[ "$out" == *"not paddock=166 within 10 s"* && "$out" == *"schema.paddock=164"* ]] && (($(wc -l <"$work/reads") == 2)); then
   pass "newest_schema_is fails after the timeout with the last output"
 else failed "newest_schema_is, timeout ($(wc -l <"$work/reads" 2>/dev/null) reads): $out"; fi
+if out="$(STUB_MANIFEST="$head_lines\nschema.paddock=166" STUB_EXIT=1 hist newest_schema_is 166 2>&1)"; then
+  failed "newest_schema_is passes on a failed read that printed the schema: $out"
+elif [[ "$out" == *"not paddock=166 within 10 s; last read (exit 1)"* && "$out" == *"schema.paddock=166"* ]]; then
+  pass "newest_schema_is does not count a failed read, and shows its exit and output"
+else failed "newest_schema_is, failed read: $out"; fi
 if out="$(STUB_MANIFEST="$head_lines\nschema.paddock=166" hist newest_schema_is 166 2>&1)" && [[ "$out" == *"newest schema paddock=166"* ]]; then
   pass "newest_schema_is passes once the manifest holds the schema"
 else failed "newest_schema_is, present: $out"; fi
