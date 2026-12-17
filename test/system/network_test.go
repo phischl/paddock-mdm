@@ -221,7 +221,7 @@ echo "$ap"
 	}
 	WaitLogged(t, "two drift passes of 30 s after the EAP connection", 75*time.Second)
 	g.waitContact(t, time.Now())
-	WaitLogged(t, "the audit pipeline after the check-in that would carry a drift event", 30*time.Second)
+	g.auditBarrier(t)
 	if got := g.MustRoot(facts); got != sum || g.MustRoot("grep -c '^identity=' "+keyfile+" || true") != "0" {
 		t.Fatalf("stop condition: NetworkManager wrote the user's identity into Paddock's keyfile %s; report to the architect:\n%s",
 			keyfile, g.MustRoot("grep -v '^psk=\\|^password=' "+keyfile))
@@ -305,6 +305,7 @@ func (g *netGate) probeReapply(t *testing.T, p *wgProfile) {
 // would race a real Lock of the VM.
 func (g *netGate) destroyBlocks(t *testing.T, p *wgProfile) {
 	host := g.Must("hostname")
+	before := g.deviceKey(t, p)
 	if !strings.Contains(g.export(t, p), g.ID) {
 		t.Fatalf("%s: the device is not in the export before the request", p.Name)
 	}
@@ -325,9 +326,8 @@ func (g *netGate) destroyBlocks(t *testing.T, p *wgProfile) {
 	if r := g.peer(t, p); r.Status != "lock_requested" {
 		t.Errorf("peer status %q during the request, want lock_requested", r.Status)
 	}
-	key := g.deviceKey(t, p)
 	g.sync(t, p)
-	if peers := g.MustRoot("ip netns exec " + gwNS + " wg show " + p.gwIface + " peers"); key != "" && strings.Contains(peers, key) {
+	if peers := g.MustRoot("ip netns exec " + gwNS + " wg show " + p.gwIface + " peers"); strings.Contains(peers, before) {
 		t.Errorf("the gateway kept the device's key after syncing during the request")
 	}
 	if g.pings(p) {
@@ -341,7 +341,7 @@ func (g *netGate) destroyBlocks(t *testing.T, p *wgProfile) {
 	})
 	// A compile between request and cancellation removes the profile from the device; it then returns with a new key.
 	g.waitKeyfile(t, p)
-	key = g.deviceKey(t, p)
+	key := g.deviceKey(t, p)
 	g.waitPeerKey(t, p, key)
 	synced := g.sync(t, p)
 	g.waitPing(t, p, 90*time.Second)
@@ -399,7 +399,7 @@ func (g *netGate) serverDown(t *testing.T) {
 	}
 	blockStack(g.Device, false)
 	g.waitContact(t, time.Now())
-	WaitLogged(t, "the audit pipeline after the check-in that would carry a profile_disabled", 30*time.Second)
+	g.auditBarrier(t)
 	if ev := g.newEvents("device.network_profile_disabled", seen, nil); len(ev) != 0 {
 		t.Errorf("network.profile_disabled reported for an unreachable server: %v", ev[0].Params)
 	}
@@ -567,23 +567,27 @@ func (g *netGate) rebootInReportWindow(t *testing.T) {
 	t.Cleanup(func() {
 		g.s.cleanupCall(t, http.MethodPost, "/api/v1/devices/"+g.ID+"/retire", http.StatusOK, http.StatusConflict)
 	})
-	g.RequestUninstall("leave", nil, http.StatusOK)
-	// The helper starts only after the server accepted the command's result; blocking the stack before that would
-	// keep it from ever starting.
-	Until(t, g.Name+": the removal helper running", 5*time.Minute, 5*time.Second, g.checkinTick(), func() bool {
-		return g.MustRoot("systemctl is-active paddock-uninstall.service || true") == "active"
-	})
 	// The block must outlast the reboot: without it the stack is reachable again at boot, and nothing would keep the
-	// report window open while NetworkManager starts.
+	// report window open while NetworkManager starts. It is enabled now and started by the VM itself the moment the
+	// removal helper runs: the helper starts only after the server accepted the command's result, so blocking earlier
+	// would keep it from starting, and blocking from the host later could let the report through first.
 	rule := "OUTPUT -d 10.0.2.2 -p tcp --dport " + portal.HTTPSPort() + " -j REJECT"
 	g.MustRootIn([]byte("[Unit]\nDescription=Paddock gate: the stack unreachable\nBefore=network-pre.target\nWants=network-pre.target\n\n"+
 		"[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/sbin/iptables -I "+rule+"\nExecStop=/usr/sbin/iptables -D "+rule+
 		"\n\n[Install]\nWantedBy=multi-user.target\n"), "cat >/etc/systemd/system/paddock-gate-block.service && systemctl daemon-reload && "+
-		"systemctl enable --now paddock-gate-block.service >/dev/null 2>&1")
+		"systemctl enable paddock-gate-block.service >/dev/null 2>&1 && systemd-run --unit=paddock-gate-arm --collect --quiet "+
+		"sh -c 'for _ in $(seq 6000); do systemctl is-active -q paddock-uninstall.service && exec systemctl start paddock-gate-block.service; sleep 0.1; done'")
 	t.Cleanup(func() {
-		_, _ = g.SSH(context.Background(), nil, "sudo systemctl disable --now paddock-gate-block.service; "+
+		_, _ = g.SSH(context.Background(), nil, "sudo systemctl stop paddock-gate-arm.service; sudo systemctl disable --now paddock-gate-block.service; "+
 			"sudo rm -f /etc/systemd/system/paddock-gate-block.service; sudo systemctl daemon-reload")
 	})
+	g.RequestUninstall("leave", nil, http.StatusOK)
+	Until(t, g.Name+": the stack blocked once the removal helper runs", 10*time.Minute, 5*time.Second, g.checkinTick(), func() bool {
+		return g.MustRoot("systemctl is-active paddock-gate-block.service || true") == "active"
+	})
+	if ev := g.s.Events(t, "device.uninstalled", g.ID); len(ev) != 0 {
+		t.Fatalf("%s: the removal report arrived before the block; the case did not test the report window", g.Name)
+	}
 	Until(t, g.Name+": the helper reached the report", 20*time.Minute, 10*time.Second, nil, func() bool {
 		return g.MustRoot("grep -cx 'autoconnect=false' "+p.keyfile()+" 2>/dev/null || true") == "1" && !g.active(p)
 	})

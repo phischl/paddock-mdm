@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -592,5 +593,20 @@ func (g *netGate) waitContact(t *testing.T, since time.Time) {
 			t.Fatal(err)
 		}
 		return dev.LastContactAt != nil && dev.LastContactAt.After(since)
+	})
+}
+
+// auditBarrier makes the device emit a later event and waits until the server recorded it: a local edit of the run's
+// managed file is corrected by the next drift pass and reported as device.config_drift_corrected. The agent ships its
+// spool in order, so every event emitted before the edit reached the server with or before the barrier's batch; a
+// fixed wait would only make that likely.
+func (g *netGate) auditBarrier(t *testing.T) {
+	t.Helper()
+	path := g.managedPath("a")
+	seen := g.eventIDs("device.config_drift_corrected")
+	g.MustRoot("echo audit barrier >>" + path)
+	g.waitNewEvent(t, "device.config_drift_corrected", seen, 5*time.Minute, func(p map[string]any) bool {
+		ids, _ := p["resource_ids"].([]any)
+		return slices.Contains(ids, any("file:"+path))
 	})
 }

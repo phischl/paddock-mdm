@@ -340,11 +340,15 @@ func TestNetworkProfiles(t *testing.T) {
 		v6DNS["dns"] = []string{"fd00::53"}
 		v6Route := wireGuardBody("v6route")
 		v6Route["peer"].(map[string]any)["allowed_ips"] = []string{"10.0.0.0/8", "fd00::/64"}
-		for name, body := range map[string]map[string]any{"IPv6 DNS server": v6DNS, "IPv6 allowed IPs": v6Route} {
+		for field, body := range map[string]map[string]any{"dns: ": v6DNS, "allowed_ips: ": v6Route} {
 			admin.stepUp(t)
 			res := call(t, admin.Portal, http.MethodPost, networkWireGuard, body)
 			if res.Status != http.StatusUnprocessableEntity || res.ProblemCode() != "invalid_request" {
-				t.Errorf("%s: HTTP %d %s", name, res.Status, res.Body)
+				t.Errorf("%s: HTTP %d %s", field, res.Status, res.Body)
+				continue
+			}
+			if d := problemDetail(t, res); !strings.Contains(d, field) || !strings.Contains(d, "IPv4") {
+				t.Errorf("refused for another reason than the IPv6 %s: %s", strings.TrimSuffix(field, ": "), d)
 			}
 		}
 	})

@@ -283,9 +283,8 @@ func TestWireGuardPeers(t *testing.T) {
 	if current() {
 		t.Fatal("gateway_current true after a revoke")
 	}
-	res = call(t, gateway, http.MethodGet, profile+"/peers/export", nil)
-	if strings.Contains(string(res.Body), wgDeviceKey(7)) || !current() {
-		t.Fatalf("after the revoke: body %s", res.Body)
+	if body := exportBody(t, gateway, profile); strings.Contains(body, wgDeviceKey(7)) || !current() {
+		t.Fatalf("after the revoke: body %s", body)
 	}
 
 	admin.stepUp(t)
@@ -322,7 +321,7 @@ func TestWireGuardPeers(t *testing.T) {
 	if renewed.KeyEpoch != 3 || renewed.PublicKey != nil {
 		t.Fatalf("after the hand-over: %+v", renewed)
 	}
-	if res := call(t, gateway, http.MethodGet, profile+"/peers/export", nil); strings.Contains(string(res.Body), wgDeviceKey(8)) {
+	if strings.Contains(exportBody(t, gateway, profile), wgDeviceKey(8)) {
 		t.Fatal("the export kept the key the hand-over retired")
 	}
 
@@ -359,7 +358,7 @@ func wgLockCases(t *testing.T, admin stepper, gateway *env.Portal, profile strin
 		}
 		return detail.VPNBlockingRevocationID
 	}
-	if res := call(t, gateway, http.MethodGet, profile+"/peers/export", nil); strings.Contains(string(res.Body), wgDeviceKey(9)) {
+	if strings.Contains(exportBody(t, gateway, profile), wgDeviceKey(9)) {
 		t.Fatal("an expired Lock left the device in the export")
 	}
 	wgPeerOf(t, admin.Portal, profile, d.DeviceID, func(r wgPeer) bool {
@@ -398,7 +397,7 @@ func wgLockCases(t *testing.T, admin stepper, gateway *env.Portal, profile strin
 		map[string]any{"confirm_hostname": hostname, "reason": "wireguard gate"})
 	expectStatus(t, res, http.StatusCreated, "")
 	for p, key := range map[string]string{profile: wgDeviceKey(10), later: wgDeviceKey(13)} {
-		if res := call(t, gateway, http.MethodGet, p+"/peers/export", nil); strings.Contains(string(res.Body), key) {
+		if strings.Contains(exportBody(t, gateway, p), key) {
 			t.Fatalf("a Lock requested after reinstate-vpn did not block %s", p)
 		}
 	}
@@ -412,7 +411,7 @@ func wgLockCases(t *testing.T, admin stepper, gateway *env.Portal, profile strin
 func wgRotationCases(t *testing.T, admin stepper, gateway *env.Portal, profile string) {
 	t.Helper()
 	d := wgActivePeer(t, admin, profile, 20)
-	export := func() string { return string(call(t, gateway, http.MethodGet, profile+"/peers/export", nil).Body) }
+	export := func() string { return exportBody(t, gateway, profile) }
 	rotate := func(immediate bool) wgPeer {
 		admin.stepUp(t)
 		res := call(t, admin.Portal, http.MethodPost, profile+"/peers/"+d.DeviceID+"/rotate-key", map[string]any{"immediate": immediate})
@@ -459,19 +458,28 @@ func wgCancelledRequest(t *testing.T, admin stepper, gateway *env.Portal, profil
 		map[string]any{"confirm_hostname": device.Hostname, "reason": "wireguard gate"})
 	expectStatus(t, res, http.StatusCreated, "")
 	request := responseID(t, res).String()
-	if body := string(call(t, gateway, http.MethodGet, profile+"/peers/export", nil).Body); strings.Contains(body, wgDeviceKey(30)) {
+	if strings.Contains(exportBody(t, gateway, profile), wgDeviceKey(30)) {
 		t.Fatal("a recorded Destroy request left the device in the export")
 	}
 	wgPeerOf(t, admin.Portal, profile, d.DeviceID, func(r wgPeer) bool { return r.Status == "lock_requested" })
 	admin.stepUp(t)
 	expectStatus(t, call(t, admin.Portal, http.MethodPost, "/api/v1/revocation-requests/"+request+"/cancel",
 		map[string]any{"confirm_hostname": device.Hostname}), http.StatusOK, "")
-	if body := string(call(t, gateway, http.MethodGet, profile+"/peers/export", nil).Body); !strings.Contains(body, wgDeviceKey(30)) {
+	if !strings.Contains(exportBody(t, gateway, profile), wgDeviceKey(30)) {
 		t.Fatal("the cancelled request did not bring the device back with its key")
 	}
 	if p, _ := wgPeerRow(t, admin.Portal, profile, d.DeviceID); p.Status != "active" || p.KeyEpoch != 1 {
 		t.Fatalf("peer after the cancellation %+v, want active with its epoch", p)
 	}
+}
+
+// exportBody fetches profile's list for the gateway and requires 200: an error body contains no key, so a check that a
+// key is absent would pass on any failure.
+func exportBody(t *testing.T, gateway *env.Portal, profile string) string {
+	t.Helper()
+	res := call(t, gateway, http.MethodGet, profile+"/peers/export", nil)
+	expectStatus(t, res, http.StatusOK, "")
+	return string(res.Body)
 }
 
 // doWithHeader sends a GET with one extra header.
