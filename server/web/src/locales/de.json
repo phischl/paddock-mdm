@@ -4175,13 +4175,15 @@
         "audience_truncated": "Zu viele Benutzer angeboten",
         "flatpak_forbidden": "Flatpak verboten",
         "flatpak_users_truncated": "Zu viele Benutzer als Ziel",
-        "bundle_too_large": "Konfiguration zu groß"
+        "bundle_too_large": "Konfiguration zu groß",
+        "unit_refused": "Verwaltete Unit abgelehnt"
       },
       "text": {
         "audience_truncated": "Die Anwendung wird auf diesem Gerät {users} Benutzern angeboten; die Konfiguration enthält die ersten {kept} nach Benutzernamen, den übrigen wird sie nicht angeboten.",
         "flatpak_forbidden": "{flatpak_ref} fehlt auf diesem Gerät, weil eine Zuweisung Flatpak dort verbietet oder deinstalliert.",
         "flatpak_users_truncated": "{flatpak_ref} hat auf diesem Gerät {users} Benutzer als Ziel; die Konfiguration enthält die ersten {kept} nach Benutzernamen.",
         "bundle_too_large": "Die nächste Konfiguration dieses Geräts wäre {bytes, number} Byte groß, mehr als die {limit, number} Byte, die der Server veröffentlicht. Sie wurde nicht veröffentlicht: Das Gerät behält seine bisherige Konfiguration, bis die verwalteten Dateien des Geräts verkleinert sind.",
+        "unit_refused": "{unit} fehlt in der Konfiguration dieses Geräts: Paddock verwaltet keine sitzungs- oder systemkritischen Units wie den Nachrichtenbus, einen Display-Manager oder die Anmelde-Units, unter keinem ihrer Namen. Löschen Sie die verwaltete Unit.",
         "unknown": "Der Server hat die Konfiguration dieses Geräts gekürzt ({code})."
       },
       "empty": {

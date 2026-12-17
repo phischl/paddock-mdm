@@ -4175,13 +4175,15 @@
         "audience_truncated": "Too many users offered",
         "flatpak_forbidden": "Flatpak forbidden",
         "flatpak_users_truncated": "Too many users targeted",
-        "bundle_too_large": "Configuration too large"
+        "bundle_too_large": "Configuration too large",
+        "unit_refused": "Managed unit refused"
       },
       "text": {
         "audience_truncated": "The application is offered to {users} users on this device; the configuration carries the first {kept} by user name, so the others are not offered it.",
         "flatpak_forbidden": "{flatpak_ref} is left out on this device because an assignment forbids or uninstalls Flatpak there.",
         "flatpak_users_truncated": "{flatpak_ref} targets {users} users on this device; the configuration carries the first {kept} by user name.",
         "bundle_too_large": "The next configuration of this device would be {bytes, number} bytes, more than the {limit, number} bytes the server publishes. It was not published: the device keeps its previous configuration until the managed files of the device are reduced.",
+        "unit_refused": "{unit} is left out of the configuration of this device: Paddock does not manage session- or system-critical units such as the message bus, a display manager or the login units, under any of their names. Delete the managed unit.",
         "unknown": "The server shortened the configuration of this device ({code})."
       },
       "empty": {

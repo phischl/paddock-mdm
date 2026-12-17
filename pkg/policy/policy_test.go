@@ -192,3 +192,61 @@ func TestValidateUnit(t *testing.T) {
 		}
 	}
 }
+
+// TestValidateUnitRefusesLeadingDash: a unit name starting with "-" would reach systemctl as an option (PDK-1184
+// Review 1); every unit check refuses it.
+func TestValidateUnitRefusesLeadingDash(t *testing.T) {
+	for _, u := range []string{"-x.service", "--now.service", "-.service"} {
+		if !errors.Is(ValidateUnit(u), ErrUnitNotAllowed) {
+			t.Errorf("ValidateUnit(%q) accepted", u)
+		}
+		if !errors.Is(ValidateManagedUnit(u), ErrUnitNotAllowed) {
+			t.Errorf("ValidateManagedUnit(%q) accepted", u)
+		}
+	}
+	if err := ValidateUnit("x-.service"); err != nil {
+		t.Errorf("a dash inside the name refused: %v", err)
+	}
+}
+
+// TestValidateManagedUnit (plan M22 decision 72, PDK-1377): a managed unit is never one of the session- or
+// system-critical units of the trigger list, under any case and under its D-Bus or generic alias; ordinary services,
+// timers and sockets pass, and the .service rule of triggers does not apply.
+func TestValidateManagedUnit(t *testing.T) {
+	for _, u := range []string{
+		"dbus-org.freedesktop.login1.service", "display-manager.service", "lightdm.service", "sddm.service",
+		"dbus.service", "dbus.socket", "user@1000.service", "user-runtime-dir@1000.service", "getty@tty1.service",
+		"autovt@tty2.service", "serial-getty@ttyS0.service", "container-getty@1.service", "console-getty.service",
+		"emergency.service", "rescue.service", "Rescue.service", "DISPLAY-MANAGER.service",
+		"Dbus-Org.Freedesktop.Login1.service", "LightDM.service", "dbus-broker.service", "rescue.timer",
+	} {
+		if !errors.Is(ValidateManagedUnit(u), ErrUnitCritical) {
+			t.Errorf("managed unit %q accepted (%v)", u, ValidateManagedUnit(u))
+		}
+	}
+	for _, u := range []string{"gdm.service", "GDM3.service", "paddockd.service", "systemd-logind.service", "a b.service"} {
+		if !errors.Is(ValidateManagedUnit(u), ErrUnitNotAllowed) {
+			t.Errorf("managed unit %q: %v, want ErrUnitNotAllowed", u, ValidateManagedUnit(u))
+		}
+	}
+	for _, u := range []string{"nginx.service", "NetworkManager.service", "polkit.service", "backup.timer", "cups.socket", "watch.path"} {
+		if err := ValidateManagedUnit(u); err != nil {
+			t.Errorf("managed unit %q refused: %v", u, err)
+		}
+	}
+	for _, u := range triggerRefusedUnits {
+		if ValidateManagedUnit(u+"x.service") == nil {
+			t.Errorf("managed unit %sx.service accepted", u)
+		}
+	}
+}
+
+// TestValidateUnitKeepsCriticalUnits: ValidateUnit stays the check of watched units, and watching a critical unit is
+// valid (plan M22 decision 72, architect revision).
+func TestValidateUnitKeepsCriticalUnits(t *testing.T) {
+	for _, u := range []string{"display-manager.service", "dbus.service", "dbus-org.freedesktop.login1.service", "user@1000.service"} {
+		if err := ValidateUnit(u); err != nil {
+			t.Errorf("ValidateUnit(%q): %v", u, err)
+		}
+	}
+}

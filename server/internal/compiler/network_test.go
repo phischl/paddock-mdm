@@ -600,6 +600,9 @@ func TestNetworkNeverCarried(t *testing.T) {
 			if b.Network != nil {
 				t.Fatalf("the Wi-Fi entry was carried: %+v", b.Network)
 			}
+			if _, _, ok := w.copyOf(w.had, wifiRes(w.wifi)); ok {
+				t.Fatal("the Wi-Fi copy outlived the removal, so its secret could never be deleted")
+			}
 			if len(carried) != 0 {
 				t.Fatalf("secrets_carried for removed entries: %v", carried)
 			}
@@ -682,5 +685,39 @@ func TestNetworkResolutionSwitch(t *testing.T) {
 	}
 	if _, _, ok := w.copyOf(had, wifiRes(orgWiFi)); ok {
 		t.Fatal("the copy of the replaced profile outlived it")
+	}
+}
+
+// TestNetworkBadKeyIsolated: a device whose reported key is a low-order point gets its bundle without the Wi-Fi profile
+// and with secrets_key_invalid, and never keeps another device of the organization from getting its own bundle with
+// the profile and a value it can open (main §M22).
+func TestNetworkBadKeyIsolated(t *testing.T) {
+	w := newNetworkWorld(t)
+	sid := uuid.New()
+	w.store(sid, 1, "office-passphrase-marker")
+	wifi := w.pskWiFi("office", nil, sid)
+	bad, _ := w.keyedDevice(compiler.SecretsAgent)
+	w.exec("UPDATE device SET secrets_public_key = $2 WHERE id = $1", bad, make([]byte, 32))
+	good, private := w.keyedDevice(compiler.SecretsAgent)
+	w.mustCompile(statechange.ScopeOrg, w.org)
+
+	b := w.fetch(good)
+	if b.Network == nil || len(b.Network.WiFi) != 1 || b.Network.WiFi[0].ID != wifi.String() {
+		t.Fatalf("the good device: network %+v", b.Network)
+	}
+	if v, err := open(t, b, private, sid); err != nil || v != "office-passphrase-marker" {
+		t.Fatalf("the good device opens %q, %v", v, err)
+	}
+	if w.version(bad) != 1 {
+		t.Fatalf("the device with the bad key has bundle %d, want its first one", w.version(bad))
+	}
+	if bb := w.fetch(bad); bb.Network != nil || len(bb.Secrets) != 0 {
+		t.Fatalf("the device with the bad key got %+v, %d secrets", bb.Network, len(bb.Secrets))
+	}
+	if _, other := w.secretWarnings(bad); !maps.Equal(other, map[string]string{wifiRes(wifi): compiler.WarningSecretsKeyInvalid}) {
+		t.Fatalf("the device with the bad key: warnings %v", other)
+	}
+	if carried, other := w.secretWarnings(good); len(carried)+len(other) != 0 {
+		t.Fatalf("the good device: carried %v, other %v", carried, other)
 	}
 }

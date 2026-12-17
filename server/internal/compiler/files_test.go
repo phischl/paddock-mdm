@@ -105,3 +105,36 @@ func TestFileTriggerGateLongPath(t *testing.T) {
 		t.Fatalf("warnings %+v", ws)
 	}
 }
+
+// TestRefusedStoredUnit (plan M22 decision 72, PDK-1377): a managed unit stored before ValidateManagedUnit refused it
+// is left out of every device's bundle with one unit_refused warning naming it, for an old agent as for a current one,
+// while an ordinary unit stays; once deleted, the warning clears.
+func TestRefusedStoredUnit(t *testing.T) {
+	w := newWorld(t)
+	current := w.v2Device("{1,2}")
+	old := w.v2Device("{1,2}")
+	w.agentAt(current, "0.1.0-alpha.13")
+	w.agentAt(old, "0.1.0-alpha.12")
+	refused := uuid.Must(uuid.NewV7())
+	w.exec("INSERT INTO managed_unit (id, organization_id, unit, enabled, active) VALUES ($1, $2, 'display-manager.service', false, false)", refused, w.org)
+	w.exec("INSERT INTO managed_unit (id, organization_id, unit, enabled, active) VALUES ($1, $2, 'nginx.service', true, true)", uuid.Must(uuid.NewV7()), w.org)
+	w.mustCompile(statechange.ScopeOrg, w.org)
+
+	for _, d := range []uuid.UUID{current, old} {
+		ids := strings.Split(resourceIDs(w.fetch(d)), ",")
+		if slices.Contains(ids, "unit:display-manager.service") || !slices.Contains(ids, "unit:nginx.service") {
+			t.Errorf("bundle resources %v", ids)
+		}
+		ws := w.warnings(d)
+		if len(ws) != 1 || ws[0].code != compiler.WarningUnitRefused || ws[0].params["unit"] != "display-manager.service" ||
+			ws[0].assignment.Valid || ws[0].entry.Valid {
+			t.Errorf("warnings %+v", ws)
+		}
+	}
+
+	w.exec("DELETE FROM managed_unit WHERE id = $1", refused)
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	if ws := w.warnings(current); len(ws) != 0 {
+		t.Errorf("warnings after the delete %+v", ws)
+	}
+}

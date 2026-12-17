@@ -133,21 +133,47 @@ func TestPersistentConflictFailsTheCompile(t *testing.T) {
 }
 
 // TestGuardedPlatformWriteSkipsAMovedDevice: the platform inputs a compile saw are recorded only while the device's
-// bundle_seq is still the one the compile left; a device moved on keeps what its newer writer records.
+// bundle_seq is still the one the compile left, so round 1's write is skipped over the moved seq; the seq moved under
+// the compile's judgement of the unchanged bundle, so the device is recompiled and that round records its inputs at
+// the moved seq (PDK-923a).
 func TestGuardedPlatformWriteSkipsAMovedDevice(t *testing.T) {
 	w := newWorld(t)
 	d := w.device("active")
 	w.exec("INSERT INTO device_status (device_id, organization_id, agent_version) VALUES ($1, $2, '1.0.0')", d, w.org)
 	w.mustCompile(statechange.ScopeDevice, d)
 	w.exec("UPDATE device_status SET agent_version = '2.0.0' WHERE device_id = $1", d)
-	w.comp.SetAfterRead(func() { w.exec("UPDATE device SET bundle_seq = bundle_seq + 1 WHERE id = $1", d) })
+	var calls atomic.Int32
+	var afterRound1 string
+	w.comp.SetAfterRead(func() {
+		switch calls.Add(1) {
+		case 1:
+			w.exec("UPDATE device SET bundle_seq = bundle_seq + 1 WHERE id = $1", d)
+		case 2:
+			if err := w.super.QueryRow(context.Background(), "SELECT compiled_agent_version FROM device WHERE id = $1", d).Scan(&afterRound1); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	conflicts := conflictMetric()
 	w.mustCompile(statechange.ScopeDevice, d)
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("%d snapshot reads, want 2", n)
+	}
+	if afterRound1 != "1.0.0" {
+		t.Fatalf("compiled_agent_version %q written over a moved bundle_seq, want 1.0.0", afterRound1)
+	}
 	var got string
 	if err := w.super.QueryRow(context.Background(), "SELECT compiled_agent_version FROM device WHERE id = $1", d).Scan(&got); err != nil {
 		t.Fatal(err)
 	}
-	if got != "1.0.0" {
-		t.Fatalf("compiled_agent_version %q written over a moved bundle_seq, want 1.0.0", got)
+	if got != "2.0.0" {
+		t.Fatalf("compiled_agent_version %q after the recompile, want 2.0.0", got)
+	}
+	if got := conflictMetric() - conflicts; got != 1 {
+		t.Fatalf("conflict counted %v times, want 1", got)
+	}
+	if got := w.bundleVersions(d); len(got) != 1 {
+		t.Fatalf("bundle versions %v, want one", got)
 	}
 }
 
