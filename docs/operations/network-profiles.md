@@ -159,7 +159,9 @@ reachable from the network behind the gateway until it sends something itself; p
 reachable from that side set a keepalive (**25** recommended; the device then handshakes within about 30 seconds after
 the fetch). When the reconnect fails, the device's `network` resource reports `failed` with
 `reactivate_failed: <profile id>` and the device retries after 1, 5 and 15 minutes; a VPN the user disconnected in the
-meantime is left alone.
+meantime is left alone. When `nmcli` cannot list the active connections, the key is still changed and a running tunnel
+is still reconnected. After a failed reconnect that is followed by a failed keyfile write, the VPN can stay off until
+the user connects it, and the device's configuration status then shows no `reactivate_failed` (RR-172).
 
 **Reinstate VPN access** on the device page (`POST /api/v1/devices/{id}/reinstate-vpn`, step-up,
 `device.vpn_reinstated`) ends a finished Lock or a rejected, failed or expired Lock or Destroy request for all VPN
