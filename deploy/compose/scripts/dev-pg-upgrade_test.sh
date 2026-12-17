@@ -29,7 +29,17 @@ case "$1 $2" in
     for a in "$@"; do case "$a" in t_*:/var/lib/postgresql) vol="${a%%:*}" ;; esac; done
     case " $* " in
       *"for d in /var/lib/postgresql/*/docker"*) n="$(var "$vol")"; printf '%b' "${!n:-}" ;;
-      *pg_controldata*) echo "Data page checksum version:           ${FIXTURE_CHECKSUM:-1}" ;;
+      *pg_controldata*)
+        echo "Data page checksum version:           ${FIXTURE_CHECKSUM:-1}"
+        case " $* " in
+          *"/18/bin/pg_controldata"*)
+            echo "pg_control last modified:             ${FIXTURE_MOD_18-Tue Dec 15 18:46:45 2026}"
+            echo "Time of latest checkpoint:            ${FIXTURE_CKPT_18-Tue Dec 15 18:46:45 2026}" ;;
+          *"/19/bin/pg_controldata"*)
+            echo "pg_control last modified:             ${FIXTURE_MOD_19-Wed Dec 16 11:51:22 2026}"
+            echo "Time of latest checkpoint:            ${FIXTURE_CKPT_19-Wed Dec 16 11:51:22 2026}" ;;
+        esac
+        ;;
       *" check --old "*) exit "${FIXTURE_CHECK_EXIT:-0}" ;;
       *" upgrade --old "*) [[ "$vol" != "${FIXTURE_UPGRADE_FAIL:-none}" ]] ;;
     esac
@@ -111,9 +121,27 @@ up development FIXTURE_postgres_data='18/docker\n' FIXTURE_CHECKSUM=0
 check "without backups no spool push (exit $rc)" "$([[ $rc == 0 ]] && echo 0 || echo 1)$(never ' _ flush$')"
 check "a cluster without checksums keeps them off" "$(grep -q -- '--checksums off$' "$calls" && echo 0 || echo 1)"
 
-up development FIXTURE_postgres_data='18/docker\n19/docker\n' FIXTURE_audit_postgres_data='19/docker\n'
+up development FIXTURE_postgres_data='19/docker\n' FIXTURE_audit_postgres_data='19/docker\n'
 check "volumes on the pinned major are left alone (exit $rc)" \
   "$([[ $rc == 0 ]] && grep -q 'nothing to upgrade' <<<"$out" && echo 0 || echo 1)$(never ' stop | check --old | upgrade --old ')"
+
+# PDK-1417: both majors in a volume are the normal state after an upgrade (the old cluster is kept); a stale new-major
+# directory next to an old cluster that ran later must not read as "already upgraded".
+up development FIXTURE_postgres_data='18/docker\n19/docker\n' FIXTURE_audit_postgres_data='18/docker\n19/docker\n'
+check "both majors, the new one ran last: already upgraded, left alone (exit $rc)" \
+  "$([[ $rc == 0 ]] && grep -q 'already holds PostgreSQL 19' <<<"$out" && echo 0 || echo 1)$(never ' stop | check --old | upgrade --old ')"
+up development FIXTURE_postgres_data='18/docker\n19/docker\n' FIXTURE_MOD_18='Wed Dec 16 14:00:00 2026' FIXTURE_CKPT_18='Wed Dec 16 14:00:00 2026'
+check "both majors, the old one ran last: refused, naming both and the way out (exit $rc)" \
+  "$([[ $rc == 1 ]] && grep -q 'holds both 18/docker and 19/docker' <<<"$out" && grep -q '/v/19.stale' <<<"$out" && echo 0 || echo 1)"
+check "... never reported as already upgraded, nothing stopped, checked or upgraded" \
+  "$(grep -q 'already holds' <<<"$out" && echo 1 || echo 0)$(never ' stop | check --old | upgrade --old ')"
+# The old cluster started after the new one and has not checkpointed since: its checkpoint time is still the older one.
+up development FIXTURE_postgres_data='18/docker\n19/docker\n' FIXTURE_MOD_18='Wed Dec 16 14:00:00 2026'
+check "both majors, the old one started last without a checkpoint: refused (exit $rc)" \
+  "$([[ $rc == 1 ]] && grep -q 'holds both' <<<"$out" && echo 0 || echo 1)$(never ' stop | check --old | upgrade --old ')"
+up development FIXTURE_postgres_data='18/docker\n19/docker\n' FIXTURE_MOD_19=
+check "both majors, a control file that cannot be read: refused (exit $rc)" \
+  "$([[ $rc == 1 ]] && grep -q 'holds both' <<<"$out" && echo 0 || echo 1)"
 
 up development FIXTURE_postgres_data='17/docker\n'
 check "two majors back are refused (exit $rc)" "$([[ $rc == 1 ]] && grep -q 'one major at a time' <<<"$out" && echo 0 || echo 1)$(never ' stop ')"
