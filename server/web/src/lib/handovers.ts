@@ -8,6 +8,8 @@ export interface HandOverAnswer {
   confirmHostname: string
   moveLoginAssignments: boolean
   rotateLocalAdmin: boolean
+  /** New keys for every WireGuard profile of the device; on by default (plan M22 decision 55). */
+  rotateVpnKeys: boolean
 }
 
 /** One page of the hand-overs of a device for DataList. */
@@ -26,9 +28,7 @@ export async function handOverDevice(deviceID: string, a: HandOverAnswer): Promi
     params: { path: { id: deviceID }, header: { 'X-Paddock-CSRF': '1' } },
     body: {
       new_owner_ids: a.newOwnerIDs, reason: a.reason, confirm_hostname: a.confirmHostname,
-      move_login_assignments: a.moveLoginAssignments, rotate_local_admin: a.rotateLocalAdmin,
-      // The default of the API (plan M22 decision 55); the portal's choice of it arrives with PDK-1191.
-      rotate_vpn_keys: true,
+      move_login_assignments: a.moveLoginAssignments, rotate_local_admin: a.rotateLocalAdmin, rotate_vpn_keys: a.rotateVpnKeys,
     },
   })
   return error ? problemCode(error) : null

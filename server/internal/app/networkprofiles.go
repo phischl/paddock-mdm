@@ -33,11 +33,12 @@ var (
 type NetworkProfiles struct {
 	runner *ActionRunner
 	org    *db.OrgPool
+	newID  func() uuid.UUID
 }
 
 // NewNetworkProfiles creates the use cases.
 func NewNetworkProfiles(runner *ActionRunner, org *db.OrgPool) *NetworkProfiles {
-	return &NetworkProfiles{runner: runner, org: org}
+	return &NetworkProfiles{runner: runner, org: org, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
 }
 
 // CAInput are the fields of a CA certificate; DeviceGroupID nil means every device of the organization.
@@ -131,7 +132,7 @@ func (n *NetworkProfiles) GetCACertificate(ctx context.Context, id uuid.UUID) (p
 // certificate.
 func (n *NetworkProfiles) CreateCACertificate(ctx context.Context, in CAInput) (pgstore.NetworkCaCertificate, error) {
 	var out pgstore.NetworkCaCertificate
-	id := uuid.Must(uuid.NewV7())
+	id := n.newID()
 	err := n.create(ctx, network.KindCACertificate, id, in.Name, func(ctx context.Context, q *pgstore.Queries, org, by uuid.UUID) error {
 		ca, err := network.ValidateCA(in.Name, in.PEM)
 		if err != nil {
@@ -227,10 +228,13 @@ func (n *NetworkProfiles) GetWiFiProfile(ctx context.Context, id uuid.UUID) (pgs
 // CreateWiFiProfile defines a Wi-Fi profile (audited: network_profile.created).
 func (n *NetworkProfiles) CreateWiFiProfile(ctx context.Context, in WiFiInput) (pgstore.NetworkWifiProfile, error) {
 	var out pgstore.NetworkWifiProfile
-	id := uuid.Must(uuid.NewV7())
+	id := n.newID()
 	err := n.create(ctx, network.KindWiFi, id, in.Name, func(ctx context.Context, q *pgstore.Queries, org, by uuid.UUID) error {
 		eap, err := checkWiFi(ctx, q, in)
 		if err != nil {
+			return err
+		}
+		if err := requireNameFree(ctx, q, network.KindWiFi, in.Name); err != nil {
 			return err
 		}
 		out, err = q.InsertNetworkWiFiProfile(ctx, pgstore.InsertNetworkWiFiProfileParams{ID: id, OrganizationID: org,
@@ -253,6 +257,9 @@ func (n *NetworkProfiles) UpdateWiFiProfile(ctx context.Context, id uuid.UUID, i
 		recordProfile(rec, network.KindWiFi, id, old.Name)
 		eap, err := checkWiFi(ctx, q, in)
 		if err != nil {
+			return err
+		}
+		if err := requireNameFree(ctx, q, network.KindWiFi, in.Name); err != nil {
 			return err
 		}
 		out, err = q.UpdateNetworkWiFiProfile(ctx, pgstore.UpdateNetworkWiFiProfileParams{ID: id,
@@ -309,13 +316,19 @@ func (n *NetworkProfiles) GetWireGuardProfile(ctx context.Context, id uuid.UUID)
 // organization: a device receives every WireGuard profile whose audience contains it (decision 25).
 func (n *NetworkProfiles) CreateWireGuardProfile(ctx context.Context, in WireGuardInput) (pgstore.NetworkWireguardProfile, error) {
 	var out pgstore.NetworkWireguardProfile
-	id := uuid.Must(uuid.NewV7())
+	id := n.newID()
 	err := n.create(ctx, network.KindWireGuard, id, in.Name, func(ctx context.Context, q *pgstore.Queries, org, by uuid.UUID) error {
 		pool, err := checkWireGuard(ctx, q, in)
 		if err != nil {
 			return err
 		}
 		if err := requireNetworkGroup(ctx, q, in.DeviceGroupID); err != nil {
+			return err
+		}
+		if err := requireNameFree(ctx, q, network.KindWireGuard, in.Name); err != nil {
+			return err
+		}
+		if err := requireInterfaceFree(ctx, q, id); err != nil {
 			return err
 		}
 		out, err = q.InsertNetworkWireGuardProfile(ctx, pgstore.InsertNetworkWireGuardProfileParams{ID: id,
@@ -345,6 +358,9 @@ func (n *NetworkProfiles) UpdateWireGuardProfile(ctx context.Context, id uuid.UU
 			return problem.InvalidRequestUnprocessed.WithDetail("address_pool of a WireGuard profile cannot change after creation")
 		}
 		if _, err := checkWireGuard(ctx, q, in); err != nil {
+			return err
+		}
+		if err := requireNameFree(ctx, q, network.KindWireGuard, in.Name); err != nil {
 			return err
 		}
 		out, err = q.UpdateNetworkWireGuardProfile(ctx, pgstore.UpdateNetworkWireGuardProfileParams{ID: id, Name: in.Name,
@@ -505,6 +521,43 @@ func profileNameTaken(err error) error {
 	return err
 }
 
+// requireNameFree takes the lock on the name and refuses it with 409 name_taken when a profile of the other kind
+// uses it (plan M22 decision 95): both kinds write the connection paddock-<name>. Within a kind the unique index
+// decides, so an organization-wide and a device-group Wi-Fi profile of one name stay possible.
+func requireNameFree(ctx context.Context, q *pgstore.Queries, kind, name string) error {
+	if err := q.LockNetworkProfileName(ctx, name); err != nil {
+		return fmt.Errorf("lock network profile name: %w", err)
+	}
+	other, exists := "a WireGuard", q.NetworkWireGuardProfileNameExists
+	if kind == network.KindWireGuard {
+		other, exists = "a Wi-Fi", q.NetworkWiFiProfileNameExists
+	}
+	taken, err := exists(ctx, name)
+	if err != nil {
+		return fmt.Errorf("check network profile name: %w", err)
+	}
+	if taken {
+		return problem.NameTaken.WithDetail(other + " profile with this name exists; Wi-Fi and WireGuard profiles share their names")
+	}
+	return nil
+}
+
+// requireInterfaceFree refuses a new WireGuard profile whose interface name equals that of another profile of the
+// organization (plan M22 decision 94); the repeated request draws a new ID.
+func requireInterfaceFree(ctx context.Context, q *pgstore.Queries, id uuid.UUID) error {
+	profiles, err := q.ListNetworkWireGuardProfileNames(ctx)
+	if err != nil {
+		return fmt.Errorf("list WireGuard profile names: %w", err)
+	}
+	want := bundle.WireGuardInterfaceName(id.String())
+	for _, p := range profiles {
+		if bundle.WireGuardInterfaceName(p.ID.String()) == want {
+			return problem.Conflict.WithDetail(fmt.Sprintf("the new profile's interface name collides with WireGuard profile %q; send the request again", p.Name))
+		}
+	}
+	return nil
+}
+
 func nullBy(id uuid.UUID) uuid.NullUUID { return uuid.NullUUID{UUID: id, Valid: id != uuid.Nil} }
 
 // caPublished returns the 409 in_use of deleting a CA certificate that published bundles still carry with a Wi-Fi
@@ -531,8 +584,9 @@ func caPublished(ctx context.Context, q *pgstore.Queries, name string, id uuid.U
 		list += fmt.Sprintf(" and %d more", more)
 	}
 	return problem.InUse.WithDetail(fmt.Sprintf("CA certificate %q is still in the published configuration of %d devices "+
-		"(%s); list them with GET /api/v1/devices?ca_certificate_id=%s. A device keeps a Wi-Fi profile in its earlier "+
-		"version, with the CA certificate it named, while the current one cannot be sealed for it (compile warning "+
-		"secrets_carried): fix those devices (their encryption key or agent), or remove the profile or take the devices "+
-		"out of its audience. Once they were compiled without the CA certificate it can be deleted", name, count, list, id))
+		"(%s); list them with GET /api/v1/devices?ca_certificate_id=%s. A device carries the CA certificate while its "+
+		"bundle still names it, either with the current Wi-Fi profile or because the profile stays in its earlier version "+
+		"while the current one cannot be sealed for it (compile warning secrets_carried): fix those devices (their "+
+		"encryption key or agent), or remove the profile or take the devices out of its audience. Once they were "+
+		"compiled without the CA certificate it can be deleted. Retired devices do not count", name, count, list, id))
 }

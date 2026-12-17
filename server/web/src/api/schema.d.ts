@@ -2302,8 +2302,9 @@ export interface paths {
         post?: never;
         /**
          * @description Roles: org_admin. Deletes a configuration secret and the values sealed from it. 409 in_use while a
-         *     configuration references it, and while a device's published configuration still names it (plan M22
-         *     decision 89a): the detail then gives the number of those devices, the first of them, the device list filter
+         *     configuration references it, and while an active or quarantined device's published configuration still names it,
+         *     as the current value or in an earlier version (plan M22 decision 89a); retired and rejected devices do not
+         *     block. The detail then gives the number of those devices, the first of them, the device list filter
          *     config_secret_id that lists them all and the way out. Replacing the value stays possible. Needs a step-up within the last 5 minutes (403 step_up_required). 404 not_found
          *     when the secret is unknown or another organization's.
          */
@@ -2356,8 +2357,9 @@ export interface paths {
         post?: never;
         /**
          * @description Roles: org_admin. Deletes the CA certificate; its devices remove it with their next bundle. 409 in_use while a
-         *     Wi-Fi profile names it, and while a device's published configuration still carries it with a Wi-Fi profile
-         *     kept in its earlier version (plan M22 decision 89): the detail then gives the number of those devices, the
+         *     Wi-Fi profile names it, and while an active or quarantined device's published configuration still carries it,
+         *     with the current Wi-Fi profile or one kept in its earlier version (plan M22 decision 89); retired and
+         *     rejected devices do not block. The detail then gives the number of those devices, the
          *     first of them, the device list filter ca_certificate_id that lists them all and the way out. Replacing a
          *     profile's CA stays possible. Needs a step-up within the last 5 minutes (403 step_up_required). 404 not_found
          *     when it is unknown or another organization's.
@@ -2381,7 +2383,7 @@ export interface paths {
         /**
          * @description Roles: org_admin. Defines the profile; its devices receive it with their next bundle. A body that breaks the
          *     validation rules, carries an unknown field, or names a device group, configuration secret or CA certificate the
-         *     organization does not have is 422 invalid_request; a name in use in the same scope is 409 name_taken. Needs a
+         *     organization does not have is 422 invalid_request; a name in use in the same scope, or by a WireGuard profile of the organization (Wi-Fi and WireGuard profiles share their names), is 409 name_taken. Needs a
          *     step-up within the last 5 minutes (403 step_up_required); API tokens never have one. Not available through a
          *     change request.
          */
@@ -2404,7 +2406,7 @@ export interface paths {
         /** @description Roles: org_admin, org_operator, org_auditor. 404 not_found when it is unknown or another organization's. */
         get: operations["getNetworkWiFiProfile"];
         /**
-         * @description Roles: org_admin. Replaces every field of the profile with the rules of the create. Needs a step-up
+         * @description Roles: org_admin. Replaces every field of the profile with the rules of the create; a name that a WireGuard profile of the organization uses is 409 name_taken. Needs a step-up
          *     within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
          */
         put: operations["updateNetworkWiFiProfile"];
@@ -2432,7 +2434,7 @@ export interface paths {
         /**
          * @description Roles: org_admin. Defines the profile; its devices receive it with their next bundle. A body that breaks the
          *     validation rules, carries an unknown field, or names a device group, configuration secret or CA certificate the
-         *     organization does not have is 422 invalid_request; a name in use in the same scope is 409 name_taken. Needs a
+         *     organization does not have is 422 invalid_request; a name in use by another WireGuard profile or by a Wi-Fi profile of the organization (Wi-Fi and WireGuard profiles share their names) is 409 name_taken; when the interface name derived from the new profile's ID equals that of another WireGuard profile of the organization, nothing is stored and the answer is 409 conflict ("send the request again"). Needs a
          *     step-up within the last 5 minutes (403 step_up_required); API tokens never have one. Not available through a
          *     change request.
          */
@@ -2455,7 +2457,7 @@ export interface paths {
         /** @description Roles: org_admin, org_operator, org_auditor. 404 not_found when it is unknown or another organization's. */
         get: operations["getNetworkWireGuardProfile"];
         /**
-         * @description Roles: org_admin. Replaces every field of the profile with the rules of the create. device_group_id and address_pool never change after creation: another value is 422 invalid_request. Needs a step-up
+         * @description Roles: org_admin. Replaces every field of the profile with the rules of the create. device_group_id and address_pool never change after creation: another value is 422 invalid_request. A name that a Wi-Fi profile of the organization uses is 409 name_taken. Needs a step-up
          *     within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
          */
         put: operations["updateNetworkWireGuardProfile"];
@@ -9472,7 +9474,7 @@ export interface components {
             public_key: string;
             /** @description host:port of the gateway. */
             endpoint: string;
-            /** @description CIDRs routed through the tunnel. When they cover every IPv4 or every IPv6 address together (0.0.0.0/0, ::/0, or halves such as 0.0.0.0/1 with 128.0.0.0/1), autoconnect must be false. */
+            /** @description 1 to 32 IPv4 CIDRs in network form; IPv6 CIDRs are refused because the tunnel is IPv4 only. When they cover every IPv4 address together (0.0.0.0/0, or halves such as 0.0.0.0/1 with 128.0.0.0/1), autoconnect must be false. */
             allowed_ips: string[];
             /** @default 0 */
             persistent_keepalive: number;
@@ -9519,7 +9521,7 @@ export interface components {
             device_group_id?: string | null;
             /** @description An IPv4 CIDR in network form between /16 and /28; cannot change after creation. */
             address_pool: string;
-            /** @description IP addresses of DNS servers for the tunnel. */
+            /** @description IPv4 addresses of DNS servers for the tunnel; the tunnel is IPv4 only. */
             dns?: string[];
             /** @default false */
             autoconnect: boolean;
@@ -13994,9 +13996,9 @@ export interface operations {
                 config_mode?: components["schemas"]["ConfigMode"][];
                 /** @description true lists the devices that wait for a restart (since when they wait is reboot_pending_since), false the others (plan M20 decision 19). */
                 reboot_pending?: boolean;
-                /** @description Only devices whose published configuration still names this configuration secret, freshly or in a network profile carried in its earlier version (plan M22 decision 89a). These are the devices that keep the secret from being deleted. A secret of another organization matches nothing. */
+                /** @description Only active and quarantined devices whose published configuration still names this configuration secret, as the current value or in a network profile carried in its earlier version (plan M22 decision 89a). These are the devices that keep the secret from being deleted; retired and rejected devices do not count (PDK-1422). A secret of another organization matches nothing. */
                 config_secret_id?: string;
-                /** @description Only devices whose published configuration still carries this CA certificate with a Wi-Fi profile kept in its earlier version (plan M22 decision 89). These are the devices that keep the CA certificate from being deleted once no Wi-Fi profile names it. A CA certificate of another organization matches nothing. */
+                /** @description Only active and quarantined devices whose published configuration still carries this CA certificate, with the current Wi-Fi profile or one kept in its earlier version (plan M22 decision 89). These are the devices that keep the CA certificate from being deleted once no Wi-Fi profile names it; retired and rejected devices do not count (PDK-1422). A CA certificate of another organization matches nothing. */
                 ca_certificate_id?: string;
             };
             header?: never;

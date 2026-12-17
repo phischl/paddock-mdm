@@ -12,7 +12,7 @@ import TimeCell from './TimeCell.vue'
 
 /**
  * The Hand-overs section of a device (plan M20 decisions 30 to 33): the Hand over action with its dialog (new owners,
- * the two switches, the notice that nothing on the device is deleted, the reason and the typed hostname) and the
+ * the three switches, the notice that nothing on the device is deleted, the reason and the typed hostname) and the
  * records with the checklist of what Paddock cannot do.
  */
 const props = defineProps<{ deviceId: string; hostname: string; active: boolean; canWrite: boolean }>()
@@ -24,6 +24,7 @@ const users = ref<User[]>([])
 const owners = ref<string[]>([])
 const moveLogins = ref(true)
 const rotateAdmin = ref(true)
+const rotateVpn = ref(true)
 const problem = ref('')
 const list = ref<{ reload: () => Promise<void> } | null>(null)
 const fetch = computed(() => listHandovers(props.deviceId))
@@ -42,6 +43,7 @@ function begin(): void {
   owners.value = []
   moveLogins.value = true
   rotateAdmin.value = true
+  rotateVpn.value = true
   problem.value = ''
   open.value = true
 }
@@ -51,7 +53,7 @@ async function confirmed(answer: { reason: string }): Promise<void> {
   problem.value =
     (await handOverDevice(props.deviceId, {
       newOwnerIDs: owners.value, reason: answer.reason, confirmHostname: props.hostname,
-      moveLoginAssignments: moveLogins.value, rotateLocalAdmin: rotateAdmin.value,
+      moveLoginAssignments: moveLogins.value, rotateLocalAdmin: rotateAdmin.value, rotateVpnKeys: rotateVpn.value,
     })) ?? ''
   await list.value?.reload()
   if (!problem.value) emit('changed')
@@ -188,6 +190,14 @@ function names(users: { username: string }[]): string {
         color="primary"
         hide-details
         data-testid="handover-rotate-admin"
+      />
+      <v-switch
+        v-model="rotateVpn"
+        :label="t('devices.handover.rotateVpn')"
+        :hint="t('devices.handover.rotateVpnHint')"
+        persistent-hint
+        color="primary"
+        data-testid="handover-rotate-vpn"
       />
     </ConfirmDialog>
   </section>

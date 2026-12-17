@@ -28,13 +28,16 @@ SELECT count(*) FROM network_wifi_profile WHERE eap->>'ca_certificate_id' = @ca_
 -- name: CountDevicesPublishingCA :one
 -- The devices whose published bundle still carries the CA certificate in the stored copy of a Wi-Fi profile (plan M22
 -- decision 89); the CA cannot be deleted while there are any.
-SELECT count(DISTINCT device_id) FROM device_published_secret_use WHERE spec -> 'ca' ->> 'id' = @ca_certificate_id::text;
+-- Retired and rejected devices do not count (PDK-1422); a quarantined device can come back and still does.
+SELECT count(DISTINCT u.device_id) FROM device_published_secret_use u JOIN device d ON d.id = u.device_id
+WHERE d.state IN ('active', 'quarantined') AND u.spec -> 'ca' ->> 'id' = @ca_certificate_id::text;
 
 -- name: ListDevicesPublishingCA :many
 -- The first devices by hostname whose published bundle still carries the CA certificate, for the problem detail of a
 -- refused deletion.
 SELECT d.id, d.hostname FROM device d
-WHERE EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND u.spec -> 'ca' ->> 'id' = @ca_certificate_id::text)
+WHERE d.state IN ('active', 'quarantined')
+  AND EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND u.spec -> 'ca' ->> 'id' = @ca_certificate_id::text)
 ORDER BY d.hostname, d.id
 LIMIT @max_rows;
 
@@ -209,6 +212,21 @@ ORDER BY d.id, w.id;
 SELECT w.id, masklen(w.address_pool)::int AS prefix_length,
   (SELECT count(*) FROM network_wireguard_peer p WHERE p.profile_id = w.id)::bigint AS peers
 FROM network_wireguard_profile w ORDER BY w.id;
+
+-- name: LockNetworkProfileName :exec
+-- Serializes the writes of one profile name in the transaction's organization across Wi-Fi and WireGuard (plan M22
+-- decision 95), so the check of the other kind and the write cannot interleave. Released at the end of the transaction.
+SELECT pg_advisory_xact_lock(hashtextextended('network_profile_name:' || current_setting('paddock.org_id') || ':' || @name::text, 0));
+
+-- name: NetworkWiFiProfileNameExists :one
+SELECT EXISTS (SELECT 1 FROM network_wifi_profile WHERE name = @name);
+
+-- name: NetworkWireGuardProfileNameExists :one
+SELECT EXISTS (SELECT 1 FROM network_wireguard_profile WHERE name = @name);
+
+-- name: ListNetworkWireGuardProfileNames :many
+-- Every WireGuard profile of the organization, for the interface-name check at create (plan M22 decision 94).
+SELECT id, name FROM network_wireguard_profile ORDER BY id;
 
 -- WireGuard peers (PDK-1345, plan M22 §3.5a).
 

@@ -15,11 +15,13 @@ import (
 )
 
 const countDevicesPublishingCA = `-- name: CountDevicesPublishingCA :one
-SELECT count(DISTINCT device_id) FROM device_published_secret_use WHERE spec -> 'ca' ->> 'id' = $1::text
+SELECT count(DISTINCT u.device_id) FROM device_published_secret_use u JOIN device d ON d.id = u.device_id
+WHERE d.state IN ('active', 'quarantined') AND u.spec -> 'ca' ->> 'id' = $1::text
 `
 
 // The devices whose published bundle still carries the CA certificate in the stored copy of a Wi-Fi profile (plan M22
 // decision 89); the CA cannot be deleted while there are any.
+// Retired and rejected devices do not count (PDK-1422); a quarantined device can come back and still does.
 func (q *Queries) CountDevicesPublishingCA(ctx context.Context, caCertificateID string) (int64, error) {
 	row := q.db.QueryRow(ctx, countDevicesPublishingCA, caCertificateID)
 	var count int64
@@ -654,7 +656,8 @@ func (q *Queries) InsertWireGuardPeer(ctx context.Context, arg InsertWireGuardPe
 
 const listDevicesPublishingCA = `-- name: ListDevicesPublishingCA :many
 SELECT d.id, d.hostname FROM device d
-WHERE EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND u.spec -> 'ca' ->> 'id' = $1::text)
+WHERE d.state IN ('active', 'quarantined')
+  AND EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND u.spec -> 'ca' ->> 'id' = $1::text)
 ORDER BY d.hostname, d.id
 LIMIT $2
 `
@@ -942,6 +945,36 @@ func (q *Queries) ListNetworkWiFiProfilesForCompile(ctx context.Context) ([]List
 			&i.PskSecretID,
 			&i.Eap,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNetworkWireGuardProfileNames = `-- name: ListNetworkWireGuardProfileNames :many
+SELECT id, name FROM network_wireguard_profile ORDER BY id
+`
+
+type ListNetworkWireGuardProfileNamesRow struct {
+	ID   uuid.UUID
+	Name string
+}
+
+// Every WireGuard profile of the organization, for the interface-name check at create (plan M22 decision 94).
+func (q *Queries) ListNetworkWireGuardProfileNames(ctx context.Context) ([]ListNetworkWireGuardProfileNamesRow, error) {
+	rows, err := q.db.Query(ctx, listNetworkWireGuardProfileNames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListNetworkWireGuardProfileNamesRow{}
+	for rows.Next() {
+		var i ListNetworkWireGuardProfileNamesRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1258,6 +1291,17 @@ func (q *Queries) ListWireGuardProfilesForDevice(ctx context.Context, deviceIds 
 	return items, nil
 }
 
+const lockNetworkProfileName = `-- name: LockNetworkProfileName :exec
+SELECT pg_advisory_xact_lock(hashtextextended('network_profile_name:' || current_setting('paddock.org_id') || ':' || $1::text, 0))
+`
+
+// Serializes the writes of one profile name in the transaction's organization across Wi-Fi and WireGuard (plan M22
+// decision 95), so the check of the other kind and the write cannot interleave. Released at the end of the transaction.
+func (q *Queries) LockNetworkProfileName(ctx context.Context, name string) error {
+	_, err := q.db.Exec(ctx, lockNetworkProfileName, name)
+	return err
+}
+
 const lockWireGuardPool = `-- name: LockWireGuardPool :exec
 SELECT pg_advisory_xact_lock(hashtextextended('wireguard_pool:' || CAST($1::uuid AS text), 0))
 `
@@ -1267,6 +1311,28 @@ SELECT pg_advisory_xact_lock(hashtextextended('wireguard_pool:' || CAST($1::uuid
 func (q *Queries) LockWireGuardPool(ctx context.Context, profileID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, lockWireGuardPool, profileID)
 	return err
+}
+
+const networkWiFiProfileNameExists = `-- name: NetworkWiFiProfileNameExists :one
+SELECT EXISTS (SELECT 1 FROM network_wifi_profile WHERE name = $1)
+`
+
+func (q *Queries) NetworkWiFiProfileNameExists(ctx context.Context, name string) (bool, error) {
+	row := q.db.QueryRow(ctx, networkWiFiProfileNameExists, name)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const networkWireGuardProfileNameExists = `-- name: NetworkWireGuardProfileNameExists :one
+SELECT EXISTS (SELECT 1 FROM network_wireguard_profile WHERE name = $1)
+`
+
+func (q *Queries) NetworkWireGuardProfileNameExists(ctx context.Context, name string) (bool, error) {
+	row := q.db.QueryRow(ctx, networkWireGuardProfileNameExists, name)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const reinstateWireGuardPeer = `-- name: ReinstateWireGuardPeer :exec
