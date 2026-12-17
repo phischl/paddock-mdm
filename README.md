@@ -102,7 +102,7 @@ grant administrator rights or write sensitive files.
 ## Quick start (operators)
 
 Every release publishes signed images (`ghcr.io/phischl/paddock-server`, `paddock-compiler`, `paddock-pgbackrest`,
-amd64 and arm64) and the operator bundle `paddock-deploy-<version>.tar.gz` on its GitHub release page. Each of the
+`paddock-pg-upgrade`, amd64 and arm64) and the operator bundle `paddock-deploy-<version>.tar.gz` on its GitHub release page. Each of the
 two hosts runs the bundle; no checkout and no build:
 
 ```sh

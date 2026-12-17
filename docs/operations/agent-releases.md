@@ -224,7 +224,7 @@ A tag `v<version>` runs the release workflow (`.github/workflows/release.yml`, p
 decision 23). Its build job calls, in this order:
 
 1. `make release-images RELEASE_VERSION=<version> PUSH=1`: builds `ghcr.io/phischl/paddock-server`,
-   `paddock-compiler` and `paddock-pgbackrest` with `docker buildx` for `linux/amd64` and `linux/arm64` as one
+   `paddock-compiler`, `paddock-pgbackrest` and `paddock-pg-upgrade` with `docker buildx` for `linux/amd64` and `linux/arm64` as one
    multi-platform index each, with the OCI labels of the release (source, URL, documentation, title, description,
    version, revision, created, license, vendor, `io.paddock.channel`), pushes them and records the index and platform
    digests in `images.txt`.
