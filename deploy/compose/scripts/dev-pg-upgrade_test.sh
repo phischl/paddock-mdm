@@ -39,6 +39,7 @@ case "$1 $2" in
       *" _ flush "*) exit "${FIXTURE_FLUSH_EXIT:-0}" ;;
       *" ps -q --status running postgres "*) [[ -n "${FIXTURE_STOPPED:-}" ]] || echo c ;;
       *pg_control_system*) echo "${FIXTURE_SYSID-7451284569873654321}" ;;
+      *" config --services "*) printf '%s\n' server postgres audit-postgres authentik-postgres pgbackrest pgbackrest-authentik ;;
       *" pgbackrest stanza-upgrade "*) exit "${FIXTURE_STANZA_EXIT:-0}" ;;
     esac
     ;;
@@ -71,6 +72,9 @@ before() { # before <a> <b>: 0 when the first call matching a comes before the f
 }
 never() { if grep -qE -- "$1" "$calls"; then echo 1; else echo 0; fi; }
 SAFE=' down| rm -v| volume rm| -v$| --volumes|authentik-postgres-data'
+# The stack stops in two calls: every other service with Docker's default timeout, then the clusters with 300 s.
+STOP_REST="compose .* --profile \\* stop server pgbackrest pgbackrest-authentik$"
+STOP_CLUSTERS="compose .* --profile \\* stop -t 300 postgres audit-postgres authentik-postgres$"
 
 up production FIXTURE_postgres_data='18/docker\n'
 check "refused outside development (exit $rc)" "$([[ $rc == 1 ]] && grep -q 'refusing to run' <<<"$out" && echo 0 || echo 1)"
@@ -83,8 +87,11 @@ check "with backups the old cluster stops before the spool is pushed" \
   "$(before 'compose .* stop -t 300 postgres$' 'compose .* run --rm --no-deps -T --entrypoint bash -e PADDOCK_PG_KEPT_MAJOR pgbackrest -c .* _ flush$')"
 check "the old major reaches the push by name, with the value 18" \
   "$(grep -qx 'kept-major=18' "$calls" && ! grep -qE -- '-e [A-Z_]+=[0-9]' "$calls" && echo 0 || echo 1)"
-check "the spool is pushed before the stack stops" "$(before ' _ flush$' "compose .* --profile \\* stop -t 300$")"
-check "the stack stops before the first check" "$(before "--profile \\* stop -t 300$" 't_postgres-data:/var/lib/postgresql paddock-pg-upgrade:dev check ')"
+check "the spool is pushed before the stack stops" "$(before ' _ flush$' "$STOP_REST")"
+check "every service but the clusters stops with Docker's default timeout (PDK-1414)" \
+  "$(grep -qE -- "$STOP_REST" "$calls" && echo 0 || echo 1)$(never 'stop -t [0-9]+ .*(server|pgbackrest)')"
+check "... before the clusters stop with 300 s" "$(before "$STOP_REST" "$STOP_CLUSTERS")"
+check "the stack stops before the first check" "$(before "$STOP_CLUSTERS" 't_postgres-data:/var/lib/postgresql paddock-pg-upgrade:dev check ')"
 check "every cluster is checked before any is upgraded" \
   "$(before 't_audit-postgres-data:/var/lib/postgresql paddock-pg-upgrade:dev check ' 't_postgres-data:/var/lib/postgresql paddock-pg-upgrade:dev upgrade ')"
 check "the tool gets the image defaults and the control file's checksums" \
@@ -94,7 +101,7 @@ check "nothing is taken down or removed, Authentik's volume is not read" "$(neve
 # role (lib.sh exports it from .pg-upgrade), before the stack stops.
 check "the old system identifier is recorded in .pg-upgrade" \
   "$(grep -qx 'system-identifier=7451284569873654321' "$work/c/.pg-upgrade" && echo 0 || echo 1)"
-check "... before the stack stops" "$(before 'pg_control_system' "--profile \\* stop -t 300$")"
+check "... before the stack stops" "$(before 'pg_control_system' "$STOP_REST")"
 # shellcheck disable=SC2016 # expanded by the inner shell
 check "lib.sh hands it to the backup role" \
   "$(env -u PADDOCK_INSTANCE -u POSTGRES_IMAGE -u AUTHENTIK_POSTGRES_IMAGE bash -c '. "$1/scripts/lib.sh" && echo "$PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER"' _ "$work/c" | grep -qx 7451284569873654321 && echo 0 || echo 1)"

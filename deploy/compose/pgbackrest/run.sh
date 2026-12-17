@@ -109,12 +109,16 @@ require_runtime() {
 
 pgb() { pgbackrest --stanza="$STANZA" "$@"; }
 
+# Set by the pusher's TERM trap: push_spool ends after the file it is pushing.
+STOPPING=false
+
 # push_spool pushes the WAL files in name order; a failed push keeps the file for the next round.
 push_spool() {
   local f
   [[ -f "$STATE/stanza" && "$(cat "$STATE/repo-path" 2>/dev/null)" == "$REPO_PATH" ]] || return 0
   # shellcheck disable=SC2010 # WAL segment names are plain hex; a missing spool must list as empty, not fail
   for f in $(ls -1 "$SPOOL" 2>/dev/null | grep -v '^restore$' | sort); do
+    ! $STOPPING || return 0
     [[ -f "$SPOOL/$f" ]] || continue
     if pgb archive-push "$SPOOL/$f" >/dev/null; then
       rm -f "$SPOOL/$f"
@@ -220,11 +224,14 @@ full_due() {
 
 # pusher keeps pushing the spool in the background: a backup waits for WAL segments that only the spool delivers.
 # A file pushed twice (by the service and a one-off backup) is accepted by pgBackRest with the same checksum.
+# On TERM it ends after the file it is pushing: bash runs the trap only once that archive-push returned, and a file
+# leaves the spool only after pgBackRest accepted it, so a stop never drops WAL (a file it kept is pushed again later).
 # shellcheck disable=SC2120 # $1 is optional and not passed by the callers
 pusher() {
-  while true; do
+  trap 'STOPPING=true' TERM
+  while ! $STOPPING; do
     if load_runtime "${1:-}" 2>/dev/null; then push_spool || true; fi
-    sleep 2
+    $STOPPING || { sleep 2 & wait $! || true; }
   done
 }
 
@@ -232,6 +239,15 @@ case "${1:-serve}" in
   serve)
     # shellcheck disable=SC2119 # pusher reads an optional $1; none is passed on purpose
     pusher &
+    pusher_pid=$!
+    # serve runs as PID 1, for which the kernel drops a signal without a handler: without this trap every stop waited
+    # out Docker's grace period and ended in SIGKILL (PDK-1414). Bash runs the trap only after the foreground command
+    # returned: the sleeps below run in the background, so a stop between rounds ends at once, while an in-flight
+    # backup or verify keeps running, the pusher still delivering the WAL it waits for, until that pgBackRest command
+    # ends or the grace period kills it. Both are safe: the kernel releases a killed pgBackRest's lock, and last-full is
+    # written only after the verify, so the next start takes a full again. The pusher stops after the file it is
+    # pushing; the spool keeps the rest.
+    trap 'kill -TERM "$pusher_pid" 2>/dev/null || true; wait "$pusher_pid" 2>/dev/null || true; exit 143' TERM INT
     waiting=false
     while true; do
       if ! load_runtime; then
@@ -239,7 +255,8 @@ case "${1:-serve}" in
           echo "$(date -u '+%F %T') INFO: waiting for the backup key; no backup of $STANZA until a key is confirmed"
           waiting=true
         fi
-        sleep 10
+        sleep 10 &
+        wait $!
         continue
       fi
       waiting=false
@@ -263,7 +280,8 @@ case "${1:-serve}" in
       else
         echo "pgbackrest: stanza $STANZA not ready; retrying" >&2
       fi
-      sleep 10
+      sleep 10 &
+      wait $!
     done
     ;;
   backup)
