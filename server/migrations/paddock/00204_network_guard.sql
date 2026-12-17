@@ -1,11 +1,13 @@
--- The WireGuard guard's server side (plan M22 decision 63, ADR 0066 decision 9; ticket PDK-1346). device_status gets
--- network_state, the newest network.* event of the device (the pattern of login_state, one object instead of one per
--- area), and the attention kind network_profile_disabled lists an active device while that event is
--- network.profile_disabled. The function is replaced with its newest body (00201, PDK-1184c) plus network_state in
--- the materialized status CTE and this one branch, and no other change; its signature, SECURITY INVOKER, settings and
--- grants stay, so the view attention_condition is unchanged. The branch reads only the status CTE, which every
--- execution materializes already, so no table is read for it and no index is needed. paddock_api and paddock_worker
--- read device_status already (00003); the worker writes it. Forward-only: there is no Down migration.
+-- The WireGuard guard's server side (plan M22 decision 63 as amended by decision 101 point 5, ADR 0066 decision 9;
+-- ticket PDK-1346). device_status gets network_state, an object keyed by WireGuard profile ID whose values are the
+-- newest network.* event of that profile (the pattern of login_state per area), and the attention kind
+-- network_profile_disabled lists an active device, with one row, while any of those values is network.profile_disabled:
+-- since is the earliest of their occurred_at, detail their number. The function is replaced with its newest body
+-- (00201, PDK-1184c) plus network_state in the materialized status CTE and this one branch, and no other change; its
+-- signature, SECURITY INVOKER, settings and grants stay, so the view attention_condition is unchanged. The branch reads
+-- only the status CTE, which every execution materializes already, so no table is read for it and no index is needed.
+-- paddock_api and paddock_worker read device_status already (00003); the worker writes it. Forward-only: there is no
+-- Down migration.
 -- +goose Up
 ALTER TABLE device_status ADD COLUMN network_state jsonb;
 
@@ -195,13 +197,15 @@ BEGIN
   JOIN d ON d.id = h.device_id
   WHERE d.state = 'active'
   UNION ALL
-  -- detail is the profile ID of the newest network.* event; since is when the device's agent took the connection
-  -- down (the event's occurred_at). The row leaves with a newer network.profile_enabled (plan M22 decision 63).
-  SELECT 'network_profile_disabled', d.id, d.hostname,
-    coalesce((s.network_state ->> 'occurred_at')::timestamptz, d.state_changed_at), coalesce(s.network_state -> 'params' ->> 'profile_id', ''),
-    'network_profile_disabled:' || d.id::text
+  -- detail is the number of the device's WireGuard profiles whose newest event is network.profile_disabled; since is
+  -- the earliest occurred_at among them. The row leaves when every such profile has a newer network.profile_enabled
+  -- (plan M22 decision 101 point 5).
+  SELECT 'network_profile_disabled', d.id, d.hostname, n.since, n.profiles::text, 'network_profile_disabled:' || d.id::text
   FROM d JOIN s ON s.device_id = d.id
-  WHERE d.state = 'active' AND s.network_state ->> 'type' = 'network.profile_disabled'
+  CROSS JOIN LATERAL (
+    SELECT min((e.value ->> 'occurred_at')::timestamptz) AS since, count(*) AS profiles
+    FROM jsonb_each(s.network_state) e WHERE e.value ->> 'type' = 'network.profile_disabled') n
+  WHERE d.state = 'active' AND s.network_state IS NOT NULL AND n.profiles > 0
   )
   SELECT u.kind, u.device_id, u.hostname, u.since, u.detail, u.id, d.state, d.os_release, s.last_contact_at
   FROM u JOIN d ON d.id = u.device_id LEFT JOIN s ON s.device_id = u.device_id

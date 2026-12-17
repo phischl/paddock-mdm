@@ -912,14 +912,31 @@ func setLoginState(ctx context.Context, q *pgstore.Queries, deviceID, org uuid.U
 	return q.SetDeviceLoginState(ctx, pgstore.SetDeviceLoginStateParams{DeviceID: deviceID, OrganizationID: org, Area: area, State: state})
 }
 
-// setNetworkState records ev as the device's newest network.* event unless a newer one is recorded already (plan M22
-// decision 63); the attention kind network_profile_disabled reads it.
+// setNetworkState records ev as the newest network.* event of its profile unless a newer one is recorded already (plan
+// M22 decision 101 point 5); the attention kind network_profile_disabled reads it. A network.profile_disabled is stored
+// only for a WireGuard profile of the organization and a network.profile_enabled only for a profile that has a value,
+// so that a device cannot grow the object beyond the organization's profiles; the audit event is recorded either way.
 func setNetworkState(ctx context.Context, q *pgstore.Queries, deviceID, org uuid.UUID, ev protocol.Event, params map[string]any) error {
+	raw, _ := params["profile_id"].(string)
+	profile, err := uuid.Parse(raw)
+	if err != nil || profile.String() != raw {
+		return nil
+	}
+	var known bool
+	switch ev.Type {
+	case protocol.EventNetworkProfileDisabled:
+		known, err = q.WireGuardProfileExists(ctx, profile)
+	case protocol.EventNetworkProfileEnabled:
+		known, err = q.DeviceNetworkStateHas(ctx, pgstore.DeviceNetworkStateHasParams{DeviceID: deviceID, ProfileID: raw})
+	}
+	if err != nil || !known {
+		return err
+	}
 	state, err := json.Marshal(map[string]any{"type": ev.Type, "occurred_at": params["occurred_at"], "params": params})
 	if err != nil {
 		return err
 	}
-	return q.SetDeviceNetworkState(ctx, pgstore.SetDeviceNetworkStateParams{DeviceID: deviceID, OrganizationID: org, State: state})
+	return q.SetDeviceNetworkState(ctx, pgstore.SetDeviceNetworkStateParams{DeviceID: deviceID, OrganizationID: org, ProfileID: raw, State: state})
 }
 
 // updateOutcomes are the agent update events the rollout evaluation counts (agent_update_report.outcome).

@@ -329,52 +329,88 @@ func (h *Helper) managedFiles(ctx context.Context) string {
 	return stepDone
 }
 
-// networkProfiles removes Paddock's network profiles (plan M22 decision 64): it brings Paddock's active WireGuard
-// connections down, removes the keyfiles paddock-*.nmconnection that carry Paddock's header, the certificates
-// net-*.crt and /var/lib/paddock/network/ (the WireGuard keys and the record), then reloads NetworkManager's
-// connections and the CA store. A keyfile without Paddock's header is another's connection and stays, and so does
-// every other connection.
-func (h *Helper) networkProfiles(ctx context.Context) string {
+// paddockNetwork is what the helper finds of Paddock's network on the device: the keyfiles paddock-*.nmconnection
+// that carry Paddock's header (a file without it is another's connection and is never touched), the UUIDs of those of
+// type wireguard, Paddock's certificates net-*.crt, and whether /var/lib/paddock/network/ exists.
+type paddockNetwork struct {
+	keyfiles  []string
+	wireGuard []string
+	wgUUIDs   []string
+	certs     []string
+	dir       bool
+}
+
+func (h *Helper) paddockNetwork() paddockNetwork {
+	var n paddockNetwork
 	keyfiles, _ := filepath.Glob(h.path(filepath.Join(reconcile.NetworkConnectionsDir, "paddock-*.nmconnection")))
-	certs, _ := filepath.Glob(h.path(filepath.Join(reconcile.NetworkCADir, "net-*.crt")))
-	var ours []string
-	var wireGuard []string
 	for _, p := range keyfiles {
 		data, err := os.ReadFile(p) //nolint:gosec // a NetworkManager keyfile below the helper's root
 		if err != nil || !strings.HasPrefix(string(data), reconcile.ManagedHeader) {
 			continue
 		}
-		ours = append(ours, p)
+		n.keyfiles = append(n.keyfiles, p)
 		if !strings.Contains(string(data), "\ntype=wireguard\n") {
 			continue
 		}
+		n.wireGuard = append(n.wireGuard, p)
 		for line := range strings.Lines(string(data)) {
 			if u, ok := strings.CutPrefix(strings.TrimSpace(line), "uuid="); ok {
-				wireGuard = append(wireGuard, u)
+				n.wgUUIDs = append(n.wgUUIDs, u)
 				break
 			}
 		}
 	}
-	_, statErr := os.Stat(h.path(paths.NetworkDir))
-	if len(ours) == 0 && len(certs) == 0 && errors.Is(statErr, fs.ErrNotExist) {
-		return stepSkipped
+	n.certs, _ = filepath.Glob(h.path(filepath.Join(reconcile.NetworkCADir, "net-*.crt")))
+	_, err := os.Stat(h.path(paths.NetworkDir))
+	n.dir = err == nil
+	return n
+}
+
+// present reports whether the step has something to do in the mode: in leave only the WireGuard part counts.
+func (n paddockNetwork) present(reset bool) bool {
+	if reset {
+		return len(n.keyfiles) > 0 || len(n.certs) > 0 || n.dir
 	}
+	return len(n.wireGuard) > 0 || n.dir
+}
+
+// wireGuardDown brings Paddock's active WireGuard connections down and returns the failures (plan M22 decision 100
+// point 1a). It runs directly before the report, deletes nothing and reloads nothing: by ADR 0066 decision 11 a
+// WireGuard tunnel never is the report's path.
+func (h *Helper) wireGuardDown(ctx context.Context, n paddockNetwork) []string {
+	if len(n.wgUUIDs) == 0 {
+		return nil
+	}
+	out, exit, err := h.Run(ctx, packageTimeout, "nmcli", "-t", "-f", "UUID", "connection", "show", "--active")
+	if err != nil || exit != 0 {
+		return []string{fmt.Sprintf("nmcli active connections: exit %d: %v", exit, err)}
+	}
+	active := strings.Fields(out)
 	var errs []string
-	if len(wireGuard) > 0 {
-		out, exit, err := h.Run(ctx, packageTimeout, "nmcli", "-t", "-f", "UUID", "connection", "show", "--active")
-		if err != nil || exit != 0 {
-			errs = append(errs, fmt.Sprintf("nmcli active connections: exit %d: %v", exit, err))
-		}
-		active := strings.Fields(out)
-		for _, u := range wireGuard {
-			if slices.Contains(active, u) {
-				if err := h.run(ctx, "nmcli", "connection", "down", "uuid", u); err != nil {
-					errs = append(errs, err.Error())
-				}
+	for _, u := range n.wgUUIDs {
+		if slices.Contains(active, u) {
+			if err := h.run(ctx, "nmcli", "connection", "down", "uuid", u); err != nil {
+				slog.WarnContext(ctx, "bringing a Paddock VPN connection down failed", "uuid", u, "error", err)
+				errs = append(errs, err.Error())
 			}
 		}
 	}
-	for _, p := range append(ours, certs...) {
+	return errs
+}
+
+// networkProfiles removes Paddock's network profiles after the final report (plan M22 decision 100). Both modes bring
+// Paddock's WireGuard connections that are active (again) down, remove the WireGuard keyfiles and
+// /var/lib/paddock/network/ (device keys, record) and reload the connections. Mode reset also removes the other
+// Paddock keyfiles (Wi-Fi) and the certificates and runs update-ca-certificates; mode leave keeps them, so the device
+// stays on its networks and keeps its trust (ADR 0037 D3). earlier are the failures of wireGuardDown.
+func (h *Helper) networkProfiles(ctx context.Context, n paddockNetwork, reset bool, earlier []string) string {
+	errs := append([]string{}, earlier...)
+	errs = append(errs, h.wireGuardDown(ctx, n)...)
+	remove := n.wireGuard
+	if reset {
+		remove = append(slices.Clone(n.keyfiles), n.certs...)
+	}
+	for _, p := range remove {
 		if err := fsutil.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err.Error())
 		}
@@ -382,12 +418,12 @@ func (h *Helper) networkProfiles(ctx context.Context) string {
 	if err := os.RemoveAll(h.path(paths.NetworkDir)); err != nil {
 		errs = append(errs, err.Error())
 	}
-	if len(ours) > 0 {
+	if (reset && len(n.keyfiles) > 0) || len(n.wireGuard) > 0 {
 		if err := h.run(ctx, "nmcli", "connection", "reload"); err != nil {
 			errs = append(errs, err.Error())
 		}
 	}
-	if len(certs) > 0 {
+	if reset && len(n.certs) > 0 {
 		if err := h.run(ctx, "update-ca-certificates"); err != nil {
 			errs = append(errs, err.Error())
 		}

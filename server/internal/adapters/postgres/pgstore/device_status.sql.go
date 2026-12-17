@@ -33,6 +33,24 @@ func (q *Queries) ClearClockDrift(ctx context.Context, arg ClearClockDriftParams
 	return result.RowsAffected(), nil
 }
 
+const deviceNetworkStateHas = `-- name: DeviceNetworkStateHas :one
+SELECT coalesce((SELECT network_state -> $1::text IS NOT NULL FROM device_status WHERE device_id = $2), false)::boolean
+`
+
+type DeviceNetworkStateHasParams struct {
+	ProfileID string
+	DeviceID  uuid.UUID
+}
+
+// Whether the device's network_state holds a value for the profile (decision 101 point 5: a network.profile_enabled is
+// stored only for a profile that has one).
+func (q *Queries) DeviceNetworkStateHas(ctx context.Context, arg DeviceNetworkStateHasParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deviceNetworkStateHas, arg.ProfileID, arg.DeviceID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getDeviceAgentVersion = `-- name: GetDeviceAgentVersion :one
 SELECT coalesce((SELECT agent_version FROM device_status WHERE device_id = $1), '')::text AS agent_version
 `
@@ -167,23 +185,31 @@ func (q *Queries) SetDeviceLoginState(ctx context.Context, arg SetDeviceLoginSta
 
 const setDeviceNetworkState = `-- name: SetDeviceNetworkState :exec
 INSERT INTO device_status (device_id, organization_id, network_state)
-VALUES ($1, $2, $3::jsonb)
+VALUES ($1, $2, jsonb_build_object($3::text, $4::jsonb))
 ON CONFLICT (device_id) DO UPDATE
-SET network_state = $3::jsonb
-WHERE device_status.network_state IS NULL
-   OR (device_status.network_state ->> 'occurred_at')::timestamptz <= ($3::jsonb ->> 'occurred_at')::timestamptz
+SET network_state = jsonb_set(coalesce(device_status.network_state, '{}'::jsonb), ARRAY[$3::text], $4::jsonb)
+WHERE device_status.network_state -> $3::text IS NULL
+   OR (device_status.network_state -> $3::text ->> 'occurred_at')::timestamptz
+      <= ($4::jsonb ->> 'occurred_at')::timestamptz
 `
 
 type SetDeviceNetworkStateParams struct {
 	DeviceID       uuid.UUID
 	OrganizationID uuid.UUID
+	ProfileID      string
 	State          json.RawMessage
 }
 
-// The newest network.* event of a device (plan M22 decision 63, the pattern of SetDeviceLoginState); an older event
-// never overwrites a newer one. A device whose heartbeat was not materialized yet gets its status row here.
+// The newest network.* event of each WireGuard profile of a device (plan M22 decision 101 point 5, the pattern of
+// SetDeviceLoginState per area): one key per profile ID; an older event never replaces the newer one of its profile and
+// never touches another profile's value. A device whose heartbeat was not materialized yet gets its status row here.
 func (q *Queries) SetDeviceNetworkState(ctx context.Context, arg SetDeviceNetworkStateParams) error {
-	_, err := q.db.Exec(ctx, setDeviceNetworkState, arg.DeviceID, arg.OrganizationID, arg.State)
+	_, err := q.db.Exec(ctx, setDeviceNetworkState,
+		arg.DeviceID,
+		arg.OrganizationID,
+		arg.ProfileID,
+		arg.State,
+	)
 	return err
 }
 

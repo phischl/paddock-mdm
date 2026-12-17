@@ -65,7 +65,7 @@ func (a *Agent) networkGuard(ctx context.Context, probe, reached bool) bool {
 		return false
 	}
 	if probe {
-		a.d.Network.GuardProbe(ctx, reached)
+		a.d.Network.GuardProbe(ctx, a.st.DeviceID, reached)
 		return false
 	}
 	return a.d.Network.GuardCheckin(ctx, a.st.DeviceID, reached)

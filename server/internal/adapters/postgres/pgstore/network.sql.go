@@ -1633,3 +1633,16 @@ func (q *Queries) WireGuardKeyInUse(ctx context.Context, arg WireGuardKeyInUsePa
 	err := row.Scan(&column_1)
 	return column_1, err
 }
+
+const wireGuardProfileExists = `-- name: WireGuardProfileExists :one
+SELECT EXISTS (SELECT 1 FROM network_wireguard_profile WHERE id = $1)
+`
+
+// Whether a WireGuard profile of the organization in the context has the ID (the worker stores a guard event only
+// for such a profile, plan M22 decision 101 point 5).
+func (q *Queries) WireGuardProfileExists(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, wireGuardProfileExists, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}

@@ -268,12 +268,16 @@ func TestAttentionFunctionMatchesBranches(t *testing.T) {
 	expect("fleetd_silent", silent, ago(16*hour), "", "fleetd_silent:"+silent.String())
 
 	vpnDown := withContact("vpn-down")
-	exec(`UPDATE device_status SET network_state = jsonb_build_object('type', 'network.profile_disabled', 'occurred_at', $2::timestamptz,
-		'params', jsonb_build_object('profile_id', 'p1')) WHERE device_id = $1`, vpnDown, ago(17*hour))
-	expect("network_profile_disabled", vpnDown, ago(17*hour), "p1", "network_profile_disabled:"+vpnDown.String())
+	exec(`UPDATE device_status SET network_state = jsonb_build_object(
+		'p1', jsonb_build_object('type', 'network.profile_disabled', 'occurred_at', $2::timestamptz, 'params', '{}'::jsonb),
+		'p2', jsonb_build_object('type', 'network.profile_disabled', 'occurred_at', $3::timestamptz, 'params', '{}'::jsonb),
+		'p3', jsonb_build_object('type', 'network.profile_enabled', 'occurred_at', $2::timestamptz, 'params', '{}'::jsonb))
+		WHERE device_id = $1`, vpnDown, ago(16*hour), ago(17*hour))
+	expect("network_profile_disabled", vpnDown, ago(17*hour), "2", "network_profile_disabled:"+vpnDown.String())
 	vpnUp := withContact("vpn-up")
-	exec(`UPDATE device_status SET network_state = jsonb_build_object('type', 'network.profile_enabled', 'occurred_at', $2::timestamptz,
-		'params', jsonb_build_object('profile_id', 'p1')) WHERE device_id = $1`, vpnUp, ago(17*hour))
+	exec(`UPDATE device_status SET network_state = jsonb_build_object(
+		'p1', jsonb_build_object('type', 'network.profile_enabled', 'occurred_at', $2::timestamptz, 'params', '{}'::jsonb))
+		WHERE device_id = $1`, vpnUp, ago(17*hour))
 
 	sort.Slice(want, func(i, j int) bool { return want[i].ID < want[j].ID })
 	got, err := readAttention(ctx, t, tx, org, "attention_condition")

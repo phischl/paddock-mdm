@@ -344,6 +344,7 @@ func New(d Deps) (*Agent, error) {
 	}
 	if a.d.Events != nil {
 		a.d.Events.Emit = a.event
+		a.d.Events.EmitAt = a.eventAt
 	}
 	if a.d.Integrity != nil {
 		a.d.Integrity.Now = d.Now
@@ -539,7 +540,7 @@ func (a *Agent) loop(ctx context.Context, logins <-chan localadmin.Login) error 
 			a.tickReboot(ctx)
 		case <-guardTick.C:
 			if a.d.Network != nil {
-				a.d.Network.GuardTick(ctx)
+				a.d.Network.GuardTick(ctx, a.st.DeviceID)
 			}
 		case <-localAdmin.C:
 			a.tickLocalAdmin(ctx)

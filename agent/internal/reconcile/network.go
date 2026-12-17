@@ -73,10 +73,9 @@ type Network struct {
 	// Events receives the guard's network.profile_* events; nil: none.
 	Events *Events
 
-	// guardFailures counts the failed check-ins in a row with a watched connection active, and guardDown are the
-	// connections the guard took down for the probe it asked for; memory only (decision 62 persists the series).
+	// guardFailures counts the failed check-ins in a row with a watched connection active; memory only (decision 62
+	// persists the series and decision 101 the connections taken down for a probe).
 	guardFailures int
-	guardDown     []watchedConnection
 }
 
 func (n *Network) now() time.Time {
@@ -178,6 +177,12 @@ const MsgReactivateFailed = "reactivate_failed"
 
 // reactivateBackoff is the wait after the first, second and third failed reactivation; the fourth ends the attempts.
 var reactivateBackoff = []time.Duration{60 * time.Second, 300 * time.Second, 900 * time.Second}
+
+// reactivateDue reports whether a reactivation waiting until notBefore is due at now; a time more than the longest
+// wait ahead was set by a clock that was ahead and is due at once (plan M22 decision 101 point 3).
+func reactivateDue(notBefore, now time.Time) bool {
+	return !now.Before(notBefore) || notBefore.Sub(now) > reactivateBackoff[len(reactivateBackoff)-1]
+}
 
 // errNetworkRecord fails the resource without any change: without its record the reconciler cannot tell its own
 // files from others.
@@ -717,12 +722,12 @@ func (n *Network) Plan(_ context.Context, r bundle.Resource) ([]string, error) {
 			out = append(out, "network write "+path)
 			// Plan reads no connection state: a rewritten WireGuard keyfile would be reactivated if its connection is
 			// active (decision 99 point 9).
-			reactivate[f.profileID] = f.kind == networkKindWireGuard && prior[f.profileID] && !rec.guardOpen(f.profileID)
+			reactivate[f.profileID] = f.kind == networkKindWireGuard && prior[f.profileID] && !rec.guardSuppresses(f.profileID, n.now())
 		}
 	}
 	now := n.now()
 	for id, r := range rec.WireGuard {
-		if r.ReactivateNotBefore != nil && !now.Before(*r.ReactivateNotBefore) && !rec.guardOpen(id) {
+		if r.ReactivateNotBefore != nil && reactivateDue(*r.ReactivateNotBefore, now) && !rec.guardSuppresses(id, now) {
 			reactivate[id] = true
 		}
 	}
@@ -830,7 +835,7 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 		sum := sha256.Sum256(f.data)
 		rec.Files[path] = networkFile{ProfileID: f.profileID, Kind: f.kind, SHA256: hex.EncodeToString(sum[:])}
 		// Without the first list the second one, after the reload, decides alone (activeKnown false).
-		if f.kind == networkKindWireGuard && prior[f.profileID] && !rec.guardOpen(f.profileID) &&
+		if f.kind == networkKindWireGuard && prior[f.profileID] && !rec.guardSuppresses(f.profileID, now) &&
 			(!activeKnown || slices.Contains(active, connectionUUID(s.DeviceID, f.profileID))) {
 			r := rec.WireGuard[f.profileID]
 			r.ReactivateAttempts, r.ReactivateNotBefore, r.ReactivateLeftDown = 0, &now, false
@@ -844,7 +849,7 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 		inBundle[g.ID] = g
 	}
 	for id, r := range rec.WireGuard {
-		if g, ok := inBundle[id]; r.ReactivateNotBefore != nil && (!ok || g.Address == "" || w.conflict[id] || rec.guardOpen(id)) {
+		if g, ok := inBundle[id]; r.ReactivateNotBefore != nil && (!ok || g.Address == "" || w.conflict[id] || rec.guardSuppresses(id, now)) {
 			rec.WireGuard[id] = clearReactivation(r)
 		}
 	}
@@ -861,6 +866,8 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 	if err := n.saveRecord(rec, &saved); err != nil {
 		return errorResult(r.ID, err)
 	}
+	// The guard's events of this pass follow the save that holds their series change (decision 101 point 4).
+	n.flushPending(ctx, &rec, &saved)
 	write := func(kind string) {
 		for _, path := range writes {
 			if f := w.files[path]; (f.kind == networkKindCA) == (kind == networkKindCA) {
@@ -971,7 +978,7 @@ func (n *Network) reactivate(ctx context.Context, deviceID string, rec networkRe
 		if r.ReactivateNotBefore == nil {
 			continue
 		}
-		if now.Before(*r.ReactivateNotBefore) {
+		if !reactivateDue(*r.ReactivateNotBefore, now) {
 			errs = append(errs, errors.New(MsgReactivateFailed+": "+id))
 			continue
 		}

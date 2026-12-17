@@ -277,8 +277,8 @@ func planSeedOrg(t *testing.T, super *pgx.Conn, org uuid.UUID, n int, rare bool)
 				"SELECT d.organization_id, d.id, 'secrets_carried', jsonb_build_object('resource_id', 'network:' || n) " +
 				"FROM (SELECT organization_id, id FROM device WHERE organization_id = $1 ORDER BY id OFFSET $2 * 5 LIMIT $2) d, " +
 				"generate_series(1, 2) n", []any{org, planMarkedDevices}},
-			{"UPDATE device_status SET network_state = jsonb_build_object('type', 'network.profile_disabled', 'occurred_at', now(), " +
-				"'params', jsonb_build_object('profile_id', 'plan')) " +
+			{"UPDATE device_status SET network_state = jsonb_build_object(gen_random_uuid()::text, jsonb_build_object(" +
+				"'type', 'network.profile_disabled', 'occurred_at', now(), 'params', '{}'::jsonb)) " +
 				"WHERE device_id IN (SELECT id FROM device WHERE organization_id = $1 ORDER BY id OFFSET $2 * 6 LIMIT $2)", []any{org, planMarkedDevices}},
 		}...)
 	}
