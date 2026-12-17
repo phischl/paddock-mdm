@@ -253,7 +253,7 @@ func Load(l paths.Layout) (Deps, error) {
 	pkgSys := reconcile.Shielded{System: sys, Shield: shield}
 	inventory := &reconcile.Inventory{Sys: pkgSys, Events: events, Download: c.Download, BundlesURL: BundlesURL(cfg.ServerURL)}
 	software := &reconcile.Software{Sys: pkgSys, Events: events}
-	network := &reconcile.Network{Sys: sys, EncryptionKey: func() ([]byte, error) {
+	network := &reconcile.Network{Sys: sys, Events: events, EncryptionKey: func() ([]byte, error) {
 		k, _, err := identity.LoadOrCreateGuardedEncryptionKey(l.EncryptionKey())
 		return k.Private, err
 	}}
@@ -344,6 +344,7 @@ func New(d Deps) (*Agent, error) {
 	}
 	if a.d.Events != nil {
 		a.d.Events.Emit = a.event
+		a.d.Events.EmitAt = a.eventAt
 	}
 	if a.d.Integrity != nil {
 		a.d.Integrity.Now = d.Now
@@ -490,6 +491,8 @@ func (a *Agent) loop(ctx context.Context, logins <-chan localadmin.Login) error 
 	defer dms.Stop()
 	rebootTick := time.NewTicker(RebootTick)
 	defer rebootTick.Stop()
+	guardTick := time.NewTicker(NetworkGuardTick)
+	defer guardTick.Stop()
 	nextAt := a.d.Now()
 	var selfService <-chan protocol.SoftwareSelfService
 	var requests <-chan protocol.SoftwareRequest
@@ -535,6 +538,10 @@ func (a *Agent) loop(ctx context.Context, logins <-chan localadmin.Login) error 
 			a.tickDMS(ctx)
 		case <-rebootTick.C:
 			a.tickReboot(ctx)
+		case <-guardTick.C:
+			if a.d.Network != nil {
+				a.d.Network.GuardTick(ctx, a.st.DeviceID)
+			}
 		case <-localAdmin.C:
 			a.tickLocalAdmin(ctx)
 			a.tickLUKS(ctx, false)
@@ -592,7 +599,10 @@ func (a *Agent) waitActive(ctx context.Context) error {
 }
 
 // Cycle runs one check-in and returns the time until the next one.
-func (a *Agent) Cycle(ctx context.Context) time.Duration {
+func (a *Agent) Cycle(ctx context.Context) time.Duration { return a.cycle(ctx, false) }
+
+// cycle is Cycle; probe marks the check-in the WireGuard guard asked for (plan M22 decision 60).
+func (a *Agent) cycle(ctx context.Context, probe bool) time.Duration {
 	a.lastAttempt = a.d.Now()
 	req := a.checkinRequest(ctx)
 	resp, err := a.d.Client.Checkin(ctx, a.st.DeviceID, a.st.Seq, req)
@@ -610,9 +620,13 @@ func (a *Agent) Cycle(ctx context.Context) time.Duration {
 			a.markCheckinFailed()
 		}
 		a.setError(fmt.Sprintf("check-in: %v", err))
+		if a.networkGuard(ctx, probe, !noResponse(err)) {
+			return a.cycle(ctx, true)
+		}
 		return d
 	}
 	a.failures = 0
+	a.networkGuard(ctx, probe, true)
 	a.fleetCheckedIn(req)
 	if req.SecretsPublicKey != "" {
 		a.secretsKeySent = req.SecretsPublicKey

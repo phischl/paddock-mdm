@@ -329,6 +329,153 @@ func (h *Helper) managedFiles(ctx context.Context) string {
 	return stepDone
 }
 
+// paddockNetwork is what the helper finds of Paddock's network on the device: the keyfiles paddock-*.nmconnection
+// that carry Paddock's header (a file without it is another's connection and is never touched), the UUIDs of those of
+// type wireguard, Paddock's certificates net-*.crt, and whether /var/lib/paddock/network/ exists.
+type paddockNetwork struct {
+	keyfiles  []string
+	wireGuard []string
+	wgUUIDs   []string
+	certs     []string
+	dir       bool
+}
+
+func (h *Helper) paddockNetwork() paddockNetwork {
+	var n paddockNetwork
+	keyfiles, _ := filepath.Glob(h.path(filepath.Join(reconcile.NetworkConnectionsDir, "paddock-*.nmconnection")))
+	for _, p := range keyfiles {
+		data, err := os.ReadFile(p) //nolint:gosec // a NetworkManager keyfile below the helper's root
+		if err != nil || !strings.HasPrefix(string(data), reconcile.ManagedHeader) {
+			continue
+		}
+		n.keyfiles = append(n.keyfiles, p)
+		if !strings.Contains(string(data), "\ntype=wireguard\n") {
+			continue
+		}
+		n.wireGuard = append(n.wireGuard, p)
+		for line := range strings.Lines(string(data)) {
+			if u, ok := strings.CutPrefix(strings.TrimSpace(line), "uuid="); ok {
+				n.wgUUIDs = append(n.wgUUIDs, u)
+				break
+			}
+		}
+	}
+	n.certs, _ = filepath.Glob(h.path(filepath.Join(reconcile.NetworkCADir, "net-*.crt")))
+	_, err := os.Stat(h.path(paths.NetworkDir))
+	n.dir = err == nil
+	return n
+}
+
+// present reports whether the step has something to do in the mode: in leave only the WireGuard part counts.
+func (n paddockNetwork) present(reset bool) bool {
+	if reset {
+		return len(n.keyfiles) > 0 || len(n.certs) > 0 || n.dir
+	}
+	return len(n.wireGuard) > 0 || n.dir
+}
+
+// wireGuardDown brings Paddock's active WireGuard connections down and returns the failures (plan M22 decision 100
+// point 1a). It runs directly before the report, deletes nothing and reloads nothing: by ADR 0066 decision 11 a
+// WireGuard tunnel never is the report's path.
+func (h *Helper) wireGuardDown(ctx context.Context, n paddockNetwork) []string {
+	if len(n.wgUUIDs) == 0 {
+		return nil
+	}
+	out, exit, err := h.Run(ctx, packageTimeout, "nmcli", "-t", "-f", "UUID", "connection", "show", "--active")
+	if err != nil || exit != 0 {
+		return []string{fmt.Sprintf("nmcli active connections: exit %d: %v", exit, err)}
+	}
+	active := strings.Fields(out)
+	var errs []string
+	for _, u := range n.wgUUIDs {
+		if slices.Contains(active, u) {
+			if err := h.run(ctx, "nmcli", "connection", "down", "uuid", u); err != nil {
+				slog.WarnContext(ctx, "bringing a Paddock VPN connection down failed", "uuid", u, "error", err)
+				errs = append(errs, err.Error())
+			}
+		}
+	}
+	return errs
+}
+
+// wireGuardBeforeReport makes Paddock's WireGuard connections stop connecting by themselves and brings the active ones
+// down (plan M22 decision 100 point 1a as amended, main §M53): each Paddock WireGuard keyfile is rewritten with
+// autoconnect=false and the connections are reloaded, so that a reboot during the report window, after which no
+// helper runs again, starts no tunnel whose peer the server drops (Amendment 2026-12-17 b). A keyfile that already says
+// autoconnect=false is not written. A failure is returned for the step's result and never prevents the down. The
+// agent is stopped by then, so no decision-99 reactivation follows the rewrite. The keyfiles themselves go after the
+// report.
+func (h *Helper) wireGuardBeforeReport(ctx context.Context, n paddockNetwork) []string {
+	var errs []string
+	rewritten := false
+	for _, p := range n.wireGuard {
+		data, err := os.ReadFile(p) //nolint:gosec // a Paddock-headed NetworkManager keyfile below the helper's root
+		if err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		off := strings.Replace(string(data), "\nautoconnect=true\n", "\nautoconnect=false\n", 1)
+		if off == string(data) {
+			continue
+		}
+		// Atomic, below trusted parents, with the keyfile's mode and owner (root, as the reconciler wrote it).
+		mode, uid, gid := fs.FileMode(0o600), 0, 0
+		if info, err := os.Stat(p); err == nil {
+			mode = info.Mode().Perm()
+			if st, ok := info.Sys().(*syscall.Stat_t); ok {
+				uid, gid = int(st.Uid), int(st.Gid)
+			}
+		}
+		if err := fsutil.WriteFileOwned(p, []byte(off), mode, 0o755, uid, gid); err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		rewritten = true
+	}
+	if rewritten {
+		if err := h.run(ctx, "nmcli", "connection", "reload"); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	return append(errs, h.wireGuardDown(ctx, n)...)
+}
+
+// networkProfiles removes Paddock's network profiles after the final report (plan M22 decision 100). Both modes bring
+// Paddock's WireGuard connections that are active (again) down, remove the WireGuard keyfiles and
+// /var/lib/paddock/network/ (device keys, record) and reload the connections. Mode reset also removes the other
+// Paddock keyfiles (Wi-Fi) and the certificates and runs update-ca-certificates; mode leave keeps them, so the device
+// stays on its networks and keeps its trust (ADR 0037 D3). earlier are the failures of wireGuardDown.
+func (h *Helper) networkProfiles(ctx context.Context, n paddockNetwork, reset bool, earlier []string) string {
+	errs := append([]string{}, earlier...)
+	errs = append(errs, h.wireGuardDown(ctx, n)...)
+	remove := n.wireGuard
+	if reset {
+		remove = append(slices.Clone(n.keyfiles), n.certs...)
+	}
+	for _, p := range remove {
+		if err := fsutil.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err.Error())
+		}
+	}
+	if err := os.RemoveAll(h.path(paths.NetworkDir)); err != nil {
+		errs = append(errs, err.Error())
+	}
+	if (reset && len(n.keyfiles) > 0) || len(n.wireGuard) > 0 {
+		if err := h.run(ctx, "nmcli", "connection", "reload"); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if reset && len(n.certs) > 0 {
+		if err := h.run(ctx, "update-ca-certificates"); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if len(errs) > 0 {
+		return failed("%s", strings.Join(errs, "; "))
+	}
+	return stepDone
+}
+
 // Himmelblau's caches and configuration; home directories of directory users are never touched. The purge leaves the
 // socket nodes in /run/himmelblaud behind (the socket unit keeps them, PDK-1126).
 var himmelblauPaths = []string{"/etc/himmelblau", "/var/cache/himmelblau", "/var/lib/himmelblau", "/run/himmelblaud",
