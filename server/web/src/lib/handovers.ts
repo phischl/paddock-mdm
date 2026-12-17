@@ -27,6 +27,8 @@ export async function handOverDevice(deviceID: string, a: HandOverAnswer): Promi
     body: {
       new_owner_ids: a.newOwnerIDs, reason: a.reason, confirm_hostname: a.confirmHostname,
       move_login_assignments: a.moveLoginAssignments, rotate_local_admin: a.rotateLocalAdmin,
+      // The default of the API (plan M22 decision 55); the portal's choice of it arrives with PDK-1191.
+      rotate_vpn_keys: true,
     },
   })
   return error ? problemCode(error) : null

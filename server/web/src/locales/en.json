@@ -612,7 +612,10 @@
       "clock_drift": "The clock of the device {target} differs from the server's by {offset_s, number} seconds (threshold {threshold_s, number} seconds)",
       "clock_drift_cleared": "The clock of the device {target} is back within {threshold_s, number} seconds of the server's",
       "os_release_changed": "The operating system of the device {target} changed from {old_id} {old_version_id} to {new_id} {new_version_id}",
-      "secrets_key_changed": "The encryption key of the device {target} changed from {old_fingerprint} to {new_fingerprint}"
+      "secrets_key_changed": "The encryption key of the device {target} changed from {old_fingerprint} to {new_fingerprint}",
+      "vpn_reinstated": "{actor} reinstated the VPN access of the device {target}: {cleared, number} blocking requests cleared, {peers, number} WireGuard peers need a new key",
+      "wireguard_key_changed": "The device {target} reported a new WireGuard key {key_fingerprint} for the profile {profile} ({cause})",
+      "wireguard_key_rejected": "The WireGuard key {key_fingerprint} the device {target} reported for the profile {profile} was rejected ({reason})"
     },
     "revocation": {
       "requested": "{actor} requested to {action, select, lock {lock} destroy {destroy} other {revoke}} {hostname}",
@@ -693,7 +696,12 @@
     "network_profile": {
       "created": "{actor} defined the {kind} network profile {name}",
       "updated": "{actor} changed the {kind} network profile {name}",
-      "deleted": "{actor} deleted the {kind} network profile {name}"
+      "deleted": "{actor} deleted the {kind} network profile {name}",
+      "peers_exported": "{actor} fetched the peer list of the WireGuard profile {name} ({peers, number} peers)",
+      "peer_added": "The device {device_id} joined the WireGuard profile {name} with the address {address}",
+      "peer_revoked": "{actor} revoked the device {hostname} in the WireGuard profile {name}",
+      "peer_reinstated": "{actor} reinstated the device {hostname} in the WireGuard profile {name}",
+      "key_rotation_requested": "{actor} requested new WireGuard keys in the profile {name}"
     },
     "config_secret": {
       "created": "{actor} stored the configuration secret {name}",

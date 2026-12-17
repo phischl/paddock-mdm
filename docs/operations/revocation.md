@@ -148,6 +148,30 @@ as for a damaged header (`docs/operations/disk-recovery.md`):
 device does not lock again by itself. A Destroy cannot be restored: its escrow is gone (the recovery endpoints answer
 404).
 
+## VPN peers (WireGuard)
+
+A Lock or Destroy request takes the device out of the peer list of every WireGuard profile from the moment it is
+recorded, in status `requested`, before any approval, issuance or delivery (plan M22 decision 58). The list is
+evaluated at every fetch of `GET /api/v1/network/wireguard-profiles/{id}/peers/export`; nothing is queued or
+recompiled for it. **Bound:** the device is absent from the first fetch the gateway makes after the request was
+recorded, so the time until the gateway drops the peer is at most the gateway's own fetch interval (for example 60
+seconds for a fetch every minute). The profile shows `gateway_current: false` until that fetch.
+
+The device's own configuration still carries the WireGuard profile until its next compile; it cannot use it, because
+the gateway no longer accepts its key.
+
+A recorded Lock or Destroy blocks whatever the clocks of the API hosts and the database say: the block is decided by
+the request's identity, never by its `requested_at` (plan M22 decision 98). Only the requester's cancellation brings
+the device back by itself, with the key it had. After a confirmed, rejected, failed or expired Lock, or a rejected,
+failed or expired Destroy, the device stays out of every profile, also of a profile created later, until an
+organization administrator uses *Reinstate VPN access* on the device (`POST /api/v1/devices/{id}/reinstate-vpn`,
+step-up, audited as `device.vpn_reinstated`). That one action clears the finished requests for all profiles; every
+peer that is not revoked then needs a new key. It is refused while a Lock or Destroy is under way, after a confirmed
+Destroy (the device returns only by a new enrollment) and when nothing blocks. A Lock or Destroy recorded afterwards
+blocks again. The device page shows the blocking request (`vpn_blocking_revocation_id`). The peer action
+`POST …/peers/{device_id}/reinstate` only ends an administrator's revocation of one peer; it does not end a Lock or
+Destroy block. A self-lock of the dead man's switch does not change a peer.
+
 ## Dead man's switch
 
 Portal → *Dead man's switch* (`GET`/`PUT /api/v1/settings/dms`, organization administrators). When it is on, every
