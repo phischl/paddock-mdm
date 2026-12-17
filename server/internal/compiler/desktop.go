@@ -47,6 +47,19 @@ func (o *orgDesktop) section(groups []uuid.UUID, agent string) *bundle.Desktop {
 	if o == nil || buildinfo.OlderRelease(agent, desktopAgent) {
 		return nil
 	}
+	return o.resolve(groups)
+}
+
+// tooOld is the agent_too_old warning of an agent that predates the section while a policy applies to the device, nil
+// otherwise (plan M22 decision 104).
+func (o *orgDesktop) tooOld(groups []uuid.UUID, agent string) []compileWarning {
+	if o == nil || !buildinfo.OlderRelease(agent, desktopAgent) || o.resolve(groups) == nil {
+		return nil
+	}
+	return []compileWarning{{code: WarningAgentTooOld, params: map[string]any{"resource": "desktop", "required_version": desktopAgent}}}
+}
+
+func (o *orgDesktop) resolve(groups []uuid.UUID) *bundle.Desktop {
 	var overrides []desktop.Settings
 	for _, g := range groups {
 		if s, ok := o.groups[g]; ok {
