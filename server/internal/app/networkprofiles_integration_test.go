@@ -370,6 +370,293 @@ func TestNetworkCADeletePublished(t *testing.T) {
 	expectNetworkProblem(t, "the other organization's own delete", err, "in_use", http.StatusConflict)
 }
 
+const (
+	wifiTakenDetail = "a Wi-Fi profile with this name exists; Wi-Fi and WireGuard profiles share their names"
+	wgTakenDetail   = "a WireGuard profile with this name exists; Wi-Fi and WireGuard profiles share their names"
+)
+
+func (w networkWorld) wifiInput(t *testing.T, name string, group *uuid.UUID) app.WiFiInput {
+	t.Helper()
+	secret, err := w.secrets.Create(w.admin, "psk-"+uuid.NewString()[:8], []byte("passphrase-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return app.WiFiInput{Name: name, DeviceGroupID: group, SSID: "Office", Security: "wpa_psk", PSKSecretID: &secret.ID}
+}
+
+func expectDetail(t *testing.T, what string, err error, code, detail string) {
+	t.Helper()
+	expectNetworkProblem(t, what, err, code, http.StatusConflict)
+	var p *problem.Error
+	if errors.As(err, &p) && p.Detail != detail {
+		t.Fatalf("%s: detail %q, want %q", what, p.Detail, detail)
+	}
+}
+
+// failedEvents counts the refused attempts of a code with the error code.
+func (w networkWorld) failedEvents(t *testing.T, org uuid.UUID, code audit.Code, errCode string) int {
+	t.Helper()
+	n := 0
+	for _, e := range w.events(t, org, code) {
+		if e.Outcome == "failure" && e.ErrorCode == errCode {
+			n++
+		}
+	}
+	return n
+}
+
+// TestNetworkProfileOneNameSpace is plan M22 decision 95: a name belongs to a Wi-Fi or a WireGuard profile of an
+// organization, never both; within Wi-Fi the scopes stay independent (decision 88) and CA certificates are separate.
+func TestNetworkProfileOneNameSpace(t *testing.T) {
+	w := newNetworkWorld(t)
+	group := w.group(t, w.org)
+
+	wg, err := w.n.CreateWireGuardProfile(w.admin, wireGuardInput("office"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = w.n.CreateWiFiProfile(w.admin, w.wifiInput(t, "office", nil))
+	expectDetail(t, "Wi-Fi named like a WireGuard profile", err, "name_taken", wgTakenDetail)
+	_, err = w.n.CreateWiFiProfile(w.admin, w.wifiInput(t, "office", &group))
+	expectDetail(t, "device-group Wi-Fi named like a WireGuard profile", err, "name_taken", wgTakenDetail)
+	if got := w.failedEvents(t, w.org, audit.CodeNetworkProfileCreated, "name_taken"); got != 2 {
+		t.Fatalf("%d refused create events, want 2", got)
+	}
+	var rows int
+	if err := w.super.QueryRow(context.Background(), `SELECT count(*) FROM network_wifi_profile WHERE organization_id = $1`, w.org).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("%d Wi-Fi rows stored, %v", rows, err)
+	}
+
+	// Rename a Wi-Fi profile to the WireGuard profile's name; the own name stays writable.
+	home, err := w.n.CreateWiFiProfile(w.admin, w.wifiInput(t, "home", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := w.wifiInput(t, "office", nil)
+	_, err = w.n.UpdateWiFiProfile(w.admin, home.ID, renamed)
+	expectDetail(t, "rename to a WireGuard name", err, "name_taken", wgTakenDetail)
+	if got, err := w.n.GetWiFiProfile(w.admin, home.ID); err != nil || got.Name != "home" {
+		t.Fatalf("stored name %q, %v", got.Name, err)
+	}
+	if got := w.failedEvents(t, w.org, audit.CodeNetworkProfileUpdated, "name_taken"); got != 1 {
+		t.Fatalf("%d refused update events, want 1", got)
+	}
+	keep := w.wifiInput(t, "home", nil)
+	if _, err := w.n.UpdateWiFiProfile(w.admin, home.ID, keep); err != nil {
+		t.Fatalf("update keeping the name: %v", err)
+	}
+
+	// The reverse: a WireGuard profile created or renamed to a Wi-Fi name.
+	_, err = w.n.CreateWireGuardProfile(w.admin, wireGuardInput("home"))
+	expectDetail(t, "WireGuard named like a Wi-Fi profile", err, "name_taken", wifiTakenDetail)
+	in := wireGuardInput("office")
+	in.PeerEndpoint = "vpn2.example.org:51820"
+	if _, err := w.n.UpdateWireGuardProfile(w.admin, wg.ID, in); err != nil {
+		t.Fatalf("WireGuard update keeping the name: %v", err)
+	}
+	in.Name = "home"
+	_, err = w.n.UpdateWireGuardProfile(w.admin, wg.ID, in)
+	expectDetail(t, "WireGuard rename to a Wi-Fi name", err, "name_taken", wifiTakenDetail)
+	if got, err := w.n.GetWireGuardProfile(w.admin, wg.ID); err != nil || got.Name != "office" {
+		t.Fatalf("stored name %q, %v", got.Name, err)
+	}
+
+	if got := w.failedEvents(t, w.org, audit.CodeNetworkProfileCreated, "name_taken"); got != 3 {
+		t.Fatalf("%d refused create events, want 3", got)
+	}
+	if got := w.failedEvents(t, w.org, audit.CodeNetworkProfileUpdated, "name_taken"); got != 2 {
+		t.Fatalf("%d refused update events, want 2", got)
+	}
+	if err := w.super.QueryRow(context.Background(), `SELECT count(*) FROM network_wireguard_profile WHERE organization_id = $1 AND name = 'home'`, w.org).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("%d WireGuard rows named home, %v", rows, err)
+	}
+
+	// A device-group Wi-Fi profile alone blocks the name for WireGuard as well.
+	if _, err := w.n.CreateWiFiProfile(w.admin, w.wifiInput(t, "lab", &group)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = w.n.CreateWireGuardProfile(w.admin, wireGuardInput("lab"))
+	expectDetail(t, "WireGuard named like a device-group Wi-Fi profile", err, "name_taken", wifiTakenDetail)
+
+	// Decision 88: organization-wide and device-group Wi-Fi of one name; the same scope still clashes.
+	if _, err := w.n.CreateWiFiProfile(w.admin, w.wifiInput(t, "guest", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.n.CreateWiFiProfile(w.admin, w.wifiInput(t, "guest", &group)); err != nil {
+		t.Fatalf("device-group Wi-Fi next to the organization-wide one: %v", err)
+	}
+	_, err = w.n.CreateWiFiProfile(w.admin, w.wifiInput(t, "guest", nil))
+	expectDetail(t, "second Wi-Fi in one scope", err, "name_taken", "a network profile of this kind with this name exists in the same scope")
+
+	// CA certificates have their own name space.
+	for _, name := range []string{"home", "office"} {
+		if _, err := w.n.CreateCACertificate(w.admin, app.CAInput{Name: name, PEM: caPEM(t, true)}); err != nil {
+			t.Fatalf("CA certificate %q: %v", name, err)
+		}
+	}
+
+	// Another organization is not affected, and the other direction works there too.
+	foreign := w.otherOrg(t)
+	other := stepped(foreign, principal.RoleOrgAdmin)
+	if _, err := w.n.CreateWireGuardProfile(other, wireGuardInput("home")); err != nil {
+		t.Fatalf("WireGuard named like another organization's Wi-Fi profile: %v", err)
+	}
+	if got := w.failedEvents(t, foreign, audit.CodeNetworkProfileCreated, "name_taken"); got != 0 {
+		t.Fatalf("%d refused events in the other organization", got)
+	}
+}
+
+// TestNetworkProfileNameRace: a Wi-Fi and a WireGuard profile created concurrently under one name give exactly one
+// success, whatever the interleaving (the advisory lock of decision 95).
+func TestNetworkProfileNameRace(t *testing.T) {
+	w := newNetworkWorld(t)
+	for i := range 20 {
+		name := fmt.Sprintf("race-%d", i)
+		wifi := w.wifiInput(t, name, nil)
+		errs := make(chan error, 2)
+		start := make(chan struct{})
+		go func() {
+			<-start
+			_, err := w.n.CreateWiFiProfile(w.admin, wifi)
+			errs <- err
+		}()
+		go func() {
+			<-start
+			_, err := w.n.CreateWireGuardProfile(w.admin, wireGuardInput(name))
+			errs <- err
+		}()
+		close(start)
+		ok, taken := 0, 0
+		for range 2 {
+			err := <-errs
+			var p *problem.Error
+			switch {
+			case err == nil:
+				ok++
+			case errors.As(err, &p) && p.Code == "name_taken":
+				taken++
+			default:
+				t.Fatalf("round %d: %v", i, err)
+			}
+		}
+		if ok != 1 || taken != 1 {
+			t.Fatalf("round %d: %d created, %d name_taken, want 1 and 1", i, ok, taken)
+		}
+	}
+}
+
+// TestNetworkProfileInterfaceCollision is plan M22 decision 94: the IDs below give one interface name; the second
+// create is refused with 409 conflict, stores nothing and the repeated request succeeds. The check is per organization.
+func TestNetworkProfileInterfaceCollision(t *testing.T) {
+	first := uuid.MustParse("0193c1a2-7b3c-7d4e-8f90-000000012156")
+	second := uuid.MustParse("0193c1a2-7b3c-7d4e-8f90-0000000192d3")
+	if bundle.WireGuardInterfaceName(first.String()) != bundle.WireGuardInterfaceName(second.String()) {
+		t.Fatal("the test IDs no longer collide")
+	}
+	w := newNetworkWorld(t)
+	ids := []uuid.UUID{first, second, uuid.Must(uuid.NewV7())}
+	w.n.SetNewID(func() uuid.UUID {
+		id := ids[0]
+		ids = ids[1:]
+		return id
+	})
+	if got, err := w.n.CreateWireGuardProfile(w.admin, wireGuardInput("alpha")); err != nil || got.ID != first {
+		t.Fatalf("first create %v, %v", got.ID, err)
+	}
+	_, err := w.n.CreateWireGuardProfile(w.admin, wireGuardInput("beta"))
+	expectDetail(t, "colliding interface name", err, "conflict",
+		`the new profile's interface name collides with WireGuard profile "alpha"; send the request again`)
+	var rows int
+	if err := w.super.QueryRow(context.Background(), `SELECT count(*) FROM network_wireguard_profile WHERE organization_id = $1`, w.org).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("%d rows, %v", rows, err)
+	}
+	if got := w.failedEvents(t, w.org, audit.CodeNetworkProfileCreated, "conflict"); got != 1 {
+		t.Fatalf("%d refused events, want 1", got)
+	}
+	if _, err := w.n.CreateWireGuardProfile(w.admin, wireGuardInput("beta")); err != nil {
+		t.Fatalf("third create: %v", err)
+	}
+
+	// A profile ID is a global primary key; release the one this test used for the next test.
+	if err := w.n.DeleteWireGuardProfile(w.admin, first); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestNetworkProfileInterfaceNamePerOrganization: the colliding pair of IDs created in two organizations gives two
+// profiles; the check reads the organization's profiles only.
+func TestNetworkProfileInterfaceNamePerOrganization(t *testing.T) {
+	first := uuid.MustParse("0193c1a2-7b3c-7d4e-8f90-000000012156")
+	second := uuid.MustParse("0193c1a2-7b3c-7d4e-8f90-0000000192d3")
+	w := newNetworkWorld(t)
+	pair := []uuid.UUID{first, second}
+	w.n.SetNewID(func() uuid.UUID {
+		id := pair[0]
+		pair = pair[1:]
+		return id
+	})
+	if _, err := w.n.CreateWireGuardProfile(w.admin, wireGuardInput("alpha")); err != nil {
+		t.Fatal(err)
+	}
+	other := stepped(w.otherOrg(t), principal.RoleOrgAdmin)
+	if _, err := w.n.CreateWireGuardProfile(other, wireGuardInput("beta")); err != nil {
+		t.Fatalf("same interface name in another organization: %v", err)
+	}
+	// The IDs are global primary keys; release them for the next test.
+	if err := w.n.DeleteWireGuardProfile(w.admin, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.n.DeleteWireGuardProfile(other, second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestNetworkWireGuardIPv4Only is plan M22 decisions 96 and 97 through create and update: the tunnel is IPv4 only.
+func TestNetworkWireGuardIPv4Only(t *testing.T) {
+	w := newNetworkWorld(t)
+	base, err := w.n.CreateWireGuardProfile(w.admin, wireGuardInput("base"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(what string, mutate func(*app.WireGuardInput), detail string) {
+		t.Helper()
+		for _, update := range []bool{false, true} {
+			in := wireGuardInput("base")
+			mutate(&in)
+			var err error
+			if update {
+				_, err = w.n.UpdateWireGuardProfile(w.admin, base.ID, in)
+			} else {
+				in.Name = "new-" + uuid.NewString()[:8]
+				_, err = w.n.CreateWireGuardProfile(w.admin, in)
+			}
+			expectNetworkProblem(t, what, err, "invalid_request", http.StatusUnprocessableEntity)
+			var p *problem.Error
+			if errors.As(err, &p) && p.Detail != detail {
+				t.Fatalf("%s: detail %q, want %q", what, p.Detail, detail)
+			}
+		}
+	}
+	refused("IPv6 DNS", func(in *app.WireGuardInput) { in.DNS = []string{"fd00::53"} }, `dns: "fd00::53" is not an IPv4 address`)
+	refused("IPv6 route next to the default route", func(in *app.WireGuardInput) { in.PeerAllowedIPs = []string{"0.0.0.0/0", "::/0"} },
+		`peer.allowed_ips: "::/0" is not an IPv4 CIDR in network form`)
+	refused("IPv6 route next to an IPv4 one", func(in *app.WireGuardInput) { in.PeerAllowedIPs = []string{"10.0.0.0/8", "fd00::/8"} },
+		`peer.allowed_ips: "fd00::/8" is not an IPv4 CIDR in network form`)
+	refused("IPv4 split with autoconnect", func(in *app.WireGuardInput) {
+		in.PeerAllowedIPs, in.Autoconnect = []string{"0.0.0.0/1", "128.0.0.0/1"}, true
+	}, "autoconnect must be false when peer.allowed_ips cover every IPv4 address (such as 0.0.0.0/0)")
+
+	ok := wireGuardInput("base")
+	ok.DNS, ok.PeerAllowedIPs = []string{"10.0.0.1"}, []string{"0.0.0.0/0"}
+	if _, err := w.n.UpdateWireGuardProfile(w.admin, base.ID, ok); err != nil {
+		t.Fatalf("IPv4 DNS and default route without autoconnect: %v", err)
+	}
+	ok.Name = "second"
+	if _, err := w.n.CreateWireGuardProfile(w.admin, ok); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+}
+
 // TestNetworkCADeleteIgnoresRetiredDevices (PDK-1422): a retired device's leftover copy does not block deleting the CA
 // certificate; a quarantined device keeps blocking.
 func TestNetworkCADeleteIgnoresRetiredDevices(t *testing.T) {
