@@ -240,6 +240,23 @@ backup set. Everything inside the window stays, so the listing only gets as fast
 trade-off of versioning. Paddock's development stack removes every noncurrent version of its test bucket every hour,
 because nothing there needs the protection; do not copy that to an operator's bucket.
 
+### Manifest step failing
+
+**Symptom.** `PaddockBackupManifestFailing` fires: `paddock_backup_manifest_ok` has been 0 for 15 minutes. The backup
+role cannot write or confirm `manifest.json` in the local repository. The round fails as a whole, but the backups
+themselves keep running, so `PaddockBackupStale` stays silent. Every mirror deletes nothing from the targets while the
+manifest is stale, and the set's schema history does not advance.
+
+**Check.** The `paddock-backup` log carries the WARN `backup round failed; retrying next round` with an error that
+starts with `manifest:` or names `manifest.json` (unreadable or unwritable manifest, schema version or installation ID
+not readable). Look at the repository volume: `df` for free space and inodes, and the owner and mode of
+`manifest.json` and its directory.
+
+**Remedy.** Fix the cause named in the log: free space on the `backup-repo` volume, restore the permissions, or a
+manifest that is a directory or otherwise unreadable. The next round (every minute) writes the manifest again and the
+gauge returns to 1; no restart is needed. Do not delete the manifest of a set whose history you need: the role
+rebuilds it, but the schema history of the old one is lost.
+
 ## Schedule and retention
 
 *Backup* → *Schedule* (`GET`/`PUT /api/platform/v1/backup/schedule`; without a saved schedule the defaults apply):
@@ -368,16 +385,18 @@ repository), `paddock_backup_target_reachable{target}`, `paddock_backup_target_h
 `paddock_backup_key_confirmed`, `paddock_backup_runs_total{kind,outcome}`, `paddock_backup_repo_bytes{what}`,
 `paddock_backup_wal_last_archived_timestamp_seconds{stanza}`, `paddock_backup_escrow_unevidenced_missing`,
 `paddock_backup_escrow_listing_suspicious`, `paddock_backup_target_mirror_started_timestamp_seconds{target}` (when
-the mirror to the target that is still running started; absent while none runs), `paddock_backup_leader` (1 while the
-process holds the role's leader lock)
-and `paddock_backup_leader_lost_total`. Only the process that holds the leader lock runs rounds and mirrors; it holds
+the mirror to the target that is still running started; absent while none runs),
+`paddock_backup_manifest_ok` (1 when the last manifest step wrote or confirmed the manifest, 0 when it failed; absent
+before the first step, without a confirmed key and on a process that does not lead), `paddock_backup_leader` (1 while
+the process holds the role's leader lock) and `paddock_backup_leader_lost_total`. Only the process that holds the leader lock runs rounds and mirrors; it holds
 the lock on one database connection for its whole life. When that connection stops answering, it stops its rounds and
 mirrors before writing anything more, logs `backup role lost its leader lock` and takes the lock again once it is
 free; the runs it had not finished are mirrored by the next leader. Every leadership takes a new epoch; a process whose epoch another leader has replaced is
 refused its next database write, stops its rounds and mirrors, logs `backup role was fenced` and counts it on
 `paddock_backup_leader_lost_total` as well. The alerts `PaddockBackupStale`, `PaddockBackupAgeMissing`,
 `PaddockWALArchiveLag`, `PaddockWALArchiveLagMissing`, `PaddockBackupKeyUnconfirmed`,
-`PaddockBackupTargetUnreachable`, `PaddockBackupMirrorSlow`, `PaddockBackupTargetHolding`,
+`PaddockBackupTargetUnreachable`, `PaddockBackupMirrorSlow`, `PaddockBackupManifestFailing`,
+`PaddockBackupTargetHolding`,
 `PaddockBackupEscrowListingSuspicious` and `PaddockBackupRepoFull` are in `docs/operations/monitoring.md`.
 
 ## Audit
