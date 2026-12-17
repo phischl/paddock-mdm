@@ -598,8 +598,10 @@ func (g *netGate) waitContact(t *testing.T, since time.Time) {
 
 // auditBarrier makes the device emit a later event and waits until the server recorded it: a local edit of the run's
 // managed file is corrected by the next drift pass and reported as device.config_drift_corrected. The agent ships its
-// spool in order, so every event emitted before the edit reached the server with or before the barrier's batch; a
-// fixed wait would only make that likely.
+// spool in order, so every event emitted before the edit reached the server with or before the barrier's batch. The
+// server may still record an earlier batch after the barrier's (the worker commits messages independently and
+// redelivers a partly failed one); no cheap gap check exists (the event_gap attention needs two further check-ins),
+// so the barrier narrows that window rather than closing it, which a fixed wait would not do either.
 func (g *netGate) auditBarrier(t *testing.T) {
 	t.Helper()
 	path := g.managedPath("a")

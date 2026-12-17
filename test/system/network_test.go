@@ -592,6 +592,10 @@ func (g *netGate) rebootInReportWindow(t *testing.T) {
 		return g.MustRoot("grep -cx 'autoconnect=false' "+p.keyfile()+" 2>/dev/null || true") == "1" && !g.active(p)
 	})
 	WaitLogged(t, "the helper retries the report", 45*time.Second)
+	// The reboot must hit the report window: the helper still runs and has not removed the VPN keyfile.
+	if g.MustRoot("systemctl is-active paddock-uninstall.service || true") != "active" || !g.exists(p.keyfile()) {
+		t.Fatalf("%s: the removal helper ended or removed the keyfile before the reboot; the case did not test the report window", g.Name)
+	}
 	g.RebootWithPassphrase(t)
 	if out, err := g.SSH(t.Context(), nil, "nm-online -s -q --timeout=180"); err != nil {
 		t.Logf("%s: nm-online after the boot: %v %s", g.Name, err, out)
@@ -610,6 +614,10 @@ func (g *netGate) rebootInReportWindow(t *testing.T) {
 			}
 		}
 		time.Sleep(5 * time.Second)
+	}
+	// The block held through the case: a report that reached the server despite it means the window was not tested.
+	if ev := g.s.Events(t, "device.uninstalled", g.ID); len(ev) != 0 {
+		t.Fatalf("%s: the removal report reached the server during the case; the report window was not tested", g.Name)
 	}
 	// NetworkManager's autoconnect of the hand-made connection may lag behind SSH after the boot.
 	Until(t, g.Name+": the hand-made connection as before the reboot", 2*time.Minute, 5*time.Second, nil, func() bool {
