@@ -4638,7 +4638,7 @@
       "all": "Show all {count, plural, one {one device} other {{count, number} devices}}",
       "devices": "{name} is still in the published configuration of {count, plural, one {one device} other {{count, number} devices}}:",
       "more": "and {count, number} more",
-      "wayOut": "These devices keep a network profile in its earlier version because the current one cannot be sealed for them. Fix those devices (their encryption key or agent), or remove the profile or take the devices out of its audience. Replacing a value stays possible meanwhile."
+      "wayOut": "These devices hold this value in their current or an earlier configuration; they keep an earlier version while the current one cannot be sealed for them. Take the devices out of the profile's audience or remove the profile, or fix the devices that hold an earlier version (their encryption key or agent). Replacing a value stays possible meanwhile."
     },
     "secret": {
       "existing": "Existing secret",

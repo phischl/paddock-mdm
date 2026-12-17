@@ -324,7 +324,7 @@
   "validation": {
     "resourceName": "Kleinbuchstaben, Ziffern und Bindestriche, 1 bis 63 Zeichen, beginnend mit einem Buchstaben oder einer Ziffer.",
     "fileTooLarge": "Die Datei ist größer als 512 KiB, die Obergrenze einer verwalteten Datei.",
-    "fileMissing": "Wähle eine Datei zum Hochladen.",
+    "fileMissing": "Wählen Sie eine Datei zum Hochladen.",
     "triggersTooMany": "Eine Datei löst höchstens vier Aktionen aus.",
     "triggerUnitInvalid": "Nenne eine Service-Unit, zum Beispiel nginx.service.",
     "nameRequired": "Geben Sie einen Namen ein.",
@@ -4256,7 +4256,7 @@
         "secrets_key_invalid": "{resource_id} fehlt auf diesem Gerät: Seine Geheimnisse können nicht für den gemeldeten Schlüssel des Geräts versiegelt werden.",
         "secrets_unavailable": "{resource_id} fehlt auf diesem Gerät: Ein Geheimnis, das es nennt, kann zum Versiegeln nicht gelesen werden.",
         "secrets_truncated": "{resource_id} fehlt auf diesem Gerät: Seine Ressourcen nennen mehr Geheimnisse, als eine Konfiguration trägt.",
-        "secrets_carried": "{resource_id} bleibt auf diesem Gerät in seiner früheren Fassung: {reason, select, key_changed {das Gerät hat seinen Schlüssel ersetzt und kann den früheren Wert erst öffnen, wenn ein neuer für es versiegelt ist} secrets_unsupported {das Gerät hat keinen Verschlüsselungsschlüssel gemeldet} secrets_key_invalid {seine Geheimnisse können nicht für den Geräteschlüssel versiegelt werden} secrets_unavailable {ein Geheimnis, das es nennt, kann zum Versiegeln nicht gelesen werden} other {seine Geheimnisse können nicht versiegelt werden}}. Repariere das Gerät (Schlüssel oder Agent), oder entferne das Profil oder nimm das Gerät aus seiner Zielgruppe.",
+        "secrets_carried": "{resource_id} bleibt auf diesem Gerät in seiner früheren Fassung: {reason, select, key_changed {das Gerät hat seinen Schlüssel ersetzt und kann den früheren Wert erst öffnen, wenn ein neuer für es versiegelt ist} secrets_unsupported {das Gerät hat keinen Verschlüsselungsschlüssel gemeldet} secrets_key_invalid {seine Geheimnisse können nicht für den Geräteschlüssel versiegelt werden} secrets_unavailable {ein Geheimnis, das es nennt, kann zum Versiegeln nicht gelesen werden} other {seine Geheimnisse können nicht versiegelt werden}}. Reparieren Sie das Gerät (Schlüssel oder Agent), oder entfernen Sie das Profil oder nehmen Sie das Gerät aus seiner Zielgruppe.",
         "address_pool_exhausted": "Der Adressbereich des WireGuard-Profils {profile_id} hat keine freie Adresse für dieses Gerät.",
         "network_profile_conflict": "Mehrere Gerätegruppen dieses Geräts definieren ein Netzwerkelement gleichen Namens ({kind}); es gilt das mit der kleinsten ID: {resource_id}.",
         "network_ca_missing": "{resource_id} fehlt auf diesem Gerät: Das CA-Zertifikat, das es nennt, gilt für das Gerät nicht.",
@@ -4612,16 +4612,16 @@
     "replacedAt": "Wert ersetzt",
     "value": "Wert",
     "valueHint": "Wird nie wieder angezeigt. 1 bis 4096 Byte.",
-    "valueInvalid": "Gib einen Wert von 1 bis 4096 Byte ein.",
+    "valueInvalid": "Geben Sie einen Wert von 1 bis 4096 Byte ein.",
     "nameHint": "Kleinbuchstaben, Ziffern und Bindestriche.",
     "nameTaken": "Ein Geheimnis mit diesem Namen gibt es bereits.",
-    "reenter": "Deine Identität ist bestätigt. Der Wert wird während der Bestätigung nie aufbewahrt, gib ihn deshalb erneut ein und speichere.",
+    "reenter": "Ihre Identität ist bestätigt. Der Wert wird während der Bestätigung nie aufbewahrt; geben Sie ihn deshalb erneut ein und speichern Sie.",
     "deleteTitle": "Geheimnis löschen",
     "deleteConfirm": "Das Geheimnis {name} löschen? Die Geräte verlieren die daraus versiegelten Werte.",
-    "inUseProfile": "Das Geheimnis {name} wird noch von einem Netzwerkprofil genannt. Wähle in diesem Profil zuerst ein anderes Geheimnis.",
+    "inUseProfile": "Das Geheimnis {name} wird noch von einem Netzwerkprofil genannt. Wählen Sie in diesem Profil zuerst ein anderes Geheimnis.",
     "empty": {
       "title": "Keine Geheimnisse",
-      "description": "Füge hier ein Geheimnis hinzu oder beim Anlegen eines WLAN- oder VPN-Profils."
+      "description": "Fügen Sie hier ein Geheimnis hinzu oder beim Anlegen eines WLAN- oder VPN-Profils."
     }
   },
   "network": {
@@ -4633,12 +4633,12 @@
       "wireguard": "VPN"
     },
     "autoconnect": "Automatisch verbinden",
-    "reenter": "Deine Identität ist bestätigt. Prüfe das Formular und speichere erneut; der Wert eines neuen Geheimnisses wird während der Bestätigung nie aufbewahrt, gib ihn deshalb erneut ein.",
+    "reenter": "Ihre Identität ist bestätigt. Prüfen Sie das Formular und speichern Sie erneut; der Wert eines neuen Geheimnisses wird während der Bestätigung nie aufbewahrt, geben Sie ihn deshalb erneut ein.",
     "inUse": {
       "all": "{count, plural, one {Das Gerät anzeigen} other {Alle {count, number} Geräte anzeigen}}",
       "devices": "{name} steht noch in der veröffentlichten Konfiguration {count, plural, one {eines Geräts} other {von {count, number} Geräten}}:",
       "more": "und {count, number} weitere",
-      "wayOut": "Diese Geräte behalten ein Netzwerkprofil in seiner früheren Fassung, weil die aktuelle nicht für sie versiegelt werden kann. Repariere diese Geräte (Verschlüsselungsschlüssel oder Agent), oder entferne das Profil oder nimm die Geräte aus seiner Zielgruppe. Einen Wert zu ersetzen bleibt währenddessen möglich."
+      "wayOut": "Diese Geräte tragen den Wert in ihrer aktuellen oder einer früheren Konfiguration; eine frühere Fassung behalten sie, solange die aktuelle nicht für sie versiegelt werden kann. Nehmen Sie die Geräte aus der Zielgruppe des Profils oder entfernen Sie das Profil, oder reparieren Sie Geräte mit einer früheren Fassung (Verschlüsselungsschlüssel oder Agent). Einen Wert zu ersetzen bleibt währenddessen möglich."
     },
     "secret": {
       "existing": "Vorhandenes Geheimnis",
@@ -4646,7 +4646,7 @@
       "choose": "Geheimnis",
       "none": "Keines",
       "name": "Name des neuen Geheimnisses",
-      "required": "Wähle ein Geheimnis."
+      "required": "Wählen Sie ein Geheimnis."
     },
     "ca": {
       "create": "CA-Zertifikat hinzufügen",
@@ -4657,13 +4657,13 @@
       "nameTaken": "Dieser Name wird bereits von einem CA-Zertifikat desselben Geltungsbereichs verwendet.",
       "pem": "Zertifikat (PEM)",
       "pemHint": "Genau ein CA-Zertifikat, beginnend mit -----BEGIN CERTIFICATE-----.",
-      "pemInvalid": "Füge ein PEM-Zertifikat ein.",
+      "pemInvalid": "Fügen Sie ein PEM-Zertifikat ein.",
       "fingerprint": "SHA-256-Fingerabdruck",
       "notAfter": "Gültig bis",
-      "inUseProfile": "Das CA-Zertifikat {name} wird noch von einem WLAN-Profil genannt. Wähle in diesem Profil zuerst ein anderes CA-Zertifikat.",
+      "inUseProfile": "Das CA-Zertifikat {name} wird noch von einem WLAN-Profil genannt. Wählen Sie in diesem Profil zuerst ein anderes CA-Zertifikat.",
       "empty": {
         "title": "Keine CA-Zertifikate",
-        "description": "Füge die CA hinzu, die das Zertifikat deines RADIUS-Servers signiert hat, um WPA-Enterprise zu nutzen."
+        "description": "Fügen Sie die CA hinzu, die das Zertifikat Ihres RADIUS-Servers signiert hat, um WPA-Enterprise zu nutzen."
       }
     },
     "wifi": {
@@ -4684,10 +4684,10 @@
       "passphrase": "Passphrase",
       "eapMethod": "EAP-Methode",
       "caCertificate": "CA-Zertifikat des RADIUS-Servers",
-      "caRequired": "Wähle ein CA-Zertifikat.",
+      "caRequired": "Wählen Sie ein CA-Zertifikat.",
       "domainSuffix": "Servername endet auf",
       "domainSuffixHint": "Der DNS-Name, auf den das Zertifikat des RADIUS-Servers enden muss, zum Beispiel radius.example.com.",
-      "domainRequired": "Gib den Servernamen ein.",
+      "domainRequired": "Geben Sie den Servernamen ein.",
       "anonymousIdentity": "Anonyme Identität (optional)",
       "eapHint": "Jeder Benutzer gibt seine eigene Identität und sein Passwort am Gerät ein; das Profil speichert keines von beiden.",
       "empty": {
@@ -4700,29 +4700,29 @@
       "createTitle": "VPN-Profil hinzufügen",
       "editTitle": "VPN-Profil bearbeiten",
       "deleteTitle": "VPN-Profil löschen",
-      "deleteConfirm": "Das VPN-Profil {name} löschen? Seine Geräte entfernen es mit ihrer nächsten Konfiguration, und seine Peers enden mit ihm. Entferne die Peers des Profils auch aus der Konfiguration des Gateways: Paddock kann das Gateway nicht ändern.",
+      "deleteConfirm": "Das VPN-Profil {name} löschen? Seine Geräte entfernen es mit ihrer nächsten Konfiguration, und seine Peers enden mit ihm. Entfernen Sie die Peers des Profils auch aus der Konfiguration des Gateways: Paddock kann das Gateway nicht ändern.",
       "nameTaken": "Dieser Name wird bereits von einem anderen VPN-Profil oder von einem WLAN-Profil verwendet.",
       "topology": "Der Server von Paddock muss für die Geräte ohne dieses VPN erreichbar sein. Ein Server, der nur über dieses VPN erreichbar ist, wird nicht unterstützt: Ein Gerät, das den Tunnel verliert, verlöre auch seine Konfiguration.",
       "runbook": "Anleitung zu Netzwerkprofilen",
       "fixed": "Nach dem Anlegen nicht änderbar.",
       "addressPool": "Adressbereich",
       "addressPoolHint": "Ein IPv4-Netz zwischen /16 und /28 für die Tunneladressen der Geräte, zum Beispiel 10.99.0.0/24.",
-      "poolInvalid": "Gib ein IPv4-Netz ein, zum Beispiel 10.99.0.0/24.",
+      "poolInvalid": "Geben Sie ein IPv4-Netz ein, zum Beispiel 10.99.0.0/24.",
       "dns": "DNS-Server",
       "dnsHint": "Nur IPv4-Adressen. Der VPN-Tunnel überträgt IPv4.",
       "dnsTooMany": "Höchstens acht DNS-Server.",
       "gateway": "Gateway",
       "publicKey": "Öffentlicher Schlüssel des Gateways",
-      "publicKeyInvalid": "Gib den öffentlichen Schlüssel des Gateways ein (44 Zeichen Base64).",
+      "publicKeyInvalid": "Geben Sie den öffentlichen Schlüssel des Gateways ein (44 Zeichen Base64).",
       "endpoint": "Endpunkt",
       "endpointHint": "Host und Port des Gateways, zum Beispiel vpn.example.com:51820.",
-      "endpointInvalid": "Gib host:port ein.",
+      "endpointInvalid": "Geben Sie host:port ein.",
       "allowedIps": "Erlaubte IPs",
       "allowedIpsHint": "IPv4-Netze in CIDR-Form, zum Beispiel 10.20.0.0/16. IPv6-Netze werden nicht unterstützt: Der VPN-Tunnel überträgt nur IPv4.",
-      "allowedIpsInvalid": "Gib 1 bis 32 Netze ein.",
+      "allowedIpsInvalid": "Geben Sie 1 bis 32 Netze ein.",
       "keepalive": "Persistent Keepalive",
       "seconds": "Sekunden",
-      "keepaliveHint": "0 = aus. Setze 25, wenn Geräte aus dem Netz hinter dem Gateway erreichbar sein müssen, auch direkt nach einem Schlüsselwechsel.",
+      "keepaliveHint": "0 = aus. Setzen Sie 25, wenn Geräte aus dem Netz hinter dem Gateway erreichbar sein müssen, auch direkt nach einem Schlüsselwechsel.",
       "keepaliveRange": "Zwischen 0 und 600 Sekunden.",
       "autoconnectDefaultRoute": "Nicht verfügbar, solange die erlaubten IPs jede Adresse durch den Tunnel leiten: Ein Gerät schickte dann von selbst seinen ganzen Verkehr dorthin.",
       "presharedKey": "Vorinstallierter Schlüssel (optional)",
@@ -4741,7 +4741,7 @@
       "pull": "Das Gateway ruft die Liste mit einem API-Token der Rolle Auditor von dieser URL ab:"
     },
     "peers": {
-      "reinstateBlocked": "Wartet: Eine Sperr- oder Löschanforderung sperrt dieses Gerät. Stelle zuerst seinen VPN-Zugang am Gerät wieder her; eine noch laufende Anforderung oder eine bestätigte Löschung hält die Sperre aufrecht.",
+      "reinstateBlocked": "Wartet: Eine Sperr- oder Löschanforderung sperrt dieses Gerät. Stellen Sie zuerst seinen VPN-Zugang am Gerät wieder her; eine noch laufende Anforderung oder eine bestätigte Löschung hält die Sperre aufrecht.",
       "title": "Peers",
       "status": "Status",
       "statuses": {
@@ -4760,7 +4760,7 @@
       "openRequest": "Anforderung öffnen",
       "deviceReinstate": "VPN-Zugang am Gerät wiederherstellen",
       "interruption": "Der Tunnel des Geräts ist unterbrochen, bis das Gateway die neue Liste abgerufen hat.",
-      "invalidState": "Das ist für den Peer in seinem aktuellen Zustand nicht möglich. Lade die Liste neu.",
+      "invalidState": "Das ist für den Peer in seinem aktuellen Zustand nicht möglich. Laden Sie die Liste neu.",
       "rotatedAll": "{count, plural, one {Ein Gerät wurde um einen neuen Schlüssel gebeten.} other {{count, number} Geräte wurden um einen neuen Schlüssel gebeten.}}",
       "done": {
         "revoke": "{hostname} wurde widerrufen.",

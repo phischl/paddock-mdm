@@ -53,6 +53,27 @@ describe('compile warnings of the extended configuration (PDK-1183c, PDK-1184d)'
   }
 })
 
+describe('network names in compile warnings', () => {
+  const names = new Map([['w1', 'office'], ['g1', 'office-vpn'], ['c1', 'corp-ca']])
+  it('shows the profile or CA name for bundle resources and bare IDs, the ID when unknown', () => {
+    expect(compileWarningMessage({ code: 'secrets_carried', params: { resource_id: 'network:wifi:w1', reason: 'key_changed' } }, names).args.resource_id).toBe('office')
+    expect(compileWarningMessage({ code: 'secrets_unavailable', params: { resource_id: 'network:wireguard:g1' } }, names).args.resource_id).toBe('office-vpn')
+    expect(compileWarningMessage({ code: 'network_ca_missing', params: { resource_id: 'w1', ca_certificate_id: 'c1' } }, names).args).toMatchObject({ resource_id: 'office', ca_certificate_id: 'corp-ca' })
+    expect(compileWarningMessage({ code: 'address_pool_exhausted', params: { profile_id: 'g1' } }, names).args.profile_id).toBe('office-vpn')
+    expect(compileWarningMessage({ code: 'secrets_carried', params: { resource_id: 'network:wifi:zz' } }, names).args.resource_id).toBe('network:wifi:zz')
+    expect(compileWarningMessage({ code: 'secrets_carried', params: { resource_id: 'network:wifi:w1' } }).args.resource_id).toBe('network:wifi:w1')
+  })
+})
+
+describe('German texts of the extended configuration use the formal address', () => {
+  it('has no informal imperative or pronoun', async () => {
+    const de = (await import('../locales/de.json')).default as Record<string, unknown>
+    const pick = (o: unknown): string => (typeof o === 'string' ? o : Object.values(o as object).map(pick).join('\n'))
+    const text = [de.network, de.secrets, de.desktop].map(pick).join('\n')
+    expect(text).not.toMatch(/\b(Wähle|Gib|Füge|Repariere|Prüfe|Lade|Setze|Stelle|Entferne|nimm|Deine|deine|deines|speichere|gib)\b/)
+  })
+})
+
 describe('attention chip of an oversized bundle', () => {
   it('formats the byte count for the locale', () => {
     for (const [locale, expected] of [['en', '13,000,000 bytes'], ['de', '13.000.000 Byte']] as const) {

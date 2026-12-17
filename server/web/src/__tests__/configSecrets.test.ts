@@ -158,7 +158,8 @@ describe('ConfigSecrets: a value is entered, never read (plan M22 decision 43)',
     expect(alert.textContent).toContain('lap-1')
     expect(alert.textContent).toContain('and 10 more')
     expect(el('in-use-all')?.getAttribute('href')).toBe('/devices?config_secret_id=s1')
-    expect(alert.textContent).toContain('Fix those devices (their encryption key or agent)')
+    expect(alert.textContent).toContain('These devices hold this value in their current or an earlier configuration')
+    expect(alert.textContent).toContain('fix the devices that hold an earlier version (their encryption key or agent)')
   })
 
   it('says a profile still names the secret when no device holds it', async () => {

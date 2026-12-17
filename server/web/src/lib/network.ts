@@ -54,6 +54,23 @@ export async function allCACertificates(): Promise<NetworkCACertificate[]> {
   return out
 }
 
+/** The names of the organization's CA certificates and Wi-Fi and WireGuard profiles by ID; empty for what cannot be read. */
+export async function networkNames(): Promise<Map<string, string>> {
+  const all = async (path: '/api/v1/network/ca-certificates' | '/api/v1/network/wifi-profiles' | '/api/v1/network/wireguard-profiles') => {
+    const out: { id: string; name: string }[] = []
+    for (let page = 1; page * 100 <= maxListDepth; page++) {
+      const { data } = await api.GET(path, { params: { query: { page, page_size: 100, sort: 'name' } } })
+      out.push(...(data?.items ?? []))
+      if (!data || page * data.page_size >= data.total) break
+    }
+    return out
+  }
+  const lists = await Promise.all(
+    (['/api/v1/network/ca-certificates', '/api/v1/network/wifi-profiles', '/api/v1/network/wireguard-profiles'] as const).map((p) => all(p).catch(() => [])),
+  )
+  return new Map(lists.flat().map((x) => [x.id, x.name]))
+}
+
 export async function saveCACertificate(id: string | null, body: NetworkCACertificateWrite): Promise<RequestProblem | null> {
   const { error } = id
     ? await api.PUT('/api/v1/network/ca-certificates/{id}', { params: { path: { id }, header: csrf }, body })
