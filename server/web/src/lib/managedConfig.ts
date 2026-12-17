@@ -1,6 +1,7 @@
 import {
-  api, listPage, problemCode, type ManagedFile, type ManagedFileSort, type ManagedUnit, type ManagedUnitSort,
+  api, listPage, problemCode, type ManagedFile, type ManagedFileContentEncoding, type ManagedFileSort, type ManagedUnit, type ManagedUnitSort,
 } from '../api/client'
+import { base64Size } from './encoding'
 import { urgentQuery, type UrgentInput } from './configRollouts'
 import type { ListParams, Page } from './listQuery'
 
@@ -32,13 +33,42 @@ export interface FileInput {
   mode: string
   owner: string
   group: string
+  /** The text, or the standard base64 of the uploaded bytes (encoding base64). */
   content: string
+  encoding: ManagedFileContentEncoding
+  /** The reactions after a change (plan M22 decision 2): the plain kinds and reload_unit:/restart_unit:<unit>. */
+  triggers: string[]
   urgent?: UrgentInput
+}
+
+/** Files below this root are CA certificates the trust store takes up (plan M22 decision 42a). */
+export const caRoot = '/usr/local/share/ca-certificates/paddock/'
+
+export function belowCARoot(path: string): boolean {
+  return path.trim().startsWith(caRoot)
+}
+
+/** The trigger kinds a file may name, the last two with a unit (plan M22 decision 2). */
+export const triggerKinds = ['systemd_daemon_reload', 'update_ca_certificates', 'dconf_update', 'reload_unit', 'restart_unit'] as const
+export type TriggerKind = (typeof triggerKinds)[number]
+export const unitTriggerKinds: readonly TriggerKind[] = ['reload_unit', 'restart_unit']
+
+/** The API's bounds: at most four triggers; text up to 64 KiB, an uploaded file up to 512 KiB. */
+export const maxTriggers = 4
+export const maxTextBytes = 64 * 1024
+export const maxBinaryBytes = 512 * 1024
+
+/** Whether the file needs an administrator with a step-up whatever its path (ADR 0034, plan M22 decision 42). */
+export function fileIsSensitive(f: Pick<FileInput, 'path' | 'encoding' | 'triggers'>): boolean {
+  return f.encoding === 'base64' || f.triggers.length > 0 || belowCARoot(f.path)
 }
 
 /** Creates (no id) or updates a managed file; null on success, otherwise the problem code. */
 export async function saveManagedFile(id: string | null, f: FileInput): Promise<string | null> {
-  const fields = { path: f.path.trim(), mode: f.mode.trim(), owner: f.owner.trim(), group: f.group.trim(), content: f.content }
+  const fields = {
+    path: f.path.trim(), mode: f.mode.trim(), owner: f.owner.trim(), group: f.group.trim(), content: f.content,
+    content_encoding: f.encoding, triggers: f.triggers,
+  }
   const header = { 'X-Paddock-CSRF': '1' as const }
   const { error } = id
     ? await api.PATCH('/api/v1/managed-files/{id}', { params: { path: { id }, header, query: urgentQuery(f.urgent) }, body: fields })
@@ -87,20 +117,31 @@ export interface FileErrors {
   path?: 'validation.pathInvalid'
   mode?: 'validation.modeInvalid'
   owner?: 'validation.ownerInvalid'
-  content?: 'validation.contentTooLarge'
+  content?: 'validation.contentTooLarge' | 'validation.fileTooLarge' | 'validation.fileMissing'
+  triggers?: 'validation.triggersTooMany' | 'validation.triggerUnitInvalid'
 }
 
 const modePattern = /^0[0-7]{3}$/
 const ownerPattern = /^[a-z_][a-z0-9_-]{0,31}$/
+const triggerUnitPattern = /^[a-zA-Z0-9@._:-]+\.service$/
 const unitPattern = /^[a-zA-Z0-9@._-]+\.(service|timer|socket|path)$/
 
 export function validateFile(f: FileInput): FileErrors {
   const errors: FileErrors = {}
   const path = f.path.trim()
-  if (!/^\/(etc|usr\/local\/etc|opt)\/./.test(path) || path.includes('..')) errors.path = 'validation.pathInvalid'
+  if (!/^\/(etc|usr\/local\/etc|opt|usr\/local\/share\/ca-certificates\/paddock)\/./.test(path) || path.includes('..')) errors.path = 'validation.pathInvalid'
   if (!modePattern.test(f.mode.trim())) errors.mode = 'validation.modeInvalid'
   if (!ownerPattern.test(f.owner.trim()) || !ownerPattern.test(f.group.trim())) errors.owner = 'validation.ownerInvalid'
-  if (new TextEncoder().encode(f.content).length > 64 * 1024) errors.content = 'validation.contentTooLarge'
+  if (f.encoding === 'base64') {
+    if (!f.content) errors.content = 'validation.fileMissing'
+    else if (base64Size(f.content) > maxBinaryBytes) errors.content = 'validation.fileTooLarge'
+  } else if (new TextEncoder().encode(f.content).length > maxTextBytes) {
+    errors.content = 'validation.contentTooLarge'
+  }
+  if (f.triggers.length > maxTriggers) errors.triggers = 'validation.triggersTooMany'
+  else if (f.triggers.some((tr) => /^(reload|restart)_unit:/.test(tr) && !triggerUnitPattern.test(tr.slice(tr.indexOf(':') + 1)))) {
+    errors.triggers = 'validation.triggerUnitInvalid'
+  }
   return errors
 }
 
