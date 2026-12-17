@@ -241,6 +241,14 @@ step `openbao` creates both through `./paddock bootstrap openbao`. Without `BAO_
 openbao` with the root token afterwards; until then storing a configuration secret fails. `BAO_TOKEN=… ./paddock check
 --online` reports the key and both policies.
 
+**Agents of 0.1.0-alpha.12 during the rollout (plan M22).** Network profiles, configuration secrets and managed files
+with triggers, binary content or a CA path reach only agents of 0.1.0-alpha.13 or later. A device on an older agent
+gets no network section and no such file; the compile records the warning `agent_too_old` (or `secrets_unsupported`
+for a resource that names a secret) on the device until its agent is updated, and nothing is removed from it. A device
+on 0.1.0-alpha.13 needs one check-in to report its encryption key before a profile with a secret reaches it. Roll the
+agent out before you create network profiles for production devices; the desktop policy likewise reaches only agents
+of 0.1.0-alpha.13 or later.
+
 ### 0.1.0-alpha.12, from 0.1.0-alpha.11
 
 The release notes of this release carry these lines (the lines of `CHANGELOG.md` are authoritative):
