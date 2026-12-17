@@ -394,7 +394,7 @@ func parsePackets(raw []byte) (*Key, error) {
 
 	var uids []userID
 	var bindings []*selfCert
-	var subCreated []time.Time
+	var subTimes []time.Time
 	sec := sectionPrimary
 	for packets := 1; len(rest) > 0; {
 		if packets++; packets > MaxPackets {
@@ -433,7 +433,7 @@ func parsePackets(raw []byte) (*Key, error) {
 			}
 			k.Subkeys = append(k.Subkeys, params)
 			bindings = append(bindings, nil)
-			subCreated = append(subCreated, subTime)
+			subTimes = append(subCreated, subTime)
 			sec = sectionSubkey
 		case tagSignature:
 			sig, err := inspectSignature(p.body, fp)
@@ -475,7 +475,7 @@ func parsePackets(raw []byte) (*Key, error) {
 		if !signs {
 			continue
 		}
-		s := SigningSubkey{Params: params, Created: subCreated[i]}
+		s := SigningSubkey{Params: params, Created: subTimes[i]}
 		if b.expiry != 0 {
 			exp := s.Created.Add(time.Duration(b.expiry) * time.Second)
 			s.Expires = &exp
@@ -724,7 +724,8 @@ const (
 
 // inspectSignature bounds a signature packet and, for a user ID certification that names the primary key as issuer,
 // or a subkey binding signature, returns the unverified creation time, key expiration, primary user ID flag and key
-// flags from its hashed area. It returns nil for every other signature. The algorithm-specific signature values are skipped unparsed.
+// flags from its hashed area. It returns nil for every other signature. The algorithm-specific signature values are
+// skipped unparsed.
 func inspectSignature(body []byte, fp []byte) (*selfCert, error) {
 	if len(body) < 1 {
 		return nil, notKey("empty signature packet")
