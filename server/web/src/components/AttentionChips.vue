@@ -12,6 +12,12 @@ import StatusChip from './StatusChip.vue'
 defineProps<{ conditions: AttentionCondition[] }>()
 const { t } = useI18n()
 const maxChips = 3
+
+/** The tooltip of a condition: its detail, a byte count of an oversized bundle formatted for the locale. */
+function detailOf(c: AttentionCondition): string | undefined {
+  if (c.kind === 'bundle_too_large' && c.detail && /^\d+$/.test(c.detail)) return t('attention.details.bundle_too_large', { bytes: Number(c.detail) })
+  return c.detail || undefined
+}
 </script>
 
 <template>
@@ -23,7 +29,7 @@ const maxChips = 3
       <StatusChip
         :status="attentionStatus(c.kind).status"
         :label="t(attentionStatus(c.kind).label)"
-        :title="c.detail || undefined"
+        :title="detailOf(c)"
       />
       <StatusChip
         v-if="c.finding"

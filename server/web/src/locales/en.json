@@ -165,6 +165,9 @@
     "stepUpChip": "Confirmed until {time}"
   },
   "nav": {
+    "network": "Network",
+    "secrets": "Secrets",
+    "desktop": "Desktop policy",
     "deviceGroups": "Device groups",
     "diagnostics": "Diagnostics",
     "audit": "Audit log",
@@ -319,6 +322,11 @@
     }
   },
   "validation": {
+    "resourceName": "Lower-case letters, digits and hyphens, 1 to 63 characters, starting with a letter or digit.",
+    "fileTooLarge": "The file is larger than 512 KiB, the most a managed file may hold.",
+    "fileMissing": "Choose a file to upload.",
+    "triggersTooMany": "A file runs at most four triggers.",
+    "triggerUnitInvalid": "Name a service unit, for example nginx.service.",
     "nameRequired": "Enter a name.",
     "nameTooLong": "The name can have at most 100 characters.",
     "descriptionTooLong": "The description can have at most 1000 characters.",
@@ -1042,6 +1050,14 @@
     "back": "Go to the start page"
   },
   "devices": {
+    "vpnBlock": {
+      "blocked": "VPN access is blocked: a Lock or Destroy request of this device keeps it out of every WireGuard profile.",
+      "action": "Reinstate VPN access",
+      "title": "Reinstate VPN access of {hostname}?",
+      "confirm": "The finished Lock or Destroy request no longer blocks the device, and every WireGuard profile asks the device for a new key.",
+      "done": "VPN access reinstated. {peers, plural, one {One profile renews its key.} other {{peers, number} profiles renew their keys.}}",
+      "invalidState": "VPN access cannot be reinstated now: a Lock or Destroy of this device is still under way, a Destroy was confirmed (the device returns only by a new enrollment), or nothing blocks its VPN access."
+    },
     "updateAgent": {
       "label": "Update agent now",
       "title": "Update the agent now",
@@ -1076,6 +1092,8 @@
       "none": "No owner assigned."
     },
     "handover": {
+      "rotateVpn": "New VPN keys",
+      "rotateVpnHint": "Every WireGuard profile of the device needs a new key; the old keys leave the gateways' lists at once.",
       "title": "Hand-overs",
       "action": "Hand over",
       "notice": "Paddock changes who owns this device and who may sign in. It does not delete anything on the device: the previous user's files stay on the disk, and the previous user still knows the boot PIN. If the new user must not be able to reach the previous user's data, reinstall the device instead.",
@@ -2345,6 +2363,32 @@
     }
   },
   "managedFiles": {
+    "encoding": {
+      "label": "Content",
+      "hint": "Text is edited here; an uploaded file is stored as it is, for example a certificate in DER form or a keyring.",
+      "text": "Text",
+      "base64": "Uploaded file"
+    },
+    "upload": {
+      "label": "File",
+      "hint": "At most {max, number} KiB. The file is read in the browser and sent with the save.",
+      "size": "{name}: {bytes, number} bytes"
+    },
+    "triggers": {
+      "title": "After a change",
+      "kinds": {
+        "systemd_daemon_reload": "Reload the systemd configuration",
+        "update_ca_certificates": "Rebuild the trust store (update-ca-certificates)",
+        "dconf_update": "Update the dconf database",
+        "reload_unit": "Reload a service",
+        "restart_unit": "Restart a service"
+      },
+      "unit": "Service unit",
+      "unitHint": "For example nginx.service. Session- and system-critical units are refused.",
+      "hint": "The device runs each selected action once after the file was created, changed or removed."
+    },
+    "caUntrusted": "This certificate is written but not trusted: without \"Rebuild the trust store\" the device does not take it up.",
+    "tierNote": "An uploaded file, a file with triggers and a certificate below the CA root need an organization administrator and a fresh identity confirmation.",
     "tier": {
       "ordinary": "Ordinary",
       "sensitive": "Sensitive",
@@ -2914,6 +2958,9 @@
     }
   },
   "attention": {
+    "details": {
+      "bundle_too_large": "{bytes, number} bytes"
+    },
     "title": "Attention",
     "summary": "Devices that need an administrator, grouped by device with their open conditions. Open the device to retire, lock or release it.",
     "kind": "Condition",
@@ -4184,6 +4231,15 @@
       "code": "Warning",
       "openEntry": "Open the application",
       "codes": {
+        "agent_too_old": "Agent too old",
+        "secrets_unsupported": "No device key",
+        "secrets_key_invalid": "Device key unusable",
+        "secrets_unavailable": "Secret unavailable",
+        "secrets_truncated": "Too many secrets",
+        "secrets_carried": "Older network profile",
+        "address_pool_exhausted": "Address pool exhausted",
+        "network_profile_conflict": "Network profile conflict",
+        "network_ca_missing": "CA certificate missing",
         "audience_truncated": "Too many users offered",
         "flatpak_forbidden": "Flatpak forbidden",
         "flatpak_users_truncated": "Too many users targeted",
@@ -4191,6 +4247,15 @@
         "unit_refused": "Managed unit refused"
       },
       "text": {
+        "agent_too_old": "{resource} is left out on this device: it needs agent {required_version} or later.",
+        "secrets_unsupported": "{resource_id} is left out on this device: the device has reported no encryption key yet, so its secrets cannot be sealed to it.",
+        "secrets_key_invalid": "{resource_id} is left out on this device: its secrets cannot be sealed to the key the device reported.",
+        "secrets_unavailable": "{resource_id} is left out on this device: a secret it names cannot be read for sealing.",
+        "secrets_truncated": "{resource_id} is left out on this device: its resources name more secrets than a configuration carries.",
+        "secrets_carried": "{resource_id} stays in its earlier version on this device: {reason, select, key_changed {the device replaced its key, so it cannot open the earlier value until a new one is sealed to it} secrets_unsupported {the device has reported no encryption key} secrets_key_invalid {its secrets cannot be sealed to the device key} secrets_unavailable {a secret it names cannot be read for sealing} other {its secrets cannot be sealed}}. Fix the device (its key or agent), or remove the profile or take the device out of its audience.",
+        "address_pool_exhausted": "The address pool of WireGuard profile {profile_id} has no free address for this device.",
+        "network_profile_conflict": "Several device groups of this device define a network item of the same name ({kind}); the one with the smallest ID applies: {resource_id}.",
+        "network_ca_missing": "{resource_id} is left out on this device: the CA certificate it names does not apply to the device.",
         "audience_truncated": "The application is offered to {users} users on this device; the configuration carries the first {kept} by user name, so the others are not offered it.",
         "flatpak_forbidden": "{flatpak_ref} is left out on this device because an assignment forbids or uninstalls Flatpak there.",
         "flatpak_users_truncated": "{flatpak_ref} targets {users} users on this device; the configuration carries the first {kept} by user name.",
@@ -4492,5 +4557,244 @@
     "notice": "With four-eyes approval, a change that grants administrator rights on devices or writes a sensitive file takes effect only after a second organization administrator approved it. Requests expire after 7 days. If your organization loses its second administrator, the platform operator can switch this off.",
     "readOnly": "Only organization administrators can change this setting.",
     "saved": "Saved."
+  },
+  "desktop": {
+    "title": "Desktop policy",
+    "intro": "Screen lock, removable media and privacy settings of the GNOME desktop on the organization's devices. A device takes the strictest value of this policy and the overrides of its device groups; a setting takes effect at the user's next sign-in.",
+    "legend": "GNOME desktop",
+    "enabled": "Manage the desktop",
+    "enabledHint": "Off: Paddock leaves the desktop settings to the device.",
+    "fields": {
+      "idle_lock_minutes": "Lock the screen after idle time",
+      "lock_on_suspend": "Lock the screen on suspend",
+      "hide_lock_screen_notifications": "Hide notifications on the lock screen",
+      "disable_automount": "Do not mount removable media automatically",
+      "removable_media_read_only": "Removable media read-only",
+      "disable_location": "Location services off",
+      "disable_telemetry": "Problem and usage reports off",
+      "hide_user_list": "Hide the user list on the login screen"
+    },
+    "notices": {
+      "idle_lock_minutes": "The user notices: the screen locks after this many idle minutes and asks for the password. Empty leaves the idle lock to the user.",
+      "lock_on_suspend": "The user notices: after closing the lid or suspending, the device asks for the password.",
+      "hide_lock_screen_notifications": "The user notices: the lock screen shows no message content.",
+      "disable_automount": "The user notices: a USB stick appears in the file manager but opens only on a click, and nothing starts by itself.",
+      "removable_media_read_only": "The user notices: files on USB sticks and memory cards can be read but not saved or deleted.",
+      "disable_location": "The user notices: maps, weather and time zone no longer find the location by themselves.",
+      "disable_telemetry": "The user notices nothing: GNOME stops sending problem and usage reports.",
+      "hide_user_list": "The user notices: the login screen asks for the user name instead of listing accounts."
+    },
+    "idleLockRange": "Between {min} and {max} minutes, or empty.",
+    "groupsHint": "A device group can override this policy in its settings; the strictest value of every applicable policy wins.",
+    "readOnly": "Only organization administrators and operators can change the desktop policy.",
+    "saved": "Desktop policy saved. It takes effect at the users' next sign-in.",
+    "group": {
+      "title": "Desktop policy",
+      "override": "Own desktop policy for this group",
+      "hint": "The group's devices take the strictest value of the organization's policy and the policies of their groups."
+    }
+  },
+  "secrets": {
+    "title": "Secrets",
+    "intro": "Wi-Fi passphrases and VPN preshared keys that network profiles name. A value can be entered and replaced, never read: the server keeps it encrypted and delivers it sealed to each device's own key.",
+    "create": "Add secret",
+    "createTitle": "Add secret",
+    "replace": "Replace value",
+    "replaceTitle": "Replace the value of {name}",
+    "replaceLabel": "Replace the value of {name}",
+    "created": "Secret {name} added.",
+    "replaced": "The value of {name} was replaced; devices get it with their next configuration.",
+    "version": "Version",
+    "replacedAt": "Value replaced",
+    "value": "Value",
+    "valueHint": "Never shown again. 1 to 4096 bytes.",
+    "valueInvalid": "Enter a value of 1 to 4096 bytes.",
+    "nameHint": "Lower-case letters, digits and hyphens.",
+    "nameTaken": "A secret with this name already exists.",
+    "reenter": "Your identity is confirmed. The value is never kept while you confirm, so enter it again and save.",
+    "deleteTitle": "Delete secret",
+    "deleteConfirm": "Delete the secret {name}? Devices lose the values sealed from it.",
+    "inUseProfile": "The secret {name} is still named by a network profile. Choose another secret in that profile first.",
+    "empty": {
+      "title": "No secrets",
+      "description": "Add a secret here or while creating a Wi-Fi or VPN profile."
+    }
+  },
+  "network": {
+    "title": "Network",
+    "intro": "CA certificates, Wi-Fi and VPN profiles the devices receive with their configuration. Only organization administrators change them.",
+    "tabs": {
+      "ca": "CA certificates",
+      "wifi": "Wi-Fi",
+      "wireguard": "VPN"
+    },
+    "autoconnect": "Connect automatically",
+    "reenter": "Your identity is confirmed. Check the form and save again; a new secret's value is never kept while you confirm, so enter it again.",
+    "inUse": {
+      "devices": "{name} is still in the published configuration of {count, plural, one {one device} other {{count, number} devices}}:",
+      "more": "and {count, number} more",
+      "wayOut": "These devices keep a network profile in its earlier version because the current one cannot be sealed for them. Fix those devices (their encryption key or agent), or remove the profile or take the devices out of its audience. Replacing a value stays possible meanwhile."
+    },
+    "secret": {
+      "existing": "Existing secret",
+      "new": "New secret",
+      "choose": "Secret",
+      "none": "None",
+      "name": "Name of the new secret",
+      "required": "Choose a secret."
+    },
+    "ca": {
+      "create": "Add CA certificate",
+      "createTitle": "Add CA certificate",
+      "editTitle": "Edit CA certificate",
+      "deleteTitle": "Delete CA certificate",
+      "deleteConfirm": "Delete the CA certificate {name}? Its devices remove it with their next configuration.",
+      "nameTaken": "This name is already used by a CA certificate of the same scope.",
+      "pem": "Certificate (PEM)",
+      "pemHint": "Exactly one CA certificate, starting with -----BEGIN CERTIFICATE-----.",
+      "pemInvalid": "Paste a PEM certificate.",
+      "fingerprint": "SHA-256 fingerprint",
+      "notAfter": "Valid until",
+      "inUseProfile": "The CA certificate {name} is still named by a Wi-Fi profile. Choose another CA certificate in that profile first.",
+      "empty": {
+        "title": "No CA certificates",
+        "description": "Add the CA that signed your RADIUS server's certificate to use WPA-Enterprise."
+      }
+    },
+    "wifi": {
+      "create": "Add Wi-Fi profile",
+      "createTitle": "Add Wi-Fi profile",
+      "editTitle": "Edit Wi-Fi profile",
+      "deleteTitle": "Delete Wi-Fi profile",
+      "deleteConfirm": "Delete the Wi-Fi profile {name}? Its devices remove it with their next configuration.",
+      "nameTaken": "This name is already used by a Wi-Fi profile of the same scope or by a VPN profile.",
+      "ssid": "Network name (SSID)",
+      "ssidInvalid": "1 to 32 bytes, no control characters.",
+      "hidden": "Hidden network",
+      "security": "Security",
+      "securities": {
+        "wpa_psk": "WPA-Personal (passphrase)",
+        "wpa_eap": "WPA-Enterprise (802.1X)"
+      },
+      "passphrase": "Passphrase",
+      "eapMethod": "EAP method",
+      "caCertificate": "CA certificate of the RADIUS server",
+      "caRequired": "Choose a CA certificate.",
+      "domainSuffix": "Server name ends in",
+      "domainSuffixHint": "The DNS name the RADIUS server's certificate must end in, for example radius.example.com.",
+      "domainRequired": "Enter the server name.",
+      "anonymousIdentity": "Anonymous identity (optional)",
+      "eapHint": "Each user enters their own identity and password on the device; the profile stores neither.",
+      "empty": {
+        "title": "No Wi-Fi profiles",
+        "description": "A Wi-Fi profile connects the devices to a wireless network."
+      }
+    },
+    "wireguard": {
+      "create": "Add VPN profile",
+      "createTitle": "Add VPN profile",
+      "editTitle": "Edit VPN profile",
+      "deleteTitle": "Delete VPN profile",
+      "deleteConfirm": "Delete the VPN profile {name}? Its devices remove it with their next configuration, and its peers end with it. Remove the profile's peers from the gateway's configuration as well: Paddock cannot change the gateway.",
+      "nameTaken": "This name is already used by another VPN profile or by a Wi-Fi profile.",
+      "topology": "Paddock's server must be reachable for the devices without this VPN. A server that can be reached only through this VPN is not supported: a device that loses the tunnel would lose its configuration too.",
+      "runbook": "Network profiles guide",
+      "fixed": "Cannot change after creation.",
+      "addressPool": "Address pool",
+      "addressPoolHint": "An IPv4 network between /16 and /28 for the devices' tunnel addresses, for example 10.99.0.0/24.",
+      "poolInvalid": "Enter an IPv4 network, for example 10.99.0.0/24.",
+      "dns": "DNS servers",
+      "dnsHint": "IPv4 addresses only. The VPN tunnel carries IPv4.",
+      "dnsTooMany": "At most eight DNS servers.",
+      "gateway": "Gateway",
+      "publicKey": "Public key of the gateway",
+      "publicKeyInvalid": "Enter the gateway's public key (44 characters of base64).",
+      "endpoint": "Endpoint",
+      "endpointHint": "Host and port of the gateway, for example vpn.example.com:51820.",
+      "endpointInvalid": "Enter host:port.",
+      "allowedIps": "Allowed IPs",
+      "allowedIpsHint": "IPv4 networks in CIDR form, for example 10.20.0.0/16. IPv6 networks are not supported: the VPN tunnel carries IPv4 only.",
+      "allowedIpsInvalid": "Enter 1 to 32 networks.",
+      "keepalive": "Persistent keepalive",
+      "seconds": "seconds",
+      "keepaliveHint": "0 = off. Set 25 if devices must be reachable from the network behind the gateway, also right after a key change.",
+      "keepaliveRange": "Between 0 and 600 seconds.",
+      "autoconnectDefaultRoute": "Not available while the allowed IPs route every address through the tunnel: a device would send all its traffic there on its own.",
+      "presharedKey": "Preshared key (optional)",
+      "empty": {
+        "title": "No VPN profiles",
+        "description": "A VPN profile connects the devices to a WireGuard gateway; each device creates its own key."
+      }
+    },
+    "gateway": {
+      "title": "List for the gateway",
+      "never": "never",
+      "behind": "The gateway has not fetched the current list of peers. Last fetch: {at}.",
+      "current": "The gateway fetched the current list of peers. Last fetch: {at}.",
+      "seen": "Paddock sees the download, not the gateway's configuration.",
+      "export": "Download the list of peers",
+      "pull": "The gateway fetches the list from this URL with an auditor API token:"
+    },
+    "peers": {
+      "title": "Peers",
+      "status": "Status",
+      "statuses": {
+        "revoked": "Revoked",
+        "lock_requested": "Lock or Destroy requested",
+        "device_inactive": "Device not active",
+        "outside_audience": "Outside the device group",
+        "awaiting_key": "Waiting for the key",
+        "active": "Active"
+      },
+      "address": "Address",
+      "fingerprint": "Key fingerprint",
+      "keyUpdatedAt": "Last key change",
+      "noKey": "no key yet",
+      "lockRequested": "A Lock or Destroy of this device was requested.",
+      "openRequest": "Open the request",
+      "deviceReinstate": "Reinstate VPN access on the device",
+      "interruption": "The device's tunnel is interrupted until the gateway fetched the new list.",
+      "invalidState": "This is not possible for the peer in its current state. Reload the list.",
+      "reinstateBlocked": {
+        "open": "Waits: the Lock or Destroy request of this device is still under way.",
+        "destroyed": "Not possible: a Destroy was confirmed; the device returns only by a new enrollment."
+      },
+      "rotatedAll": "{count, plural, one {One device was asked for a new key.} other {{count, number} devices were asked for a new key.}}",
+      "done": {
+        "revoke": "{hostname} was revoked.",
+        "reinstate": "{hostname} was reinstated and returns with a new key.",
+        "rotate-key": "{hostname} was asked for a new key."
+      },
+      "revoke": {
+        "title": "Revoke {hostname}?",
+        "message": "The device leaves the list for the gateway and its key is retired. It returns only when reinstated, with a new key.",
+        "label": "Revoke",
+        "reason": "Reason",
+        "aria": "Revoke {hostname}"
+      },
+      "reinstate": {
+        "title": "Reinstate {hostname}?",
+        "message": "The revocation ends and the device returns with a new key; the old key stays retired.",
+        "label": "Reinstate",
+        "aria": "Reinstate {hostname}"
+      },
+      "rotate": {
+        "title": "New key for {hostname}?",
+        "message": "The device creates a new key. Without \"At once\" the gateway keeps the old key until the new one arrives.",
+        "label": "New key",
+        "aria": "New key for {hostname}",
+        "immediate": "At once",
+        "immediateHint": "The old key leaves the list at once, for example when it may be compromised."
+      },
+      "rotateAll": {
+        "title": "New keys for all devices of {name}?",
+        "message": "Every device of the profile that is not revoked creates a new key; the gateway keeps each old key until its new one arrives.",
+        "label": "New keys for all devices"
+      },
+      "empty": {
+        "title": "No peers",
+        "description": "A device becomes a peer with its first configuration that contains this profile."
+      }
+    }
   }
 }
