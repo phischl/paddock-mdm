@@ -12,7 +12,7 @@ needs any organization role; every write needs `org_admin` with a step-up and is
 | Profile | Files | Notes |
 | --- | --- | --- |
 | CA certificate | `/usr/local/share/ca-certificates/paddock/net-<name>.crt` (0644), then `update-ca-certificates` | the certificate becomes trusted system-wide |
-| Wi-Fi | `/etc/NetworkManager/system-connections/paddock-<name>.nmconnection` (0600 root) | WPA-PSK: the passphrase in the keyfile; WPA-Enterprise (PEAP or TTLS): CA, domain suffix match and an optional anonymous identity, never the user's identity or password |
+| Wi-Fi | `/etc/NetworkManager/system-connections/paddock-<name>.nmconnection` (0600 root) | WPA-PSK: the passphrase in the keyfile; WPA-Enterprise (PEAP or TTLS): CA, domain suffix match, an optional anonymous identity and the placeholder identity `username-not-set`, never the user's password; the user's identity only in NetworkManager's own copy after the user set it (below) |
 | WireGuard | the keyfile as above, with `interface-name=wg-<8 hex digits>`; the device's private key in `/var/lib/paddock/network/wg-<profile id>.key` (0600 root) | the private key is created on the device and never leaves it |
 
 Every keyfile starts with the line `# Managed by Paddock. Do not edit: local changes are reverted.` A local change of a
@@ -42,6 +42,49 @@ who must end the old version at once deletes the profile or takes the device out
 encryption key was replaced (`device.secrets_key_changed`), a carried profile may be sent once more with the secret
 sealed to the old key; whoever holds the old key could already open the earlier bundle, so nothing new is exposed
 (RR-168).
+
+## WPA-Enterprise: the user's identity
+
+A WPA-Enterprise profile stores no identity and no password: each user sets their own user name once on the device and
+enters their own password. NetworkManager does not load a PEAP or TTLS connection without an identity, so Paddock's
+keyfile carries the placeholder `identity=username-not-set` (plan M22 decision 105); GNOME shows it in the user-name
+field, and the connection fails until the user replaces it. Entering a user name in the password dialog is not enough:
+NetworkManager takes only the password from it.
+
+What the user does, once per device and network:
+
+- GNOME Settings → Wi-Fi → the network's settings → Security: user name and password; or
+- `nmcli connection modify paddock-<name> 802-1x.identity <user name>`.
+
+The edit asks for the user's own password (it changes a system connection; the user is a local administrator). The
+password is asked on the first connection and kept in the user's keyring (`password-flags=1`).
+
+**Without an anonymous identity the user name travels outside the TLS tunnel.** PEAP and TTLS send an outer identity
+in the clear before the tunnel is up; when the profile has no anonymous identity, that is the user's name. Set an
+anonymous identity (for example `anonymous@example.com`, with the realm your RADIUS server routes by) to keep user
+names off the air.
+
+**Limit: from the user's edit on, the connection on that device no longer follows the profile** (plan M22 decision
+106, RR-173). On Ubuntu the edit makes NetworkManager delete Paddock's keyfile and keep the connection as its own
+netplan copy (`/etc/netplan/90-NM-<uuid>.yaml`, rendered to
+`/run/NetworkManager/system-connections/netplan-NM-<uuid>-<id>.nmconnection`). The agent's next pass writes its
+keyfile again and reports one `device.config_drift_corrected` for `network`; NetworkManager keeps using its copy, so
+the user is not asked again and the connection is not broken. But a later change of the profile (SSID, method, domain
+suffix match, anonymous identity, autoconnect), its deletion and the clean-up of a removal in any mode no longer reach
+that connection. The CA certificate file stays managed, because the copy names it by path. The same holds for a
+WPA-PSK or WireGuard connection that a user edits through NetworkManager; for WireGuard the copy keeps the private key
+it had at the edit, a key rotation then stops that tunnel, and VPN access is still ended on the server side.
+
+To give such a connection back to Paddock (as root on the device; `<uuid>` from `nmcli -g connection.uuid connection
+show paddock-<name>`):
+
+```sh
+rm -f /etc/netplan/90-NM-<uuid>.yaml /run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection
+nmcli connection reload
+```
+
+NetworkManager then uses Paddock's keyfile again and nothing else is left behind. For a WPA-Enterprise profile the user
+sets their identity again afterwards, which moves the connection out once more.
 
 ## WireGuard
 
@@ -218,9 +261,11 @@ server are checked in the lab before a release that changes the network reconcil
 
 1. A WPA-PSK profile for the lab SSID with a secret: the laptop connects by itself; `nmcli -g
    802-11-wireless-security.psk -s connection show paddock-<name>` shows the secret's value (as root).
-2. A WPA-Enterprise profile (PEAP and TTLS) with the lab RADIUS server's CA and its domain: the GNOME dialog asks for
-   identity and password, the connection comes up, and the keyfile still has no `identity=` line after two drift
-   passes (`journalctl -u paddock-supervisor` shows no drift of `network`).
+2. A WPA-Enterprise profile (PEAP and TTLS) with the lab RADIUS server's CA and its domain appears in GNOME's Wi-Fi
+   list; before the user's edit the password dialog shows the user name `username-not-set` and the connection fails;
+   after the user set their user name in GNOME Settings and entered the password the connection comes up, and comes up
+   again after a reboot without a question; `journalctl -u paddock-supervisor` shows one drift of `network` and no
+   more. Note in the result whether the edit in GNOME Settings asked for the administrator password.
 3. A wrong domain suffix: the connection is refused (the RADIUS certificate is not accepted).
 4. Change the passphrase secret: the laptop reconnects with the new one after its next bundle.
 5. Delete the profile: the connection goes away; with mode `leave` of a removal the Wi-Fi profile stays.
