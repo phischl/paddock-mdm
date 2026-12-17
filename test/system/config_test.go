@@ -652,3 +652,167 @@ func haltEvents(t *testing.T, s *Stack, rollout string) []string {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// TestManagedFileTriggerGates is the managed-file gate of plan M22 §8 (decisions 1–14 and 73–83) on each VM, from a
+// fresh base-installed: a file with restart_unit restarts a test unit exactly once per change; a CA file with
+// update_ca_certificates appears in /etc/ssl/certs/ca-certificates.crt and disappears when the file is removed; a
+// failed trigger is reported (trigger_failed) and retried until it succeeds.
+func TestManagedFileTriggerGates(t *testing.T) {
+	forEachVM(t, func(t *testing.T, s *Stack, vm *VM) {
+		vm.Fresh()
+		d := Install(t, s, vm, debDir(s))
+		g := &triggerGate{Device: d}
+		g.restartUnit = g.countingUnit(t, "restart", "")
+		g.reloadUnit = g.countingUnit(t, "reload", "/run/systest-"+d.run+"-block")
+		for _, c := range []struct {
+			name string
+			run  func(t *testing.T)
+		}{
+			{"restart_unit once per change", g.restartOncePerChange},
+			{"CA in the trust store", g.caInStore},
+			{"failed trigger reported and retried", g.failedRetried},
+		} {
+			t.Run(c.name, func(t *testing.T) { d.Bind(t); c.run(t) })
+		}
+	})
+}
+
+// triggerGate is one VM's run of TestManagedFileTriggerGates.
+type triggerGate struct {
+	*Device
+	restartUnit, reloadUnit string
+}
+
+// countingUnit creates a managed unit that appends a line to /var/lib/<unit>.starts at every start and to
+// /var/lib/<unit>.reloads at every reload; a reload fails while block exists (block "" = never). It returns the unit
+// name once the unit runs.
+func (g *triggerGate) countingUnit(t *testing.T, kind, block string) string {
+	t.Helper()
+	unit := "systest-" + g.run + "-" + kind + ".service"
+	reload := "/bin/sh -c 'echo reload >>/var/lib/" + unit + ".reloads'"
+	if block != "" {
+		reload = "/bin/sh -c 'test ! -e " + block + " && echo reload >>/var/lib/" + unit + ".reloads'"
+	}
+	g.s.StepUp(t)
+	res := g.s.Call(t, http.MethodPost, "/api/v1/managed-files", map[string]any{
+		"path": "/etc/systemd/system/" + unit, "mode": "0644", "device_group_id": g.Group,
+		"content": "[Unit]\nDescription=Paddock trigger gate unit\n\n[Service]\nExecStart=/bin/sh -c 'echo start >>/var/lib/" + unit +
+			".starts; exec sleep infinity'\nExecReload=" + reload + "\n\n[Install]\nWantedBy=multi-user.target\n",
+	}, http.StatusCreated)
+	g.s.DeleteOnCleanup(t, "/api/v1/managed-files/"+g.s.ID(t, res))
+	res = g.s.Call(t, http.MethodPost, "/api/v1/managed-units", map[string]any{"unit": unit, "enabled": true, "active": true, "device_group_id": g.Group}, http.StatusCreated)
+	g.s.DeleteOnCleanup(t, "/api/v1/managed-units/"+g.s.ID(t, res))
+	Until(t, g.Name+": "+unit+" active", 6*time.Minute, 5*time.Second, g.checkinTick(), func() bool {
+		return g.MustRoot("systemctl is-active "+unit+" || true") == "active"
+	})
+	return unit
+}
+
+// lines is the number of lines of a file on the VM (0 when it is missing).
+func (g *triggerGate) lines(path string) int {
+	n, _ := strconv.Atoi(g.MustRoot("cat " + path + " 2>/dev/null | wc -l"))
+	return n
+}
+
+// triggerFile creates a sensitive managed file with triggers and returns its ID.
+func (g *triggerGate) triggerFile(t *testing.T, path, mode, content string, triggers []string) string {
+	t.Helper()
+	g.s.StepUp(t)
+	id := g.s.ID(t, g.s.Call(t, http.MethodPost, "/api/v1/managed-files", map[string]any{
+		"path": path, "mode": mode, "owner": "root", "group": "root", "device_group_id": g.Group, "content": content, "triggers": triggers,
+	}, http.StatusCreated))
+	g.s.DeleteOnCleanup(t, "/api/v1/managed-files/"+id)
+	return id
+}
+
+// setContent changes a trigger file's content (a sensitive change: step-up) and waits until the VM has it.
+func (g *triggerGate) setContent(t *testing.T, id, path, content string) {
+	t.Helper()
+	g.s.StepUp(t)
+	g.s.Call(t, http.MethodPatch, "/api/v1/managed-files/"+id, map[string]any{"content": content}, http.StatusOK)
+	g.waitContent(t, path, content)
+}
+
+// waitContent waits, checking in, until path on the VM holds content.
+func (g *triggerGate) waitContent(t *testing.T, path, content string) {
+	t.Helper()
+	Until(t, g.Name+": "+path+" written", 8*time.Minute, 5*time.Second, g.checkinTick(), func() bool {
+		return g.MustRoot("cat "+path+" 2>/dev/null || true") == strings.TrimSpace(content)
+	})
+}
+
+// restartOncePerChange: two changes of a file with restart_unit each restart the unit exactly once, also across the
+// drift passes that follow (drift interval 30 s).
+func (g *triggerGate) restartOncePerChange(t *testing.T) {
+	path := "/etc/paddock-systest/" + g.run + "-restart.conf"
+	starts := "/var/lib/" + g.restartUnit + ".starts"
+	id := g.triggerFile(t, path, "0640", "first\n", []string{"restart_unit:" + g.restartUnit})
+	g.waitContent(t, path, "first\n")
+	for i, content := range []string{"second\n", "third\n"} {
+		WaitLogged(t, "two drift passes, so the count before the change is settled", 70*time.Second)
+		before := g.lines(starts)
+		g.setContent(t, id, path, content)
+		Until(t, g.Name+": restart after change "+strconv.Itoa(i+1), time.Minute, 3*time.Second, nil, func() bool {
+			return g.lines(starts) > before
+		})
+		WaitLogged(t, "two drift passes after the change: no further restart", 70*time.Second)
+		if n := g.lines(starts) - before; n != 1 {
+			t.Errorf("change %d restarted %s %d times, want 1", i+1, g.restartUnit, n)
+		}
+	}
+}
+
+// caInStore: a CA file below Paddock's CA root with update_ca_certificates is in the system trust store once applied,
+// and leaves it when the file is removed (decision 14).
+func (g *triggerGate) caInStore(t *testing.T) {
+	ca := newTestCA(t, "files."+g.run+".gate.test")
+	path := "/usr/local/share/ca-certificates/paddock/systest-" + g.run + ".crt"
+	line := strings.Split(ca.CAPEM, "\n")[1]
+	inStore := func() bool {
+		return g.MustRoot("grep -cF "+shellQuote(line)+" /etc/ssl/certs/ca-certificates.crt || true") != "0"
+	}
+	id := g.triggerFile(t, path, "0644", ca.CAPEM, []string{"update_ca_certificates"})
+	g.waitContent(t, path, ca.CAPEM)
+	Until(t, g.Name+": CA in the trust store", time.Minute, 3*time.Second, nil, inStore)
+	g.s.Call(t, http.MethodDelete, "/api/v1/managed-files/"+id, nil, http.StatusNoContent)
+	Until(t, g.Name+": CA file removed and out of the trust store", 8*time.Minute, 5*time.Second, g.checkinTick(), func() bool {
+		return g.MustRoot("test -e "+path+" && echo yes || echo no") == "no" && !inStore()
+	})
+}
+
+// failedRetried: a reload_unit trigger whose reload fails marks the file failed with trigger_failed and stays pending;
+// once the reload can succeed, the retry runs it and the file is applied again.
+func (g *triggerGate) failedRetried(t *testing.T) {
+	block := "/run/systest-" + g.run + "-block"
+	reloads := "/var/lib/" + g.reloadUnit + ".reloads"
+	path := "/etc/paddock-systest/" + g.run + "-reload.conf"
+	trigger := "reload_unit:" + g.reloadUnit
+	g.MustRoot("touch " + block)
+	t.Cleanup(func() { _, _ = g.SSH(context.Background(), nil, "sudo rm -f "+block) })
+	before := g.lines(reloads)
+	g.triggerFile(t, path, "0640", "reload me\n", []string{trigger})
+	waitConfig(t, g.Device, "trigger_failed reported", "file:"+path, 8*time.Minute, func(rows []ResourceStatus) bool {
+		for _, r := range rows {
+			if r.ResourceID == "file:"+path && r.Status == "failed" && strings.Contains(r.Message, "trigger_failed: "+trigger) {
+				return true
+			}
+		}
+		return false
+	})
+	if n := g.lines(reloads); n != before {
+		t.Fatalf("%d reloads recorded while the reload fails", n-before)
+	}
+	g.MustRoot("rm -f " + block)
+	// The drift pass retries after the 5-minute backoff of decision 75; an apply pass would retry at once.
+	waitConfig(t, g.Device, "file applied after the retry", "file:"+path, 12*time.Minute, func(rows []ResourceStatus) bool {
+		for _, r := range rows {
+			if r.ResourceID == "file:"+path && r.Status != "failed" {
+				return true
+			}
+		}
+		return false
+	})
+	if g.lines(reloads) <= before {
+		t.Errorf("the retry did not reload %s", g.reloadUnit)
+	}
+}
