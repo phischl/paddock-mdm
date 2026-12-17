@@ -211,8 +211,8 @@ the server cannot be reached), so a device whose network is a Paddock Wi-Fi prof
 
 ## Wi-Fi lab checklist
 
-Wi-Fi association cannot be tested on the virtual test machines; check it in the lab with a real access point before a
-release that changes the network reconciler:
+The system gate associates with a simulated access point (mac80211_hwsim and hostapd); a real access point and RADIUS
+server are checked in the lab before a release that changes the network reconciler:
 
 1. A WPA-PSK profile for the lab SSID with a secret: the laptop connects by itself; `nmcli -g
    802-11-wireless-security.psk -s connection show paddock-<name>` shows the secret's value (as root).

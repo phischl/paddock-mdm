@@ -243,8 +243,10 @@ openbao` with the root token afterwards; until then storing a configuration secr
 
 **Agents of 0.1.0-alpha.12 during the rollout (plan M22).** Network profiles, configuration secrets and managed files
 with triggers, binary content or a CA path reach only agents of 0.1.0-alpha.13 or later. A device on an older agent
-gets no network section and no such file; the compile records the warning `agent_too_old` (or `secrets_unsupported`
-for a resource that names a secret) on the device until its agent is updated, and nothing is removed from it. A device
+gets no network section and no such file, and nothing is removed from it. Only a managed file left out records the
+compile warning `agent_too_old`, and only a network profile that names a secret records `secrets_unsupported`; the
+other network profiles and the desktop policy are left out without a warning, so check the devices' agent versions
+rather than the warnings. A device
 on 0.1.0-alpha.13 needs one check-in to report its encryption key before a profile with a secret reaches it. Roll the
 agent out before you create network profiles for production devices; the desktop policy likewise reaches only agents
 of 0.1.0-alpha.13 or later.

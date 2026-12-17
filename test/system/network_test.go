@@ -568,8 +568,10 @@ func (g *netGate) rebootInReportWindow(t *testing.T) {
 		g.s.cleanupCall(t, http.MethodPost, "/api/v1/devices/"+g.ID+"/retire", http.StatusOK, http.StatusConflict)
 	})
 	g.RequestUninstall("leave", nil, http.StatusOK)
-	Until(t, g.Name+": the removal accepted", 5*time.Minute, 5*time.Second, g.checkinTick(), func() bool {
-		return g.exists("/root/paddock-uninstall/plan.json")
+	// The helper starts only after the server accepted the command's result; blocking the stack before that would
+	// keep it from ever starting.
+	Until(t, g.Name+": the removal helper running", 5*time.Minute, 5*time.Second, g.checkinTick(), func() bool {
+		return g.MustRoot("systemctl is-active paddock-uninstall.service || true") == "active"
 	})
 	// The block must outlast the reboot: without it the stack is reachable again at boot, and nothing would keep the
 	// report window open while NetworkManager starts.
@@ -605,5 +607,8 @@ func (g *netGate) rebootInReportWindow(t *testing.T) {
 		}
 		time.Sleep(5 * time.Second)
 	}
-	g.requireHandmade(t, "after the reboot")
+	// NetworkManager's autoconnect of the hand-made connection may lag behind SSH after the boot.
+	Until(t, g.Name+": the hand-made connection as before the reboot", 2*time.Minute, 5*time.Second, nil, func() bool {
+		return g.handmadeFacts() == g.handmade
+	})
 }
