@@ -400,8 +400,10 @@ func (e *Engine) round(ctx context.Context) error {
 	kinds := e.kindState(idx, key.ID, history, runs)
 	if err := e.writeManifest(ctx, repo, idx, key, kinds, ret.escrow.copied); err != nil {
 		errs = append(errs, err)
+		e.metrics.manifestOK.Set(0)
 	} else {
 		ret.manifestOK = true
+		e.metrics.manifestOK.Set(1)
 	}
 	if idx, err = indexRepo(repo); err != nil {
 		return errors.Join(append(errs, err)...)
