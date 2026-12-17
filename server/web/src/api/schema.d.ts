@@ -11437,7 +11437,7 @@ export interface components {
              * @description Reactions the agent runs once after the file was created, changed or removed, each at most once per file:
              *     systemd_daemon_reload, update_ca_certificates, dconf_update, reload_unit:<unit>, restart_unit:<unit>. The
              *     unit must be a .service unit Paddock may control and not session- or system-critical (not dbus*, including
-             *     the dbus-org.* aliases, display-manager, gdm, lightdm, sddm, user@*, user-runtime-dir@*, the getty units,
+             *     the dbus-org.* aliases, display-manager, gdm, lightdm, sddm, greetd, lxdm, xdm, user@*, user-runtime-dir@*, the getty units,
              *     emergency or rescue); reload_unit:ssh.service, restart_unit:systemd-resolved.service and
              *     restart_unit:systemd-timesyncd.service are allowed as well. A file with triggers is sensitive. Devices
              *     with an agent before 0.1.0-alpha.13 do not get a file with triggers, base64 content or below the CA root

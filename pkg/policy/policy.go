@@ -257,13 +257,15 @@ var unitTriggerExceptions = []string{
 }
 
 // triggerRefusedUnits is the closed list of unit name prefixes, compared lower-case, that a trigger never reloads or
-// restarts (plan M22 decision 71) and that is never a managed unit (decision 72, ValidateManagedUnit): the message bus and every D-Bus alias of a reserved unit (dbus-org.freedesktop.*),
-// the display managers, the per-user and per-login units and the emergency and rescue services. Restarting one ends
-// every session of the device or leaves it unusable. An addition needs an architect decision. NetworkManager and
+// restarts (plan M22 decision 71, extended by decision 122) and that is never a managed unit (decision 72,
+// ValidateManagedUnit): the message bus and every D-Bus alias of a reserved unit (dbus-org.freedesktop.*), the
+// display managers (gdm, lightdm, sddm, greetd, lxdm, xdm), the per-user and per-login units and the emergency and
+// rescue services. Restarting one ends every
+// session of the device or leaves it unusable. An addition needs an architect decision. NetworkManager and
 // polkit are deliberately absent: restarting them ends no session.
 var triggerRefusedUnits = []string{
-	"dbus", "display-manager", "gdm", "lightdm", "sddm", "user@", "user-runtime-dir@", "getty@", "autovt@",
-	"serial-getty@", "container-getty@", "console-getty", "emergency", "rescue",
+	"dbus", "display-manager", "gdm", "lightdm", "sddm", "greetd", "lxdm", "xdm", "user@", "user-runtime-dir@",
+	"getty@", "autovt@", "serial-getty@", "container-getty@", "console-getty", "emergency", "rescue",
 }
 
 // triggerRefusedUnitPaths are the unit file and drop-in paths below /etc/systemd/system/ of triggerRefusedUnits,
