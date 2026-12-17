@@ -3,7 +3,8 @@
 # built by `make image-pgbackrest`): two containers that share the lock path on a volume cannot back up the same stanza
 # at once (the second exits 50, and flock(1) sees the lock), `verify --output=text --verbose` reports a backup set with a missing file as
 # "status: error" while its exit code stays 0; and run.sh on the local posix repository (plan M15 decision 17): serve
-# waits without the key file, ends on TERM at once (waiting or idle, exit 143, PDK-1414), refuses a repository that holds the stanza for another cluster until its
+# waits without the key file, ends on TERM at once (waiting or idle, exit 143; a push in flight completes, the next
+# file stays in the spool; PDK-1414), refuses a repository that holds the stanza for another cluster until its
 # `stanza-upgrade` runs, verifies the whole stanza after a full backup and writes verify-ok (the new backup alone when
 # the whole verify does not finish in time, then verify-ok stays), starts a new stanza with a full backup at once
 # (with --start-fast, a scheduled full without) when schedule.env names a new key's path, `restore` passes --at and --repo-path to pgBackRest, and `verify` writes
@@ -27,9 +28,10 @@ failures=0
 # shellcheck disable=SC2317 # cleanup runs from the EXIT trap
 cleanup() {
   kill "${pusher_pid:-}" 2>/dev/null || true
-  docker rm -f "$id-pg" "$id-pg2" "$id-serve" "$id-lock" >/dev/null 2>&1 || true
+  docker rm -f "$id-pg" "$id-pg2" "$id-serve" "$id-serve-wait" "$id-lock" >/dev/null 2>&1 || true
   docker volume rm "$id-data" "$id-sock" "$id-repo" "$id-state" "$id-data2" "$id-sock2" "$id-spool2" "$id-state2" \
     "$id-bin" "$id-brepo" "$id-runtime" "$id-empty" "$id-rec" "$id-tl" "$id-prev" "$id-state3" "$id-fresh" \
+    "$id-slow" "$id-spool3" \
     >/dev/null 2>&1 || true
   docker rmi "$id-keystage" >/dev/null 2>&1 || true
   rm -rf "${ctx:-}"
@@ -195,14 +197,14 @@ wait_log() {
   return 1
 }
 
-# stop_serve: `docker stop -t 30` of the serve container; prints the milliseconds it took and the container's exit code.
-# serve is PID 1 and must end on TERM by itself instead of being killed at the end of the grace period (PDK-1414).
+# stop_serve <container>: `docker stop -t 30`; prints the milliseconds it took and the container's exit code. serve is
+# PID 1 and must end on TERM by itself instead of being killed at the end of the grace period (PDK-1414).
 stop_serve() {
   local t0 t1
   t0="$(date +%s%N)"
-  docker stop -t 30 "$id-serve" >/dev/null
+  docker stop -t 30 "$1" >/dev/null
   t1="$(date +%s%N)"
-  echo "$(((t1 - t0) / 1000000)) $(docker inspect -f '{{.State.ExitCode}}' "$id-serve")"
+  echo "$(((t1 - t0) / 1000000)) $(docker inspect -f '{{.State.ExitCode}}' "$1")"
 }
 stopped_fast() { read -r ms code <<<"$1"; ((ms <= 3000 && code == 143)) && echo 0 || echo 1; }
 
@@ -216,12 +218,16 @@ check "serve logs the wait once, not every round" \
 marker=0
 docker run --rm --entrypoint test -v "$id-state2:/state" "$image" -e /state/repo-path || marker=$?
 check "without the key serve touches no repository" "$([[ $marker != 0 ]] && echo 0 || echo 1)"
-stopped="$(stop_serve)"
-check "serve waiting for the key ends on TERM within 3 s with 143 (ms exit: $stopped)" "$(stopped_fast "$stopped")"
-docker rm -f "$id-serve" >/dev/null
+# A second serve without a runtime directory waits for the key as well; it is stopped while the first one goes on.
+docker run -d --name "$id-serve-wait" -e PADDOCK_BACKUP_RUNTIME_DIR=/no-runtime "${run_sh_args[@]}" serve >/dev/null
+rc=0
+wait_log "$id-serve-wait" "waiting for the backup key" 30 || rc=1
+stopped="$(stop_serve "$id-serve-wait")"
+docker rm -f "$id-serve-wait" >/dev/null
+check "serve waiting for the key ends on TERM within 3 s with 143 (ms exit: $stopped)" \
+  "$( ((rc == 0)) && stopped_fast "$stopped" || echo 1)"
 
 runtime "$old_path" 86400
-docker run -d --name "$id-serve" "${run_sh_args[@]}" serve >/dev/null
 refused=1
 wait_log "$id-serve" "holds stanza test for another cluster" 60 && refused=0
 for _ in $(seq 1 30); do
@@ -332,11 +338,45 @@ check "a requested full passes --start-fast (decisions-alpha13 M25)" \
 # With the key and no full due serve idles between rounds; a stop there ends at once as well.
 docker run -d --name "$id-serve" "${rec_args[@]}" serve >/dev/null
 sleep 5
-stopped="$(stop_serve)"
+stopped="$(stop_serve "$id-serve")"
 docker rm -f "$id-serve" >/dev/null
 idle="$(docker run --rm --entrypoint cat -v "$id-rec:/rec" "$image" /rec/backup-args 2>/dev/null || true)"
 check "serve idling with the key ends on TERM within 3 s with 143 (ms exit: $stopped)" "$(stopped_fast "$stopped")"
 check "... without a backup in between" "$([[ "$idle" == "$backups" ]] && echo 0 || echo 1)"
+# A stop while the pusher pushes a WAL file: that push completes and its file leaves the spool, the next file is not
+# pushed and stays in the spool for the next start. A pgbackrest earlier in PATH plays a 3 s archive-push and logs it;
+# the spool is a volume of its own, so PostgreSQL's archiving adds no files.
+docker volume create "$id-slow" >/dev/null
+docker volume create "$id-spool3" >/dev/null
+docker run --rm -i -u 0 --entrypoint sh -v "$id-slow:/slow" -v "$id-spool3:/spool" "$image" -c \
+  'cat >/slow/pgbackrest && chmod 755 /slow/pgbackrest && touch /spool/000000010000000000000101 /spool/000000010000000000000102 &&
+   chown -R 999:999 /slow /spool' <<'SLOW'
+#!/bin/sh
+case " $* " in
+  *" archive-push "*) echo "start ${*##*/}" >>/slow/log; sleep 3; echo "done ${*##*/}" >>/slow/log; exit 0 ;;
+esac
+exec /usr/bin/pgbackrest "$@"
+SLOW
+slow_args=()
+for a in "${rec_args[@]}"; do
+  a="${a/#$id-spool2:/$id-spool3:}"
+  slow_args+=("${a/#PATH=\/rec:/PATH=/slow:}")
+done
+docker run -d --name "$id-serve" -v "$id-slow:/slow" "${slow_args[@]}" serve >/dev/null
+for _ in $(seq 1 30); do
+  docker run --rm --entrypoint grep -v "$id-slow:/slow" "$image" -q '^start ' /slow/log 2>/dev/null && break
+  sleep 1
+done
+stopped="$(stop_serve "$id-serve")"
+docker rm -f "$id-serve" >/dev/null
+slow_log="$(docker run --rm --entrypoint cat -v "$id-slow:/slow" "$image" /slow/log 2>/dev/null || true)"
+spool_left="$(docker run --rm --entrypoint ls -v "$id-spool3:/spool" "$image" /spool | tr '\n' ' ')"
+check "serve stopped during a push ends with 143 after it (ms exit: $stopped)" \
+  "$([[ ${stopped#* } == 143 ]] && echo 0 || echo 1)"
+check "... the file being pushed completes and leaves the spool (log: ${slow_log//$'\n'/; })" \
+  "$(grep -qx 'done 000000010000000000000101' <<<"$slow_log" && [[ $spool_left != *101* ]] && echo 0 || echo 1)"
+check "... the next file is not pushed and stays in the spool (spool: $spool_left)" \
+  "$(! grep -q '000000010000000000000102' <<<"$slow_log" && [[ $spool_left == *000000010000000000000102* ]] && echo 0 || echo 1)"
 
 # restore --at and --repo-path: a pgbackrest earlier in PATH records what run.sh passes and plays an archive without
 # further segments.
