@@ -716,11 +716,7 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 			keys.Software = overlay.applySoftware(keys.Software)
 		}
 	}
-	effective, fileWarnings := gateFiles(defs.Resolve(groups), t.agent)
-	effective, triggerWarnings := refuseTriggers(effective)
-	effective, unitWarnings := refuseUnits(effective)
-	fileWarnings = append(fileWarnings, triggerWarnings...)
-	fileWarnings = append(fileWarnings, unitWarnings...)
+	effective, fileWarnings := deliverable(defs.Resolve(groups), t.agent)
 	resources, err := managedconfig.Resources(effective)
 	if err != nil {
 		return rendered{}, false, nil, err
