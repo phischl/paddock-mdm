@@ -774,6 +774,7 @@ func (g *triggerGate) caInStore(t *testing.T) {
 	id := g.triggerFile(t, path, "0644", ca.CAPEM, []string{"update_ca_certificates"})
 	g.waitContent(t, path, ca.CAPEM)
 	Until(t, g.Name+": CA in the trust store", time.Minute, 3*time.Second, nil, inStore)
+	g.s.StepUp(t)
 	g.s.Call(t, http.MethodDelete, "/api/v1/managed-files/"+id, nil, http.StatusNoContent)
 	Until(t, g.Name+": CA file removed and out of the trust store", 8*time.Minute, 5*time.Second, g.checkinTick(), func() bool {
 		return g.MustRoot("test -e "+path+" && echo yes || echo no") == "no" && !inStore()
@@ -806,7 +807,7 @@ func (g *triggerGate) failedRetried(t *testing.T) {
 	// The drift pass retries after the 5-minute backoff of decision 75; an apply pass would retry at once.
 	waitConfig(t, g.Device, "file applied after the retry", "file:"+path, 12*time.Minute, func(rows []ResourceStatus) bool {
 		for _, r := range rows {
-			if r.ResourceID == "file:"+path && r.Status != "failed" {
+			if r.ResourceID == "file:"+path && r.Status == "applied" {
 				return true
 			}
 		}

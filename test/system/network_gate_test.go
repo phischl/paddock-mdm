@@ -574,3 +574,23 @@ func fingerprint(public string) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])[:8]
 }
+
+// routeDev is the interface the VM routes target through.
+func (g *netGate) routeDev(target string) string {
+	return g.MustRoot("ip -o route get " + target + " | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p'")
+}
+
+// waitContact waits, checking in, until the server recorded a contact of the device after since: a check-in that
+// started after since reached the server (the server materializes contacts at most once a minute).
+func (g *netGate) waitContact(t *testing.T, since time.Time) {
+	t.Helper()
+	Until(t, g.Name+": a check-in after "+since.UTC().Format(time.TimeOnly), 5*time.Minute, 5*time.Second, g.checkinTick(), func() bool {
+		var dev struct {
+			LastContactAt *time.Time `json:"last_contact_at"`
+		}
+		if err := json.Unmarshal(g.s.Call(t, http.MethodGet, "/api/v1/devices/"+g.ID, nil, http.StatusOK).Body, &dev); err != nil {
+			t.Fatal(err)
+		}
+		return dev.LastContactAt != nil && dev.LastContactAt.After(since)
+	})
+}
