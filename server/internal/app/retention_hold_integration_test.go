@@ -425,3 +425,33 @@ func TestRetentionPurgeRetiredInventoryPassFailure(t *testing.T) {
 		})
 	}
 }
+
+// TestRetentionPurgeRetiredInventoryHoldRefInvalid (plan M17 amendment 2026-12-17 ad): a device held with the answer
+// hardware and nothing but its reference left, whose host check then answers none while the reference names no Fleet
+// host, drops the held answer and records one success with fleet_ref_invalid; the reference and the hold row go.
+func TestRetentionPurgeRetiredInventoryHoldRefInvalid(t *testing.T) {
+	w := newRetentionWorld(t)
+	now := time.Now().UTC()
+	org := w.emptyOrganization(t)
+	dev := w.inventoried(t, org, "retired", now.Add(-400*time.Second), "pc-held", 0, 0, 0)
+	answer := "hardware"
+	w.retention.SetHostUsers(func(context.Context, uuid.UUID, string) (string, error) { return answer, nil })
+	w.passes(t, org, now, 1)
+	if held := countRows(t, w.super, "SELECT count(*) FROM retention_inventory_hold WHERE device_id = $1", dev); held != 1 {
+		t.Fatalf("%d held answers after the first pass, want 1", held)
+	}
+
+	answer = "none"
+	w.fleet.seenErr = map[ports.HostRef]error{"pc-held": fleetRefInvalid("pc-held")}
+	n, err := w.retention.PurgeRetiredInventory(systemCtx(org), now, app.NewRetentionRound())
+	if err != nil || n != 1 {
+		t.Fatalf("purged %d devices (%v), want 1", n, err)
+	}
+	if events := w.inventoryPurgedEvents(t, org); len(events) != 2 {
+		t.Fatalf("%d events, want the kept answer and the purge", len(events))
+	}
+	w.assertRefInvalidPurge(t, org, dev, 0, 0, 0)
+	if w.fleet.calls != 0 {
+		t.Fatalf("%d Fleet deletions, want none", w.fleet.calls)
+	}
+}

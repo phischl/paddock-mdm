@@ -484,10 +484,11 @@ UPDATE device_fleet_binding SET suspended_at = NULL WHERE device_id = ANY(@devic
 
 -- Hosts a device left (review round 2).
 
+-- A reference outside the left-host table's CHECK names no host, so there is nothing to reserve (PDK-1386b).
 -- name: RecordReplacedInventoryHost :exec
 INSERT INTO device_inventory_left_host (device_id, organization_id, host_id, reason, left_at)
 SELECT r.device_id, r.organization_id, r.external_id, 'replaced', now() FROM device_inventory_ref r
-WHERE r.device_id = @device_id AND r.external_id <> '' AND r.external_id <> @external_id::text
+WHERE r.device_id = @device_id AND r.external_id ~ '^[0-9]{1,19}$' AND r.external_id <> @external_id::text
 ON CONFLICT (device_id, host_id) DO NOTHING;
 
 -- name: RecordRelistedInventoryHost :exec
@@ -515,8 +516,9 @@ SELECT l.device_id::uuid AS device_id, l.organization_id::uuid AS organization_i
        l.org_active::boolean AS org_active
 FROM paddock_inventory_left_hosts() l;
 
+-- A reference outside the left-host table's CHECK names no host, so there is nothing to reserve (PDK-1386b).
 -- name: RecordRetiredInventoryHost :exec
 INSERT INTO device_inventory_left_host (device_id, organization_id, host_id, reason, left_at)
 SELECT r.device_id, r.organization_id, r.external_id, 'retired', now() FROM device_inventory_ref r
-WHERE r.device_id = @device_id AND r.external_id <> ''
+WHERE r.device_id = @device_id AND r.external_id ~ '^[0-9]{1,19}$'
 ON CONFLICT (device_id, host_id) DO NOTHING;

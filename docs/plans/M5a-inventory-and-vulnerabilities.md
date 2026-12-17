@@ -6258,3 +6258,20 @@ it after PDK-1122e has merged; the measurements are in that amendment. I-7's fir
 Note 2026-12-09 (acceptance of amendment j): the index swap of J-2.1 ships as a migration of its own, after the
 migration with the two partial indexes of I-3 decision 3 and before the view migration; it is still built and dropped
 concurrently, outside a transaction. Everything else in J-2 is unchanged.
+
+## Amendment 2026-12-17 k (architect, PDK-1386) — a left host whose reference names no Fleet host
+
+Architect decision 2026-12-17; the binding text, tests and acceptance criteria are in plan M17, amendment 2026-12-17
+ad. It amends amendment e (review round 2, decision 5 and the `RemoveLeftInventoryHost` interface) where they differ.
+ADR 0057 is applied, not changed.
+
+- When `admin.DeleteHost` returns an error that is `ports.ErrHostRefInvalid` (plan M17 amendment 2026-12-15 ac
+  decision 1), the reservation ends instead of being retried: the external step returns nil, finalize runs
+  `MarkLeftInventoryHostRemoved`, `fleet_host_deleted` stays false, the new param `fleet_ref_invalid` of
+  `device.inventory_host_removed` is true (present only then) and the event is a success. The function returns the
+  new outcome `LeftHostRefInvalid`.
+- The worker counts `paddock_inventory_previous_hosts_total{result="ref_invalid"}` and logs `inventory left host names
+  no Fleet host; reservation ended` at WARN.
+- "On `problem.InvalidState` it runs `MarkLeftInventoryHostAttempted`" now holds only for an error that is not
+  `ports.ErrHostRefInvalid`: Fleet's refusal of a valid host stays a failure, retried after
+  `inventory.LeftHostRetryAfter`. The sentinel is checked first, because the error wraps both.

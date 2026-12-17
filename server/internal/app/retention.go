@@ -723,15 +723,19 @@ func (r *Retention) listRetired(ctx context.Context, cutoff time.Time, after pgs
 
 // hostAnswer is why a retired device's Fleet host stays or goes: use is the check across all organizations
 // (db.FleetHostInUse), kept the reason the host and the device's reference stay (db.FleetHostUsedByHardware,
-// fleetHostSeenRecently or ""), seen Fleet's last check-in of the host when it was read.
+// fleetHostSeenRecently or ""), seen Fleet's last check-in of the host when it was read, refInvalid that the
+// reference names no Fleet host (ports.ErrHostRefInvalid), so the host is neither looked up further nor deleted.
 type hostAnswer struct {
-	use, kept string
-	seen      time.Time
+	use, kept  string
+	seen       time.Time
+	refInvalid bool
 }
 
 // answerHost decides whether the retired device's Fleet host stays. On db.FleetHostUnused it reads the host's last
 // check-in: a host seen after the device's retirement and within fleetHostSeenDays at now is still in use (plan M10
-// amendment 2026-10-30, PDK-583 round 2). fleet reports whether the error came from Fleet.
+// amendment 2026-10-30, PDK-583 round 2). A lookup refused with ports.ErrHostRefInvalid is no error: the answer is
+// marked refInvalid and stays db.FleetHostUnused without kept or seen (plan M17 amendment 2026-12-17 ad). fleet
+// reports whether the error came from Fleet.
 func (r *Retention) answerHost(ctx context.Context, d pgstore.ListRetiredDevicesWithInventoryRow, host string, now time.Time) (
 	a hostAnswer, fleet bool, err error) {
 	if a.use, err = r.hosts.FleetHostInUse(ctx, d.ID, host); err != nil {
@@ -747,7 +751,10 @@ func (r *Retention) answerHost(ctx context.Context, d pgstore.ListRetiredDevices
 	default:
 		return a, false, fmt.Errorf("check the Fleet host's other devices: unexpected answer %q", a.use)
 	}
-	if a.seen, err = r.inventory.HostSeenAt(ctx, ports.HostRef(host)); err != nil {
+	if a.seen, err = r.inventory.HostSeenAt(ctx, ports.HostRef(host)); errors.Is(err, ports.ErrHostRefInvalid) {
+		a.refInvalid = true
+		return a, false, nil
+	} else if err != nil {
 		return a, true, fmt.Errorf("read the Fleet host's last check-in: %w", err)
 	}
 	if a.seen.After(d.StateChangedAt) && a.seen.After(now.Add(-fleetHostSeenDays*r.unit)) {
@@ -863,7 +870,10 @@ func (r *Retention) recordFleetSkipped(ctx context.Context, cutoff time.Time) er
 // deleted. It reports whether rows or the Fleet host were deleted. cutoff is the one the device was listed with; a
 // device no longer retired before it is refused under the row lock. round counts the Fleet step's consecutive
 // upstream_unavailable failures, of the check-in lookup as of the deletion; Fleet's refusal of this one host
-// (invalid_state) fails the device without counting (plan M10 amendment 2026-10-30, PDK-583).
+// (invalid_state) fails the device without counting (plan M10 amendment 2026-10-30, PDK-583). A reference that names
+// no Fleet host (ports.ErrHostRefInvalid, from the lookup or the deletion) is skipped without a Fleet deletion: the
+// rows and the reference are deleted with fleet_ref_invalid, and the breaker is neither counted nor reset (plan M17
+// amendment 2026-12-17 ad).
 func (r *Retention) purgeDeviceInventory(ctx context.Context, d pgstore.ListRetiredDevicesWithInventoryRow, now, cutoff time.Time,
 	round *RetentionRound) (bool, error) {
 	spec := SpecDeviceInventoryPurged
@@ -902,8 +912,20 @@ func (r *Retention) purgeDeviceInventory(ctx context.Context, d pgstore.ListReti
 			if answer.use != db.FleetHostUnused || answer.kept != "" {
 				return nil
 			}
-			if fleetErr = r.inventory.DeleteHost(ctx, ports.HostRef(held.ExternalID)); fleetErr != nil {
-				return fmt.Errorf("delete the Fleet host: %w", fleetErr)
+			if !answer.refInvalid {
+				err = r.inventory.DeleteHost(ctx, ports.HostRef(held.ExternalID))
+				// Checked before problem.InvalidState, which an invalid reference also wraps.
+				if errors.Is(err, ports.ErrHostRefInvalid) {
+					answer.refInvalid, answer.seen = true, time.Time{}
+				} else if fleetErr = err; err != nil {
+					return fmt.Errorf("delete the Fleet host: %w", err)
+				}
+			}
+			if answer.refInvalid {
+				p, _ := principal.From(ctx)
+				slog.WarnContext(ctx, "retention skips an inventory reference that names no Fleet host",
+					"organization", p.OrganizationID, "device", d.ID, "reference", held.ExternalID)
+				return nil
 			}
 			hostDeleted = true
 			return nil
@@ -922,6 +944,9 @@ func (r *Retention) purgeDeviceInventory(ctx context.Context, d pgstore.ListReti
 			}
 			if !answer.seen.IsZero() {
 				rec.SetParam("fleet_host_seen_at", audit.Timestamp(answer.seen).Format(time.RFC3339Nano))
+			}
+			if answer.refInvalid && externalErr == nil {
+				rec.SetParam("fleet_ref_invalid", true)
 			}
 			if externalErr != nil {
 				return q.DeleteInventoryHold(ctx, d.ID)

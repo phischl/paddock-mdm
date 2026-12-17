@@ -1554,7 +1554,7 @@ const recordReplacedInventoryHost = `-- name: RecordReplacedInventoryHost :exec
 
 INSERT INTO device_inventory_left_host (device_id, organization_id, host_id, reason, left_at)
 SELECT r.device_id, r.organization_id, r.external_id, 'replaced', now() FROM device_inventory_ref r
-WHERE r.device_id = $1 AND r.external_id <> '' AND r.external_id <> $2::text
+WHERE r.device_id = $1 AND r.external_id ~ '^[0-9]{1,19}$' AND r.external_id <> $2::text
 ON CONFLICT (device_id, host_id) DO NOTHING
 `
 
@@ -1564,6 +1564,7 @@ type RecordReplacedInventoryHostParams struct {
 }
 
 // Hosts a device left (review round 2).
+// A reference outside the left-host table's CHECK names no host, so there is nothing to reserve (PDK-1386b).
 func (q *Queries) RecordReplacedInventoryHost(ctx context.Context, arg RecordReplacedInventoryHostParams) error {
 	_, err := q.db.Exec(ctx, recordReplacedInventoryHost, arg.DeviceID, arg.ExternalID)
 	return err
@@ -1572,10 +1573,11 @@ func (q *Queries) RecordReplacedInventoryHost(ctx context.Context, arg RecordRep
 const recordRetiredInventoryHost = `-- name: RecordRetiredInventoryHost :exec
 INSERT INTO device_inventory_left_host (device_id, organization_id, host_id, reason, left_at)
 SELECT r.device_id, r.organization_id, r.external_id, 'retired', now() FROM device_inventory_ref r
-WHERE r.device_id = $1 AND r.external_id <> ''
+WHERE r.device_id = $1 AND r.external_id ~ '^[0-9]{1,19}$'
 ON CONFLICT (device_id, host_id) DO NOTHING
 `
 
+// A reference outside the left-host table's CHECK names no host, so there is nothing to reserve (PDK-1386b).
 func (q *Queries) RecordRetiredInventoryHost(ctx context.Context, deviceID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, recordRetiredInventoryHost, deviceID)
 	return err
