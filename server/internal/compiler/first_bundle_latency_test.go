@@ -88,25 +88,24 @@ func TestFirstBundleLatency(t *testing.T) {
 	}
 	comp := compiler.New(w.pool, timedSigner{client, &signNS}, timedPublisher{w.store, &putNS}, w.cache, cfg)
 
-	w.exec(`INSERT INTO device (id, organization_id, hostname, state)
-		SELECT gen_random_uuid(), $1, 'h' || g, 'active' FROM generate_series(1, $2) g`, w.org, orgDevices)
-	w.exec(`INSERT INTO device_status (device_id, organization_id, schema_versions)
-		SELECT id, organization_id, '{1,2}'::int[] FROM device WHERE organization_id = $1`, w.org)
-	w.exec(`INSERT INTO device_group_member (organization_id, device_group_id, device_id)
-		SELECT $1, CASE WHEN row_number() OVER () % 2 = 0 THEN $2::uuid ELSE $3::uuid END, id FROM device WHERE organization_id = $1`,
-		w.org, w.g1, w.g2)
-	for i := range 20 {
-		w.user(fmt.Sprintf("u%d", i), false)
-	}
-	w.exec("INSERT INTO managed_file (id, organization_id, device_group_id, path, mode, content) VALUES ($1, $2, $3, '/etc/motd', '0644', 'hello')",
-		uuid.Must(uuid.NewV7()), w.org, w.g1)
+	seedFirstBundleOrg(w, orgDevices)
 	if err := comp.Compile(ctx, []statechange.Event{{OrganizationID: w.org, Scope: statechange.ScopeOrg, ID: w.org}}); err != nil {
 		t.Fatal(err)
 	}
 
+	measureFirstBundle(t, w, comp, &signNS, &putNS, n, func() uuid.UUID { return w.v2Device("{1,2}", w.g1) }, orgDevices)
+}
+
+// measureFirstBundle adds n devices made by newDevice, one at a time, and times the first bundle of each: by a direct
+// compile, then through the consumer with its debounce.
+func measureFirstBundle(t *testing.T, w *world, comp *compiler.Compiler, signNS, putNS *atomic.Int64, n int,
+	newDevice func() uuid.UUID, orgDevices int,
+) {
+	t.Helper()
+	ctx := context.Background()
 	var total, sign, put, other, e2e []time.Duration
 	for range n {
-		d := w.v2Device("{1,2}", w.g1)
+		d := newDevice()
 		signNS.Store(0)
 		putNS.Store(0)
 		start := time.Now()
@@ -129,7 +128,7 @@ func TestFirstBundleLatency(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); _ = comp.Handle(cctx, nil, deliveries) }()
 	for range n {
-		d := w.v2Device("{1,2}", w.g1)
+		d := newDevice()
 		body, _ := json.Marshal(statechange.Event{OrganizationID: w.org, Scope: statechange.ScopeDevice, ID: d})
 		start := time.Now()
 		deliveries <- amqp.Delivery{Acknowledger: noopAcks{}, Body: body, Timestamp: start}
@@ -169,4 +168,22 @@ func loadAvg() string {
 		return "?"
 	}
 	return string(b)
+}
+
+// seedFirstBundleOrg fills the world's organization with orgDevices active schema-2 devices in two groups, 20 users and
+// one managed file.
+func seedFirstBundleOrg(w *world, orgDevices int) {
+	w.t.Helper()
+	w.exec(`INSERT INTO device (id, organization_id, hostname, state)
+		SELECT gen_random_uuid(), $1, 'h' || g, 'active' FROM generate_series(1, $2) g`, w.org, orgDevices)
+	w.exec(`INSERT INTO device_status (device_id, organization_id, schema_versions)
+		SELECT id, organization_id, '{1,2}'::int[] FROM device WHERE organization_id = $1`, w.org)
+	w.exec(`INSERT INTO device_group_member (organization_id, device_group_id, device_id)
+		SELECT $1, CASE WHEN row_number() OVER () % 2 = 0 THEN $2::uuid ELSE $3::uuid END, id FROM device WHERE organization_id = $1`,
+		w.org, w.g1, w.g2)
+	for i := range 20 {
+		w.user(fmt.Sprintf("u%d", i), false)
+	}
+	w.exec("INSERT INTO managed_file (id, organization_id, device_group_id, path, mode, content) VALUES ($1, $2, $3, '/etc/motd', '0644', 'hello')",
+		uuid.Must(uuid.NewV7()), w.org, w.g1)
 }

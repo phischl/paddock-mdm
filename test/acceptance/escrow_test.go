@@ -71,8 +71,8 @@ func TestEscrowEndpoints(t *testing.T) {
 }
 
 // firstBundleWait is how long a new device waits for the bundle that carries its escrow keys (PDK-1411). On an idle
-// host that takes two compile cycles, each at most the compiler's 10 s MaxWait plus a compile of about 20 ms (p95 24 ms
-// over 24 runs), and two 2.5 s check-in intervals: about 25 s in the worst case. The gate runs under load (window 7
+// host that takes two compile cycles, each at most the compiler's 10 s MaxWait plus a compile of about 20-30 ms (p95 24 ms, 31 ms with secrets
+// over 24 runs each), and two 2.5 s check-in intervals: about 25 s in the worst case. The gate runs under load (window 7
 // of PDK-1187 failed after the former 1 min at a load average of about 59), so the bound is five times that worst
 // case. The measurement showed no latency regression from PDK-1186 and PDK-1187 that would call for more.
 const firstBundleWait = 2 * time.Minute
