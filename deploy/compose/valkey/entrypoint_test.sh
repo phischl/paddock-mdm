@@ -43,7 +43,7 @@ expect() {
     --entrypoint /usr/local/bin/paddock-entrypoint.sh "$image" valkey-server /etc/valkey/valkey.conf)"
   containers+=("$c")
   for _ in $(seq 1 50); do
-    docker logs "$c" 2>&1 | grep -q 'Ready to accept connections' && break
+    grep -q 'Ready to accept connections' < <(docker logs "$c" 2>&1) && break
     sleep 0.2
   done
   logs="$(docker logs "$c" 2>&1)"

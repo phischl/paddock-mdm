@@ -427,7 +427,7 @@ else
   bad "escrow call: $escrow_call"
 fi
 if [[ "$out" == *"escrow: skipped device d3 (organization o1, escrow destroyed 2026-11-03T00:00:00Z): org/o1/devices/d3/luks-header/h1, org/o1/devices/d3/luks-header/h2"* ]] &&
-  called "backup restore-report --outcome completed" && grep -F -- "--outcome completed" "$calls" | grep -qF -- "--escrow-skipped-destroyed 2"; then
+  called "backup restore-report --outcome completed" && grep -qF -- "--escrow-skipped-destroyed 2" < <(grep -F -- "--outcome completed" "$calls"); then
   ok "the skipped headers reach the terminal, their count the completed report"
 else
   bad "escrow skips: out: $out, report: $(grep restore-report "$calls")"
@@ -615,7 +615,7 @@ fi
 recovery_state=paused
 sleeps="$work/sleeps.log"
 : >"$sleeps"
-# shellcheck disable=SC2317 # replaces sleep for the restore code under test
+# shellcheck disable=SC2317,SC2329 # replaces sleep for the restore code under test
 sleep() { echo "$1" >>"$sleeps"; }
 RESTORE_RECOVERY_TIMEOUT=60 run_restore restore fresh "$set_dir" --only postgres
 unset -f sleep
@@ -636,7 +636,7 @@ recovery_state=f
 echo 3 >"$starting_polls.postgres"
 echo 2 >"$starting_polls.authentik-postgres"
 : >"$sleeps"
-# shellcheck disable=SC2317 # replaces sleep for the restore code under test
+# shellcheck disable=SC2317,SC2329 # replaces sleep for the restore code under test
 sleep() { echo "$1" >>"$sleeps"; }
 RESTORE_RECOVERY_TIMEOUT=60 run_restore restore fresh "$set_dir" --only postgres
 unset -f sleep

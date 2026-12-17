@@ -114,7 +114,7 @@ check "the old system identifier is recorded in .pg-upgrade" \
 check "... before the stack stops" "$(before 'pg_control_system' "$STOP_REST")"
 # shellcheck disable=SC2016 # expanded by the inner shell
 check "lib.sh hands it to the backup role" \
-  "$(env -u PADDOCK_INSTANCE -u POSTGRES_IMAGE -u AUTHENTIK_POSTGRES_IMAGE bash -c '. "$1/scripts/lib.sh" && echo "$PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER"' _ "$work/c" | grep -qx 7451284569873654321 && echo 0 || echo 1)"
+  "$(grep -qx 7451284569873654321 < <(env -u PADDOCK_INSTANCE -u POSTGRES_IMAGE -u AUTHENTIK_POSTGRES_IMAGE bash -c '. "$1/scripts/lib.sh" && echo "$PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER"' _ "$work/c") && echo 0 || echo 1)"
 rm -f "$work/c/.pg-upgrade"
 
 up development FIXTURE_postgres_data='18/docker\n' FIXTURE_CHECKSUM=0
