@@ -78,4 +78,3 @@ func TestNetworkGuardAttention(t *testing.T) {
 		t.Fatalf("%d audit events (%v), want 3", n, err)
 	}
 }
-

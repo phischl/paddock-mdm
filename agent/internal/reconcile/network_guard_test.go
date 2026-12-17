@@ -84,8 +84,10 @@ func TestNetworkGuardTrigger(t *testing.T) {
 	if f.n.GuardCheckin(context.Background(), netDevice, true) {
 		t.Fatal("a reached check-in asked for a probe")
 	}
-	if f.fail(t) || f.fail(t) {
-		t.Fatal("the count did not restart after the reached check-in")
+	for i := 0; i < 2; i++ {
+		if f.fail(t) {
+			t.Fatal("the count did not restart after the reached check-in")
+		}
 	}
 	if calls := f.sys.TakeCalls(); downs(calls, f.uuid) != 0 {
 		t.Fatalf("calls %v", calls)
