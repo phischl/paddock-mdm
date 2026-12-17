@@ -4237,3 +4237,8 @@ audit params against a list other than the registry; any change outside the file
   request, so for Fleet "invalid" and "no request possible" are the same fact; the WARN line, the param and the metric
   result make every skip visible, and the documents state that the expected value in production is 0.
 - Revocation path, agent, supervisor: not affected. Two-person rule: not applicable.
+- Follow-up 2026-12-17 (PDK-1386b, orchestrator decision §M61): §1's "hits both paths" did not hold — the left-host
+  CHECK `host_id ~ '^[0-9]{1,19}$'` made the retirement and the inventory sync's replacement of such a reference fail
+  (SQLSTATE 23514). `RecordRetiredInventoryHost` and `RecordReplacedInventoryHost` now copy a reference only if it
+  matches exactly that pattern (no canonicalization: a digit-only reference such as `007` is still reserved as is);
+  any other reference names no host and is not reserved.
