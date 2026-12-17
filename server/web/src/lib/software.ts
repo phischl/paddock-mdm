@@ -634,6 +634,8 @@ export function compileWarningMessage(
   }
   // Network warnings name profiles and CA certificates by ID, bare or as the bundle resource network:<kind>:<id>; the
   // name is shown where the portal knows it, the ID otherwise.
+  // The desktop policy is told apart before the name lookup, so that a profile named "desktop" is not shown as the policy.
+  args.resource_kind = args.resource === 'desktop' ? 'desktop' : 'other'
   for (const k of ['resource', 'resource_id', 'profile_id', 'ca_certificate_id']) {
     const v = args[k]
     const name = typeof v === 'string' ? names?.get(v.replace(/^network:[a-z_]+:/, '')) : undefined

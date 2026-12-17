@@ -39,7 +39,7 @@ function details(e: AuditEvent): [string, string][] {
     ['actor_ip', e.actor.ip ?? '–'], ['step_up', String(e.actor.step_up)], ['error_code', e.error_code ?? '–'],
   ]
   for (const [k, v] of Object.entries(e.params)) {
-    if (k === 'steps' && v && typeof v === 'object') {
+    if (e.code === 'device.uninstalled' && k === 'steps' && v && typeof v === 'object' && !Array.isArray(v)) {
       // The agent's uninstall steps; a value the portal names is localized, anything else (a failure text) is shown as stored.
       for (const [step, value] of Object.entries(v as Record<string, unknown>)) {
         const stored = String(value)

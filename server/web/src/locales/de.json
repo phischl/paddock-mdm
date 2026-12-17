@@ -4270,7 +4270,7 @@
         "unit_refused": "Verwaltete Unit abgelehnt"
       },
       "text": {
-        "agent_too_old": "{resource, select, desktop {Die Desktop-Richtlinie} other {{resource}}} fehlt auf diesem Gerät: Dafür ist Agent {required_version} oder neuer nötig.",
+        "agent_too_old": "{resource_kind, select, desktop {Die Desktop-Richtlinie} other {{resource}}} fehlt auf diesem Gerät: Dafür ist Agent {required_version} oder neuer nötig.",
         "secrets_unsupported": "{resource_id} fehlt auf diesem Gerät: Seine Geheimnisse können nicht für das Gerät versiegelt werden, weil es noch keinen Verschlüsselungsschlüssel gemeldet hat oder sein Agent für Konfigurationsgeheimnisse zu alt ist.",
         "secrets_key_invalid": "{resource_id} fehlt auf diesem Gerät: Seine Geheimnisse können nicht für den gemeldeten Schlüssel des Geräts versiegelt werden.",
         "secrets_unavailable": "{resource_id} fehlt auf diesem Gerät: Ein Geheimnis, das es nennt, kann zum Versiegeln nicht gelesen werden.",

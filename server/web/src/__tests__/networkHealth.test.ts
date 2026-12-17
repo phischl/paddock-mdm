@@ -125,6 +125,30 @@ describe('uninstall steps in the audit details (plan M22 decision 100)', () => {
   })
 })
 
+describe('steps of other audit events stay one stored row', () => {
+  it('does not split the steps array of an offboarding event', async () => {
+    const event = {
+      event_id: 'e2', occurred_at: '2026-12-17T12:00:05Z', recorded_at: '2026-12-17T12:00:05Z', code: 'user.offboarding_started', outcome: 'success',
+      source: 'admin-api', correlation_id: 'c2', actor: { type: 'admin', display: 'alice', step_up: true }, target: { type: 'user', id: 'u1', display: '' },
+      params: { steps: ['lock_user', 'delete_user'] },
+    } as unknown as AuditEvent
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const stub = { render: () => null }
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/audit', component: stub }] })
+    await router.push('/audit')
+    const fetch = () => Promise.resolve({ items: [event], page: 1, page_size: 25, total: 1, total_capped: false, sort: '-occurred_at' })
+    const w = mount(() => h(VApp, null, { default: () => h(AuditEventList, { fetch }) }), { global: { plugins: [createPortalI18n(), vuetify, router, pinia] }, attachTo: document.body })
+    await flushPromises()
+    await w.find('button[aria-expanded]').trigger('click')
+    const details = w.find('[data-testid="audit-details"]').text()
+    expect(details).toContain('params.steps')
+    expect(details).toContain('["lock_user","delete_user"]')
+    expect(details).not.toContain('params.steps.0')
+    w.unmount()
+  })
+})
+
 describe('compile warnings for an older agent (PDK-1426, decision 104)', () => {
   const names = new Map([[wifiID, 'office'], [wireGuardID, 'office-vpn'], ['ca1', 'corp-ca']])
   for (const locale of ['en', 'de'] as const) {
@@ -144,6 +168,9 @@ describe('compile warnings for an older agent (PDK-1426, decision 104)', () => {
       expect(desktop).toContain(locale === 'en' ? 'The desktop policy' : 'Die Desktop-Richtlinie')
       expect(desktop).toContain('0.1.0-alpha.13')
       expect(desktop).not.toMatch(/\bdesktop is\b|^desktop /)
+      const named = compileWarningMessage({ code: 'agent_too_old', params: { resource: 'network:wifi:wd', ...need } }, new Map([['wd', 'desktop']]))
+      expect(t(named.key, named.args)).not.toContain(locale === 'en' ? 'The desktop policy' : 'Die Desktop-Richtlinie')
+      expect(t(named.key, named.args)).toContain('desktop')
     })
 
     it(`does not blame a missing key alone for secrets_unsupported in ${locale}`, () => {

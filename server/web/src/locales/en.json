@@ -4270,7 +4270,7 @@
         "unit_refused": "Managed unit refused"
       },
       "text": {
-        "agent_too_old": "{resource, select, desktop {The desktop policy} other {{resource}}} is left out on this device: it needs agent {required_version} or later.",
+        "agent_too_old": "{resource_kind, select, desktop {The desktop policy} other {{resource}}} is left out on this device: it needs agent {required_version} or later.",
         "secrets_unsupported": "{resource_id} is left out on this device: its secrets cannot be sealed to the device, because it has reported no encryption key yet or its agent is too old for configuration secrets.",
         "secrets_key_invalid": "{resource_id} is left out on this device: its secrets cannot be sealed to the key the device reported.",
         "secrets_unavailable": "{resource_id} is left out on this device: a secret it names cannot be read for sealing.",
