@@ -366,7 +366,7 @@ func (c *Compiler) readInputs(ctx context.Context, org uuid.UUID, events []state
 		if in.keys.Disk, err = loadDisk(ctx, q); err != nil {
 			return err
 		}
-		if in.keys.Watch, err = loadWatchedUnits(ctx, q); err != nil {
+		if in.keys.Watch, in.keys.WatchRefused, err = loadWatchedUnits(ctx, q); err != nil {
 			return err
 		}
 		if in.keys.Software, err = loadSoftware(ctx, q, org, c.cfg.Credentials, renderAt); err != nil {
@@ -717,7 +717,9 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		}
 	}
 	effective, fileWarnings := gateFiles(defs.Resolve(groups), t.agent)
+	effective, triggerWarnings := refuseTriggers(effective)
 	effective, unitWarnings := refuseUnits(effective)
+	fileWarnings = append(fileWarnings, triggerWarnings...)
 	fileWarnings = append(fileWarnings, unitWarnings...)
 	resources, err := managedconfig.Resources(effective)
 	if err != nil {
@@ -794,6 +796,9 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 				"; the device keeps its previous bundle until the network profiles are fixed"}, nil
 		default:
 			warnings = append(warnings, networkWarnings...)
+		}
+		for _, u := range keys.WatchRefused {
+			warnings = append(warnings, compileWarning{code: WarningWatchedUnitRefused, params: map[string]any{"unit": warningResource(u)}})
 		}
 		bundle.SortResources(resources)
 	}
@@ -873,6 +878,8 @@ type v2Trust struct {
 	// Watch is the organization's presence policy (plan M9 decision 39), nil without watched units; not part of the
 	// digest.
 	Watch *bundle.WatchSpec `json:"-"`
+	// WatchRefused are the stored watched units left out of Watch (plan M22 decision 124), not part of the digest.
+	WatchRefused []string `json:"-"`
 	// Software is the organization's software catalog and assignments (plan M13a decision 14), not part of the digest.
 	Software *orgSoftware `json:"-"`
 	// Network are the organization's network profiles and the WireGuard entries of the compiled devices (plan M22
