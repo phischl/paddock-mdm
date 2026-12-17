@@ -246,10 +246,11 @@ func secretPublished(ctx context.Context, q *pgstore.Queries, name string, id uu
 		list += fmt.Sprintf(" and %d more", more)
 	}
 	return problem.InUse.WithDetail(fmt.Sprintf("configuration secret %q is still in the published configuration of %d "+
-		"devices (%s); list them with GET /api/v1/devices?config_secret_id=%s. A device keeps a network profile in its "+
-		"earlier version while the current one cannot be sealed for it (compile warning secrets_carried): fix those "+
-		"devices (their encryption key or agent), or remove the profile or take the devices out of its audience. Once "+
-		"they were compiled without the secret it can be deleted; replacing its value stays possible meanwhile",
+		"devices (%s); list them with GET /api/v1/devices?config_secret_id=%s. A device carries the secret while its bundle still "+
+		"names it, either as the current value or because a network profile stays in its earlier version while the "+
+		"current one cannot be sealed for it (compile warning secrets_carried): fix those devices (their encryption "+
+		"key or agent), or remove the profile or take the devices out of its audience. Once they were compiled without "+
+		"the secret it can be deleted; replacing its value stays possible meanwhile. Retired devices do not count",
 		name, count, list, id))
 }
 
