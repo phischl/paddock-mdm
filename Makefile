@@ -338,7 +338,7 @@ test: ## Unit and integration tests (requires Docker)
 TEST_PGBACKREST_IMAGE := paddock-pgbackrest:test-$(shell git rev-parse --short HEAD 2>/dev/null || echo nogit)-$(shell echo $$PPID)
 
 .PHONY: test-pgbackrest
-test-pgbackrest: PGBACKREST_IMAGE := $(TEST_PGBACKREST_IMAGE)
+test-pgbackrest: override PGBACKREST_IMAGE := $(TEST_PGBACKREST_IMAGE)
 test-pgbackrest: image-pgbackrest ## Test the pgBackRest image against a run-private tag (part of make test)
 	@rc=0; \
 	PADDOCK_PGBACKREST_IMAGE=$(PGBACKREST_IMAGE) bash $(COMPOSE_DIR)/pgbackrest/pgbackrest_test.sh || rc=$$?; \
