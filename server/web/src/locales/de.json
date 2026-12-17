@@ -2290,6 +2290,14 @@
       "plan_error": "{count, plural, one {# Planungsfehler} other {# Planungsfehler}}"
     },
     "changes": "Geplante Änderungen",
+    "network": {
+      "secret_unreadable": "{profile} bleibt unverändert: Ein Geheimnis, das es nennt, lässt sich mit dem Schlüssel des Geräts nicht öffnen.",
+      "secret_invalid": "{profile} bleibt unverändert: Ein Geheimnis, das es nennt, ist als Wert für die Verbindung ungültig.",
+      "ca_certificate_missing": "{profile} bleibt unverändert: Das genannte CA-Zertifikat gehört nicht zur Konfiguration des Geräts.",
+      "name_conflict": "{profile} bleibt unverändert: Ein anderes Profil des Geräts würde dieselbe Verbindung (gleicher Name) anlegen.",
+      "reactivate_failed": "Die VPN-Verbindung von {profile} ließ sich mit dem neuen Schlüssel nicht wieder aufbauen. Das Gerät versucht es erneut und gibt nach dem vierten Versuch auf.",
+      "record_path_refused": "Das Gerät hat einen Altbestand seiner Netzwerkaufzeichnung abgelehnt ({profile}) und ignoriert ihn."
+    },
     "noDetails": "Keine weiteren Details.",
     "bundles": "Bundle-Verlauf",
     "compiled": "Erzeugt",
@@ -2891,6 +2899,13 @@
         "title": "Noch keine Software gemeldet",
         "description": "Die Liste füllt sich nach dem ersten Inventar-Abgleich des Geräts."
       }
+    }
+  },
+  "uninstall": {
+    "steps": {
+      "done": "Erledigt",
+      "skipped": "Übersprungen",
+      "after_report": "Läuft nach dem Bericht"
     }
   },
   "updates": {
@@ -4240,7 +4255,7 @@
       "openEntry": "Anwendung öffnen",
       "codes": {
         "agent_too_old": "Agent zu alt",
-        "secrets_unsupported": "Kein Geräteschlüssel",
+        "secrets_unsupported": "Geheimnisse nicht unterstützt",
         "secrets_key_invalid": "Geräteschlüssel unbrauchbar",
         "secrets_unavailable": "Geheimnis nicht verfügbar",
         "secrets_truncated": "Zu viele Geheimnisse",
@@ -4255,8 +4270,8 @@
         "unit_refused": "Verwaltete Unit abgelehnt"
       },
       "text": {
-        "agent_too_old": "{resource} fehlt auf diesem Gerät: Es braucht Agent {required_version} oder neuer.",
-        "secrets_unsupported": "{resource_id} fehlt auf diesem Gerät: Das Gerät hat noch keinen Verschlüsselungsschlüssel gemeldet, deshalb können seine Geheimnisse nicht für es versiegelt werden.",
+        "agent_too_old": "{resource, select, desktop {Die Desktop-Richtlinie} other {{resource}}} fehlt auf diesem Gerät: Dafür ist Agent {required_version} oder neuer nötig.",
+        "secrets_unsupported": "{resource_id} fehlt auf diesem Gerät: Seine Geheimnisse können nicht für das Gerät versiegelt werden, weil es noch keinen Verschlüsselungsschlüssel gemeldet hat oder sein Agent für Konfigurationsgeheimnisse zu alt ist.",
         "secrets_key_invalid": "{resource_id} fehlt auf diesem Gerät: Seine Geheimnisse können nicht für den gemeldeten Schlüssel des Geräts versiegelt werden.",
         "secrets_unavailable": "{resource_id} fehlt auf diesem Gerät: Ein Geheimnis, das es nennt, kann zum Versiegeln nicht gelesen werden.",
         "secrets_truncated": "{resource_id} fehlt auf diesem Gerät: Seine Ressourcen nennen mehr Geheimnisse, als eine Konfiguration trägt.",

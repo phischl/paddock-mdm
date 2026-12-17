@@ -634,7 +634,7 @@ export function compileWarningMessage(
   }
   // Network warnings name profiles and CA certificates by ID, bare or as the bundle resource network:<kind>:<id>; the
   // name is shown where the portal knows it, the ID otherwise.
-  for (const k of ['resource_id', 'profile_id', 'ca_certificate_id']) {
+  for (const k of ['resource', 'resource_id', 'profile_id', 'ca_certificate_id']) {
     const v = args[k]
     const name = typeof v === 'string' ? names?.get(v.replace(/^network:[a-z_]+:/, '')) : undefined
     if (name) args[k] = name

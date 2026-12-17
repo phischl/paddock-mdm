@@ -2290,6 +2290,14 @@
       "plan_error": "{count, plural, one {# plan error} other {# plan errors}}"
     },
     "changes": "Planned changes",
+    "network": {
+      "secret_unreadable": "{profile} is kept as it is: a secret it names cannot be opened with the device's key.",
+      "secret_invalid": "{profile} is kept as it is: a secret it names is not a valid value for the connection.",
+      "ca_certificate_missing": "{profile} is kept as it is: the CA certificate it names is not part of the device's configuration.",
+      "name_conflict": "{profile} is kept as it is: another profile of the device would write the same connection name.",
+      "reactivate_failed": "The VPN connection of {profile} could not be brought up again with its new key. The device tries again and gives up after the fourth attempt.",
+      "record_path_refused": "The device refused a leftover entry of its network record ({profile}) and ignores it."
+    },
     "noDetails": "No further details.",
     "bundles": "Bundle history",
     "compiled": "Compiled",
@@ -2891,6 +2899,13 @@
         "title": "No software reported yet",
         "description": "The list fills after the first inventory sync of the device."
       }
+    }
+  },
+  "uninstall": {
+    "steps": {
+      "done": "Done",
+      "skipped": "Skipped",
+      "after_report": "Runs after the report"
     }
   },
   "updates": {
@@ -4240,7 +4255,7 @@
       "openEntry": "Open the application",
       "codes": {
         "agent_too_old": "Agent too old",
-        "secrets_unsupported": "No device key",
+        "secrets_unsupported": "Secrets not supported",
         "secrets_key_invalid": "Device key unusable",
         "secrets_unavailable": "Secret unavailable",
         "secrets_truncated": "Too many secrets",
@@ -4255,8 +4270,8 @@
         "unit_refused": "Managed unit refused"
       },
       "text": {
-        "agent_too_old": "{resource} is left out on this device: it needs agent {required_version} or later.",
-        "secrets_unsupported": "{resource_id} is left out on this device: the device has reported no encryption key yet, so its secrets cannot be sealed to it.",
+        "agent_too_old": "{resource, select, desktop {The desktop policy} other {{resource}}} is left out on this device: it needs agent {required_version} or later.",
+        "secrets_unsupported": "{resource_id} is left out on this device: its secrets cannot be sealed to the device, because it has reported no encryption key yet or its agent is too old for configuration secrets.",
         "secrets_key_invalid": "{resource_id} is left out on this device: its secrets cannot be sealed to the key the device reported.",
         "secrets_unavailable": "{resource_id} is left out on this device: a secret it names cannot be read for sealing.",
         "secrets_truncated": "{resource_id} is left out on this device: its resources name more secrets than a configuration carries.",

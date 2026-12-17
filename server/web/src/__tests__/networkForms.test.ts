@@ -7,6 +7,7 @@ import NetworkWireGuardForm from '../components/NetworkWireGuardForm.vue'
 import { createPortalI18n } from '../i18n'
 import { vuetify } from '../plugins/vuetify'
 import type { NetworkWireGuardProfileWrite } from '../api/client'
+import { requestProblem } from '../lib/configSecrets'
 import { coversDefaultRoute } from '../lib/network'
 
 let wrapper: VueWrapper | null = null
@@ -55,6 +56,37 @@ describe('name_taken at the name field (plan M22 decision 95)', () => {
     mountForm(NetworkWireGuardForm, { problem: { problem: 'name_taken' } }, 'de')
     await flushPromises()
     expect(q('[data-testid="name-taken"]')!.textContent).toContain('anderen VPN-Profil oder von einem WLAN-Profil')
+  })
+})
+
+describe('name_taken across kinds with the server answers (PDK-1187a)', () => {
+  // The problem bodies as server/internal/app/networkprofiles.go writes them: the code is the same within a kind and
+  // across kinds, only the English detail differs, and the portal must not parse it.
+  const sameKind = { code: 'name_taken', status: 409, detail: 'a network profile of this kind with this name exists in the same scope' }
+  const otherIsWireGuard = { code: 'name_taken', status: 409, detail: 'a WireGuard profile with this name exists; Wi-Fi and WireGuard profiles share their names' }
+  const otherIsWiFi = { code: 'name_taken', status: 409, detail: 'a Wi-Fi profile with this name exists; Wi-Fi and WireGuard profiles share their names' }
+
+  it('shows the shared-name text at the Wi-Fi name field for a VPN profile of that name, and for its own kind', async () => {
+    for (const body of [otherIsWireGuard, sameKind]) {
+      mountForm(NetworkWiFiForm, { problem: requestProblem(body) })
+      await flushPromises()
+      expect(q('[data-testid="name-taken"]')!.textContent).toContain('already used by a Wi-Fi profile of the same scope or by a VPN profile')
+      expect(text()).not.toContain('share their names')
+      expect(text()).not.toContain('exists in the same scope')
+      wrapper!.unmount()
+    }
+  })
+
+  it('shows the shared-name text at the VPN name field for a Wi-Fi profile of that name, in German too', async () => {
+    mountForm(NetworkWireGuardForm, { problem: requestProblem(otherIsWiFi) })
+    await flushPromises()
+    expect(q('[data-testid="name-taken"]')!.textContent).toContain('already used by another VPN profile or by a Wi-Fi profile')
+    expect(text()).not.toContain('share their names')
+    wrapper!.unmount()
+    mountForm(NetworkWireGuardForm, { problem: requestProblem(otherIsWiFi) }, 'de')
+    await flushPromises()
+    expect(q('[data-testid="name-taken"]')!.textContent).toContain('anderen VPN-Profil oder von einem WLAN-Profil')
+    expect(text()).not.toContain('share their names')
   })
 })
 
