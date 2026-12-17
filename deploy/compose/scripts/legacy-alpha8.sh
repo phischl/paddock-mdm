@@ -317,9 +317,9 @@ la8_restore() {
   local old="$1" project="$2" work="$3" fleet="$4" hw="${5:-}" v status min by
   LA8_OLD="$old"
   # Defined here, not at load time: the upgrade sources this file too and must not gain a function named bao.
-  # shellcheck disable=SC2317 # called by openbao-restore.sh
+  # shellcheck disable=SC2317,SC2329 # called by openbao-restore.sh
   bao() { la8_bao "$@"; }
-  # shellcheck disable=SC2317 # called by openbao-restore.sh
+  # shellcheck disable=SC2317,SC2329 # called by openbao-restore.sh
   bao_restart() { la8_bao_restart; }
   la8_log "PostgreSQL: emptying the databases' volumes (restore.md step 3)"
   la8_compose "$old" --profile paddock rm -sf postgres authentik-postgres pgbackrest pgbackrest-authentik openbao

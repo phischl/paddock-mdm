@@ -249,7 +249,7 @@ before "and before the bucket bootstrap" "$BROKER_CHECK" '^script rustfs-bundles
 not_called "the upgrade never runs the broker's apply-and-check in one" '^script rabbitmq-definitions.sh $'
 has "the plan names the broker import before up" 'broker +\./paddock bootstrap broker --import \(imports the RabbitMQ users and permissions of this release into the running broker before up'
 has "the plan names the broker check after up" 'broker-check +\./paddock bootstrap broker --check'
-if grep -nE '^  (broker|up|broker-check) ' <<<"$out" | cut -d: -f2 | awk '{print $1}' | paste -sd ' ' - | grep -qx 'broker up broker-check'; then
+if grep -qx 'broker up broker-check' < <(grep -nE '^  (broker|up|broker-check) ' <<<"$out" | cut -d: -f2 | awk '{print $1}' | paste -sd ' ' -); then
   pass "the plan lists broker, up, broker-check in this order"
 else fail "plan order: $(grep -E '^  (broker|up|broker-check) ' <<<"$out")"; fi
 not_called "only an upgrade from 0.1.0-alpha.8 stops the old pgBackRest" 'compose stop pgbackrest'

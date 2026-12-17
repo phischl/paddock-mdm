@@ -441,7 +441,7 @@ else failed "TERM (exit $rc): $out"; fi
 mkdir -p "$work/tgt/ci/paddock-backup"
 printf '{\n  "installation_id": "6f1c2d3e-4a5b-5c6d-8e7f-0a1b2c3d4e5f"\n}\n' >"$work/tgt/ci/paddock-backup/manifest.json"
 # run_ident runs in the shell that sourced upgrade.sh: its stubs replace the library's sudo, sleep and cp_paddock.
-# shellcheck disable=SC2317 # the stubs are called by target_identity
+# shellcheck disable=SC2317,SC2329 # the stubs are called by target_identity
 ci_stubs() {
   sudo() { "$@"; }
   sleep() { :; }
@@ -483,7 +483,7 @@ elif [[ "$out" == *"error foreign_set"* ]]; then pass "a target error fails and 
 
 # Fix round 8: backup_and_mirror's stdout is the installation_id alone, which step 2.1 captures and 4.4, 7.4 and 8.5
 # compare; backup now's own lines (the stub prints them as the real one does) go to stderr.
-# shellcheck disable=SC2317 # date is called by backup_and_mirror
+# shellcheck disable=SC2317,SC2329 # date is called by backup_and_mirror
 run_bam() {
   ci_stubs
   date() { echo 2026-12-16T11:00:00Z; }
