@@ -662,3 +662,31 @@ func TestNetworkGuardProbeDownOtherBoot(t *testing.T) {
 		t.Fatalf("calls %v events %v record %s", calls, f.events, f.record(t))
 	}
 }
+
+// TestNetworkGuardUserActivatedWhileUpDue (fix round 4): while a hold's up waits (up_due after a failed reload), a tick
+// that sees the connection active saves user_activated; the user disconnects again; with an unreadable activation time
+// no up follows when the reload works again.
+func TestNetworkGuardUserActivatedWhileUpDue(t *testing.T) {
+	f := newGuardFixture(t, autoconnect)
+	f.open(t)
+	f.sys.Timestamps = map[string]string{f.uuid: "fail"}
+	f.sys.FailCmd = "nmcli connection reload"
+	f.now = f.now.Add(300 * time.Second)
+	f.tick()
+	f.sys.ActiveConnections = []string{f.uuid}
+	f.now = f.now.Add(30 * time.Second)
+	f.tick()
+	if !strings.Contains(f.record(t), `"user_activated":true`) {
+		t.Fatalf("flag not saved while the up was due: %s", f.record(t))
+	}
+	f.sys.ActiveConnections = nil
+	f.sys.FailCmd = ""
+	f.sys.TakeCalls()
+	for i := 0; i < 3; i++ {
+		f.now = f.now.Add(30 * time.Second)
+		f.tick()
+	}
+	if calls := f.sys.TakeCalls(); f.upCalls(calls) != 0 || strings.Contains(f.record(t), "up_due") {
+		t.Fatalf("calls %v record %s", calls, f.record(t))
+	}
+}

@@ -449,13 +449,14 @@ func (n *Network) activatedSince(ctx context.Context, uuid string, start *time.T
 	return at.After(now) || (start != nil && at.After(start.Truncate(time.Second)))
 }
 
-// noteUserActivated sets user_activated on every series with a running hold whose connection is active: the keyfile
-// says autoconnect=false and the agent runs no up during a hold, so only the user can have connected it.
+// noteUserActivated sets user_activated on every series with a running hold, or whose hold ended and whose up is still
+// due, when its connection is active: the agent runs no up for it in that time, so only the user can have connected it.
 func (n *Network) noteUserActivated(ctx context.Context, deviceID string, rec *networkRecord, saved *[]byte) {
 	now := n.now()
+	watch := func(s guardSeries) bool { return (s.holdRunning(now) || (s.UpDue && !s.ending())) && !s.UserActivated }
 	running := false
 	for _, s := range rec.Guard.Series {
-		running = running || (s.holdRunning(now) && !s.UserActivated)
+		running = running || watch(s)
 	}
 	if !running {
 		return
@@ -466,7 +467,7 @@ func (n *Network) noteUserActivated(ctx context.Context, deviceID string, rec *n
 		return
 	}
 	for _, id := range slices.Sorted(maps.Keys(rec.Guard.Series)) {
-		if s := rec.Guard.Series[id]; s.holdRunning(now) && slices.Contains(active, connectionUUID(deviceID, id)) {
+		if s := rec.Guard.Series[id]; watch(s) && slices.Contains(active, connectionUUID(deviceID, id)) {
 			s.UserActivated = true
 			rec.Guard.Series[id] = s
 		}

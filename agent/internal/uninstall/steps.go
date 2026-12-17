@@ -418,12 +418,15 @@ func (h *Helper) wireGuardBeforeReport(ctx context.Context, n paddockNetwork) []
 		if off == string(data) {
 			continue
 		}
-		// Atomic, with the keyfile's mode; the helper runs as root, so the new file keeps the reconciler's root owner.
-		mode := fs.FileMode(0o600)
+		// Atomic, below trusted parents, with the keyfile's mode and owner (root, as the reconciler wrote it).
+		mode, uid, gid := fs.FileMode(0o600), 0, 0
 		if info, err := os.Stat(p); err == nil {
 			mode = info.Mode().Perm()
+			if st, ok := info.Sys().(*syscall.Stat_t); ok {
+				uid, gid = int(st.Uid), int(st.Gid)
+			}
 		}
-		if err := fsutil.WriteFile(p, []byte(off), mode, 0o755); err != nil {
+		if err := fsutil.WriteFileOwned(p, []byte(off), mode, 0o755, uid, gid); err != nil {
 			errs = append(errs, err.Error())
 			continue
 		}
