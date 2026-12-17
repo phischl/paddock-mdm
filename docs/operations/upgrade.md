@@ -71,6 +71,7 @@ both roles and follows the control plane's steps.
    | --- | --- |
    | `old bundle verified` | `<old dir>/paddock verify` passes: no shipped file of A changed (FAIL otherwise). |
    | `versions adjacent` | A is the release directly before B in the release list of B's bundle (`RELEASES`). FAIL when A is older by more than one release (the detail says which releases to go through first), is not older than B, or is no known release; WARN when B is not a release (a bundle of another channel). |
+   | `backup schema history` | A's restore knows the schema history of the backup set (FAIL otherwise: upgrade through 0.1.0-alpha.12 first); INFO on the audit host and on a lab without backups. |
    | `release notes` | Prints the `Upgrade:` and the `Agents:` line of B. PASS for `automatic`, WARN when the line names steps or is missing. |
    | `env` | FAIL for every key of B's `.env.example` (`.env.lab.example` on a lab) that A's `.env` lacks and the Compose files do not default, with the example's comment; WARN for keys of A's `.env` that B does not know; INFO for keys B's release retired (`RETIRED-SETTINGS` in the bundle), which A keeps for the rollback. |
    | `secrets` | FAIL for secret files that `./paddock secrets` cannot generate and A lacks (`release-production/…`, `approle/…`); INFO for the files it will generate. |

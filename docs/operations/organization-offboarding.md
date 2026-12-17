@@ -159,6 +159,11 @@ deletion skips an inventory reference that names no Fleet host` at `Warn` and co
 step's `organization.deletion_step_completed`. On a production system the value is 0; if it is higher, report it with
 those log lines.
 
+**Do not edit the Authentik role `paddock-service` by hand.** The step `authentik` finds the organization's objects
+through that role. Without a view permission Authentik answers an empty list, which the step counts as already deleted,
+so the deletion would finish with data left in Authentik. The shipped blueprint holds every permission the step needs
+(checked in the test suite), and `./paddock up` re-applies it.
+
 A row of the organization that appears after the delete loop (a straggler of a transaction that was open at the start)
 is deleted by the next round automatically; the step then returns to `database`.
 

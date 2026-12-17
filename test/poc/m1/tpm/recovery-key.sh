@@ -11,7 +11,7 @@ vm=${1:?usage: $0 <vm>}
 out=$(evidence_dir "$vm" C8)
 key_file="$POC_SECRETS/recovery_key_$vm"
 
-if gssh "$vm" 'sudo cryptsetup luksDump "$(sudo blkid -t TYPE=crypto_LUKS -o device | head -1)"' | grep -q systemd-recovery; then
+if grep -q systemd-recovery < <(gssh "$vm" 'sudo cryptsetup luksDump "$(sudo blkid -t TYPE=crypto_LUKS -o device | head -1)"'); then
     [[ -s "$key_file" ]] || die "$vm has a recovery slot but $key_file is missing"
     log "$vm: recovery key already enrolled"
 else

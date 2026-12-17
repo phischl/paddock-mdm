@@ -627,8 +627,9 @@ type LeftHostOutcome int
 
 // Outcomes of RemoveLeftInventoryHost.
 const (
-	LeftHostRemoved LeftHostOutcome = iota // deleted from the inventory system (or unknown to it)
-	LeftHostInUse                          // another device uses it; the reservation was deleted, nothing recorded
+	LeftHostRemoved    LeftHostOutcome = iota // deleted from the inventory system (or unknown to it)
+	LeftHostInUse                             // another device uses it; the reservation was deleted, nothing recorded
+	LeftHostRefInvalid                        // the reference names no host; the reservation ended without a call
 )
 
 // InventoryLeftHosts returns the reservations of every organization, oldest first (platform pool).
@@ -661,8 +662,10 @@ func (s *InventorySync) RecordLeftInventoryHosts(ctx context.Context, hosts []in
 
 // RemoveLeftInventoryHost removes one reserved left host of a device of the organization in ctx from the inventory
 // system, recorded as device.inventory_host_removed, unless another device uses it: then only the reservation goes,
-// and nothing is recorded, so that the device's organization does not learn of the other device. It returns
-// problem.UpstreamUnavailable or problem.InvalidState from DeleteHost wrapped.
+// and nothing is recorded, so that the device's organization does not learn of the other device. A reference that
+// names no host (ports.ErrHostRefInvalid) ends the reservation as a success with fleet_ref_invalid and returns
+// LeftHostRefInvalid (plan M17 amendment 2026-12-17 ad). It returns problem.UpstreamUnavailable or
+// problem.InvalidState from DeleteHost wrapped.
 func (s *InventorySync) RemoveLeftInventoryHost(ctx context.Context, h inventory.LeftHost,
 	admin ports.InventoryAdmin) (LeftHostOutcome, error) {
 	key := pgstore.ForgetLeftInventoryHostParams{DeviceID: h.DeviceID, HostID: string(h.Host)}
@@ -679,6 +682,9 @@ func (s *InventorySync) RemoveLeftInventoryHost(ctx context.Context, h inventory
 	spec.Target = &audit.Target{Type: "device", ID: h.DeviceID.String(), Display: h.Hostname}
 	spec.Params = map[string]any{"hostname": h.Hostname, "fleet_host": string(h.Host), "reason": h.Reason,
 		"left_at": audit.Timestamp(h.LeftAt).Format(time.RFC3339Nano), "fleet_host_deleted": false}
+	// Checked before problem.InvalidState, which an invalid reference also wraps: no host can exist under it, so the
+	// reservation ends instead of being retried for ever (plan M17 amendment 2026-12-17 ad).
+	var refInvalid bool
 	err = s.runner.RunExternal(ctx, ScopeOrg, spec, func(ctx context.Context, q *pgstore.Queries, _ Recorder) error {
 		if _, err := q.LockLeftInventoryHost(ctx, pgstore.LockLeftInventoryHostParams(key)); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -690,9 +696,17 @@ func (s *InventorySync) RemoveLeftInventoryHost(ctx context.Context, h inventory
 	}, func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		return admin.DeleteHost(ctx, h.Host)
+		err := admin.DeleteHost(ctx, h.Host)
+		if errors.Is(err, ports.ErrHostRefInvalid) {
+			refInvalid = true
+			return nil
+		}
+		return err
 	}, func(ctx context.Context, q *pgstore.Queries, rec Recorder, externalErr error) error {
 		switch {
+		case externalErr == nil && refInvalid:
+			rec.SetParam("fleet_ref_invalid", true)
+			return q.MarkLeftInventoryHostRemoved(ctx, pgstore.MarkLeftInventoryHostRemovedParams(key))
 		case externalErr == nil:
 			rec.SetParam("fleet_host_deleted", true)
 			return q.MarkLeftInventoryHostRemoved(ctx, pgstore.MarkLeftInventoryHostRemovedParams(key))
@@ -701,5 +715,8 @@ func (s *InventorySync) RemoveLeftInventoryHost(ctx context.Context, h inventory
 		}
 		return nil
 	})
+	if refInvalid && err == nil {
+		return LeftHostRefInvalid, nil
+	}
 	return LeftHostRemoved, err
 }

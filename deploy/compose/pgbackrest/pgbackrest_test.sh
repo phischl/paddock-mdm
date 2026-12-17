@@ -25,7 +25,7 @@ major="$(bash -c '. "$1/../scripts/lib.sh" && echo "$PADDOCK_PG_MAJOR"' _ "$here
 image="${PADDOCK_PGBACKREST_IMAGE:-paddock-pgbackrest:dev}"
 id="paddock-pgbackrest-test-$$"
 failures=0
-# shellcheck disable=SC2317 # cleanup runs from the EXIT trap
+# shellcheck disable=SC2317,SC2329 # cleanup runs from the EXIT trap
 cleanup() {
   kill "${pusher_pid:-}" 2>/dev/null || true
   docker rm -f "$id-pg" "$id-pg2" "$id-serve" "$id-serve-wait" "$id-lock" >/dev/null 2>&1 || true
@@ -191,7 +191,7 @@ sets_before="$(pgb info --output=json | grep -o '"label":"[^"]*"' | wc -l)"
 # wait_log <container> <pattern> <seconds>: 0 when the pattern appears in the container's log in time.
 wait_log() {
   for _ in $(seq 1 "$3"); do
-    if docker logs "$1" 2>&1 | grep -q "$2"; then return 0; fi
+    if grep -q "$2" < <(docker logs "$1" 2>&1); then return 0; fi
     sleep 1
   done
   return 1
@@ -301,9 +301,9 @@ runtime "$new_path" 86400
 backups="$(docker run --rm --entrypoint cat -v "$id-rec:/rec" "$image" /rec/backup-args 2>/dev/null || true)"
 check "serve takes a scheduled full after the switch" "$scheduled"
 check "the path switch's full passes --start-fast" \
-  "$(sed -n 1p <<<"$backups" | grep -q -- '--type=full --start-fast' && echo 0 || echo 1)"
+  "$(grep -q -- '--type=full --start-fast' < <(sed -n 1p <<<"$backups") && echo 0 || echo 1)"
 check "a scheduled full does not pass --start-fast" \
-  "$(sed -n 2p <<<"$backups" | grep -q -- '--type=full' && ! sed -n 2p <<<"$backups" | grep -q -- '--start-fast' && echo 0 || echo 1)"
+  "$(grep -q -- '--type=full' < <(sed -n 2p <<<"$backups") && ! grep -q -- '--start-fast' < <(sed -n 2p <<<"$backups") && echo 0 || echo 1)"
 rc=0
 docker run --rm --entrypoint sh -v "$id-brepo:/backup-repo" "$image" -c \
   "ls -d /backup-repo/$new_path/backup/test/*F >/dev/null && test -s /backup-repo/$new_path/archive/test/archive.info" || rc=$?
@@ -334,7 +334,7 @@ docker run --rm -u 999 --entrypoint rm -v "$id-runtime:/rt" "$image" -f /rt/requ
 check "a request made while a full ran gets a full that starts after it" "$answered"
 backups="$(docker run --rm --entrypoint cat -v "$id-rec:/rec" "$image" /rec/backup-args 2>/dev/null || true)"
 check "a requested full passes --start-fast (decisions-alpha13 M25)" \
-  "$(tail -n 1 <<<"$backups" | grep -q -- '--type=full --start-fast' && echo 0 || echo 1)"
+  "$(grep -q -- '--type=full --start-fast' < <(tail -n 1 <<<"$backups") && echo 0 || echo 1)"
 # With the key and no full due serve idles between rounds; a stop there ends at once as well.
 docker run -d --name "$id-serve" "${rec_args[@]}" serve >/dev/null
 sleep 5

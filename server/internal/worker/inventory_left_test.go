@@ -266,6 +266,41 @@ func TestInventoryRoundLeftHostDeleteRetried(t *testing.T) {
 	}
 }
 
+// TestInventoryRoundLeftHostRefInvalid (plan M17 amendment 2026-12-17 ad): a reserved left host whose reference names
+// no Fleet host ends its reservation in one round, counted as ref_invalid and not as failed, and is never offered to
+// Fleet again, also after the retry interval.
+func TestInventoryRoundLeftHostRefInvalid(t *testing.T) {
+	r := newBindRig(t)
+	admin := withLeftHostRemoval(r)
+	v := r.device(t, uuid.NewString())
+	r.host(r.id(1), uuid.NewString(), true)
+	// device_inventory_left_host only stores digits, so the reference that names no Fleet host here is a
+	// non-canonical one (leading zero), which the Fleet adapter refuses like "pc-1".
+	host := "0" + r.id(8)
+	r.reserve(t, r.f.org, v, host)
+	admin.errs = []error{fmt.Errorf("%w: %w: fleet: invalid host reference %q", problem.InvalidState, ports.ErrHostRefInvalid, host)}
+	refInvalid, failed := metricPreviousHosts.WithLabelValues("ref_invalid"), metricPreviousHosts.WithLabelValues("failed")
+	beforeInvalid, beforeFailed := testutil.ToFloat64(refInvalid), testutil.ToFloat64(failed)
+	r.round(t)
+	if r.reserved(t, v, host) {
+		t.Fatal("reservation kept")
+	}
+	if got := testutil.ToFloat64(refInvalid) - beforeInvalid; got != 1 {
+		t.Fatalf("ref_invalid +%v, want +1", got)
+	}
+	if got := testutil.ToFloat64(failed) - beforeFailed; got != 0 {
+		t.Fatalf("failed +%v, want +0", got)
+	}
+	if got := r.removals(t, r.f.org); !slices.Equal(got, []string{"success replaced"}) {
+		t.Fatalf("events %v", got)
+	}
+	r.advance(inventory.LeftHostRetryAfter)
+	r.round(t)
+	if n := strings.Count(fmt.Sprint(admin.calls), string(host)); n != 1 {
+		t.Fatalf("%d DeleteHost calls for the invalid reference, want 1: %v", n, admin.calls)
+	}
+}
+
 // TestInventoryRoundLeftHostReservedUntilRemoved (review round 2): while a left host is reserved, no other device is
 // bound to it or stores it.
 func TestInventoryRoundLeftHostReservedUntilRemoved(t *testing.T) {
