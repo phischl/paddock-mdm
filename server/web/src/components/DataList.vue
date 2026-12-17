@@ -362,7 +362,7 @@ defineExpose({ reload: load })
         <v-card-title tag="h2">
           {{ t('list.filters') }}
         </v-card-title>
-        <v-card-text class="form">
+        <v-card-text class="form list-filter-sheet-body">
           <template
             v-for="f in filters"
             :key="f.kind === 'enum' ? f.key : f.from"

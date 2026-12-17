@@ -3,6 +3,7 @@ import { h } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { VApp, VAutocomplete, VPagination, VSelect } from 'vuetify/components'
+import styles from '../styles.css?raw'
 import DataList from '../components/DataList.vue'
 import { createPortalI18n } from '../i18n'
 import { vuetify } from '../plugins/vuetify'
@@ -160,6 +161,21 @@ describe('DataList', () => {
     expect(auto).toBeDefined()
     auto!.vm.$emit('update:modelValue', ['agent_outdated'])
     await vi.waitFor(() => expect(router.currentRoute.value.query.kind).toEqual(['agent_outdated']))
+  })
+
+  it.each([
+    ['a short filter', [{ kind: 'enum', key: 'status', label: 'organizations.status', options: [{ value: 'active', title: 'organizations.statuses.active' }] }] as ListFilter[]],
+    ['a long filter', [attentionFilter]],
+  ])('keeps %s at its natural height in a scrollable mobile sheet', async (_n, filters) => {
+    resize(375)
+    const fetch = vi.fn((p: ListParams) => Promise.resolve(pageOf(p, 1)))
+    const { w } = await mountList('/list', fetch, undefined, { filters })
+    await w.find('[data-testid="list-filters-open"]').trigger('click')
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="list-filter-sheet"]')).not.toBeNull())
+    const body = document.querySelector('[data-testid="list-filter-sheet"] .list-filter-sheet-body')!
+    expect(body.querySelectorAll(':scope > .v-input').length).toBeGreaterThan(0)
+    expect(styles).toMatch(/\.list-filter-sheet-body\s*\{[^}]*overflow-y:\s*auto/)
+    expect(styles).toMatch(/\.list-filter-sheet-body > \.v-input\s*\{[^}]*flex:\s*0 0 auto/)
   })
 
   it('keeps a short enum filter a plain select', async () => {
