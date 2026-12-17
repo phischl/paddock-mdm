@@ -42,6 +42,15 @@ clusters_of() {
   pgu_run "$1" --entrypoint sh "$IMAGE" -c 'for d in /var/lib/postgresql/*/docker; do [ -f "$d/PG_VERSION" ] && echo "${d#/var/lib/postgresql/}"; done; true' </dev/null
 }
 
+# checkpoint_of <volume> <major>: the epoch of the cluster's latest checkpoint, read offline from its control file.
+checkpoint_of() {
+  local t
+  t="$(pgu_run "$1" --entrypoint sh "$IMAGE" -c \
+    "LC_ALL=C /usr/lib/postgresql/$2/bin/pg_controldata /var/lib/postgresql/$2/docker" </dev/null |
+    sed -n 's/^Time of latest checkpoint: *//p')" || return 1
+  [[ -n "$t" ]] && date -d "$t" +%s 2>/dev/null
+}
+
 if [[ "${1:-}" == --after-up ]]; then
   while read -r svc vol db; do
     docker volume inspect "${PADDOCK_PROJECT}_$vol" >/dev/null 2>&1 || continue
@@ -72,7 +81,18 @@ while read -r svc vol db; do
   v="${PADDOCK_PROJECT}_$vol"
   docker volume inspect "$v" >/dev/null 2>&1 || continue
   found="$(clusters_of "$v")" || die "cannot read the volume $v with $IMAGE"
-  if grep -qx "$NEW/docker" <<<"$found"; then
+  if grep -qx "$NEW/docker" <<<"$found" && grep -qx "$OLD/docker" <<<"$found"; then
+    # Both is the normal state after an upgrade (the old cluster is kept). It is also what an abandoned new-major run
+    # leaves behind after a return to the old major, and then "already upgraded" would start the abandoned cluster
+    # (PDK-1417). The live cluster is the one that checkpointed last: after an upgrade that is the new one.
+    old_ts="$(checkpoint_of "$v" "$OLD")" || old_ts=""
+    new_ts="$(checkpoint_of "$v" "$NEW")" || new_ts=""
+    if [[ -n "$old_ts" && -n "$new_ts" ]] && ((new_ts > old_ts)); then
+      echo "pg-upgrade: $v already holds PostgreSQL $NEW"
+    else
+      die "$v holds both $OLD/docker and $NEW/docker and $NEW/docker is not the one that ran last (or the control files cannot be read), so it is not clear which is the live cluster; the stack is pinned to PostgreSQL $NEW. Nothing was changed. Move the abandoned one aside, for example: docker run --rm -v $v:/v --entrypoint mv $IMAGE /v/$NEW /v/$NEW.stale (the stale PostgreSQL $NEW cluster of a return to $OLD) or /v/$OLD /v/$OLD.stale, then run make pg-upgrade again"
+    fi
+  elif grep -qx "$NEW/docker" <<<"$found"; then
     echo "pg-upgrade: $v already holds PostgreSQL $NEW"
   elif grep -qx "$OLD/docker" <<<"$found"; then
     todo+=("$svc $vol $db")
