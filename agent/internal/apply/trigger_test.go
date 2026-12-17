@@ -490,7 +490,7 @@ func TestUnitAbsent(t *testing.T) {
 			tr.sys.Shows["foo.service"] = "LoadState=loaded\nActiveState=inactive\nSubState=dead\n"
 		},
 		"query failed": func(tr *trig) {
-			tr.sys.FailCmd = "systemctl show -p LoadState -p ActiveState -p SubState -- foo.service"
+			tr.sys.FailCmd = "systemctl show --timestamp=unix -p LoadState -p ActiveState -p SubState -p InvocationID -p NRestarts -p InactiveEnterTimestamp -p ActiveEnterTimestamp -p MainPID -p ExecStart -- foo.service"
 		},
 	} {
 		tr := start(t)
@@ -708,4 +708,30 @@ func TestRetriesExhaustedInDriftPass(t *testing.T) {
 		}
 	}
 	tr.clean(t)
+}
+
+// TestRestartTriggerIsNoCycle (PDK-1400): a restart_unit trigger is the agent's own restart; it is recorded, so that a
+// watch of the same unit does not report the new run as a stop/start cycle.
+func TestRestartTriggerIsNoCycle(t *testing.T) {
+	ctx := context.Background()
+	tr := newTrig(t)
+	tr.now = time.Now()
+	tr.sys.Units["a.service"].Invocation = "run1"
+	actions := &reconcile.UnitActions{Sys: tr.sys}
+	tr.a = tr.a.WithUnitActions(actions)
+	var events []string
+	w := &reconcile.Watch{Sys: tr.sys, Actions: actions, Events: &reconcile.Events{Emit: func(typ string, _ any) { events = append(events, typ) }}}
+	watch, err := bundle.WatchResource(bundle.WatchSpec{Units: []string{"a.service"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Apply(ctx, watch)
+	tr.a.Apply(ctx, triggerBundle(t, 1, "", map[string][]string{"/etc/a.conf": {"restart_unit:a.service"}}))
+	if tr.sys.Units["a.service"].Invocation == "run1" {
+		t.Fatal("the trigger did not restart the unit")
+	}
+	w.Apply(ctx, watch)
+	if len(events) != 0 {
+		t.Fatalf("own restart reported: %v", events)
+	}
 }

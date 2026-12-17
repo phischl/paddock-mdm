@@ -120,6 +120,56 @@ func (q *Queries) CountWiFiProfilesUsingCA(ctx context.Context, caCertificateID 
 	return count, err
 }
 
+const countWireGuardPeers = `-- name: CountWireGuardPeers :one
+SELECT count(*) FROM (
+  SELECT 1 FROM (
+    SELECT b.hostname,
+      CASE WHEN b.admin_revoked_at IS NOT NULL THEN 'revoked'
+        WHEN b.blocked THEN 'lock_requested'
+        WHEN b.state <> 'active' OR b.uninstalled_at IS NOT NULL THEN 'device_inactive'
+        WHEN NOT b.in_audience THEN 'outside_audience'
+        WHEN b.public_key IS NULL THEN 'awaiting_key'
+        ELSE 'active' END AS status
+    FROM (
+      SELECT d.hostname, p.public_key, p.admin_revoked_at, d.state, d.uninstalled_at,
+        (w.device_group_id IS NULL OR EXISTS (SELECT 1 FROM device_group_member m
+          WHERE m.device_group_id = w.device_group_id AND m.device_id = p.device_id)) AS in_audience,
+        EXISTS (SELECT 1 FROM revocation_request r
+          WHERE r.device_id = p.device_id AND r.action IN ('lock','destroy') AND r.status <> 'cancelled'
+            AND r.id <> ALL (COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c
+        WHERE c.device_id = p.device_id), '{}'::uuid[]))) AS blocked
+      FROM network_wireguard_peer p
+      JOIN device d ON d.id = p.device_id
+      JOIN network_wireguard_profile w ON w.id = p.profile_id
+      WHERE p.profile_id = $1
+    ) b
+  ) v
+  WHERE ($2::text IS NULL OR v.hostname ILIKE $2::text ESCAPE '\')
+    AND ($3::text[] IS NULL OR v.status = ANY($3::text[]))
+  LIMIT $4
+) matching
+`
+
+type CountWireGuardPeersParams struct {
+	ProfileID  uuid.UUID
+	QPattern   *string
+	Statuses   []string
+	CountLimit int32
+}
+
+// The status of ListWireGuardPeers, derived the same way.
+func (q *Queries) CountWireGuardPeers(ctx context.Context, arg CountWireGuardPeersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countWireGuardPeers,
+		arg.ProfileID,
+		arg.QPattern,
+		arg.Statuses,
+		arg.CountLimit,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countWireGuardPeersOfProfile = `-- name: CountWireGuardPeersOfProfile :one
 SELECT count(*) FROM network_wireguard_peer WHERE profile_id = $1
 `
@@ -165,6 +215,55 @@ func (q *Queries) DeleteNetworkWireGuardProfile(ctx context.Context, id uuid.UUI
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const getDeviceVPNBlockingRevocation = `-- name: GetDeviceVPNBlockingRevocation :one
+SELECT r.id FROM revocation_request r
+WHERE r.device_id = $1 AND r.action IN ('lock','destroy') AND r.status <> 'cancelled'
+  AND r.id <> ALL (COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c
+    WHERE c.device_id = $1), '{}'::uuid[]))
+ORDER BY r.requested_at DESC, r.id DESC LIMIT 1
+`
+
+// Decision 98 point 8: the newest Lock or Destroy request that blocks the device's VPN access (requested_at only picks
+// which request is shown); no row when none does. Same predicate as ListWireGuardProfilesForDevice.
+func (q *Queries) GetDeviceVPNBlockingRevocation(ctx context.Context, deviceID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getDeviceVPNBlockingRevocation, deviceID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const getDeviceVPNLockState = `-- name: GetDeviceVPNLockState :one
+SELECT
+  COALESCE(bool_or(r.status NOT IN ('cancelled','rejected','failed','expired','confirmed')), false)::bool AS open,
+  COALESCE(bool_or(r.action = 'destroy' AND r.status = 'confirmed'), false)::bool AS destroyed,
+  COALESCE(array_agg(r.id ORDER BY r.id) FILTER (WHERE r.status <> 'cancelled'), '{}')::uuid[] AS blocking_ids,
+  COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c WHERE c.device_id = $1),
+           '{}')::uuid[] AS cleared_ids
+FROM revocation_request r
+WHERE r.device_id = $1 AND r.action IN ('lock','destroy')
+`
+
+type GetDeviceVPNLockStateRow struct {
+	Open        bool
+	Destroyed   bool
+	BlockingIds []uuid.UUID
+	ClearedIds  []uuid.UUID
+}
+
+// Decision 98 point 3, run after LockDevice in the transaction of ReinstateDevice: the checks and both ID lists come
+// from this one statement so that they describe the same requests. An unknown status counts as open.
+func (q *Queries) GetDeviceVPNLockState(ctx context.Context, deviceID uuid.UUID) (GetDeviceVPNLockStateRow, error) {
+	row := q.db.QueryRow(ctx, getDeviceVPNLockState, deviceID)
+	var i GetDeviceVPNLockStateRow
+	err := row.Scan(
+		&i.Open,
+		&i.Destroyed,
+		&i.BlockingIds,
+		&i.ClearedIds,
+	)
+	return i, err
 }
 
 const getNetworkCACertificate = `-- name: GetNetworkCACertificate :one
@@ -309,6 +408,37 @@ func (q *Queries) GetNetworkWireGuardProfileForUpdate(ctx context.Context, id uu
 		&i.ExportedAt,
 		&i.UpdatedAt,
 		&i.UpdatedBy,
+	)
+	return i, err
+}
+
+const getWireGuardPeerForUpdate = `-- name: GetWireGuardPeerForUpdate :one
+SELECT profile_id, device_id, organization_id, address, public_key, key_epoch, key_updated_at, rotation_requested_at, retired_public_keys, rejected_key_sha256, admin_revoked_at, admin_revoked_by, admin_revoked_reason, created_at FROM network_wireguard_peer WHERE profile_id = $1 AND device_id = $2 FOR UPDATE
+`
+
+type GetWireGuardPeerForUpdateParams struct {
+	ProfileID uuid.UUID
+	DeviceID  uuid.UUID
+}
+
+func (q *Queries) GetWireGuardPeerForUpdate(ctx context.Context, arg GetWireGuardPeerForUpdateParams) (NetworkWireguardPeer, error) {
+	row := q.db.QueryRow(ctx, getWireGuardPeerForUpdate, arg.ProfileID, arg.DeviceID)
+	var i NetworkWireguardPeer
+	err := row.Scan(
+		&i.ProfileID,
+		&i.DeviceID,
+		&i.OrganizationID,
+		&i.Address,
+		&i.PublicKey,
+		&i.KeyEpoch,
+		&i.KeyUpdatedAt,
+		&i.RotationRequestedAt,
+		&i.RetiredPublicKeys,
+		&i.RejectedKeySha256,
+		&i.AdminRevokedAt,
+		&i.AdminRevokedBy,
+		&i.AdminRevokedReason,
+		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -476,6 +606,52 @@ func (q *Queries) InsertNetworkWireGuardProfile(ctx context.Context, arg InsertN
 	return i, err
 }
 
+const insertWireGuardPeer = `-- name: InsertWireGuardPeer :one
+INSERT INTO network_wireguard_peer (profile_id, device_id, organization_id, address, public_key, key_updated_at,
+  rejected_key_sha256)
+VALUES ($1, $2, $3, $4, $5,
+  CASE WHEN $5::text IS NULL THEN NULL ELSE now() END, $6)
+RETURNING profile_id, device_id, organization_id, address, public_key, key_epoch, key_updated_at, rotation_requested_at, retired_public_keys, rejected_key_sha256, admin_revoked_at, admin_revoked_by, admin_revoked_reason, created_at
+`
+
+type InsertWireGuardPeerParams struct {
+	ProfileID         uuid.UUID
+	DeviceID          uuid.UUID
+	OrganizationID    uuid.UUID
+	Address           netip.Addr
+	PublicKey         *string
+	RejectedKeySha256 *string
+}
+
+func (q *Queries) InsertWireGuardPeer(ctx context.Context, arg InsertWireGuardPeerParams) (NetworkWireguardPeer, error) {
+	row := q.db.QueryRow(ctx, insertWireGuardPeer,
+		arg.ProfileID,
+		arg.DeviceID,
+		arg.OrganizationID,
+		arg.Address,
+		arg.PublicKey,
+		arg.RejectedKeySha256,
+	)
+	var i NetworkWireguardPeer
+	err := row.Scan(
+		&i.ProfileID,
+		&i.DeviceID,
+		&i.OrganizationID,
+		&i.Address,
+		&i.PublicKey,
+		&i.KeyEpoch,
+		&i.KeyUpdatedAt,
+		&i.RotationRequestedAt,
+		&i.RetiredPublicKeys,
+		&i.RejectedKeySha256,
+		&i.AdminRevokedAt,
+		&i.AdminRevokedBy,
+		&i.AdminRevokedReason,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const listDevicesPublishingCA = `-- name: ListDevicesPublishingCA :many
 SELECT d.id, d.hostname FROM device d
 WHERE EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND u.spec -> 'ca' ->> 'id' = $1::text)
@@ -505,6 +681,59 @@ func (q *Queries) ListDevicesPublishingCA(ctx context.Context, arg ListDevicesPu
 	for rows.Next() {
 		var i ListDevicesPublishingCARow
 		if err := rows.Scan(&i.ID, &i.Hostname); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEffectiveWireGuardPeers = `-- name: ListEffectiveWireGuardPeers :many
+
+SELECT p.device_id, d.hostname, p.address, p.public_key::text AS public_key
+FROM network_wireguard_peer p
+JOIN device d ON d.id = p.device_id
+JOIN network_wireguard_profile w ON w.id = p.profile_id
+WHERE p.profile_id = $1
+  AND p.public_key IS NOT NULL AND p.admin_revoked_at IS NULL AND d.state = 'active' AND d.uninstalled_at IS NULL
+  AND (w.device_group_id IS NULL OR EXISTS (SELECT 1 FROM device_group_member m
+    WHERE m.device_group_id = w.device_group_id AND m.device_id = p.device_id))
+  AND NOT EXISTS (SELECT 1 FROM revocation_request r
+    WHERE r.device_id = p.device_id AND r.action IN ('lock','destroy') AND r.status <> 'cancelled'
+      AND r.id <> ALL (COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c
+        WHERE c.device_id = p.device_id), '{}'::uuid[])))
+ORDER BY p.address
+`
+
+type ListEffectiveWireGuardPeersRow struct {
+	DeviceID  uuid.UUID
+	Hostname  string
+	Address   netip.Addr
+	PublicKey string
+}
+
+// WireGuard peers (PDK-1345, plan M22 §3.5a).
+// The peers the gateway lets in (decision 49): exactly this condition decides the list, evaluated at every read, so a
+// retire, an uninstall, a quarantine, leaving the profile's group, a revocation and a Lock or Destroy request take
+// effect at the next fetch without a write of their own (decisions 56 and 58).
+func (q *Queries) ListEffectiveWireGuardPeers(ctx context.Context, profileID uuid.UUID) ([]ListEffectiveWireGuardPeersRow, error) {
+	rows, err := q.db.Query(ctx, listEffectiveWireGuardPeers, profileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListEffectiveWireGuardPeersRow{}
+	for rows.Next() {
+		var i ListEffectiveWireGuardPeersRow
+		if err := rows.Scan(
+			&i.DeviceID,
+			&i.Hostname,
+			&i.Address,
+			&i.PublicKey,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -817,6 +1046,137 @@ func (q *Queries) ListNetworkWireGuardProfiles(ctx context.Context, arg ListNetw
 	return items, nil
 }
 
+const listWireGuardPeerAddresses = `-- name: ListWireGuardPeerAddresses :many
+SELECT address FROM network_wireguard_peer WHERE profile_id = $1 ORDER BY address
+`
+
+func (q *Queries) ListWireGuardPeerAddresses(ctx context.Context, profileID uuid.UUID) ([]netip.Addr, error) {
+	rows, err := q.db.Query(ctx, listWireGuardPeerAddresses, profileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []netip.Addr{}
+	for rows.Next() {
+		var address netip.Addr
+		if err := rows.Scan(&address); err != nil {
+			return nil, err
+		}
+		items = append(items, address)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWireGuardPeers = `-- name: ListWireGuardPeers :many
+SELECT v.device_id, v.hostname, v.address, v.public_key, v.key_epoch, v.key_updated_at, v.admin_revoked_at,
+  v.admin_revoked_reason, v.blocking_revocation_id, v.status::text AS status
+FROM (
+  SELECT b.device_id, b.hostname, b.address, b.public_key, b.key_epoch, b.key_updated_at, b.admin_revoked_at,
+    b.admin_revoked_reason, b.blocking_revocation_id,
+    CASE WHEN b.admin_revoked_at IS NOT NULL THEN 'revoked'
+      WHEN b.blocking_revocation_id IS NOT NULL THEN 'lock_requested'
+      WHEN b.state <> 'active' OR b.uninstalled_at IS NOT NULL THEN 'device_inactive'
+      WHEN NOT b.in_audience THEN 'outside_audience'
+      WHEN b.public_key IS NULL THEN 'awaiting_key'
+      ELSE 'active' END AS status
+  FROM (
+    SELECT p.device_id, d.hostname, p.address, p.public_key, p.key_epoch, p.key_updated_at, p.admin_revoked_at,
+      p.admin_revoked_reason, d.state, d.uninstalled_at,
+      (w.device_group_id IS NULL OR EXISTS (SELECT 1 FROM device_group_member m
+        WHERE m.device_group_id = w.device_group_id AND m.device_id = p.device_id)) AS in_audience,
+      rb.id AS blocking_revocation_id
+    FROM network_wireguard_peer p
+    JOIN device d ON d.id = p.device_id
+    JOIN network_wireguard_profile w ON w.id = p.profile_id
+    LEFT JOIN revocation_request rb ON rb.id = (SELECT r.id FROM revocation_request r
+      WHERE r.device_id = p.device_id AND r.action IN ('lock','destroy') AND r.status <> 'cancelled'
+        AND r.id <> ALL (COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c
+        WHERE c.device_id = p.device_id), '{}'::uuid[]))
+      ORDER BY r.requested_at DESC, r.id DESC LIMIT 1)
+    WHERE p.profile_id = $1
+  ) b
+) v
+WHERE ($2::text IS NULL OR v.hostname ILIKE $2::text ESCAPE '\')
+  AND ($3::text[] IS NULL OR v.status = ANY($3::text[]))
+  AND ($4::uuid IS NULL OR v.device_id = $4::uuid)
+ORDER BY
+  CASE WHEN $5::text = 'hostname' THEN v.hostname END ASC,
+  CASE WHEN $5::text = '-hostname' THEN v.hostname END DESC,
+  CASE WHEN $5::text = 'address' THEN v.address END ASC,
+  CASE WHEN $5::text = '-address' THEN v.address END DESC,
+  CASE WHEN $5::text = 'key_updated_at' THEN v.key_updated_at END ASC,
+  CASE WHEN $5::text = '-key_updated_at' THEN v.key_updated_at END DESC,
+  v.device_id
+LIMIT $7 OFFSET $6
+`
+
+type ListWireGuardPeersParams struct {
+	ProfileID uuid.UUID
+	QPattern  *string
+	Statuses  []string
+	DeviceID  uuid.NullUUID
+	Sort      string
+	SkipRows  int32
+	MaxRows   int32
+}
+
+type ListWireGuardPeersRow struct {
+	DeviceID             uuid.UUID
+	Hostname             string
+	Address              netip.Addr
+	PublicKey            *string
+	KeyEpoch             int64
+	KeyUpdatedAt         *time.Time
+	AdminRevokedAt       *time.Time
+	AdminRevokedReason   *string
+	BlockingRevocationID uuid.NullUUID
+	Status               string
+}
+
+// Decision 52: every row of the profile with its status, in the precedence revoked, lock_requested, device_inactive,
+// outside_audience, awaiting_key, active; blocking_revocation_id is the newest request that blocks it (decision 58).
+func (q *Queries) ListWireGuardPeers(ctx context.Context, arg ListWireGuardPeersParams) ([]ListWireGuardPeersRow, error) {
+	rows, err := q.db.Query(ctx, listWireGuardPeers,
+		arg.ProfileID,
+		arg.QPattern,
+		arg.Statuses,
+		arg.DeviceID,
+		arg.Sort,
+		arg.SkipRows,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListWireGuardPeersRow{}
+	for rows.Next() {
+		var i ListWireGuardPeersRow
+		if err := rows.Scan(
+			&i.DeviceID,
+			&i.Hostname,
+			&i.Address,
+			&i.PublicKey,
+			&i.KeyEpoch,
+			&i.KeyUpdatedAt,
+			&i.AdminRevokedAt,
+			&i.AdminRevokedReason,
+			&i.BlockingRevocationID,
+			&i.Status,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWireGuardPoolUse = `-- name: ListWireGuardPoolUse :many
 SELECT w.id, masklen(w.address_pool)::int AS prefix_length,
   (SELECT count(*) FROM network_wireguard_peer p WHERE p.profile_id = w.id)::bigint AS peers
@@ -867,7 +1227,8 @@ WHERE d.id = ANY($1::uuid[])
   AND p.admin_revoked_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM revocation_request r
     WHERE r.device_id = d.id AND r.action IN ('lock','destroy') AND r.status <> 'cancelled'
-      AND r.requested_at > COALESCE(p.lock_cleared_at, '-infinity'::timestamptz))
+      AND r.id <> ALL (COALESCE((SELECT c.cleared_request_ids FROM device_vpn_clearance c
+        WHERE c.device_id = d.id), '{}'::uuid[])))
 ORDER BY d.id, w.id
 `
 
@@ -889,9 +1250,9 @@ type ListWireGuardProfilesForDeviceRow struct {
 
 // The WireGuard profiles a device receives (decisions 29, 49, 50 and 58): the device is active and not uninstalled, it
 // is in the profile's audience, its peer row (when one exists) is not revoked by an administrator, and no Lock or
-// Destroy request blocks it: one that is not cancelled and was recorded after the row's lock_cleared_at (any such
-// request while the device has no row). This is the one place that decides it; the compiler passes the devices of a
-// compile, the worker one device. key_epoch is the row's, else 1; address is the row's address with the pool's prefix
+// Destroy request blocks it: one that is not cancelled and whose ID the device's VPN clearance does not hold (decision
+// 98; the COALESCE makes a device without a clearance row blocked by every such request, a time never decides). This
+// is the one place that decides it; the compiler passes the devices of a compile, the worker one device. key_epoch is the row's, else 1; address is the row's address with the pool's prefix
 // length once the row holds a public key, else "".
 func (q *Queries) ListWireGuardProfilesForDevice(ctx context.Context, deviceIds []uuid.UUID) ([]ListWireGuardProfilesForDeviceRow, error) {
 	rows, err := q.db.Query(ctx, listWireGuardProfilesForDevice, deviceIds)
@@ -938,6 +1299,17 @@ func (q *Queries) LockNetworkProfileName(ctx context.Context, name string) error
 	return err
 }
 
+const lockWireGuardPool = `-- name: LockWireGuardPool :exec
+SELECT pg_advisory_xact_lock(hashtextextended('wireguard_pool:' || CAST($1::uuid AS text), 0))
+`
+
+// Serializes the address allocation of one profile (decision 50). An advisory lock instead of FOR UPDATE on the
+// profile row: the worker that allocates holds no UPDATE privilege on the profile, which FOR UPDATE would require.
+func (q *Queries) LockWireGuardPool(ctx context.Context, profileID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockWireGuardPool, profileID)
+	return err
+}
+
 const networkWiFiProfileNameExists = `-- name: NetworkWiFiProfileNameExists :one
 SELECT EXISTS (SELECT 1 FROM network_wifi_profile WHERE name = $1)
 `
@@ -958,6 +1330,173 @@ func (q *Queries) NetworkWireGuardProfileNameExists(ctx context.Context, name st
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const reinstateWireGuardPeer = `-- name: ReinstateWireGuardPeer :exec
+UPDATE network_wireguard_peer SET admin_revoked_at = NULL, admin_revoked_by = NULL, admin_revoked_reason = NULL,
+  key_epoch = key_epoch + 1,
+  retired_public_keys = CASE WHEN public_key IS NULL THEN retired_public_keys
+    ELSE (retired_public_keys || public_key)[greatest(cardinality(retired_public_keys) - 30, 1):] END,
+  public_key = NULL
+WHERE profile_id = $1 AND device_id = $2
+`
+
+type ReinstateWireGuardPeerParams struct {
+	ProfileID uuid.UUID
+	DeviceID  uuid.UUID
+}
+
+// Decision 98 point 5: ends an administrator's revocation only; the device comes back only with a new key of the next
+// epoch. A Lock or Destroy block is cleared per device (UpsertDeviceVPNClearance), never here.
+func (q *Queries) ReinstateWireGuardPeer(ctx context.Context, arg ReinstateWireGuardPeerParams) error {
+	_, err := q.db.Exec(ctx, reinstateWireGuardPeer, arg.ProfileID, arg.DeviceID)
+	return err
+}
+
+const renewWireGuardPeersOfDevice = `-- name: RenewWireGuardPeersOfDevice :execrows
+UPDATE network_wireguard_peer SET key_epoch = key_epoch + 1, rotation_requested_at = now(),
+  retired_public_keys = CASE WHEN public_key IS NULL THEN retired_public_keys
+    ELSE (retired_public_keys || public_key)[greatest(cardinality(retired_public_keys) - 30, 1):] END,
+  public_key = NULL
+WHERE device_id = $1 AND admin_revoked_at IS NULL
+`
+
+// Decision 55: the immediate rotation of every row of the device that is not revoked (hand-over, quarantine resolved).
+func (q *Queries) RenewWireGuardPeersOfDevice(ctx context.Context, deviceID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, renewWireGuardPeersOfDevice, deviceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const revokeWireGuardPeer = `-- name: RevokeWireGuardPeer :exec
+UPDATE network_wireguard_peer SET admin_revoked_at = now(), admin_revoked_by = $1,
+  admin_revoked_reason = $2,
+  retired_public_keys = CASE WHEN public_key IS NULL THEN retired_public_keys
+    ELSE (retired_public_keys || public_key)[greatest(cardinality(retired_public_keys) - 30, 1):] END,
+  public_key = NULL
+WHERE profile_id = $3 AND device_id = $4
+`
+
+type RevokeWireGuardPeerParams struct {
+	AdminRevokedBy     uuid.NullUUID
+	AdminRevokedReason *string
+	ProfileID          uuid.UUID
+	DeviceID           uuid.UUID
+}
+
+// Decision 54 revoke: the stored key joins the retired keys and is cleared.
+func (q *Queries) RevokeWireGuardPeer(ctx context.Context, arg RevokeWireGuardPeerParams) error {
+	_, err := q.db.Exec(ctx, revokeWireGuardPeer,
+		arg.AdminRevokedBy,
+		arg.AdminRevokedReason,
+		arg.ProfileID,
+		arg.DeviceID,
+	)
+	return err
+}
+
+const rotateWireGuardPeerKey = `-- name: RotateWireGuardPeerKey :exec
+UPDATE network_wireguard_peer SET key_epoch = key_epoch + 1, rotation_requested_at = now(),
+  retired_public_keys = CASE WHEN NOT $1::bool OR public_key IS NULL THEN retired_public_keys
+    ELSE (retired_public_keys || public_key)[greatest(cardinality(retired_public_keys) - 30, 1):] END,
+  public_key = CASE WHEN $1::bool THEN NULL ELSE public_key END
+WHERE profile_id = $2 AND device_id = $3
+`
+
+type RotateWireGuardPeerKeyParams struct {
+	Immediate bool
+	ProfileID uuid.UUID
+	DeviceID  uuid.UUID
+}
+
+// Decision 54 rotate-key: immediate also retires and clears the stored key at once.
+func (q *Queries) RotateWireGuardPeerKey(ctx context.Context, arg RotateWireGuardPeerKeyParams) error {
+	_, err := q.db.Exec(ctx, rotateWireGuardPeerKey, arg.Immediate, arg.ProfileID, arg.DeviceID)
+	return err
+}
+
+const rotateWireGuardProfileKeys = `-- name: RotateWireGuardProfileKeys :execrows
+UPDATE network_wireguard_peer SET key_epoch = key_epoch + 1, rotation_requested_at = now()
+WHERE profile_id = $1 AND admin_revoked_at IS NULL
+`
+
+// Decision 54 rotate-keys: the non-immediate rotation of every row of the profile that is not revoked.
+func (q *Queries) RotateWireGuardProfileKeys(ctx context.Context, profileID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, rotateWireGuardProfileKeys, profileID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setWireGuardPeerRejectedKey = `-- name: SetWireGuardPeerRejectedKey :exec
+UPDATE network_wireguard_peer SET rejected_key_sha256 = $1
+WHERE profile_id = $2 AND device_id = $3
+`
+
+type SetWireGuardPeerRejectedKeyParams struct {
+	RejectedKeySha256 *string
+	ProfileID         uuid.UUID
+	DeviceID          uuid.UUID
+}
+
+func (q *Queries) SetWireGuardPeerRejectedKey(ctx context.Context, arg SetWireGuardPeerRejectedKeyParams) error {
+	_, err := q.db.Exec(ctx, setWireGuardPeerRejectedKey, arg.RejectedKeySha256, arg.ProfileID, arg.DeviceID)
+	return err
+}
+
+const setWireGuardProfileExported = `-- name: SetWireGuardProfileExported :exec
+UPDATE network_wireguard_profile SET exported_etag = $1, exported_at = now() WHERE id = $2
+`
+
+type SetWireGuardProfileExportedParams struct {
+	ExportedEtag *string
+	ID           uuid.UUID
+}
+
+func (q *Queries) SetWireGuardProfileExported(ctx context.Context, arg SetWireGuardProfileExportedParams) error {
+	_, err := q.db.Exec(ctx, setWireGuardProfileExported, arg.ExportedEtag, arg.ID)
+	return err
+}
+
+const storeWireGuardPeerKey = `-- name: StoreWireGuardPeerKey :one
+UPDATE network_wireguard_peer SET
+  retired_public_keys = CASE WHEN public_key IS NULL THEN retired_public_keys
+    ELSE (retired_public_keys || public_key)[greatest(cardinality(retired_public_keys) - 30, 1):] END,
+  public_key = $1, key_updated_at = now(), rotation_requested_at = NULL
+WHERE profile_id = $2 AND device_id = $3
+RETURNING profile_id, device_id, organization_id, address, public_key, key_epoch, key_updated_at, rotation_requested_at, retired_public_keys, rejected_key_sha256, admin_revoked_at, admin_revoked_by, admin_revoked_reason, created_at
+`
+
+type StoreWireGuardPeerKeyParams struct {
+	PublicKey *string
+	ProfileID uuid.UUID
+	DeviceID  uuid.UUID
+}
+
+// Decision 50 rule 7: the previous key joins the retired keys, of which the newest 32 are kept.
+func (q *Queries) StoreWireGuardPeerKey(ctx context.Context, arg StoreWireGuardPeerKeyParams) (NetworkWireguardPeer, error) {
+	row := q.db.QueryRow(ctx, storeWireGuardPeerKey, arg.PublicKey, arg.ProfileID, arg.DeviceID)
+	var i NetworkWireguardPeer
+	err := row.Scan(
+		&i.ProfileID,
+		&i.DeviceID,
+		&i.OrganizationID,
+		&i.Address,
+		&i.PublicKey,
+		&i.KeyEpoch,
+		&i.KeyUpdatedAt,
+		&i.RotationRequestedAt,
+		&i.RetiredPublicKeys,
+		&i.RejectedKeySha256,
+		&i.AdminRevokedAt,
+		&i.AdminRevokedBy,
+		&i.AdminRevokedReason,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const updateNetworkCACertificate = `-- name: UpdateNetworkCACertificate :one
@@ -1110,4 +1649,50 @@ func (q *Queries) UpdateNetworkWireGuardProfile(ctx context.Context, arg UpdateN
 		&i.UpdatedBy,
 	)
 	return i, err
+}
+
+const upsertDeviceVPNClearance = `-- name: UpsertDeviceVPNClearance :exec
+INSERT INTO device_vpn_clearance (device_id, organization_id, cleared_request_ids, updated_by)
+VALUES ($1, $2, $3::uuid[], $4)
+ON CONFLICT (device_id) DO UPDATE SET cleared_request_ids = EXCLUDED.cleared_request_ids,
+  updated_at = now(), updated_by = EXCLUDED.updated_by
+`
+
+type UpsertDeviceVPNClearanceParams struct {
+	DeviceID          uuid.UUID
+	OrganizationID    uuid.UUID
+	ClearedRequestIds []uuid.UUID
+	UpdatedBy         uuid.NullUUID
+}
+
+// Decision 98 point 6: the only writer of device_vpn_clearance; the whole array is replaced.
+func (q *Queries) UpsertDeviceVPNClearance(ctx context.Context, arg UpsertDeviceVPNClearanceParams) error {
+	_, err := q.db.Exec(ctx, upsertDeviceVPNClearance,
+		arg.DeviceID,
+		arg.OrganizationID,
+		arg.ClearedRequestIds,
+		arg.UpdatedBy,
+	)
+	return err
+}
+
+const wireGuardKeyInUse = `-- name: WireGuardKeyInUse :one
+SELECT EXISTS (SELECT 1 FROM network_wireguard_peer
+  WHERE profile_id = $1 AND device_id <> $2
+    AND (public_key = $3::text OR $3::text = ANY(retired_public_keys)))::bool
+`
+
+type WireGuardKeyInUseParams struct {
+	ProfileID uuid.UUID
+	DeviceID  uuid.UUID
+	PublicKey string
+}
+
+// Whether another row of the profile holds the key or retired it (decision 50 rule 6): a key retired because it may
+// have been copied never comes back on another device either.
+func (q *Queries) WireGuardKeyInUse(ctx context.Context, arg WireGuardKeyInUseParams) (bool, error) {
+	row := q.db.QueryRow(ctx, wireGuardKeyInUse, arg.ProfileID, arg.DeviceID, arg.PublicKey)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }

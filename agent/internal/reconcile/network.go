@@ -206,10 +206,11 @@ func (n *Network) saveRecord(rec networkRecord, saved *[]byte) error {
 	return nil
 }
 
-// Residue reports whether files or keys of an earlier network section are on the device.
+// Residue reports whether files or keys of an earlier network section are on the device, or a command or a
+// reactivation is still pending: a removed CA stays trusted until update-ca-certificates succeeded.
 func (n *Network) Residue() bool {
 	rec, found, err := n.loadRecord()
-	return found && (err != nil || len(rec.Files) > 0 || len(rec.WireGuard) > 0)
+	return found && (err != nil || len(rec.Files) > 0 || len(rec.WireGuard) > 0 || rec.PendingCAUpdate || rec.PendingReload)
 }
 
 // WireGuardKeys are the public keys the device holds, sorted by profile ID, for the check-in (plan M22 decision 32);
@@ -802,16 +803,22 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 		f := w.files[path]
 		sum := sha256.Sum256(f.data)
 		rec.Files[path] = networkFile{ProfileID: f.profileID, Kind: f.kind, SHA256: hex.EncodeToString(sum[:])}
-		if f.kind == networkKindWireGuard && prior[f.profileID] && slices.Contains(active, connectionUUID(s.DeviceID, f.profileID)) {
+		// Without the first list the second one, after the reload, decides alone (activeKnown false).
+		if f.kind == networkKindWireGuard && prior[f.profileID] && (!activeKnown || slices.Contains(active, connectionUUID(s.DeviceID, f.profileID))) {
 			r := rec.WireGuard[f.profileID]
 			r.ReactivateAttempts, r.ReactivateNotBefore, r.ReactivateLeftDown = 0, &now, false
 			rec.WireGuard[f.profileID] = r
 		}
 	}
+	// Decision 99 point 6: a profile that left the bundle, lost its address or is held for name_conflict is never
+	// brought up and its reactivation is never reported.
+	inBundle := map[string]bundle.NetworkWireGuard{}
 	for _, g := range s.Network.WireGuard {
-		if r, ok := rec.WireGuard[g.ID]; ok && r.ReactivateNotBefore != nil && (g.Address == "" || w.conflict[g.ID]) {
-			r.ReactivateAttempts, r.ReactivateNotBefore, r.ReactivateLeftDown = 0, nil, false
-			rec.WireGuard[g.ID] = r
+		inBundle[g.ID] = g
+	}
+	for id, r := range rec.WireGuard {
+		if g, ok := inBundle[id]; r.ReactivateNotBefore != nil && (!ok || g.Address == "" || w.conflict[id]) {
+			rec.WireGuard[id] = clearReactivation(r)
 		}
 	}
 	gone := stale(s, rec, w)
@@ -832,6 +839,11 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 			if f := w.files[path]; (f.kind == networkKindCA) == (kind == networkKindCA) {
 				if err := n.Sys.WriteFileAtomic(path, f.data, f.mode, 0, 0); err != nil {
 					errs = append(errs, fmt.Errorf("network %s: %w", path, err))
+					// The keyfile did not change, so the connection is not due (decision 99 point 1); a pending
+					// state kept here would restart the tunnel on every pass.
+					if r, ok := rec.WireGuard[f.profileID]; ok && f.kind == networkKindWireGuard {
+						rec.WireGuard[f.profileID] = clearReactivation(r)
+					}
 					continue
 				}
 				changed = true
@@ -902,6 +914,12 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 		return Result{ID: r.ID, Status: OK}
 	}
 	return Result{ID: r.ID, Status: Changed}
+}
+
+// clearReactivation ends the pending reactivation of r.
+func clearReactivation(r wireGuardRecord) wireGuardRecord {
+	r.ReactivateAttempts, r.ReactivateNotBefore, r.ReactivateLeftDown = 0, nil, false
+	return r
 }
 
 // reactivate brings up, with its new keyfile, every WireGuard connection whose reactivation is due (decision 99):

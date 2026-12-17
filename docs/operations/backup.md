@@ -192,6 +192,54 @@ remove stays in the local repository while a mirror still copies the set that ho
 after that mirror ended. Disabling or deleting a target stops its running mirror at the next round: nothing more is
 written to or deleted on that target, and the runs that waited for it are recorded without it.
 
+### Target lifecycle not expiring
+
+**Symptom.** The mirror to an S3 target takes minutes instead of seconds and keeps getting slower, the requested
+backups reach that target late, and `PaddockBackupMirrorSlow` fires once a single mirror has been running for more than
+an hour. The bucket keeps growing although the mirror deletes what the retention removes. Every mirror lists the whole
+target twice, and some S3 servers walk every deleted object of a versioned bucket while they list. So when the
+bucket's expiry does not run, every expired full backup adds its files to every later listing as delete markers and
+noncurrent versions.
+
+**Check.** With a credential that may list versions (the target's own credential does not need to):
+
+```sh
+B=<bucket> P=<prefix>/paddock-backup/     # a target without a prefix: P=paddock-backup/
+aws s3api get-bucket-lifecycle-configuration --bucket "$B"     # the rule from "S3 targets" above
+aws s3api list-object-versions --bucket "$B" --prefix "$P" \
+  --query '{markers: length(DeleteMarkers || `[]`), noncurrent: length(Versions[?IsLatest==`false`] || `[]`), current: length(Versions[?IsLatest] || `[]`)}'
+aws s3api list-object-versions --bucket "$B" --prefix "$P" \
+  --query 'min_by(DeleteMarkers || `[]`, &LastModified).LastModified'     # None: no delete markers
+```
+
+With the recommended rule (30 days), the markers and noncurrent versions together stay around 30 days of deletions
+(with daily fulls, about 30 full backups' files), and the oldest delete marker is at most about 31 days old. Far more,
+or a marker older than the rule's window, means the expiry does not run. Some servers apply lifecycle rules in a
+background scanner. On RustFS, the server log then shows scanner cycles that never complete (`cycle_timeout`,
+`budget_reached`, `bucket_failure_debt`).
+
+**Remedy.** Set the rule if it is missing. Then let the store do the expiry: fix its lifecycle processing (on RustFS,
+the scanner; ask your vendor for a managed store), or wait until it has caught up. The mirror is slow meanwhile, but no
+backup is lost, and the noncurrent versions keep protecting the copy for the rule's window.
+
+Clean up by hand only when the store cannot expire on its own soon enough. The cleanup must keep the window. Do not use
+a tool's "remove all noncurrent versions" option: it also removes the versions that are still in the window and that
+protect you against a compromised credential ("S3 targets" above). With the rule's `NoncurrentDays` as N, take the
+cutoff C = now − N days once, before you start, and then:
+
+1. Delete only those noncurrent versions whose successor is older than C. The successor is the next newer version or
+   delete marker of the same key. Its LastModified is when the version became noncurrent, the same clock the rule uses.
+2. Only after step 1 has finished without errors: delete only those delete markers older than C that have no version
+   left behind them.
+
+The order keeps every version in the window. All versions behind a marker older than C have a successor older than C,
+so step 1 has removed them before step 2 removes the marker. A marker that is removed while a version still stands
+behind it would make that version current again. The next mirror would see a deleted file reappear and delete it
+again, this time with a new marker and a new window. Never delete current versions; they are the target's copy of the
+backup set. Everything inside the window stays, so the listing only gets as fast as the rule allows, which is the
+trade-off of versioning. Paddock's development stack removes every noncurrent version of its test bucket every hour,
+because nothing there needs the protection; do not copy that to an operator's bucket.
+
 ## Schedule and retention
 
 *Backup* → *Schedule* (`GET`/`PUT /api/platform/v1/backup/schedule`; without a saved schedule the defaults apply):
@@ -329,8 +377,8 @@ free; the runs it had not finished are mirrored by the next leader. Every leader
 refused its next database write, stops its rounds and mirrors, logs `backup role was fenced` and counts it on
 `paddock_backup_leader_lost_total` as well. The alerts `PaddockBackupStale`, `PaddockBackupAgeMissing`,
 `PaddockWALArchiveLag`, `PaddockWALArchiveLagMissing`, `PaddockBackupKeyUnconfirmed`,
-`PaddockBackupTargetUnreachable`, `PaddockBackupTargetHolding`, `PaddockBackupEscrowListingSuspicious` and
-`PaddockBackupRepoFull` are in `docs/operations/monitoring.md`.
+`PaddockBackupTargetUnreachable`, `PaddockBackupMirrorSlow`, `PaddockBackupTargetHolding`,
+`PaddockBackupEscrowListingSuspicious` and `PaddockBackupRepoFull` are in `docs/operations/monitoring.md`.
 
 ## Audit
 

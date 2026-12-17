@@ -156,6 +156,9 @@ services:
       PADDOCK_OPS_ADDR: ":9090"
       PADDOCK_DB_BACKUP_URL_FILE: /run/secrets/db_paddock_backup_url
       PADDOCK_DB_PLATFORM_URL_FILE: /run/secrets/db_paddock_platform_url
+      # Derived by lib.sh from .pg-upgrade after a PostgreSQL major upgrade, never set by hand; empty otherwise (plan M23
+      # amendment 2026-12-16 c, decision 25).
+      PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER: ${PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER:-}
       PADDOCK_OPENBAO_ADDR: https://openbao:8200
       PADDOCK_OPENBAO_ROLE_ID_FILE: /run/secrets/approle_backup_role_id
       PADDOCK_OPENBAO_SECRET_ID_FILE: /run/secrets/approle_backup_secret_id

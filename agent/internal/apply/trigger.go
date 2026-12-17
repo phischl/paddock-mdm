@@ -141,7 +141,11 @@ func (a *Applier) runTriggers(ctx context.Context, b *bundle.Bundle, rep *Report
 		if !applyPass && !allDue(m, st.Covers, now) {
 			continue
 		}
+		started := a.now()
 		runErr := reconcile.RunTrigger(ctx, a.sys, st.Trigger)
+		if unit, ok := strings.CutPrefix(st.Trigger, policy.TriggerRestartUnit); ok {
+			a.actions.Record([]string{unit}, started, a.now())
+		}
 		if runErr != nil && ctx.Err() != nil {
 			// The agent is stopping: no failure, backoff or cap count; the trigger stays pending for the next start.
 			return

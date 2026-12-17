@@ -51,6 +51,7 @@ type Deps struct {
 	WatchedUnits     *app.WatchedUnits
 	ConfigSecrets    *app.ConfigSecrets
 	NetworkProfiles  *app.NetworkProfiles
+	NetworkPeers     *app.NetworkPeers
 	LoginHistory     *app.LoginHistory
 	AgentUpdates     *app.AgentUpdates
 	Uninstalls       *app.Uninstalls
@@ -383,6 +384,14 @@ var privileged = map[string]struct {
 	"GET /api/platform/v1/organizations/{id}/audit-exports":                      {app.ScopePlatform, app.SpecDeletedOrgAuditRead},
 	"POST /api/platform/v1/organizations/{id}/audit-exports":                     {app.ScopePlatform, app.SpecDeletedOrgAuditExport},
 	"GET /api/platform/v1/organizations/{id}/audit-exports/{export_id}/download": {app.ScopePlatform, app.SpecDeletedOrgAuditRead},
+
+	// WireGuard peers (plan M22 decisions 51 and 54, PDK-1345).
+	"GET /api/v1/network/wireguard-profiles/{id}/peers/export":                  {app.ScopeOrg, app.SpecNetworkPeersExport},
+	"POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/revoke":     {app.ScopeOrg, app.SpecNetworkPeerRevoke},
+	"POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/reinstate":  {app.ScopeOrg, app.SpecNetworkPeerReinstate},
+	"POST /api/v1/network/wireguard-profiles/{id}/peers/{device_id}/rotate-key": {app.ScopeOrg, app.SpecNetworkPeerKeyRotation},
+	"POST /api/v1/network/wireguard-profiles/{id}/rotate-keys":                  {app.ScopeOrg, app.SpecNetworkProfileKeyRotation},
+	"POST /api/v1/devices/{id}/reinstate-vpn":                                   {app.ScopeOrg, app.SpecDeviceVPNReinstate},
 }
 
 // ownAccountRoutes act on the caller's own account row: their rejections are recorded in app.AccountScope of the
@@ -415,7 +424,7 @@ func NewHandler(d Deps) http.Handler {
 	h := &handlers{
 		groups: d.DeviceGroups, orgs: d.Organizations, accounts: d.Accounts, audit: d.AuditLog, integrity: d.AuditIntegrity, exports: d.AuditExports, deletedAudit: d.DeletedOrgAudit, tokens: d.Tokens,
 		devices: d.Devices, managed: d.Managed, releases: d.Releases, users: d.Users, userOffboardings: d.UserOffboardings, userGroups: d.UserGroups,
-		logins: d.Logins, loginSettings: d.LoginSettings, watchedUnits: d.WatchedUnits, configSecrets: d.ConfigSecrets, network: d.NetworkProfiles, loginHistory: d.LoginHistory, agentUpdates: d.AgentUpdates, uninstalls: d.Uninstalls, conversions: d.Conversions, privileges: d.Privileges, commands: d.Commands, handovers: d.Handovers,
+		logins: d.Logins, loginSettings: d.LoginSettings, watchedUnits: d.WatchedUnits, configSecrets: d.ConfigSecrets, network: d.NetworkProfiles, networkPeers: d.NetworkPeers, loginHistory: d.LoginHistory, agentUpdates: d.AgentUpdates, uninstalls: d.Uninstalls, conversions: d.Conversions, privileges: d.Privileges, commands: d.Commands, handovers: d.Handovers,
 		localAdmin: d.LocalAdmin, autoinstall: d.Autoinstall, disk: d.Disk, recoveryExports: d.RecoveryExports, revocations: d.Revocations, dms: d.DMS,
 		inventory: d.Inventory, configStatus: d.ConfigStatus, updates: d.Updates, reboot: d.RebootPolicies, desktop: d.DesktopPolicies, rolloutSettings: d.RolloutSettings, configRollouts: d.ConfigRollouts, privacy: d.Privacy, readAudit: d.ReadAudit, attention: d.Attention, findings: d.Findings, notifications: d.Notifications, accountList: d.AccountList, overview: d.Overview, apiTokens: d.APITokens, softwareSources: d.SoftwareSources, softwarePackages: d.SoftwarePackages, softwareCatalog: d.SoftwareCatalog, softwareRequests: d.SoftwareRequests, softwareStatus: d.SoftwareStatus, compileWarnings: d.CompileWarnings, backupTargets: d.BackupTargets, backupSchedule: d.BackupSchedule, backupRuns: d.BackupRuns, backupRestorePlans: d.BackupRestorePlans,
 		securityReview: d.SecurityReview,

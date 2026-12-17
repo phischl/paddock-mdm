@@ -46,6 +46,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the image paddock-pg-upgrade reads the previous v* tag's PostgreSQL pin (from-minor.sh)
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
@@ -96,6 +98,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the image paddock-pg-upgrade reads the previous v* tag's PostgreSQL pin (from-minor.sh)
       - uses: ./.github/actions/free-disk
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -330,7 +334,7 @@ jobs:
     needs: [acceptance-scope, lint, test, web, secrets, trivy]
     if: (github.event_name != 'pull_request' || github.base_ref == 'main') && needs.acceptance-scope.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90 # the three images 15 min + upgrade.sh 60 min (its own timeout, + 2 min for its logs) + upload
+    timeout-minutes: 90 # the four images 15 min + upgrade.sh 60 min (its own timeout, + 2 min for its logs) + upload
     permissions:
       contents: read # gh release download of the previous release
     steps:
@@ -365,16 +369,17 @@ jobs:
           if [[ -n "$prepared" ]] && ! git rev-parse -q --verify "refs/tags/v$prepared" >/dev/null; then v="$prepared"; fi
           [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] || { echo "no release under development in releases.gen.go: '$v'"; exit 1; }
           echo "CANDIDATE_VERSION=$v" >> "$GITHUB_ENV"
-          images=(IMAGE=paddock-server:upgrade-ci COMPILER_IMAGE=paddock-compiler:upgrade-ci PGBACKREST_IMAGE=paddock-pgbackrest:upgrade-ci)
-          make image image-compiler image-pgbackrest "${images[@]}" SERVER_VERSION="$v"
+          images=(IMAGE=paddock-server:upgrade-ci COMPILER_IMAGE=paddock-compiler:upgrade-ci PGBACKREST_IMAGE=paddock-pgbackrest:upgrade-ci
+            PG_UPGRADE_IMAGE=paddock-pg-upgrade:upgrade-ci)
+          make image image-compiler image-pgbackrest image-pg-upgrade "${images[@]}" SERVER_VERSION="$v"
           # The release build labels its images with vendor and version; ./paddock rollback reads the running release
           # from those labels and refuses a stack without them, so the candidate images get the same two labels.
-          for img in paddock-server:upgrade-ci paddock-compiler:upgrade-ci paddock-pgbackrest:upgrade-ci; do
+          for img in paddock-server:upgrade-ci paddock-compiler:upgrade-ci paddock-pgbackrest:upgrade-ci paddock-pg-upgrade:upgrade-ci; do
             printf 'FROM %s\n' "$img" | docker build -q --label org.opencontainers.image.vendor=Paddock \
               --label "org.opencontainers.image.version=$v" -t "$img" - >/dev/null
           done
           LOCAL_SERVER_IMAGE=paddock-server:upgrade-ci LOCAL_COMPILER_IMAGE=paddock-compiler:upgrade-ci \
-            LOCAL_PGBACKREST_IMAGE=paddock-pgbackrest:upgrade-ci \
+            LOCAL_PGBACKREST_IMAGE=paddock-pgbackrest:upgrade-ci LOCAL_PG_UPGRADE_IMAGE=paddock-pg-upgrade:upgrade-ci \
             deploy/bundle/build.sh --version "$v" --channel stable --images local --out "$RUNNER_TEMP/candidate"
       - name: Disk usage after the image build
         run: |

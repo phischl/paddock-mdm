@@ -257,6 +257,7 @@ func serveAPI(ctx context.Context, l *config.Loader, common config.Common) error
 		WatchedUnits:     app.NewWatchedUnits(runner, orgPool),
 		ConfigSecrets:    app.NewConfigSecrets(runner, orgPool, baoClient),
 		NetworkProfiles:  app.NewNetworkProfiles(runner, orgPool),
+		NetworkPeers:     app.NewNetworkPeers(runner, orgPool),
 		LoginHistory:     app.NewLoginHistory(runner, orgPool, 24*time.Hour),
 		Privileges:       app.NewPrivileges(runner, orgPool),
 		Commands:         app.NewDeviceCommands(runner, orgPool),

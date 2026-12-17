@@ -295,6 +295,7 @@ test: ## Unit and integration tests (requires Docker)
 	bash $(COMPOSE_DIR)/scripts/rustfs-policy-removal_test.sh
 	bash $(COMPOSE_DIR)/scripts/offboard-prune_test.sh
 	bash $(COMPOSE_DIR)/scripts/bundles-prune_test.sh
+	bash $(COMPOSE_DIR)/scripts/rustfs-backup-purge_test.sh
 	bash $(COMPOSE_DIR)/scripts/rustfs-offboard_test.sh
 	bash $(COMPOSE_DIR)/scripts/rustfs-compiler-prune_test.sh
 	bash $(COMPOSE_DIR)/scripts/gen-secrets-upgrade_test.sh
@@ -304,6 +305,8 @@ test: ## Unit and integration tests (requires Docker)
 	bash $(COMPOSE_DIR)/scripts/rabbitmq-definitions_test.sh
 	bash $(COMPOSE_DIR)/scripts/dev-instance_test.sh
 	bash $(COMPOSE_DIR)/scripts/pg-major_test.sh
+	bash $(COMPOSE_DIR)/scripts/pg-major-guard_test.sh
+	bash $(COMPOSE_DIR)/scripts/dev-pg-upgrade_test.sh
 	bash test/vms/virtualbox/lib_test.sh
 	bash packaging/release_test.sh
 	bash packaging/maintainer-scripts_test.sh
@@ -329,9 +332,26 @@ test: ## Unit and integration tests (requires Docker)
 	bash scripts/release-notes-check_test.sh
 	bash scripts/acceptance-scope_test.sh
 	$(MAKE) --no-print-directory test-selfservice
-	$(MAKE) --no-print-directory image-pgbackrest
-	PADDOCK_PGBACKREST_IMAGE=$(PGBACKREST_IMAGE) bash $(COMPOSE_DIR)/pgbackrest/pgbackrest_test.sh
+	$(MAKE) --no-print-directory test-backup-images
 	@if [ -f $(WEB_DIR)/package.json ]; then $(NODE_RUN) sh -c 'npm ci --no-audit --no-fund >/dev/null && npm run test'; fi
+
+# Tags private to this run: parallel sessions build the shared :dev tags from other trees (PDK-1413). They are computed
+# once per make invocation, passed to the builds (target-specific variables reach the prerequisites) and to the tests,
+# and the images are removed afterwards without the removal masking a test result. `override` keeps them private even
+# when PGBACKREST_IMAGE or PG_UPGRADE_IMAGE is set on the command line. pg-upgrade's run_test.sh also runs pgBackRest, so
+# it gets the private pgBackRest image too.
+TEST_IMAGE_SUFFIX := test-$(shell git rev-parse --short HEAD 2>/dev/null || echo nogit)-$(shell echo $$PPID)
+
+.PHONY: test-backup-images
+test-backup-images: override PGBACKREST_IMAGE := paddock-pgbackrest:$(TEST_IMAGE_SUFFIX)
+test-backup-images: override PG_UPGRADE_IMAGE := paddock-pg-upgrade:$(TEST_IMAGE_SUFFIX)
+test-backup-images: image-pgbackrest image-pg-upgrade ## Test the pgBackRest and pg-upgrade images under run-private tags (part of make test)
+	@rc=0; \
+	PADDOCK_PGBACKREST_IMAGE=$(PGBACKREST_IMAGE) bash $(COMPOSE_DIR)/pgbackrest/pgbackrest_test.sh || rc=$$?; \
+	PADDOCK_PGBACKREST_IMAGE=$(PGBACKREST_IMAGE) PADDOCK_PG_UPGRADE_IMAGE=$(PG_UPGRADE_IMAGE) \
+		bash $(COMPOSE_DIR)/pg-upgrade/run_test.sh || rc=$$?; \
+	docker rmi $(PGBACKREST_IMAGE) $(PG_UPGRADE_IMAGE) >/dev/null 2>&1 || true; \
+	exit $$rc
 
 .PHONY: fuzz
 fuzz: ## Run every fuzz test of pkg for FUZZTIME each (default 30s)
@@ -374,14 +394,15 @@ dev-release-key: ## Generate the password-less development agent and revocation 
 
 # --- Operator bundle (plan M7b decisions 20–22, ADR 0022, docs/operations/install.md) -----------------------------
 # Production hosts run the bundle's ./paddock; make is not used there. `make bundle` builds a local bundle that
-# references the local images by tag (from source: make image image-compiler image-pgbackrest bundle).
+# references the local images by tag (from source: make image image-compiler image-pgbackrest image-pg-upgrade bundle).
 comma          := ,
 space          := $(subst ,, )
 BUNDLE_VERSION  = $(or $(RELEASE_VERSION),0.0.0-local)
 
 .PHONY: bundle
-bundle: ## Build a local operator bundle of the local images (IMAGE, COMPILER_IMAGE, PGBACKREST_IMAGE) into dist/bundle/
+bundle: ## Build a local operator bundle of the local images (IMAGE, COMPILER_IMAGE, PGBACKREST_IMAGE, PG_UPGRADE_IMAGE) into dist/bundle/
 	LOCAL_SERVER_IMAGE=$(IMAGE) LOCAL_COMPILER_IMAGE=$(COMPILER_IMAGE) LOCAL_PGBACKREST_IMAGE=$(PGBACKREST_IMAGE) \
+		LOCAL_PG_UPGRADE_IMAGE=$(PG_UPGRADE_IMAGE) \
 		deploy/bundle/build.sh --version $(BUNDLE_VERSION) --channel local --images local --out dist/bundle
 
 .PHONY: bundle-test
@@ -477,6 +498,7 @@ agent-release: ## Build paddockd, the Debian packages VERSION (TAGS), the self-s
 # OpenBao is bootstrapped (and so unsealed) before the first wait: a recreated OpenBao starts sealed, and role
 # containers still running from an earlier `make up` cannot get healthy until it is unsealed.
 up: dev-secrets ## Start the full stack (infrastructure, OpenBao/bucket bootstrap, Paddock roles) and wait until healthy (BACKUP=1: with backups)
+	$(COMPOSE_DIR)/scripts/pg-major-guard.sh
 	$(COMPOSE) up -d $(if $(BACKUP),--build,)
 	$(COMPOSE_DIR)/scripts/postgres-unsealer-role.sh
 	$(COMPOSE_DIR)/scripts/openbao-bootstrap.sh
@@ -498,6 +520,14 @@ authentik-blueprints-test: ## Cold start of the pinned Authentik, then the seria
 .PHONY: down
 down: ## Stop the stack (pass V=1 to delete volumes)
 	$(COMPOSE) --profile paddock --profile observability down $(if $(V),-v,)
+
+# The development stack's PostgreSQL volumes move to the pinned major in place (plan M23 amendment 2026-12-16 b,
+# decisions-alpha13 §M32): never wiped, nothing but the two Paddock clusters changes. Pass BACKUP=1 as for make up.
+.PHONY: pg-upgrade
+pg-upgrade: dev-secrets image-pg-upgrade ## Development stack: upgrade its PostgreSQL volumes to the pinned major in place, then make up (BACKUP=1: with backups)
+	PADDOCK_PG_UPGRADE_IMAGE=$(PG_UPGRADE_IMAGE) $(COMPOSE_DIR)/scripts/dev-pg-upgrade.sh
+	$(MAKE) --no-print-directory up
+	PADDOCK_PG_UPGRADE_IMAGE=$(PG_UPGRADE_IMAGE) $(COMPOSE_DIR)/scripts/dev-pg-upgrade.sh --after-up
 
 .PHONY: restore-drill
 restore-drill: ## Restore drill on the development stack (started with make up BACKUP=1): backup, loss, restore, RTO; destroys the databases' volumes
@@ -712,13 +742,14 @@ RELEASE_REGISTRY        ?= ghcr.io/phischl
 RELEASE_SERVER_REPO     ?= $(RELEASE_REGISTRY)/paddock-server
 RELEASE_COMPILER_REPO   ?= $(RELEASE_REGISTRY)/paddock-compiler
 RELEASE_PGBACKREST_REPO ?= $(RELEASE_REGISTRY)/paddock-pgbackrest
+RELEASE_PG_UPGRADE_REPO ?= $(RELEASE_REGISTRY)/paddock-pg-upgrade
 RELEASE_DIR             ?= dist/release/$(RELEASE_VERSION)
 RELEASE_SOURCE          ?= https://github.com/phischl/paddock-mdm
 DOCKER_CONFIG_DIR       ?= $(HOME)/.docker
 # Extra flags of every docker buildx build.
 RELEASE_BUILDX_FLAGS    ?=
 RELEASE_IMAGES           = server=$(RELEASE_SERVER_REPO):$(RELEASE_VERSION) compiler=$(RELEASE_COMPILER_REPO):$(RELEASE_VERSION) \
-	pgbackrest=$(RELEASE_PGBACKREST_REPO):$(RELEASE_VERSION)
+	pgbackrest=$(RELEASE_PGBACKREST_REPO):$(RELEASE_VERSION) pgupgrade=$(RELEASE_PG_UPGRADE_REPO):$(RELEASE_VERSION)
 
 # Tag rules (decisions 4–5). RELEASE_GIT_TAGS is overridable for the tests.
 RELEASE_GIT_TAGS        ?= $(shell git tag --list 'v*' 2>/dev/null)
@@ -789,7 +820,7 @@ release-artifacts: release-key-check ## Build the release RELEASE_VERSION locall
 # Multi-platform images (decision 2), pushed with every tag of RELEASE_TAGS and the labels of decision 6; images.txt
 # records the index digest and the platform manifest digests (§6.3), attestation manifests excluded.
 .PHONY: release-images
-release-images: release-check ## Build and push the three images for RELEASE_PLATFORMS with the tags and labels of the channel (PUSH=1; DRY_RUN=1 prints)
+release-images: release-check ## Build and push the four images for RELEASE_PLATFORMS with the tags and labels of the channel (PUSH=1; DRY_RUN=1 prints)
 	@test -n "$(PUSH)$(DRY_RUN)" || { echo "release-images pushes multi-platform images: set PUSH=1 (DRY_RUN=1 prints the commands)"; exit 2; }
 	@set -e; $(RELEASE_RUN); mkdir -p $(RELEASE_DIR); [ -n "$(DRY_RUN)" ] || : >$(RELEASE_DIR)/images.txt; \
 	meta=$$(mktemp); trap 'rm -f "$$meta"' EXIT; \
@@ -800,6 +831,10 @@ release-images: release-check ## Build and push the three images for RELEASE_PLA
 			compiler) desc="Paddock compiler role: the server binary on Debian with visudo"; target="--target compiler" ;; \
 			pgbackrest) desc="pgBackRest for the backups of the Paddock databases"; dockerfile=$(COMPOSE_DIR)/pgbackrest/Dockerfile; \
 				set -- --build-arg PGBACKREST_VERSION=$(PGBACKREST_VERSION) ;; \
+			pgupgrade) desc="pg_upgrade of a Paddock database to the next PostgreSQL major (./paddock upgrade)"; \
+				dockerfile=$(COMPOSE_DIR)/pg-upgrade/Dockerfile; \
+				set -- --build-arg POSTGRES_IMAGE=$(POSTGRES_IMAGE) --build-arg AUTHENTIK_POSTGRES_IMAGE=$(AUTHENTIK_POSTGRES_IMAGE) \
+					--build-arg PG_UPGRADE_OLD_PACKAGE=$(PG_UPGRADE_OLD_PACKAGE) --build-arg PG_UPGRADE_FROM_MINOR=$(PG_UPGRADE_FROM_MINOR) ;; \
 		esac; \
 		tags=; for t in $(RELEASE_TAGS); do tags="$$tags -t $$repo:$$t"; done; \
 		run docker buildx build --platform $(RELEASE_PLATFORMS) --push $$target -f $$dockerfile "$$@" $(RELEASE_BUILDX_FLAGS) \
@@ -897,6 +932,7 @@ release-bundle: release-check ## Operator bundle paddock-deploy-<version>.tar.gz
 		deploy/bundle/build.sh --version $(RELEASE_VERSION) --channel $(RELEASE_CHANNEL) --images $(RELEASE_DIR)/images.txt --out $(RELEASE_DIR); \
 	else echo "no pushed images: bundle of the local images"; \
 		LOCAL_SERVER_IMAGE=$(IMAGE) LOCAL_COMPILER_IMAGE=$(COMPILER_IMAGE) LOCAL_PGBACKREST_IMAGE=$(PGBACKREST_IMAGE) \
+		LOCAL_PG_UPGRADE_IMAGE=$(PG_UPGRADE_IMAGE) \
 		deploy/bundle/build.sh --version $(RELEASE_VERSION) --channel local --images local --out $(RELEASE_DIR); fi
 	rm -rf $(RELEASE_DIR)/paddock-deploy-$(RELEASE_VERSION)
 
@@ -943,9 +979,12 @@ TRIVY_CACHE     ?= $(HOME)/.cache/trivy
 TRIVY_ARGS      := --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
 COMPILER_IMAGE  ?= $(call dev_setting,PADDOCK_COMPILER_IMAGE,paddock-compiler:dev)
 PGBACKREST_IMAGE ?= $(call dev_setting,PADDOCK_PGBACKREST_IMAGE,paddock-pgbackrest:dev)
+PG_UPGRADE_IMAGE ?= $(call dev_setting,PADDOCK_PG_UPGRADE_IMAGE,paddock-pg-upgrade:dev)
+# The minor of the previous release's POSTGRES_IMAGE, the lower bound of PG_UPGRADE_OLD_PACKAGE (plan M23 decision 9).
+PG_UPGRADE_FROM_MINOR ?= $(shell bash $(COMPOSE_DIR)/pg-upgrade/from-minor.sh $(PADDOCK_PG_MAJOR))
 
 .PHONY: scan scan-secrets scan-secrets-diff scan-secrets-strip-default scan-secrets-canary scan-fs scan-images \
-	image-compiler image-pgbackrest
+	image-compiler image-pgbackrest image-pg-upgrade
 scan: scan-secrets scan-fs scan-images ## Run gitleaks (branch history) and trivy (filesystem and images)
 
 # The current branch only, never --all: a finding on an unrelated stale branch must not fail this scan. CI narrows it
@@ -1259,9 +1298,15 @@ image-pgbackrest: ## Build the pgBackRest image of the backups (compose.backup.y
 		--build-arg COMPILER_RUNTIME_IMAGE=$(COMPILER_RUNTIME_IMAGE) --build-arg PGBACKREST_VERSION=$(PGBACKREST_VERSION) \
 		-t $(PGBACKREST_IMAGE) .
 
-scan-images: image image-compiler image-pgbackrest ## trivy: OS packages and Go binaries in the built images
+image-pg-upgrade: ## Build the image of the PostgreSQL major upgrade (./paddock upgrade, plan M23 decision 9)
+	docker build -f $(COMPOSE_DIR)/pg-upgrade/Dockerfile \
+		--build-arg POSTGRES_IMAGE=$(POSTGRES_IMAGE) --build-arg AUTHENTIK_POSTGRES_IMAGE=$(AUTHENTIK_POSTGRES_IMAGE) \
+		--build-arg PG_UPGRADE_OLD_PACKAGE=$(PG_UPGRADE_OLD_PACKAGE) --build-arg PG_UPGRADE_FROM_MINOR=$(PG_UPGRADE_FROM_MINOR) \
+		-t $(PG_UPGRADE_IMAGE) .
+
+scan-images: image image-compiler image-pgbackrest image-pg-upgrade ## trivy: OS packages and Go binaries in the built images
 	mkdir -p $(TRIVY_CACHE)
-	for img in $(IMAGE) $(COMPILER_IMAGE) $(PGBACKREST_IMAGE); do \
+	for img in $(IMAGE) $(COMPILER_IMAGE) $(PGBACKREST_IMAGE) $(PG_UPGRADE_IMAGE); do \
 		docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v $(TRIVY_CACHE):/root/.cache/trivy \
 			$(TRIVY_IMAGE) image $(TRIVY_ARGS) $$img || exit 1; \
 	done

@@ -1147,3 +1147,116 @@ func TestNetworkReactivationPending(t *testing.T) {
 		}
 	})
 }
+
+// pendingReactivation sets a pending reactivation of the test profile in the record.
+func pendingReactivation(t *testing.T, f *netFixture, leftDown bool, notBefore string) {
+	t.Helper()
+	var rec map[string]any
+	if err := json.Unmarshal(f.file(t, netRecord).Data, &rec); err != nil {
+		t.Fatal(err)
+	}
+	w := rec["wireguard"].(map[string]any)[netWGID].(map[string]any)
+	w["reactivate_not_before"], w["reactivate_attempts"], w["reactivate_left_down"] = notBefore, 1, leftDown
+	data, _ := json.Marshal(rec)
+	f.sys.Files[netRecord].Data = data
+}
+
+// TestNetworkLeftBundleNeverUp (review 4 finding 1, review 5 finding 3, decision 99 point 6): a pending reactivation
+// of a profile that left the bundle is cleared before anything runs: no up, also when the agent's own failed up left
+// the connection down and when the removal of its keyfile fails, and no reactivate_failed.
+func TestNetworkLeftBundleNeverUp(t *testing.T) {
+	for name, tc := range map[string]struct {
+		leftDown   bool
+		notBefore  string
+		failRemove bool
+	}{
+		"left down":      {true, "2026-01-01T00:00:00Z", false},
+		"removal fails":  {true, "2026-01-01T00:00:00Z", true},
+		"retry pending":  {false, "2999-01-01T00:00:00Z", false},
+		"retry and busy": {false, "2999-01-01T00:00:00Z", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newNetFixture(t)
+			f.apply(t, vpnBundle(1))
+			pendingReactivation(t, f, tc.leftDown, tc.notBefore)
+			if tc.failRemove {
+				f.sys.FailRemove = netVPNKeyfile
+			}
+			f.sys.TakeCalls()
+			res := f.apply(t, &bundle.Bundle{})
+			if hasCall(f.sys.TakeCalls(), "nmcli --wait") || strings.Contains(res.Message, reconcile.MsgReactivateFailed) {
+				t.Fatalf("%+v", res)
+			}
+			if strings.Contains(string(f.file(t, netRecord).Data), "reactivate") {
+				t.Fatalf("pending state kept: %s", f.file(t, netRecord).Data)
+			}
+		})
+	}
+}
+
+// TestNetworkWriteFailsNoUp (review 5 finding 2): a keyfile write that fails every pass never brings the connection
+// up: the keyfile did not change.
+func TestNetworkWriteFailsNoUp(t *testing.T) {
+	f := newNetFixture(t)
+	f.apply(t, vpnBundle(1))
+	f.sys.ActiveConnections = []string{vpnUUID(t, f, netVPNKeyfile)}
+	f.sys.FailWrite = netVPNKeyfile
+	f.sys.TakeCalls()
+	for range 4 {
+		if res := f.apply(t, vpnBundle(2)); res.Status != reconcile.Error {
+			t.Fatalf("%+v", res)
+		}
+	}
+	if hasCall(f.sys.TakeCalls(), "nmcli --wait") {
+		t.Fatal("up although the keyfile never changed")
+	}
+}
+
+// TestNetworkFirstListFails (review 4 finding 2, review 5 finding 4): when the first active list fails, the second
+// one after the reload decides alone; when both fail, nothing is brought up and the failure is reported.
+func TestNetworkFirstListFails(t *testing.T) {
+	const list = "nmcli -t -f UUID connection show --active"
+	t.Run("second read decides", func(t *testing.T) {
+		f := newNetFixture(t)
+		f.apply(t, vpnBundle(1))
+		u := vpnUUID(t, f, netVPNKeyfile)
+		f.sys.ActiveConnections = []string{u}
+		f.sys.FailCmd = list
+		f.sys.NmcliHook = func(cmd string) {
+			if cmd == list {
+				f.sys.FailCmd = ""
+			}
+		}
+		f.sys.TakeCalls()
+		f.apply(t, vpnBundle(2))
+		if !slices.Contains(f.sys.TakeCalls(), "nmcli --wait 30 connection up uuid "+u) {
+			t.Fatal("rotated active tunnel not reactivated")
+		}
+	})
+	t.Run("not active at the second read", func(t *testing.T) {
+		f := newNetFixture(t)
+		f.apply(t, vpnBundle(1))
+		f.sys.FailCmd = list
+		f.sys.NmcliHook = func(cmd string) {
+			if cmd == list {
+				f.sys.FailCmd = ""
+			}
+		}
+		f.sys.TakeCalls()
+		f.apply(t, vpnBundle(2))
+		if hasCall(f.sys.TakeCalls(), "nmcli --wait") {
+			t.Fatal("inactive connection brought up")
+		}
+	})
+	t.Run("both fail", func(t *testing.T) {
+		f := newNetFixture(t)
+		f.apply(t, vpnBundle(1))
+		f.sys.ActiveConnections = []string{vpnUUID(t, f, netVPNKeyfile)}
+		f.sys.FailCmd = list
+		f.sys.TakeCalls()
+		res := f.apply(t, vpnBundle(2))
+		if res.Status != reconcile.Error || !strings.Contains(res.Message, "nmcli active connections") || hasCall(f.sys.TakeCalls(), "nmcli --wait") {
+			t.Fatalf("%+v", res)
+		}
+	})
+}

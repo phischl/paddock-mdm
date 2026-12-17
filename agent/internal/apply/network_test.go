@@ -4,12 +4,20 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"log/slog"
+	"math/big"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/apply"
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
@@ -107,4 +115,59 @@ func TestNetworkPrivateKeyNeverReported(t *testing.T) {
 			t.Fatalf("%s carries the private key: %s", name, data)
 		}
 	}
+}
+
+// TestNetworkPendingCAWithoutSection (review 5 finding 1): when the last CA leaves together with the network section
+// and update-ca-certificates fails, the network resource stays in the passes until the rebuild succeeded, so the
+// removed CA does not stay trusted.
+func TestNetworkPendingCAWithoutSection(t *testing.T) {
+	sys := fakesys.New()
+	a := apply.New(sys, &reconcile.Managed{Files: map[string]string{}}, nil)
+	b := newBundle(t, 1, map[string]string{"/etc/a.conf": "a\n"})
+	b.DeviceID = netDeviceID
+	b.Network = &bundle.Network{CACertificates: []bundle.NetworkCA{{ID: "10000000-0000-4000-8000-000000000001", Name: "corp-ca", PEM: testCA(t)}}}
+	netFailed := func(rep apply.Report) bool {
+		return slices.ContainsFunc(rep.Errors, func(e apply.ResourceError) bool { return e.ID == reconcile.NetworkID })
+	}
+	if rep := a.Apply(context.Background(), b); netFailed(rep) {
+		t.Fatalf("%+v", rep)
+	}
+	b.Network = nil
+	sys.FailCmd = "update-ca-certificates"
+	if rep := a.Apply(context.Background(), b); !netFailed(rep) {
+		t.Fatalf("failed rebuild not reported: %+v", rep)
+	}
+	if _, ok := sys.Files["/usr/local/share/ca-certificates/paddock/net-corp-ca.crt"]; ok {
+		t.Fatal("certificate not removed")
+	}
+	if ids := apply.Drifted(a.Plan(context.Background(), b)); !slices.Contains(ids, reconcile.NetworkID) {
+		t.Fatalf("pending rebuild not planned: %v", ids)
+	}
+	sys.FailCmd = ""
+	sys.TakeCalls()
+	rep := a.ApplyResources(context.Background(), b, []string{reconcile.NetworkID})
+	if !slices.Contains(sys.TakeCalls(), "update-ca-certificates") || netFailed(rep) {
+		t.Fatalf("rebuild not retried: %+v", rep)
+	}
+	for _, p := range a.Plan(context.Background(), b) {
+		if p.ID == reconcile.NetworkID {
+			t.Fatalf("network resource after the rebuild: %+v", p)
+		}
+	}
+}
+
+// testCA returns a self-signed CA certificate in PEM form.
+func testCA(t *testing.T) string {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Test CA"}, NotBefore: time.Now().Add(-time.Hour),
+		NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
