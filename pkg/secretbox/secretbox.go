@@ -48,26 +48,40 @@ func PublicKey(private []byte) ([]byte, error) {
 	return k.PublicKey().Bytes(), nil
 }
 
+// MaxIDLen is the longest device or secret ID, in bytes, that Seal and Open accept. Both IDs are UUID strings
+// (36 bytes); the bound leaves room for any other ID format while keeping the additional-data size far from an int
+// overflow, so an absurd ID is refused instead of allocated.
+const MaxIDLen = 255
+
+// errIDTooLong and errIDNUL are the reasons additionalData refuses an ID. Seal reports them; Open maps them to ErrOpen.
+var (
+	errIDTooLong = fmt.Errorf("an ID is longer than %d bytes", MaxIDLen)
+	errIDNUL     = errors.New("an ID contains a NUL byte")
+)
+
 // additionalData is device_id || 0x00 || secret_id || 0x00 || decimal(version) (plan M22 decision 15). The encoding is
 // unambiguous only while neither ID contains 0x00, which Seal and Open enforce; the version is the last field.
-func additionalData(deviceID, secretID string, version int64) ([]byte, bool) {
+func additionalData(deviceID, secretID string, version int64) ([]byte, error) {
+	if len(deviceID) > MaxIDLen || len(secretID) > MaxIDLen {
+		return nil, errIDTooLong
+	}
 	if strings.IndexByte(deviceID, 0) >= 0 || strings.IndexByte(secretID, 0) >= 0 {
-		return nil, false
+		return nil, errIDNUL
 	}
 	ad := make([]byte, 0, len(deviceID)+len(secretID)+22)
 	ad = append(ad, deviceID...)
 	ad = append(ad, 0)
 	ad = append(ad, secretID...)
 	ad = append(ad, 0)
-	return strconv.AppendInt(ad, version, 10), true
+	return strconv.AppendInt(ad, version, 10), nil
 }
 
 // Seal encrypts plaintext to the device's public key, bound to the device, the secret and its version. enc is the
 // encapsulated key (KeySize bytes); every call uses a fresh one, so two seals of the same input differ.
 func Seal(public []byte, deviceID, secretID string, version int64, plaintext []byte) (enc, ciphertext []byte, err error) {
-	ad, ok := additionalData(deviceID, secretID, version)
-	if !ok {
-		return nil, nil, errors.New("seal secret: an ID contains a NUL byte")
+	ad, err := additionalData(deviceID, secretID, version)
+	if err != nil {
+		return nil, nil, fmt.Errorf("seal secret: %w", err)
 	}
 	kem, kdf, aead := suite()
 	pk, err := kem.NewPublicKey(public)
@@ -86,11 +100,11 @@ func Seal(public []byte, deviceID, secretID string, version int64, plaintext []b
 }
 
 // Open decrypts a value Seal produced for the same device, secret and version with the device's private key. Every
-// failure — a private key of the wrong size, a malformed or foreign enc, another device, secret or version, a changed
-// or truncated ciphertext — returns ErrOpen and nothing else.
+// failure — an ID over MaxIDLen bytes or with a NUL byte, a private key of the wrong size, a malformed or foreign enc,
+// another device, secret or version, a changed or truncated ciphertext — returns ErrOpen and nothing else.
 func Open(private []byte, deviceID, secretID string, version int64, enc, ciphertext []byte) ([]byte, error) {
-	ad, ok := additionalData(deviceID, secretID, version)
-	if !ok || len(private) != KeySize {
+	ad, err := additionalData(deviceID, secretID, version)
+	if err != nil || len(private) != KeySize {
 		return nil, ErrOpen
 	}
 	kem, kdf, aead := suite()

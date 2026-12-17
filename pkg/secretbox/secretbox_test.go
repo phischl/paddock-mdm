@@ -3,6 +3,9 @@ package secretbox
 import (
 	"bytes"
 	"crypto/hpke"
+	"encoding/hex"
+	"errors"
+	"strings"
 	"testing"
 )
 
@@ -158,6 +161,89 @@ func TestSealRejects(t *testing.T) {
 		if enc, ct, err := Seal(tc.public, tc.device, tc.secretID, version, []byte("x")); err == nil || enc != nil || ct != nil {
 			t.Errorf("%s: Seal accepted", name)
 		}
+	}
+}
+
+// Golden vectors, produced by the code before the ID length bound (PDK-1441) with the fixed private key below. They
+// pin the additional-data encoding bit for bit, so values sealed by earlier releases still open.
+const (
+	goldenPublic = "132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472"
+	goldenEnc    = "6e9a60c57a00716f124dbe104b2eefee98358ab50312115d7876e41e5a13d060"
+	goldenCT     = "f1cc61b451d1644f6138cf56ec736400489c87aae08e98ca6389fedb6c45e6e9321857"
+	goldenPlain  = "golden secret value"
+)
+
+func unhex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestGoldenSealedValueOpens(t *testing.T) {
+	private := bytes.Repeat([]byte{0x42}, KeySize)
+	public, err := PublicKey(private)
+	if err != nil || !bytes.Equal(public, unhex(t, goldenPublic)) {
+		t.Fatalf("PublicKey = %x, %v; want %s", public, err, goldenPublic)
+	}
+	got, err := Open(private, device, boxID, version, unhex(t, goldenEnc), unhex(t, goldenCT))
+	if err != nil || string(got) != goldenPlain {
+		t.Fatalf("Open = %q, %v; want %q", got, err, goldenPlain)
+	}
+}
+
+func TestGoldenAdditionalData(t *testing.T) {
+	for _, tc := range []struct {
+		version int64
+		want    string
+	}{
+		{version, "30313933643161322d376334652d376630302d386131312d326233633464356536663730" + "00" +
+			"30313933643161322d376334652d376630302d386131312d326233633464356536663731" + "00" + "33"},
+		{-9223372036854775808, "30313933643161322d376334652d376630302d386131312d326233633464356536663730" + "00" +
+			"30313933643161322d376334652d376630302d386131312d326233633464356536663731" + "00" +
+			"2d39323233333732303336383534373735383038"},
+	} {
+		ad, err := additionalData(device, boxID, tc.version)
+		if err != nil || hex.EncodeToString(ad) != tc.want {
+			t.Errorf("additionalData(version %d) = %x, %v; want %s", tc.version, ad, err, tc.want)
+		}
+	}
+}
+
+// TestIDLengthBound: IDs up to MaxIDLen bytes seal and open; one byte more is refused by Seal with an error and by
+// Open with exactly ErrOpen, for either ID; a NUL byte is still refused within the bound.
+func TestIDLengthBound(t *testing.T) {
+	private, public := keys(t)
+	longest := strings.Repeat("d", MaxIDLen)
+	enc, ct, err := Seal(public, longest, longest, version, []byte("x"))
+	if err != nil {
+		t.Fatalf("Seal at MaxIDLen: %v", err)
+	}
+	if got, err := Open(private, longest, longest, version, enc, ct); err != nil || string(got) != "x" {
+		t.Fatalf("Open at MaxIDLen = %q, %v", got, err)
+	}
+	tooLong := longest + "d"
+	nul := strings.Repeat("d", MaxIDLen-1) + "\x00"
+	for name, tc := range map[string]struct{ device, secretID string }{
+		"device one byte too long": {tooLong, boxID},
+		"secret one byte too long": {device, tooLong},
+		"NUL in device at bound":   {nul, boxID},
+		"NUL in secret at bound":   {device, nul},
+	} {
+		if enc, ct, err := Seal(public, tc.device, tc.secretID, version, []byte("x")); err == nil || enc != nil || ct != nil {
+			t.Errorf("%s: Seal accepted", name)
+		}
+		if got, err := Open(private, tc.device, tc.secretID, version, enc, ct); !errors.Is(err, ErrOpen) || got != nil {
+			t.Errorf("%s: Open = %q, %v; want ErrOpen", name, got, err)
+		}
+	}
+	if _, _, err := Seal(public, tooLong, boxID, version, []byte("x")); !errors.Is(err, errIDTooLong) {
+		t.Errorf("Seal too long: %v; want %v", err, errIDTooLong)
+	}
+	if _, _, err := Seal(public, nul, boxID, version, []byte("x")); !errors.Is(err, errIDNUL) {
+		t.Errorf("Seal NUL: %v; want %v", err, errIDNUL)
 	}
 }
 
