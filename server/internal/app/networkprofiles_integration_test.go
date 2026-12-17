@@ -656,3 +656,33 @@ func TestNetworkWireGuardIPv4Only(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 }
+
+// TestNetworkCADeleteIgnoresRetiredDevices (PDK-1422): a retired device's leftover copy does not block deleting the CA
+// certificate; a quarantined device keeps blocking.
+func TestNetworkCADeleteIgnoresRetiredDevices(t *testing.T) {
+	ctx := context.Background()
+	w := newNetworkWorld(t)
+	ca, err := w.n.CreateCACertificate(w.admin, app.CAInput{Name: "corp-ca", PEM: caPEM(t, true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	retired := w.carryCA(t, w.org, "gone-a", ca.ID)
+	held := w.carryCA(t, w.org, "held", ca.ID)
+	for id, state := range map[uuid.UUID]string{retired: "retired", held: "quarantined"} {
+		if _, err := w.super.Exec(ctx, "UPDATE device SET state = $2 WHERE id = $1", id, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = w.n.DeleteCACertificate(w.admin, ca.ID)
+	expectNetworkProblem(t, "delete a CA a quarantined device carries", err, "in_use", http.StatusConflict)
+	var p *problem.Error
+	if errors.As(err, &p) && !strings.Contains(p.Detail, "1 devices (held)") {
+		t.Errorf("only the quarantined device counts: %s", p.Detail)
+	}
+	if _, err := w.super.Exec(ctx, "UPDATE device SET state = 'retired' WHERE id = $1", held); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.n.DeleteCACertificate(w.admin, ca.ID); err != nil {
+		t.Fatalf("delete with only retired devices left: %v", err)
+	}
+}

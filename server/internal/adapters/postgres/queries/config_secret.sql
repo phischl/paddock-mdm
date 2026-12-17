@@ -98,12 +98,16 @@ DELETE FROM device_published_secret_use WHERE device_id = @device_id AND NOT (re
 
 -- name: CountDevicesPublishingSecret :one
 -- The devices whose published bundle still names the secret (plan M22 decision 89a).
-SELECT count(DISTINCT device_id) FROM device_published_secret_use WHERE secret_ids @> ARRAY[@secret_id::uuid];
+-- Retired and rejected devices are never compiled again and cannot release their copies, so they do not count
+-- (PDK-1422); a quarantined device can come back and still does.
+SELECT count(DISTINCT u.device_id) FROM device_published_secret_use u JOIN device d ON d.id = u.device_id
+WHERE d.state IN ('active', 'quarantined') AND u.secret_ids @> ARRAY[@secret_id::uuid];
 
 -- name: ListDevicesPublishingSecret :many
 -- The first devices by hostname whose published bundle still names the secret, for the problem detail of a refused
 -- deletion.
 SELECT d.id, d.hostname FROM device d
-WHERE EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND u.secret_ids @> ARRAY[@secret_id::uuid])
+WHERE d.state IN ('active', 'quarantined')
+  AND EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND u.secret_ids @> ARRAY[@secret_id::uuid])
 ORDER BY d.hostname, d.id
 LIMIT @max_rows;

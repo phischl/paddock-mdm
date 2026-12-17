@@ -18,7 +18,7 @@ import { deletePackageHold, saveUpdateSettings } from '../lib/updates'
 import type { UpdateSettingsUpdate } from '../api/client'
 
 const urgent = { urgent: true, reason: ' hotfix ' }
-const file = { groupID: null, path: '/etc/motd', mode: '0644', owner: 'root', group: 'root', content: 'x' }
+const file = { groupID: null, path: '/etc/motd', mode: '0644', owner: 'root', group: 'root', content: 'x', encoding: 'text' as const, triggers: [] }
 
 beforeEach(() => {
   calls.query = []
