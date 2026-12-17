@@ -398,8 +398,13 @@ case "${1:-serve}" in
     log=$((16#${start:8:8}))
     seg=$((16#${start:16:8}))
     n=0
-    # The newest segment the repository holds: staging must reach it, else recovery would end early without an error.
-    max="$(pgb info --output=json | grep -o '"max":"[0-9A-F]\{24\}"' | tail -1 | cut -d'"' -f4)"
+    # The newest segment the repository holds for the restored backup's cluster: staging must reach it, else recovery
+    # would end early without an error. Across a PostgreSQL major upgrade the stanza holds one archive per cluster
+    # (archive id <major>-<database id>, plan M23 decision 13) whose segment names overlap, so the backup's own one counts.
+    db="$(pgb info --set="$label" --output=json | sed 's/.*"backup":\[//' | grep -o '"database":{"id":[0-9]*' | head -1 |
+      grep -o '[0-9]*$' || true)"
+    [[ -n "$db" ]] || { echo "pgbackrest: cannot read the database of backup $label" >&2; exit 1; }
+    max="$(pgb info --output=json | grep -o "\"id\":\"[0-9]*-$db\",\"max\":\"[0-9A-F]\{24\}\"" | tail -1 | cut -d'"' -f8)"
     last=""
     while true; do
       name="$(printf '%s%08X%08X' "$tli" "$log" "$seg")"
