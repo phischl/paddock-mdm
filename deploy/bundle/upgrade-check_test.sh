@@ -27,12 +27,20 @@ case "$1" in
     if [[ "$3" == *@* && "${name##*/}" == *:* ]]; then echo "manifest verification failed for digest ${3#*@}" >&2; exit 1; fi
     printf '{\n "config": {"size": 1000},\n "layers": [{"size": %s}]\n}\n' "${FIXTURE_LAYER_SIZE:-1000000}" ;;
   info) printf '%s\n' "$FIXTURE_ROOT" ;;
+  volume) [[ -z "${FIXTURE_NO_VOLUME:-}" ]] || exit 1 ;;
+  # The read-only inspection of a cluster's volume (pg-upgrade.sh): its answer, and the call for the test to read.
+  run)
+    printf '%s\n' "$*" >>"${FIXTURE_COMPOSE_LOG:-/dev/null}"
+    # The local repository's manifest.json (the row "backup identity"): present unless FIXTURE_NO_MANIFEST.
+    if [[ "$*" == *"backup-repo:/v:ro"* ]]; then [[ -z "${FIXTURE_NO_MANIFEST:-}" ]]; exit; fi
+    printf '%b\n' "${FIXTURE_INSPECT:-}"
+    ;;
   *) exit 1 ;;
 esac
 STUB
 chmod +x "$work/bin/docker"
 export PATH="$work/bin:$PATH" FIXTURE_ROOT="$work" FIXTURE_COMPOSE_LOG="$work/compose.log"
-unset FIXTURE_OFFLINE FIXTURE_LAYER_SIZE FIXTURE_PS FIXTURE_REPORT FIXTURE_REPORT_EXIT
+unset FIXTURE_OFFLINE FIXTURE_LAYER_SIZE FIXTURE_PS FIXTURE_REPORT FIXTURE_REPORT_EXIT FIXTURE_NO_VOLUME FIXTURE_INSPECT FIXTURE_PROVIDER
 
 # new_bundle <dir>: this bundle's fixture with the real entry script and check script.
 new_bundle() {
@@ -41,6 +49,7 @@ new_bundle() {
   mkdir -p "$1/scripts"
   cp "$here/paddock" "$1/paddock"
   cp "$here/../compose/scripts/upgrade-check.sh" "$1/scripts/upgrade-check.sh"
+  cp "$here/../compose/scripts/pg-upgrade.sh" "$1/scripts/pg-upgrade.sh"
 }
 # old_bundle <dir>: a writable copy of the old fixture.
 old_bundle() {
@@ -219,6 +228,90 @@ run 1 "audit host" "$work/old5"
 has "server report n/a on audit" '^INFO +server report +n/a on the audit host'
 has "unseal path n/a on audit" '^INFO +openbao unseal path +n/a on the audit host'
 if [[ ! -s "$work/compose.log" ]]; then pass "the audit host's stack is not asked for a report"; else fail "compose log: $(cat "$work/compose.log")"; fi
+
+# The PostgreSQL major upgrade (plan M23 decision 11): rows only when POSTGRES_IMAGE's major changes; FAIL below
+# 1.5 × the old cluster (write-ahead log included), on a non-empty target, on a step of two majors and on a non-libc
+# provider; the downtime estimate and the left-overs as INFO.
+hasnt "no PostgreSQL major rows without a major change" '^[A-Z]+ +pg-major-'
+old_bundle "$work/oldpg"
+cp -a "$work/old2/.secrets" "$work/oldpg/"
+cp "$work/old2/.env" "$work/oldpg/.env"
+printf 'PADDOCK_PROJECT=pgtest\n' >>"$work/oldpg/.env"
+grep '_IMAGE=' "$fixtures/new/versions.env" >"$work/oldpg/versions.env"
+# The old ./paddock answers the locale provider query with FIXTURE_PROVIDER.
+cat >"$work/oldpg/paddock" <<'FAKE'
+#!/usr/bin/env bash
+cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
+case "${1:-}" in
+  verify) sha256sum -c --quiet SHA256SUMS && echo "all shipped files unchanged" ;;
+  ps) printf '%s\n' paddock-api\|running\|healthy\|0 postgres\|running\|healthy\|0 ;;
+  compose)
+    printf '%s\n' "$*" >>"${FIXTURE_COMPOSE_LOG:-/dev/null}"
+    case "$*" in
+      *pg_control_system*) printf '%s\n' "${FIXTURE_SYSID-7451284569873654321}" ;;
+      *backup_target*) printf '%s\n' "${FIXTURE_TARGETS-1}" ;;
+      *" psql "*) printf '%s\n' "${FIXTURE_PROVIDER-c}" ;;
+      *) printf '%s\n' "${FIXTURE_REPORT:-}" ;;
+    esac
+    ;;
+esac
+FAKE
+(cd "$work/oldpg" && sha256sum paddock VERSION >SHA256SUMS)
+new_bundle "$work/newpg"
+sed -i 's/^POSTGRES_IMAGE=postgres:18\.[0-9]*@/POSTGRES_IMAGE=postgres:19.0@/' "$work/newpg/versions.env"
+grep -q '^POSTGRES_IMAGE=postgres:19\.0@' "$work/newpg/versions.env" || fail "the new fixture has no POSTGRES_IMAGE to move to 19"
+export FIXTURE_INSPECT='size=1073741824\navail=2147483648\nfs=/dev/sda1:/var/lib/docker\ntarget=empty\nleftover=19/rolled-back-20261215T100000Z 524288000'
+# pgrun <expected exit> <name> <args…>: run in the directory of the major change.
+pgrun() {
+  local want="$1" name="$2" got=0
+  shift 2
+  out="$(cd "$work/newpg" && ./paddock upgrade-check "$work/oldpg" "$@" 2>&1)" || got=$?
+  if [[ "$got" == "$want" ]]; then pass "$name (exit $got)"; else
+    fail "$name: exit $got, want $want"
+    printf '%s\n' "$out" >&2
+  fi
+}
+: >"$work/compose.log"
+pgrun 0 "major 18 → 19 with room"
+has "pg-major-step PASS" '^PASS +pg-major-step +PostgreSQL 18 → 19'
+has "backup identity PASS through the local manifest" '^PASS +backup identity +carried by the local manifest.json'
+has "pg-major-space PASS at 2 GiB free for 1 GiB" '^PASS +pg-major-space +free space .* \(postgres 1\.0 GiB\)'
+has "pg-major-target-empty PASS" '^PASS +pg-major-target-empty '
+has "pg-major-locale-provider PASS" '^PASS +pg-major-locale-provider +template0 uses the libc'
+has "pg-major-downtime INFO, at least 2 minutes" '^INFO +pg-major-downtime +estimate: about 2 min '
+has "pg-major-leftovers INFO names the directory and its size" '^INFO +pg-major-leftovers +.*postgres: 19/rolled-back-20261215T100000Z 500 MiB'
+if grep -q -- '--pull never --network none -v pgtest_postgres-data:/v:ro --entrypoint sh postgres:18' "$work/compose.log"; then
+  pass "the volume is read with the old release's image, read-only, offline and without a pull"
+else fail "compose log: $(cat "$work/compose.log")"; fi
+FIXTURE_INSPECT='size=1073741824\navail=1503238553\nfs=/dev/sda1:/var/lib/docker\ntarget=empty' pgrun 1 "less than 1.5 × free"
+has "pg-major-space FAIL" '^FAIL +pg-major-space +1\.4 GiB free on /var/lib/docker, 1\.5 GiB needed'
+FIXTURE_INSPECT='size=1073741824\ndata=1073741824\navail=2147483648\nfs=/dev/sda1:/var/lib/docker\ntarget=empty' pgrun 0 "room for the copy, not for the post-upgrade backup"
+has "pg-major-space WARN beyond the rule" '^WARN +pg-major-space +2\.0 GiB free on /var/lib/docker, 2\.5 GiB with the new images and the post-upgrade full backup: 1\.5 × the old cluster fits'
+FIXTURE_INSPECT='size=1073741824\navail=2147483648\nfs=/dev/sda1:/var/lib/docker\ntarget=nonempty' pgrun 1 "a non-empty target"
+has "pg-major-target-empty FAIL" '^FAIL +pg-major-target-empty +postgres: 19/docker in pgtest_postgres-data is not empty'
+FIXTURE_PROVIDER=i pgrun 1 "an ICU cluster"
+has "pg-major-locale-provider FAIL" "^FAIL +pg-major-locale-provider +postgres \(template0 uses provider 'i', not libc\)"
+FIXTURE_PROVIDER='' pgrun 0 "the provider cannot be read"
+has "pg-major-locale-provider WARN" '^WARN +pg-major-locale-provider +postgres \(not running'
+FIXTURE_NO_VOLUME=1 pgrun 0 "no volume"
+has "pg-major-space WARN without the volume" '^WARN +pg-major-space +not measured: postgres \(no volume pgtest_postgres-data\)'
+FIXTURE_NO_MANIFEST=1 pgrun 0 "no local manifest, a readable system identifier"
+has "backup identity PASS through the system identifier" '^PASS +backup identity +carried by the old cluster.s system identifier'
+FIXTURE_NO_MANIFEST=1 FIXTURE_SYSID='' pgrun 1 "no manifest, no system identifier, a target"
+has "backup identity FAIL names foreign_set and the remedy" '^FAIL +backup identity +.*every backup target \(1\) would refuse the set as foreign_set\. Start the old release.s database'
+FIXTURE_NO_MANIFEST=1 FIXTURE_SYSID='' FIXTURE_TARGETS=0 pgrun 0 "no manifest, no system identifier, no target"
+has "backup identity WARN without a target" '^WARN +backup identity +.*a new identity \(no backup target is configured\)'
+pgrun 0 "--json with the major rows" --json
+for row in pg-major-space pg-major-target-empty pg-major-step pg-major-locale-provider pg-major-downtime pg-major-leftovers; do
+  if grep -q "\"name\":\"$row\"" <<<"$out"; then pass "--json has $row"; else fail "--json lacks $row: $out"; fi
+done
+sed -i 's/^POSTGRES_IMAGE=postgres:19\.0@/POSTGRES_IMAGE=postgres:20.0@/' "$work/newpg/versions.env"
+pgrun 1 "a step of two majors"
+has "pg-major-step FAIL" '^FAIL +pg-major-step +PostgreSQL 18 → 20 is not one major'
+sed -i 's/^PADDOCK_HOST=.*/PADDOCK_HOST=lab/' "$work/oldpg/.env"
+sed -i 's/^POSTGRES_IMAGE=postgres:20\.0@/POSTGRES_IMAGE=postgres:19.0@/' "$work/newpg/versions.env"
+FIXTURE_INSPECT='size=1073741824\navail=2684354560\nfs=/dev/sda1:/var/lib/docker\ntarget=empty' pgrun 1 "a lab: both clusters on one file system"
+has "a lab needs 1.5 × both clusters" '^FAIL +pg-major-space +2\.5 GiB free on /var/lib/docker, 3\.0 GiB needed .*postgres 1\.0 GiB audit-postgres 1\.0 GiB'
 
 # Usage: exit 2.
 run 2 "no argument"

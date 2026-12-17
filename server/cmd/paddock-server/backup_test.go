@@ -34,24 +34,41 @@ func TestLoadBackupRole(t *testing.T) {
 	if cfg := loadBackupRole(l, config.Common{Env: "development"}); l.Err() != nil || cfg.FullInterval != 2*time.Minute {
 		t.Errorf("development: %v %v", cfg.FullInterval, l.Err())
 	}
+	// The system identifier before a PostgreSQL major upgrade (plan M23 amendment 2026-12-16 c, decision 25).
+	if cfg.HasPriorSystemIdentifier {
+		t.Error("a prior system identifier without the variable")
+	}
+	l = config.NewLoaderFrom(map[string]string{"PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER": "7451284569873654321"})
+	if cfg := loadBackupRole(l, config.Common{Env: "production"}); l.Err() != nil || !cfg.HasPriorSystemIdentifier ||
+		cfg.PriorSystemIdentifier != 7451284569873654321 {
+		t.Errorf("prior system identifier %d %v %v", cfg.PriorSystemIdentifier, cfg.HasPriorSystemIdentifier, l.Err())
+	}
+	for _, bad := range []string{"0x1f", "12a", "99999999999999999999"} {
+		l = config.NewLoaderFrom(map[string]string{"PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER": bad})
+		loadBackupRole(l, config.Common{Env: "production"})
+		if err := l.Err(); err == nil || !strings.Contains(err.Error(), "PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER") {
+			t.Errorf("prior system identifier %q accepted: %v", bad, err)
+		}
+	}
 }
 
 // TestPrintBackupStatus: the status table names the active key, the newest run per kind and each target's kinds.
 func TestPrintBackupStatus(t *testing.T) {
 	at := time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)
 	ok, class := "succeeded", "dial"
+	errAt := at.Add(time.Hour)
 	target := uuid.New()
 	var out bytes.Buffer
 	err := printBackupStatus(&out,
 		[]pgstore.ListBackupKeyStatesRow{{KeyID: "bk-20261104-7f3a9c1e", Fingerprint: "0123456789abcdef", State: "confirmed"}},
 		[]pgstore.BackupRun{{Kind: "openbao", State: "finished", Outcome: &ok, FinishedAt: &at}},
 		[]pgstore.AllBackupTargetsRow{{ID: target, Name: "nas", Type: "smb", Enabled: true, HostState: "unreachable"}},
-		[]pgstore.BackupTargetStatus{{TargetID: target, Kind: "openbao", LastSuccessAt: &at, LastError: &class}})
+		[]pgstore.BackupTargetStatus{{TargetID: target, Kind: "openbao", LastSuccessAt: &at, LastError: &class, LastErrorAt: &errAt}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"bk-20261104-7f3a9c1e (fingerprint 0123456789abcdef)", "openbao  finished  succeeded",
-		"nas", "unreachable", "2026-11-04T10:00:00Z", "dial"} {
+		"nas", "unreachable", "2026-11-04T10:00:00Z", "dial   2026-11-04T11:00:00Z", "ERROR AT"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("status lacks %q:\n%s", want, out.String())
 		}

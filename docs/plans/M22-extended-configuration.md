@@ -2286,3 +2286,252 @@ gap of point 7 by at most one check-in interval and ties the reconciler to the c
   a user who then decides to stay disconnected is overridden by at most three retries within about 21 minutes.
   A connection the user ended while it was still active is never brought up (decision 99 point 5). (3) The gap of point 7 depends on the gateway's fetch interval, which Paddock does not control; the
   runbook says so and recommends an interval of at most 5 minutes. (4) A pass with n due profiles can block up to n × 30 seconds (point 3); accepted.
+
+## Amendment 2026-12-17 a (network removal at uninstall; guard: recovery after a hold, restart, attention per profile)
+
+Source: PDK-1346 review 1 (blockers 1 and 2, minors 4 and 5) and review 2 (external; high 1, medium 2 to 4, low 5 to
+7); main §M51. Decisions 100 and 101. They amend decisions 59 to 64 and decision 99 point 6; nothing else changes.
+Ticket: PDK-1346 (open fix round; its migration is not merged, so its content can still change; it takes the next
+free number when it merges, decisions-alpha12 §23, expected `00204` — `00203` belongs to another change). PDK-1419 and
+PDK-1420 are folded into PDK-1346. One addition each for PDK-1191 and PDK-1192.
+
+100. **Network removal at uninstall (replaces the first sentence of decision 64).** Decision 64 put the step
+     `networkProfiles` after `managedFiles`, before the final report. Removing a keyfile and reloading
+     deactivates its connection, so a device whose uplink is a Paddock Wi-Fi profile lost its network before
+     `agent.uninstalled` was sent and never ended as retired by its own report (ADR 0037 D3; for the `leave`
+     that organization offboarding issues, ADR 0052, on every such device). And `leave` removed Wi-Fi profiles
+     and CA certificates although ADR 0037 D3 leaves the device as it is.
+     1. **Order (binding).** `uninstall.Helper.Execute` runs every step as today except `networkProfiles`, then
+        the WireGuard down of point 1a, then the final report (`h.report`), then `networkProfiles`, then the removal of `/var/lib/paddock` and
+        `/etc/paddock`, then `finish`. Nothing before the report removes, rewrites or reloads a NetworkManager
+        keyfile, brings a connection other than those of point 1a down, removes a file below
+        `/usr/local/share/ca-certificates/paddock/` or runs `update-ca-certificates`.
+     1a. **Exception: WireGuard connections go down before the report (main §M52), in both modes.** Directly
+         before `h.report` the helper reads the active connections (`nmcli -t -f UUID connection show --active`)
+         and runs `nmcli connection down uuid <u>` for every active connection whose Paddock-headed keyfile
+         `paddock-*.nmconnection` has the type `wireguard`. It deletes nothing, rewrites nothing and does not
+         reload at that point; the keyfiles are removed after the report (points 3 and 4). A failed `down` is
+         logged, does not stop the helper, and is part of the step's result after the report. Reason: the order
+         of point 1 protects the path the report needs, and by ADR 0066 decision 11 a WireGuard tunnel never is
+         that path; taking it down first ends VPN access at once instead of after the report window, and a dead
+         full tunnel can no longer keep the report from arriving while the guard is stopped. A connection that
+         comes up again during the report window (a profile with `autoconnect: true` after a NetworkManager
+         restart, or the user) is brought down by the step after the report.
+     2. **The report is attempted, not awaited for ever.** `networkProfiles` runs when `h.report` returned,
+        whatever it returned: delivered; given up after `uninstall.ReportFor` (30 minutes of retries with a
+        back-off from 15 seconds to 5 minutes, plan M8d decision 40 step 10, unchanged); not attempted because
+        the helper has no identity to send with; or interrupted. The bound MUST hold for the whole report:
+        `h.report` checks the deadline before **every** send, also after a successful batch of spooled events,
+        and gives up (returns false) when it has passed — today it is checked only after a failed send, so a
+        long spool could run past it. So the VPN keyfiles and keys are gone from the device at most 30
+        minutes plus one send timeout after the other steps finished, also when the server never hears of the
+        removal; the tunnels themselves are down before the report (point 1a). The step and the directory removal run with `context.WithoutCancel(ctx)`, each command under the
+        helper's existing command timeout: a cancelled helper context MUST NOT leave the WireGuard keyfiles in
+        place.
+     3. **Mode `leave`: WireGuard only.** The step brings Paddock's WireGuard connections that are active
+        (again) down (`nmcli connection down uuid <u>`), removes the Paddock-headed keyfiles `paddock-*.nmconnection` whose type is
+        `wireguard`, removes `/var/lib/paddock/network/` (device keys, record) and runs `nmcli connection
+        reload`. It MUST NOT remove or change a Wi-Fi keyfile or a file below
+        `/usr/local/share/ca-certificates/paddock/` and MUST NOT run `update-ca-certificates`: the device stays
+        on its networks and keeps its trust. Reason for the exception from "as it is": a WireGuard keyfile holds
+        a private key whose peer the server drops with the uninstall (decision 49), and its key file goes with
+        `/var/lib/paddock` anyway. The Wi-Fi keyfiles that stay keep their passphrase and their header line; they
+        are ordinary NetworkManager connections of the device from then on.
+     4. **Mode `reset`: everything.** As built: WireGuard as in point 3, then every Paddock-headed
+        `paddock-*.nmconnection`, every `net-*.crt` of Paddock's directory, `nmcli connection reload`,
+        `update-ca-certificates`.
+     5. **What the report says.** The step cannot be part of the report it waits for. The event's `steps` carries
+        `network_profiles: "after_report"` when the step has something to do in the plan's mode, else
+        `"skipped"`; `after_report` is not a failure for the outcome. The local summary (`result.json`, written
+        by `finish`) carries the step's real result, and its `outcome` is `partial` when the step failed. The
+        server stores step values as bounded strings and needs no change; the portal shows `after_report` with
+        the message key `uninstall.steps.after_report` ("Runs after the report").
+     6. The path that ends early because the self-lock token could not be deleted is unchanged: nothing is
+        removed there. The diagnostics rule of decision 64 is unchanged.
+     Options weighed for point 1: (a) the whole step after the report (chosen, main §M51): one rule, no
+     guess about which connection carries the route, with the WireGuard exception of point 1a; (b) remove the files before, reload after: a reboot or a
+     NetworkManager restart in the report window would apply the removal early; (c) keep only the connection
+     with the route to the server until after the report: needs route inspection, and the route can change in
+     30 minutes.
+101. **Guard corrections (amend decisions 59 to 63 and decision 99 point 6).**
+     1. **A hold ends with an explicit `up` (review 2, high 1).** After `nmcli connection down`,
+        NetworkManager blocks autoconnect for that connection, and nothing in its documentation says that
+        rewriting the keyfile and reloading lifts the block. Decision 61's "so NetworkManager connects again"
+        is replaced: when a hold ends, the agent writes the keyfile as the bundle says, runs `nmcli connection
+        reload`, reads the active connections, and for each profile of the ended hold whose connection is not
+        active runs `nmcli --wait 30 connection up uuid <u>`. This `up` is allowed only here and only for a
+        profile with an open series and `autoconnect: true` — a connection the guard itself took down and whose
+        profile asks to connect by itself. A profile with `autoconnect: false` is never brought up (decision
+        61, unchanged). **The user's disconnect wins** (contract point 8; the rule of decision 99 point 5): while a hold is
+        running, every `GuardTick` (every 30 seconds) and every `GuardCheckin` reads the active connections,
+        and when it finds the profile's connection active it sets `user_activated` on the series and saves
+        the record — only the user can have connected it, because the keyfile says `autoconnect=false` and the
+        agent runs no `up` during a hold. At the hold's end the keyfile is written and reloaded as above, but
+        **no `up` is run for a series with `user_activated`**: a connection the user connected is either still
+        active (nothing to do) or was disconnected by the user again (it stays down). The flag is cleared when
+        a new round of the series starts. **Second signal, for a connect and disconnect that both fall between
+        two reads:** the series stores `hold_started_at` (the time the hold was set, after the guard's own
+        `down`), and at the hold's end, before an `up`, the agent reads NetworkManager's time of the last
+        successful activation (`nmcli -g connection.timestamp connection show uuid <u>`, seconds since the
+        epoch). The `up` is skipped as well when that time is later than `hold_started_at`; a time later than
+        the current time (a clock step) counts as later. When the value cannot be read (error, non-zero exit,
+        empty, `0` or not a number), the agent logs it and decides by `user_activated` alone.
+        When that `up` fails, the profile gets the pending state of decision 99 with `reactivate_left_down =
+        true`, and the retry rules of decision 99 point 5 apply (60 s, 300 s, 900 s, `reactivate_failed` in the
+        next pass's result). Decision 99 point 6 is narrowed accordingly: the pending state is cleared and no
+        `up` is run **while a hold is running** for the profile or its series is of a profile with `autoconnect:
+        false`; an open series whose hold has ended does not suppress it.
+     2. **A stop between the down and the probe (PDK-1420; review 2, medium 3).** Before the first `nmcli
+        connection down` of a trigger the agent saves the profile IDs it is about to take down in the record
+        (`guard.probe_down`, sorted), and it clears the list in the same save that stores the probe's outcome.
+        A process that finds a non-empty `probe_down` at its first `GuardCheckin` (the agent stopped in
+        between) treats that check-in as the probe: it drops from the list every profile that left the record
+        or whose connection is active again, and gives the rest to the probe logic with the check-in's result —
+        reached: the series of decision 61 start; not reached: `up` for them and `probe_failed_at` (decision
+        62). No event of its own. When the agent's context is cancelled after the down, it does nothing more;
+        the list is on disk.
+     3. **Clock steps (review 2, low 5).** A stored time never holds longer than its own bound: a hold whose
+        end is more than its round's length (300 s, 900 s, 3600 s) after the current time is due at once;
+        `probe_failed_at` later than the current time does not delay the next evaluation; a
+        `reactivate_not_before` more than 900 s after the current time is due at once.
+     4. **Record first, event second (review 2, low 7).** A series change is saved before its event is
+        emitted, and an event is emitted only after its save succeeded. So that a stop in between loses no
+        event, the saved series carries `pending_event` (`"disabled"`, or `"enabled:<reason>"` for a series
+        that ended and is deleted after the event); the agent emits it, clears it (or deletes the series) and
+        saves again. The saved series also carries `pending_event_at`, the time of the change; the event is
+        emitted with that time as its `occurred_at`, also when it is emitted by a later process, so that the
+        server's per-profile ordering (point 5) and the attention entry's `since` do not move; `GuardTick` and `GuardCheckin` first complete every `pending_event` they find. A failed
+        save therefore emits nothing and changes nothing; a stop between the event and the second save repeats
+        one event, which the server takes (point 5).
+     5. **Attention per profile (PDK-1419; review 2, medium 4; replaces the storage rule of decision 63).**
+        `device_status.network_state` is an object keyed by profile ID; each value is the newest `network.*`
+        event of that profile `{type, occurred_at, params}`. `SetDeviceNetworkState` writes one key and only
+        when the stored value of **that key** is absent or not newer (the pattern of `SetDeviceLoginState` per
+        area). The worker stores a `network.profile_disabled` only when its `profile_id` is a WireGuard profile
+        of the organization, and a `network.profile_enabled` only when the key exists; other events of the two
+        types are recorded as audit events as before and not stored, so a device cannot grow the object beyond
+        the organization's profiles. The attention branch lists a device, with one row as before (`id`
+        `network_profile_disabled:<device id>`), while **any** value has the type `network.profile_disabled`:
+        `since` is the earliest `occurred_at` among those values, `detail` their number. Audit events and their
+        params are unchanged.
+     6. **Server and migration.** Points 1 to 4 are agent only. Point 5 changes PDK-1346's own, unmerged
+        migration (the comment and the attention branch; the column stays `network_state jsonb`), the query
+        `SetDeviceNetworkState`, `setNetworkState` and the attention message of the portal (`detail` is a
+        count). No second migration is added. The migration keeps one file and takes the next free number at
+        merge time (expected `00204`); no migration that is merged is edited. The measured-plan evidence of the
+        attention function (plan M17 amendments) is taken again.
+
+### Interfaces (binding)
+
+```go
+// agent/internal/reconcile (record, additive; all omitempty)
+type networkGuard struct {
+	Series        map[string]guardSeries `json:"series,omitempty"`
+	ProbeFailedAt *time.Time             `json:"probe_failed_at,omitempty"`
+	ProbeDown     []string               `json:"probe_down,omitempty"`    // profile IDs, decision 101 point 2
+}
+// guardSeries gains:
+//   PendingEvent   string     `json:"pending_event,omitempty"`    // "disabled" | "enabled:<reason>"
+//   PendingEventAt *time.Time `json:"pending_event_at,omitempty"` // occurred_at of that event
+//   UserActivated  bool       `json:"user_activated,omitempty"`   // seen active during the running hold
+//   HoldStartedAt  *time.Time `json:"hold_started_at,omitempty"`  // set with HoldUntil
+
+// agent/internal/uninstall: step value of the report
+const stepAfterReport = "after_report"
+```
+
+```sql
+-- name: SetDeviceNetworkState :exec   (@profile_id text, @state jsonb = {type, occurred_at, params})
+INSERT INTO device_status (device_id, organization_id, network_state)
+VALUES (@device_id, @organization_id, jsonb_build_object(@profile_id::text, @state::jsonb))
+ON CONFLICT (device_id) DO UPDATE
+SET network_state = jsonb_set(coalesce(device_status.network_state, '{}'::jsonb), ARRAY[@profile_id::text], @state::jsonb)
+WHERE device_status.network_state -> @profile_id::text IS NULL
+   OR (device_status.network_state -> @profile_id::text ->> 'occurred_at')::timestamptz
+      <= (@state::jsonb ->> 'occurred_at')::timestamptz;
+
+-- attention branch of paddock_attention_conditions() in PDK-1346's migration (replaces the branch of its first form)
+SELECT 'network_profile_disabled', d.id, d.hostname, n.since, n.profiles::text, 'network_profile_disabled:' || d.id::text
+FROM d JOIN s ON s.device_id = d.id
+CROSS JOIN LATERAL (
+  SELECT min((e.value ->> 'occurred_at')::timestamptz) AS since, count(*) AS profiles
+  FROM jsonb_each(s.network_state) e WHERE e.value ->> 'type' = 'network.profile_disabled') n
+WHERE d.state = 'active' AND s.network_state IS NOT NULL AND n.profiles > 0
+```
+
+### Additions to §8, §9, §11 and §12
+
+- **§8 unit, uninstall (PDK-1346).** (1) Both modes: the fake `Send` sees every Paddock keyfile, the CA files
+  and `/var/lib/paddock/network/` still present; the only calls before it are the active list and `connection
+  down uuid <u>` for the active WireGuard connection (no `down` for the active Wi-Fi connection, no `reload`, no
+  `update-ca-certificates`); a WireGuard connection that is not active gets no `down`; a failing `down` does not
+  stop the report; the
+  sent event has `network_profiles: "after_report"`. (2) `leave` with a Wi-Fi keyfile, a WireGuard keyfile
+  (active), a CA file: after `Execute` the WireGuard keyfile and the network directory are gone, `connection
+  down uuid` and `connection reload` ran, the Wi-Fi keyfile and the CA file are byte for byte what they were, no
+  `update-ca-certificates`; `result.json` has `network_profiles: "done"`. (3) `reset`: all three gone, both
+  commands ran. (4) `Send` fails for the whole window (fake clock, 30 minutes) → the step still runs in both
+  modes, `Delivered` false. (4a) A spool of many batches whose sends all succeed but each advance the fake clock
+  by 10 minutes → `h.report` stops before the send that would start after the deadline, returns false, and the
+  step runs. (5) No identity (`Send` nil) → the step runs. (6) The context is cancelled during
+  the report → the WireGuard keyfile and the network directory are removed. (7) Nothing of Paddock's network on
+  the device → `skipped` in the event and in `result.json`. (8) The step fails after a delivered report → event
+  `after_report`, `result.json` `failed: …` and outcome `partial`. (9) A foreign keyfile and a `paddock-*` file
+  without Paddock's header are untouched in both modes.
+- **§8 unit, guard (PDK-1346, `fakesys`, fake clock).** (10) Hold ends, connection not active → keyfile with
+  `autoconnect=true`, `connection reload`, active list, `--wait 30 connection up uuid <u>`; connection active
+  (the user connected) → no `up`. (10b) During the hold a tick sees the connection active (`user_activated`
+  saved), a later tick sees it inactive; the hold ends → keyfile and reload as in (10), **no `up`**; the next
+  round of the series starts with the flag cleared. (10c) Never seen active during the hold and `connection.timestamp` before the hold start → `up` as in (10).
+  (10d) Never seen active by a tick, `connection.timestamp` after `hold_started_at` → no `up`; the same with a
+  timestamp later than the current time. (10e) The timestamp read fails, or returns `0` or an empty value → a
+  log line, and the decision of (10b) and (10c) by the flag alone. (11) That `up` fails → pending with `reactivate_left_down`, the next apply pass
+  after 60 s runs `up` and reports `reactivate_failed` until it succeeds. (12) A profile with `autoconnect:
+  false` in a series → never an `up`. (13) During a running hold a pending reactivation is cleared and no `up`
+  runs (decision 99 point 6 as narrowed). (14) Restart between down and probe: a new `Network` with `probe_down`
+  in the record; first check-in reached → series start, `profile_disabled` once, the connections stay down;
+  first check-in not reached → `up` for the listed ones, `probe_failed_at` set, no event; a listed profile that
+  is active again or left the record is dropped without a call. (15) The list is saved before the first `down`
+  (a save that fails → no `down`). (16) Hold end 2 hours ahead in round 1 → due at once; `probe_failed_at` in
+  the future → the next trigger is evaluated; `reactivate_not_before` 1 hour ahead → due. (17) A failing save
+  when a series starts → no event, no keyfile write; the next round tries again. (18) A record with
+  `pending_event: "disabled"` at start → exactly one `profile_disabled`, then cleared; with `"enabled:connected"`
+  → one `profile_enabled` and the series is gone; in both cases the event's `occurred_at` is the stored
+  `pending_event_at`, not the time of the restart.
+- **§8 integration, server (PDK-1346).** (19) Two profiles disabled, `profile_enabled` for the first → the device
+  is still in the attention list, `detail` `1`, `since` the second's time; `profile_enabled` for the second → it
+  leaves. (20) An older event for a profile does not replace its newer one; an event for profile A does not touch
+  B's value. (21) `profile_disabled` naming an ID that is no WireGuard profile of the organization, and
+  `profile_enabled` for a key that is not stored → audit event recorded, `network_state` unchanged. (22) The
+  attention function's evidence as the plan M17 amendments require, with the new branch.
+- **§8 gates (PDK-1192, `TestNetworkGates`, both VMs).** *Hold end:* guard case with an `autoconnect` profile and
+  the real first hold of 300 seconds (no test switch shortens it), endpoint repaired during the hold → within 60
+  seconds after the hold's end the connection is active without any action on the VM, a check-in succeeds, the attention
+  entry ends. *Hold end, user disconnected:* the same, but during the hold the test runs `nmcli connection up`
+  and, 5 seconds later, `nmcli connection down` on the VM → 60 seconds after the hold's end the connection is
+  still down. *Uninstall, `leave`:* a VM with a Paddock Wi-Fi keyfile, a CA and an active WireGuard profile →
+  the server has the device's `agent.uninstalled`, the WireGuard connection and keyfile are gone, the Wi-Fi
+  keyfile and the CA file exist. *Uninstall, `reset`:* nothing of the three is left, and the report arrived.
+- **§9, F-12-13 (org_admin, device user; decision 100).** Given a laptop whose only network is a Wi-Fi profile
+  from Paddock, when an `org_admin` removes Paddock from it in mode `leave` or the organization is offboarded,
+  then the portal shows the device as retired by its own report, the laptop is still on that Wi-Fi and trusts
+  the same CAs afterwards, and it has no Paddock VPN connection any more; in mode `reset` the report arrives
+  first and the Wi-Fi profile is gone afterwards.
+- **§9, F-12-14 (org_admin; decision 101).** Given a device with two VPN profiles that the guard took down, when
+  one of them works again, then the attention list still shows the device with one held profile, and it leaves
+  the list when the second works again.
+- **§9, F-12-15 (device user; decision 101).** Given a VPN profile that connects by itself and that the guard
+  held back, when the hold ends, then the VPN is connected again without the user doing anything; and when the
+  agent was restarted while it was testing whether the VPN was the cause, the VPN is not left switched off
+  without an entry in the portal.
+- **§11 (stop conditions).** On a test VM the connection is not active 60 seconds after `nmcli connection up` at
+  a hold's end, or NetworkManager brings a held connection (`autoconnect=false`) up by itself during a hold, or sets
+  `connection.timestamp` to a time after the hold start without an activation (on the guard's `down`, on a reload
+  or on a keyfile rewrite); the
+  attention function's tuple budget is exceeded with the new branch; `Execute` cannot run a step after `h.report`
+  without changing the event's schema.
+- **§12 (risks).** (4) When NetworkManager's activation time cannot be read, a connect and disconnect that both
+  fall inside one 30-second tick of a hold are not seen, and that connection is brought up at the hold's end. (1) A tunnel is taken down before a report that may still fail; the device then has no VPN
+  and is still enrolled on the server until an administrator retires it. Accepted: the removal was ordered. (2) In `leave` the Wi-Fi passphrases stay readable for root on the device,
+  as they were. (3) A device that is reinstalled without having sent `profile_enabled` leaves its last
+  `network_state` on the old device row; that row is retired with the device.
