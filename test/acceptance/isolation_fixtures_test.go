@@ -94,6 +94,8 @@ type isolationWorld struct {
 	globexHandoverDevice string
 	// globexHandover is the hand-over of globexHandoverDevice.
 	globexHandover string
+	// globexPeerDevice is the peer of globexWireGuard (seedGlobexWireGuardPeer).
+	globexPeerDevice string
 }
 
 // seedGlobexHandover enrolls a further globex device and hands it over to globexUser as carol, so a device's hand-over
@@ -1585,11 +1587,24 @@ var listSeeds = map[string]func(t *testing.T, w *isolationWorld){
 	"/api/v1/network/wireguard-profiles/{id}/peers": seedGlobexWireGuardPeer,
 }
 
-// seedGlobexWireGuardPeer makes globexSim a peer of globex's WireGuard profile (PDK-1345): it reports a key until
-// carol's peer list shows it active.
+// seedGlobexWireGuardPeer enrolls a further globex device into globex's device group and makes it a peer of globex's
+// WireGuard profile (PDK-1345): it reports a key until carol's peer list shows it active. globexDevice cannot be the
+// peer: its pending Destroy request (globexRevocation) blocks it in every WireGuard profile (plan M22 decision 58), so
+// its keys are ignored. Once per gate.
 func seedGlobexWireGuardPeer(t *testing.T, w *isolationWorld) {
 	t.Helper()
-	reportWireGuardKey(t, w.carol, w.globexSim, networkWireGuard+"/"+w.globexWireGuard, wgDeviceKey(0x5a), 1,
+	if w.globexPeerDevice != "" {
+		return
+	}
+	dev, s := enroll(t, w.globexEnrollment, "globex-iso-wg-"+uniqueSuffix())
+	if s.Status != "active" {
+		t.Fatalf("globex WireGuard device enrollment %+v", s)
+	}
+	w.globexPeerDevice = dev.DeviceID
+	w.globexIDs = append(w.globexIDs, w.globexPeerDevice)
+	res := call(t, w.carol, http.MethodPut, "/api/v1/devices/"+dev.DeviceID+"/groups", map[string]any{"device_group_ids": []string{w.globexDeviceGroup}})
+	expectStatus(t, res, http.StatusOK, "")
+	reportWireGuardKey(t, w.carol, dev, networkWireGuard+"/"+w.globexWireGuard, wgDeviceKey(0x5a), 1,
 		func(r wgPeer) bool { return r.Status == "active" })
 }
 
