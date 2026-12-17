@@ -2302,8 +2302,9 @@ export interface paths {
         post?: never;
         /**
          * @description Roles: org_admin. Deletes a configuration secret and the values sealed from it. 409 in_use while a
-         *     configuration references it, and while a device's published configuration still names it (plan M22
-         *     decision 89a): the detail then gives the number of those devices, the first of them, the device list filter
+         *     configuration references it, and while an active or quarantined device's published configuration still names it,
+         *     as the current value or in an earlier version (plan M22 decision 89a); retired and rejected devices do not
+         *     block. The detail then gives the number of those devices, the first of them, the device list filter
          *     config_secret_id that lists them all and the way out. Replacing the value stays possible. Needs a step-up within the last 5 minutes (403 step_up_required). 404 not_found
          *     when the secret is unknown or another organization's.
          */
@@ -2356,8 +2357,9 @@ export interface paths {
         post?: never;
         /**
          * @description Roles: org_admin. Deletes the CA certificate; its devices remove it with their next bundle. 409 in_use while a
-         *     Wi-Fi profile names it, and while a device's published configuration still carries it with a Wi-Fi profile
-         *     kept in its earlier version (plan M22 decision 89): the detail then gives the number of those devices, the
+         *     Wi-Fi profile names it, and while an active or quarantined device's published configuration still carries it,
+         *     with the current Wi-Fi profile or one kept in its earlier version (plan M22 decision 89); retired and
+         *     rejected devices do not block. The detail then gives the number of those devices, the
          *     first of them, the device list filter ca_certificate_id that lists them all and the way out. Replacing a
          *     profile's CA stays possible. Needs a step-up within the last 5 minutes (403 step_up_required). 404 not_found
          *     when it is unknown or another organization's.
@@ -13994,9 +13996,9 @@ export interface operations {
                 config_mode?: components["schemas"]["ConfigMode"][];
                 /** @description true lists the devices that wait for a restart (since when they wait is reboot_pending_since), false the others (plan M20 decision 19). */
                 reboot_pending?: boolean;
-                /** @description Only devices whose published configuration still names this configuration secret, freshly or in a network profile carried in its earlier version (plan M22 decision 89a). These are the devices that keep the secret from being deleted. A secret of another organization matches nothing. */
+                /** @description Only active and quarantined devices whose published configuration still names this configuration secret, as the current value or in a network profile carried in its earlier version (plan M22 decision 89a). These are the devices that keep the secret from being deleted; retired and rejected devices do not count (PDK-1422). A secret of another organization matches nothing. */
                 config_secret_id?: string;
-                /** @description Only devices whose published configuration still carries this CA certificate with a Wi-Fi profile kept in its earlier version (plan M22 decision 89). These are the devices that keep the CA certificate from being deleted once no Wi-Fi profile names it. A CA certificate of another organization matches nothing. */
+                /** @description Only active and quarantined devices whose published configuration still carries this CA certificate, with the current Wi-Fi profile or one kept in its earlier version (plan M22 decision 89). These are the devices that keep the CA certificate from being deleted once no Wi-Fi profile names it; retired and rejected devices do not count (PDK-1422). A CA certificate of another organization matches nothing. */
                 ca_certificate_id?: string;
             };
             header?: never;
