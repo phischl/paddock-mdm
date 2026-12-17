@@ -2559,8 +2559,8 @@ NetworkManager keyfile, rewrites or reloads one other than the `autoconnect` lin
 brings a connection other than those down, removes a CA file or runs `update-ca-certificates`. Wi-Fi keyfiles are
 not touched before the report in any mode. A failed write or reload is logged, does not stop the helper, does not
 prevent the `down`, and is part of the step's result after the report. The deletion after the report (points 3 and
-4) is unchanged; in `leave` it removes these keyfiles anyway, so no keyfile with a changed line stays on the
-device. A user can still connect such a profile by hand during the window; the step after the report brings it
+4) is unchanged; in `leave` it removes these keyfiles anyway, so, if the uninstall helper completes, no keyfile with a
+changed line stays on the device (a reboot in the window leaves it with `autoconnect=false`). A user can still connect such a profile by hand during the window; the step after the report brings it
 down.
 
 - **§8 unit (PDK-1346).** Test (1) of Amendment 2026-12-17 a reads: the calls before the fake `Send` are, in
