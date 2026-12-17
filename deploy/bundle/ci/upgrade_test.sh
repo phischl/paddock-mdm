@@ -28,6 +28,11 @@ cat >"$work/bin/docker" <<'STUB'
 printf 'docker %s\n' "$*" >>"$STUB_LOG"
 case "$*" in
   "ps -a --filter label=com.docker.compose.project=paddock-cp"*) printf '%s\n' postgres ${STUB_ORPHAN:-} paddock-api ;;
+  # The services of the shipped files; the rendered backup targets must not be among the files (fix round 7).
+  *" config --no-interpolate --services"*)
+    [[ "$*" != *compose.backup-targets.yaml* ]] || { echo "the backup targets overlay was passed" >&2; exit 1; }
+    printf '%s\n' postgres paddock-api
+    ;;
 esac
 exit 0
 STUB
@@ -198,7 +203,7 @@ out="$(GITHUB_ACTIONS=true STUB_ORPHAN=fleet-backup-upload lib eval '
   smoke_down() { :; }
   trap finish EXIT
   step "4.3 upgrade: the release'"'"'s bootstrap and orphans"
-  cp_paddock() { printf "%s\n" postgres paddock-api; }
+  shipped_services() { printf "%s\n" postgres paddock-api; }
   orphans
   echo "not failed"' 2>&1)"
 rc=$?
@@ -208,9 +213,24 @@ if ((rc == 1)) && [[ "$out" == *"upgrade: orphaned containers after the upgrade:
   "$out" != *"not failed"* ]] && ! grep -q 'docker rm' "$STUB_LOG"; then
   pass "an orphaned container fails the step that found it"
 else failed "orphans (exit $rc): $out $(cat "$STUB_LOG")"; fi
-if out="$(lib eval 'cp_paddock() { printf "%s\n" postgres paddock-api; }; orphans' 2>&1)" && [[ "$out" == *"no orphaned containers"* ]]; then
+if out="$(lib eval 'shipped_services() { printf "%s\n" postgres paddock-api; }; orphans' 2>&1)" && [[ "$out" == *"no orphaned containers"* ]]; then
   pass "without orphans the step passes"
 else failed "no orphans: $out"; fi
+# Fix round 7: a control plane with a local backup target holds compose.backup-targets.yaml, and its ./paddock compose
+# config refuses to print anything; the orphan check reads the services from the shipped Compose files instead.
+mkdir -p "$work/cpdir/scripts" "$work/cpdir/.secrets"
+cp "$here/../../compose/scripts/lib.sh" "$work/cpdir/scripts/lib.sh"
+printf 'PADDOCK_ENV=production\nPADDOCK_HOST=controlplane\nPADDOCK_PROJECT=paddock-cp\n' >"$work/cpdir/.env"
+printf 'POSTGRES_IMAGE=postgres:19.0@sha256:aa\nAUTHENTIK_POSTGRES_IMAGE=postgres:18.7@sha256:bb\n' >"$work/cpdir/versions.env"
+: >"$work/cpdir/compose.backup-targets.yaml"
+: >"$STUB_LOG"
+if out="$(STUB_CPDIR="$work/cpdir" lib eval '
+  CP_DIR="$STUB_CPDIR" CP_OVERLAY=""
+  cp_paddock() { [[ " $* " != *" config "* ]] || { echo "refusing to print the configuration" >&2; return 1; }; }
+  orphans' 2>&1)" && [[ "$out" == *"no orphaned containers"* ]] &&
+  grep -q "^docker compose --project-directory $work/cpdir -p paddock-cp -f $work/cpdir/compose.yaml .*config --no-interpolate --services" "$STUB_LOG"; then
+  pass "with a backup targets overlay the orphans are read from the shipped Compose files"
+else failed "orphans with backup targets: $out $(cat "$STUB_LOG")"; fi
 
 # --- rollback --------------------------------------------------------------------------------------------------------
 # A key-shaped test value built at run time, so no literal key sits in the repository for the secret scanner.
@@ -414,6 +434,68 @@ if ((rc == 143)) && [[ "$out" == *"upgrade: step '6 restore drill: backup' faile
   "$out" == *down* && "$out" == *"upgrade: failed after"* && "$out" != *"not interrupted"* ]]; then
   pass "a TERM fails the run through finish, which names the step and collects the logs"
 else failed "TERM (exit $rc): $out"; fi
+
+# --- target_identity (plan M23 amendment 2026-12-16 c, decision 23; review 5, M1) -------------------------------------
+# The target still holds the earlier set's manifest with the right installation_id while the mirror of the new backup
+# has not run: only a LAST SUCCESS of the Paddock database at or after the time before the run counts.
+mkdir -p "$work/tgt/ci/paddock-backup"
+printf '{\n  "installation_id": "6f1c2d3e-4a5b-5c6d-8e7f-0a1b2c3d4e5f"\n}\n' >"$work/tgt/ci/paddock-backup/manifest.json"
+# run_ident runs in the shell that sourced upgrade.sh: its stubs replace the library's sudo, sleep and cp_paddock.
+# shellcheck disable=SC2317 # the stubs are called by target_identity
+ci_stubs() {
+  sudo() { "$@"; }
+  sleep() { :; }
+  cp_paddock() {
+    if [[ "$*" == "backup now "* ]]; then
+      # As the real one: a line per requested run and its outcome on stdout.
+      printf 'requested postgres 01a27b3c-0000-7000-8000-000000000001\nrequested authentik 01a27b3c-0000-7000-8000-000000000002\npostgres succeeded\nauthentik succeeded\n'
+      return 0
+    fi
+    printf 'TARGET    TYPE   ENABLED  HOST STATE  KIND      LAST SUCCESS          ERROR  ERROR AT\n'
+    printf 'ci-local  local  true     mounted     postgres  %s  %s  -\n' "$STUB_LAST" "$STUB_ERR"
+  }
+  local_target="$STUB_TGT"
+}
+run_ident() {
+  ci_stubs
+  target_identity "$@"
+}
+ident() { # ident <last success of ci-local's postgres row> <error> <arguments of target_identity…>
+  local last="$1" err="$2"
+  shift 2
+  STUB_LAST="$last" STUB_ERR="$err" STUB_TGT="$work/tgt" lib run_ident "$@"
+}
+ci_id=6f1c2d3e-4a5b-5c6d-8e7f-0a1b2c3d4e5f
+if out="$(ident 2026-12-16T10:00:00Z - 2026-12-16T11:00:00Z "$ci_id" 2>&1)"; then
+  failed "a mirror older than the backup passed: $out"
+elif [[ "$out" == *"no mirror of a backup after 2026-12-16T11:00:00Z"* ]]; then pass "an older mirror does not count, and the failure says so"; else
+  failed "older mirror: $out"
+fi
+if out="$(ident 2026-12-16T11:00:05Z - 2026-12-16T11:00:00Z "$ci_id" 2>&1)" && [[ "$out" == "$ci_id" ]]; then
+  pass "a mirror after the backup with the same installation_id passes"
+else failed "newer mirror: $out"; fi
+if out="$(ident 2026-12-16T11:00:05Z - 2026-12-16T11:00:00Z 00000000-0000-5000-8000-000000000000 2>&1)"; then
+  failed "another installation_id passed: $out"
+else pass "another installation_id fails"; fi
+if out="$(ident 2026-12-16T11:00:05Z foreign_set 2026-12-16T11:00:00Z "$ci_id" 2>&1)"; then
+  failed "a target error passed: $out"
+elif [[ "$out" == *"error foreign_set"* ]]; then pass "a target error fails and is named"; else failed "target error: $out"; fi
+
+# Fix round 8: backup_and_mirror's stdout is the installation_id alone, which step 2.1 captures and 4.4, 7.4 and 8.5
+# compare; backup now's own lines (the stub prints them as the real one does) go to stderr.
+# shellcheck disable=SC2317 # date is called by backup_and_mirror
+run_bam() {
+  ci_stubs
+  date() { echo 2026-12-16T11:00:00Z; }
+  backup_and_mirror "$@"
+}
+bam() { STUB_LAST=2026-12-16T11:00:05Z STUB_ERR=- STUB_TGT="$work/tgt" lib run_bam "$@" 2>/dev/null; }
+if got="$(bam ci-previous "")" && [[ "$got" == "$ci_id" ]]; then pass "backup_and_mirror prints the installation_id alone"; else
+  failed "backup_and_mirror printed: $got"
+fi
+if got="$(bam ci-upgraded "$ci_id")" && [[ "$got" == "$ci_id" ]]; then pass "its id compares with the captured one"; else
+  failed "backup_and_mirror with want: $got"
+fi
 
 ((failures == 0)) || { echo "upgrade-ci: $failures check(s) failed" >&2; exit 1; }
 echo "upgrade-ci: all checks passed"

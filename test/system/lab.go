@@ -75,7 +75,7 @@ func newLab(t *testing.T, root string) *Lab {
 		tarball = filepath.Join(root, "dist", "bundle", "paddock-deploy-0.0.0-local.tar.gz")
 	}
 	if _, err := os.Stat(tarball); err != nil {
-		t.Fatalf("no bundle %s (make build web image image-compiler image-pgbackrest bundle): %v", tarball, err)
+		t.Fatalf("no bundle %s (make build web image image-compiler image-pgbackrest image-pg-upgrade bundle): %v", tarball, err)
 	}
 	if out, err := exec.Command("sudo", "-n", "true").CombinedOutput(); err != nil {
 		t.Fatalf("the backup gates need passwordless sudo on the host (local backup root, ./paddock restore): %v %s", err, out)
