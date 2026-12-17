@@ -54,7 +54,11 @@ purge_pass() {
     [[ "$(jq -r '.IsTruncated // false' <<<"$page")" == true ]] || break
     key="$(jq -r '.NextKeyMarker // ""' <<<"$page")"
     vid="$(jq -r '.NextVersionIdMarker // ""' <<<"$page")"
-    [[ -n "$key" ]] || break
+    # Ending the first pass early would let the second remove markers whose versions the first never saw.
+    if [[ -z "$key" ]]; then
+      echo "rustfs-backup-purge: a truncated page without a next key marker" >&2
+      return 1
+    fi
   done
   echo "$total"
 }

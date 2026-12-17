@@ -204,11 +204,12 @@ noncurrent versions.
 **Check.** With a credential that may list versions (the target's own credential does not need to):
 
 ```sh
-B=<bucket> P=<prefix>/paddock-backup/
+B=<bucket> P=<prefix>/paddock-backup/     # a target without a prefix: P=paddock-backup/
 aws s3api get-bucket-lifecycle-configuration --bucket "$B"     # the rule from "S3 targets" above
 aws s3api list-object-versions --bucket "$B" --prefix "$P" \
   --query '{markers: length(DeleteMarkers || `[]`), noncurrent: length(Versions[?IsLatest==`false`] || `[]`), current: length(Versions[?IsLatest] || `[]`)}'
-aws s3api list-object-versions --bucket "$B" --prefix "$P" --query 'min_by(DeleteMarkers, &LastModified).LastModified'
+aws s3api list-object-versions --bucket "$B" --prefix "$P" \
+  --query 'min_by(DeleteMarkers || `[]`, &LastModified).LastModified'     # None: no delete markers
 ```
 
 With the recommended rule (30 days), the markers and noncurrent versions together stay around 30 days of deletions
@@ -217,12 +218,27 @@ or a marker older than the rule's window, means the expiry does not run. Some se
 background scanner. On RustFS, the server log then shows scanner cycles that never complete (`cycle_timeout`,
 `budget_reached`, `bucket_failure_debt`).
 
-**Remedy.** Set the rule if it is missing, and fix the server's lifecycle processing (on RustFS, its scanner). Until it
-runs, remove the old versions yourself, in this order: first the noncurrent versions, then only the delete markers that
-are older than the start of the first step. A delete marker that is removed while a noncurrent version still stands
-behind it makes that version current again, and the next mirror sees a deleted file reappear and deletes it again. Do
-not remove current versions; they are the target's copy of the backup set. The next mirror after the cleanup is fast
-again.
+**Remedy.** Set the rule if it is missing. Then let the store do the expiry: fix its lifecycle processing (on RustFS,
+the scanner; ask your vendor for a managed store), or wait until it has caught up. The mirror is slow meanwhile, but no
+backup is lost, and the noncurrent versions keep protecting the copy for the rule's window.
+
+Clean up by hand only when the store cannot expire on its own soon enough. The cleanup must keep the window. Do not use
+a tool's "remove all noncurrent versions" option: it also removes the versions that are still in the window and that
+protect you against a compromised credential ("S3 targets" above). With the rule's `NoncurrentDays` as N, take the
+cutoff C = now − N days once, before you start, and then:
+
+1. Delete only those noncurrent versions whose successor is older than C. The successor is the next newer version or
+   delete marker of the same key. Its LastModified is when the version became noncurrent, the same clock the rule uses.
+2. Only after step 1 has finished without errors: delete only those delete markers older than C that have no version
+   left behind them.
+
+The order keeps every version in the window. All versions behind a marker older than C have a successor older than C,
+so step 1 has removed them before step 2 removes the marker. A marker that is removed while a version still stands
+behind it would make that version current again. The next mirror would see a deleted file reappear and delete it
+again, this time with a new marker and a new window. Never delete current versions; they are the target's copy of the
+backup set. Everything inside the window stays, so the listing only gets as fast as the rule allows, which is the
+trade-off of versioning. Paddock's development stack removes every noncurrent version of its test bucket every hour,
+because nothing there needs the protection; do not copy that to an operator's bucket.
 
 ## Schedule and retention
 

@@ -45,15 +45,21 @@ s3() {
   [[ "$1 $2" == "s3api list-object-versions" || "$1 $2" == "s3api delete-objects" ]] || return 9
   if [[ "$2" == list-object-versions ]]; then
     [[ -z "${FAIL_LIST:-}" ]] || { echo "list refused" >&2; return 1; }
-    local after=0
+    local after=0 from=""
     while (($#)); do
       [[ "$1" == --version-id-marker ]] && after="${2#v}"
+      [[ "$1" == --key-marker ]] && from="$2"
       shift
     done
-    jq --argjson after "$after" '[.e[] | select(.seq > $after)] as $rest | $rest[:3] as $p | {
+    # Like RustFS: after a version marker that is gone, the listing starts again at the first version of the marker's
+    # key; the purge then sees that key's remaining versions twice.
+    jq --argjson after "$after" --arg from "$from" '
+      (if any(.e[]; .seq == $after) then [.e[] | select(.seq > $after)] else [.e[] | select(.Key >= $from)] end) as $rest
+      | $rest[:3] as $p | {
       Versions: [$p[] | select(.marker | not) | {Key, VersionId, IsLatest, LastModified}],
       DeleteMarkers: [$p[] | select(.marker) | {Key, VersionId, IsLatest, LastModified}],
-      IsTruncated: ($rest | length > 3), NextKeyMarker: $p[-1].Key, NextVersionIdMarker: $p[-1].VersionId}' "$state"
+      IsTruncated: ($rest | length > 3), NextKeyMarker: (if env.NO_NEXT_KEY then null else $p[-1].Key end),
+      NextVersionIdMarker: $p[-1].VersionId}' "$state"
     return
   fi
   local req=""
@@ -91,6 +97,23 @@ expect "and names the refused key" "delete a: AccessDenied refused" "$(cat "$wor
 fixture
 if FAIL_LIST=1 purge_once bkt >/dev/null 2>&1; then fail "a refused listing fails the purge"; else ok "a refused listing fails the purge"; fi
 expect "and deletes nothing" "a/v1 a/v2 a/v3 b/v4 b/v5 c/v6 c/v7 d/v8 e/v9 e/v10" "$(left)"
+
+fixture
+if NO_NEXT_KEY=1 purge_once bkt >/dev/null 2>"$work/err"; then
+  fail "a truncated page without a next key marker fails the purge"
+else
+  ok "a truncated page without a next key marker fails the purge"
+fi
+expect "and says why" "rustfs-backup-purge: a truncated page without a next key marker" "$(cat "$work/err")"
+
+{
+  entry 1 x true true 2020-01-01T00:00:00+01:00
+  entry 2 y true true "$OLD"
+} | jq -s '{e: .}' >"$state"
+: >"$work/deletes.log"
+if purge_once bkt >/dev/null 2>&1; then fail "a time with another offset fails the purge"; else ok "a time with another offset fails the purge"; fi
+expect "before any delete" "" "$(cat "$work/deletes.log")"
+expect "and keeps every marker" "x/v1 y/v2" "$(left)"
 
 rc=0
 PADDOCK_ENV=production PURGE_ENDPOINT=x PURGE_BUCKET=x PURGE_ACCESS_KEY_FILE=x PURGE_SECRET_KEY_FILE=x \
