@@ -525,6 +525,22 @@ signed end-to-end, secrets in bundles are encrypted to the device's key. TLS pro
 The identity record stores whether the signing key is TPM-resident (`key_protection = tpm|file`).
 The portal shows it; organizations MAY require `tpm` at enrollment.
 
+> **Amendment 2026-12-17 (M22 as built for 0.1.0-alpha.13; ADR 0062, ADR 0063 and ADR 0066 Accepted; plan M22):** the device
+> encryption key is a file key only: 32 bytes X25519 at `/var/lib/paddock/identity/enc.key` (0600 root), created by the
+> agent at start when it is missing; it is **not** sealed to a TPM, and a file that is a symlink, a special file or not
+> root's is refused and never replaced. The agent sends the public key with the check-in until one succeeded and again
+> after a change; the server stores it in `device.secrets_public_key` and records `device.secrets_key_changed` when it
+> replaces a different key. Secrets are sealed with `pkg/secretbox` (HPKE base mode, DHKEM(X25519, HKDF-SHA256),
+> AES-256-GCM, bound to device ID, secret ID and version). A third kind of key joins the table:
+>
+> | Key | Algorithm | Storage | Purpose |
+> | --- | --- | --- | --- |
+> | WireGuard device key, one per VPN profile | X25519 | `/var/lib/paddock/network/wg-<profile id>.key` (0600 root, directory 0700), and inside that profile's NetworkManager keyfile (0600 root) | The device's end of a Paddock WireGuard tunnel (ADR 0066) |
+>
+> The device creates it and replaces it when the bundle names a new key epoch; the private key never leaves the device
+> and is in no log, event, health report or diagnostics bundle. The server learns the public key from the check-in
+> (`health.network.wireguard[]`) and keeps it in `network_wireguard_peer`.
+
 ### 6.3 Request signature
 
 Every device request carries:
@@ -877,6 +893,23 @@ reports `bundle.rejected` with a reason code:
 > encryption key of §6.2 with HPKE (the list shown in the example above, built by plan M22; until then no bundle
 > carries it). `network: {ca_certificates, wifi, wireguard}` and `desktop: {…}`, typed profiles mapped to the
 > internal resources `network` and `desktop` (§11.3). The `file` resource gains `content_base64` and `triggers`.
+
+> **Amendment 2026-12-17 (M22 as built for 0.1.0-alpha.13; ADR 0062, ADR 0063 and ADR 0066 Accepted; plan M22):** the four
+> additions of the amendment of 2026-12-08 are built. `secrets` (at most 256 entries, sorted by ID) is rendered only for
+> a device with a stored encryption key and an agent at or above 0.1.0-alpha.13; a bundle whose resources name a secret
+> that `secrets` lacks fails `Verify` with `ErrSchema`. `content_base64`, `triggers` (at most four per file) and files
+> below `/usr/local/share/ca-certificates/paddock/` are rendered for such agents only; for an older agent the file is
+> left out with the compile warning `agent_too_old`. A WireGuard entry carries the profile's settings, the device's
+> tunnel `address` (empty until the server assigned one) and `key_epoch`, never a private key. Three rules of the
+> compiler belong to the format's guarantees:
+> - **Size.** A bundle whose envelope would exceed 12 MiB is not published; the device keeps its previous bundle, the
+>   compile warning `bundle_too_large` is recorded and the device is listed under attention.
+> - **A secret that cannot be sealed for one device** never withholds the bundle. A network profile the device already
+>   has is carried exactly as last published, with its sealed secrets, and the warning `secrets_carried` (attention
+>   kind of the same name); one it never had is left out with the warning of the reason. A Transit failure that may
+>   pass on a retry fails the round instead, and every device keeps its bundle (plan M22 decisions 87 to 93 and 103).
+> - **VPN access is not decided by the bundle** but by the peer list the gateway fetches (§17.1); a revoked, blocked or
+>   retired device is dropped there whatever profile it still holds.
 
 ### 7.3 Edge caching with preserved authorization
 
@@ -1586,6 +1619,41 @@ them; any change it made is reverted and reported as `config.playbook_touched_pr
 > locks (`/etc/dconf/db/local.d/00-paddock`, its lock file, `/etc/dconf/profile/user`) and the login-screen file
 > `/etc/dconf/db/gdm.d/91-paddock-desktop`.
 
+> **Amendment 2026-12-17 (M22 as built for 0.1.0-alpha.13; ADR 0062, ADR 0063 and ADR 0066 Accepted; plan M22):** built as
+> the amendment of 2026-12-08 says, with these additions.
+> - **Triggers.** Fixed commands without a shell, 120 s each, once per pass in the order `systemd_daemon_reload`,
+>   `update_ca_certificates`, `dconf_update`, reloads, restarts (`systemctl try-restart`; a unit named by both gets the
+>   restart). A failed trigger stays pending in `managed.json`, fails the files that name it with `trigger_failed:
+>   <trigger>` and is retried with a persisted back-off from 5 minutes to 24 hours in drift passes and at once in every
+>   apply pass; the device is listed under attention (`trigger_failed`). Removing any file below the CA root makes
+>   `update_ca_certificates` pending. A pending trigger that no file of the bundle and no removal still names is dropped.
+> - **`network`.** Record `/var/lib/paddock/network/state.json`. Keyfiles are `paddock-<name>.nmconnection` (0600
+>   root), the connection UUID is derived from device and profile ID, a WireGuard interface is `wg-` plus eight hex
+>   digits of the SHA-256 of the profile ID; two entries that would share a keyfile or an interface are both held with
+>   `name_conflict`. A profile whose secret does not open or whose CA is missing keeps its existing files and reports
+>   `failed`. After a keyfile of an **active** WireGuard connection changed (a key rotation included), the agent
+>   reloads and runs `nmcli --wait 30 connection up` for that connection only; it never starts a connection that was
+>   not active, never runs a `down` for it, retries a failed attempt after 60, 300 and 900 seconds and reports
+>   `reactivate_failed` (plan M22 decisions 99 and 102). A local change of a Paddock keyfile or certificate is drift
+>   (`config.drift_corrected`), not a tamper event.
+> - **WireGuard guard** (ADR 0066 decision 9; plan M22 decisions 59 to 62 and 101). It acts only on active WireGuard
+>   connections of the record. After three check-ins in a row without an HTTP response it takes them down and makes one
+>   probe check-in. Probe reached: they stay down, `network.profile_disabled` is emitted once per series, and a profile
+>   with `autoconnect: true` is held with `autoconnect=false` for 300 s, then 900 s, then 3600 s; at the hold's end the
+>   agent writes the keyfile as the bundle says and brings the connection up itself, unless the user connected or
+>   disconnected it meanwhile. Probe not reached: the connections come up again, nothing is emitted, and the guard
+>   waits for three more failures and at least 60 minutes. The connections taken down for a probe and every series
+>   are saved before the action, so an agent restart leaves no VPN switched off without an entry in the portal.
+> - **`desktop`.** Without a section the three files are removed and `dconf update` runs; `/etc/dconf/profile/user`
+>   stays. The effective policy is the strictest over the organization's row and the rows of the device's groups.
+> - **Uninstall** (plan M22 decision 100). Before the final report the helper sets `autoconnect=false` in Paddock's
+>   WireGuard keyfiles and takes those connections down; nothing else of the network is touched until the report
+>   returned (delivered or given up after 30 minutes). Then `leave` removes the WireGuard keyfiles and
+>   `/var/lib/paddock/network/` and keeps Wi-Fi profiles and CA certificates; `reset` removes all of them. The report
+>   names the step as `after_report`; the local `result.json` has its real result.
+> - **Diagnostics.** The bundle contains no file below `/var/lib/paddock/network/`, no NetworkManager keyfile and not
+>   `enc.key`.
+
 ### 11.4 Commands
 
 Commands are delivered in the check-in response, signed individually (DSSE,
@@ -1729,6 +1797,17 @@ The agent also checks the `fleet-osquery` binaries against dpkg's checksums (ADR
 4. `/etc/himmelblau/`, `/etc/pam.d/`, `/etc/nsswitch.conf`, `/etc/security/`, Himmelblau packages
 5. `/etc/apt/sources.list.d/paddock-*.sources`, `/etc/apt/keyrings/paddock-*.gpg`,
    `/etc/apt/preferences.d/51paddock-software` (ADR 0042); the uninstall removes them in both modes.
+
+> **Amendment 2026-12-17 (M22 as built for 0.1.0-alpha.13; ADR 0062, ADR 0063 and ADR 0066 Accepted; plan M22):** the files
+> of the `network` and `desktop` resources are files managed by Paddock's configuration (area 1):
+> `/etc/NetworkManager/system-connections/paddock-*.nmconnection` with Paddock's header,
+> `/usr/local/share/ca-certificates/paddock/` (`net-*.crt` of network profiles and the managed CA files),
+> `/etc/dconf/db/local.d/00-paddock`, `/etc/dconf/db/local.d/locks/00-paddock`, `/etc/dconf/db/gdm.d/91-paddock-desktop`
+> and the line `system-db:local` of `/etc/dconf/profile/user`. A `file` resource cannot be placed on the keyfile
+> prefix, on `net-*` below the CA directory or on the dconf files (`policy` denies them). The agent re-verifies them in every drift pass and restores them; the correction is reported
+> as `config.drift_corrected`, not as a tamper event. `/var/lib/paddock/identity/enc.key` and
+> `/var/lib/paddock/network/` (WireGuard keys, record) are state of the agent (area 3). Connections, certificates and
+> dconf files that Paddock did not write are never read, changed or removed.
 
 ---
 
@@ -2098,6 +2177,22 @@ flowchart TB
 - Key revocation: a key version is marked `revoked` in a signed trust-store update (part of the bundle,
   signed by a *different, still-valid* version); for `bundle-signing` compromise the recovery path is an
   agent release (agent release key) that ships a new trust store.
+
+> **Amendment 2026-12-17 (M22 as built for 0.1.0-alpha.13; ADR 0062, ADR 0063 and ADR 0066 Accepted; plan M22):** one Transit
+> key and two kinds of device key join the hierarchy.
+>
+> | Key | Used by (AppRole) | Rotation | Compromise impact |
+> | --- | --- | --- | --- |
+> | `config-secrets` (AES-256-GCM, derived per organization and secret, non-exportable) | encrypt: `api`; decrypt: `compiler` | new key version through OpenBao; a secret is re-encrypted when its value is replaced | with the database: the configuration secrets of every organization (Wi-Fi passphrases, WireGuard preshared keys) |
+> | Device encryption key (§6.2) | the device; the compiler seals to its public key | replaced by the device; the next compile seals anew | the secrets sealed for that one device |
+> | WireGuard device key (§6.2) | the device; the gateway gets the public key through the peer list | `rotate-key` per device or profile, hand-over, *Reinstate* | VPN access as that device until the key is rotated or the peer revoked |
+>
+> A configuration secret is stored only as Transit ciphertext (`config_secret.ciphertext`, `vault:v…`); the api cannot
+> decrypt it and no endpoint returns a value. The compiler decrypts a secret only to seal it to a device key and keeps
+> the sealed copy per device (`device_sealed_secret`). WireGuard private keys and the device encryption key are never
+> on the server. `openbao-configure.sh` creates the key and both policies, the upgrade runs it, and `./paddock check`
+> reports a missing key or policy. A sealed or unreachable OpenBao stops the sealing of new secret versions; devices
+> keep the bundle and the profiles they have (§7.2).
 
 ---
 
@@ -2544,6 +2639,23 @@ reason), `outbox`, `action`, `alert`, `device_status`, `tamper_finding`, `instal
 > which never reads token rows, and for the live view of the api (`00180`, `00186`). The attention view gains the kind `baseline_failed`. Retention:
 > ADR 0032 amendment 2026-12-09, `docs/compliance/retention.md`.
 
+> **Amendment 2026-12-17 (M22 as built for 0.1.0-alpha.13; ADR 0062, ADR 0063 and ADR 0066 Accepted; plan M22):** new
+> organization-scoped tables, each with `ENABLE` and `FORCE ROW LEVEL SECURITY`, the tenant policy and a row in
+> `offboarding_table`: `organization_desktop_policy` and `device_group_desktop_policy` (`00194`); `config_secret` (name,
+> `version`, Transit `ciphertext`), `device_sealed_secret` (per device and secret: version, SHA-256 of the device key,
+> the sealed value) and `device_published_secret_use` (per device and resource: the resource as last published and its
+> secret IDs, the source of a carried profile) (`00197`); `network_ca_certificate`, `network_wifi_profile`,
+> `network_wireguard_profile` (peer settings, `address_pool`, the ETag and time of the gateway's last fetch) and
+> `network_wireguard_peer` (per profile and device: tunnel address, public key, key epoch, retired keys, revocation)
+> (`00200`); `device_vpn_clearance` (per device: the IDs of the Lock and Destroy requests a *Reinstate* cleared)
+> (`00202`). New columns: `device.secrets_public_key` and `secrets_key_updated_at` (`00195`),
+> `device.compile_warnings_read_at` (`00199`), `managed_file.content_encoding` and `triggers` (`00196`),
+> `device_handover.rotated_vpn_keys` (`00202`), `device_status.network_state` (an object keyed by WireGuard profile ID
+> with that profile's newest `network.*` event; `00204`). The attention function gains the kinds `bundle_too_large`
+> (`00198`), `trigger_failed` and `secrets_carried` (`00201`) and `network_profile_disabled` (`00204`). The compiler
+> role reads five columns of `revocation_request` for the peer block of a Lock or Destroy and nothing else of the
+> revocation data. Retention: `docs/compliance/retention.md`.
+
 ### 16.2 Conventions
 
 - Primary keys UUIDv7 (time-ordered) generated in Go; timestamps `timestamptz` in UTC.
@@ -2715,6 +2827,26 @@ reason), `outbox`, `action`, `alert`, `device_status`, `tamper_finding`, `instal
 > `…/{id}/reject` (another `org_admin`, a reason) and `…/{id}/cancel` (the requester), audited as
 > `change_request.requested`, `_approved`, `_rejected` and `_cancelled`. A gated operation answers 409
 > `approval_required` while four-eyes is on. Guides: `docs/operations/compliance.md`, `docs/operations/approvals.md`.
+
+> **Amendment 2026-12-17 (M22 as built for 0.1.0-alpha.13; ADR 0062, ADR 0063 and ADR 0066 Accepted; plan M22):** new
+> endpoints; every role of the organization reads unless named, and every write below except the desktop policy needs
+> `org_admin` with a step-up. Configuration secrets (reading too is `org_admin` only): `GET`/`POST
+> /api/v1/config-secrets` (list contract: sort `name`, `created_at`, `updated_at`), `GET`/`PUT`/`DELETE
+> /api/v1/config-secrets/{id}`; a value is write-only, `DELETE` answers
+> 409 `in_use` while a profile or a device's published bundle names the secret (`config_secret.created`, `.rotated`,
+> `.deleted`). Network profiles: `/api/v1/network/ca-certificates`, `/network/wifi-profiles` and
+> `/network/wireguard-profiles`, each with `GET`/`POST` on the collection (list contract; filter `device_group_id`)
+> and `GET`/`PUT`/`DELETE` on `/{id}` (`network_profile.created`, `.updated`, `.deleted`); Wi-Fi and WireGuard names
+> share one name space per organization. WireGuard peers: `GET …/wireguard-profiles/{id}/peers` (list contract: sort
+> `hostname`, `address`, `key_updated_at`; filter `status`), `GET …/peers/export` (`text/plain` with an `ETag`, 304
+> when unchanged; the list the organization's gateway pulls, `network_profile.peers_exported`), `POST
+> …/peers/{device_id}/revoke`, `…/reinstate` and `…/rotate-key`, and `POST …/wireguard-profiles/{id}/rotate-keys`.
+> Desktop policy: `GET`/`PUT /api/v1/settings/desktop` and `GET`/`PUT`/`DELETE
+> /api/v1/device-groups/{id}/desktop-policy` (writes `org_admin` and `org_operator`; `settings.desktop_changed`,
+> `device_group.desktop_policy_changed`, `_removed`). `ManagedFile` gains `content_encoding` and `triggers`; `POST
+> /api/v1/devices/{id}/hand-over` gains `rotate_vpn_keys`. `AttentionKind` gains `bundle_too_large`, `trigger_failed`,
+> `secrets_carried` and `network_profile_disabled`. Guides: `docs/operations/managed-files.md`,
+> `docs/operations/network-profiles.md`, `docs/operations/desktop-policy.md`.
 
 ### 17.2 Device API
 
