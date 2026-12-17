@@ -425,7 +425,7 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `updateManagedFileSettings` | settings | Replaces the operator roots: directories of the form /etc/<name>/, /usr/local/etc/<name>/ or /opt/<name>/ (trailing slash), outside the denied and sensitive paths and the never-operator directories (422 path_not_allowed naming the root), at most 50. |
 | `updateMcpSettings` | mcp | Replaces the MCP policy of the organization. |
 | `updateNetworkCACertificate` | managed-config | Replaces every field of the profile with the rules of the create. |
-| `updateNetworkWiFiProfile` | managed-config | Replaces every field of the profile with the rules of the create. |
+| `updateNetworkWiFiProfile` | managed-config | Replaces every field of the profile with the rules of the create; a name that a WireGuard profile of the organization uses is 409 name_taken. |
 | `updateNetworkWireGuardProfile` | managed-config | Replaces every field of the profile with the rules of the create. |
 | `updateNotificationDestination` | notifications | Replaces every setting except the type (400 invalid_request when it differs) and the signing secret. |
 | `updatePlatformMcpSettings` | mcp | Replaces the MCP policy of the platform (platform administrators' MCP sessions). |

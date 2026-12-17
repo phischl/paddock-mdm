@@ -276,7 +276,10 @@ While Fleet is unavailable the inventory stays and the device is retried in the 
 a row of Fleet itself, `upstream_unavailable`: server errors, timeouts, connection errors, the round stops asking
 Fleet until the next round; a proxy in front of Fleet that answers every host with a 4xx of its own, or a redirect,
 counts the same, since Paddock does not follow redirects); when Fleet itself refuses to delete one host
-(`invalid_state`, a 4xx with Fleet's own error body), only that device fails and is retried. A host that a device of
+(`invalid_state`, a 4xx with Fleet's own error body), only that device fails and is retried. A host reference that is
+not Fleet's numeric host ID names no host: the round does not ask Fleet, deletes the device's inventory and records
+`fleet_ref_invalid` true; production data has no such reference, a non-zero count is to be reported with the worker's
+WARN line. A host that a device of
 any organization still references stays in Fleet. The host also stays with the retired device's host reference while
 a device of the same hardware is enrolled again but has not synced its inventory yet (`fleet_host_kept` `hardware`),
 or while the host still checks in to Fleet after the retirement, within the last 7 days (`seen_recently`: fleetd still

@@ -73,14 +73,14 @@ check "worktree with its own secrets: message names the owner" "$(grep -c "linke
 check "worktree with its own secrets: kept" "$(cat "$wt/.secrets/credentials.env")" "PADDOCK_LUKS_PASSPHRASE=other"
 rm -rf "$wt/.secrets"
 
-cp -r "$main/.secrets" "$wt/.secrets"
+cp -R "$main/.secrets" "$wt/.secrets"
 printf 'other key\n' >"$wt/.secrets/id_ed25519"
 out=$(lib "$wt" ensure_secrets)
 check "worktree with the same credentials but its own key: refused" "${out##*rc=}" 1
 check "worktree with its own key: kept" "$(cat "$wt/.secrets/id_ed25519")" "other key"
 rm -rf "$wt/.secrets"
 
-cp -r "$main/.secrets" "$wt/.secrets"
+cp -R "$main/.secrets" "$wt/.secrets"
 lib "$wt" ensure_secrets >/dev/null
 check "worktree with an exact copy: replaced by the link" "$(readlink "$wt/.secrets")" "$main/.secrets"
 rm "$wt/.secrets"

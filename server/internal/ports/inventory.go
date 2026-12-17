@@ -120,7 +120,8 @@ type InventoryBinder interface {
 type InventoryAdmin interface {
 	// DeleteHost removes a host; a host that no longer exists is not an error. An error wrapping
 	// problem.UpstreamUnavailable means the inventory system failed or could not be reached; problem.InvalidState means
-	// it refused this one host or, also wrapping ErrHostRefInvalid, that the reference names no host.
+	// it refused this one host or, also wrapping ErrHostRefInvalid, that the reference names no host; callers check
+	// ErrHostRefInvalid first and skip such a reference (plan M17 amendments 2026-12-15 ac and 2026-12-17 ad).
 	DeleteHost(ctx context.Context, ref HostRef) error
 	// HostSeenAt returns when the host last checked in; the zero time for a host that never did or no longer exists.
 	// Its errors are classified like DeleteHost's.

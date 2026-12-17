@@ -168,6 +168,8 @@ setup() {
   cp "$work/t/new/versions.env" "$work/t/old/versions.env"
   mkdir -p "$work/t/old/scripts"
   cp "$scripts/lib.sh" "$work/t/old/scripts/lib.sh"
+  # As a real 0.1.0-alpha.12 or later bundle ships it: the check's item "backup schema history" reads it.
+  cp "$scripts/restore.sh" "$work/t/old/scripts/restore.sh"
   mkdir -p "$work/t/old/.secrets/release-production" "$work/t/old/.secrets/approle/paddock-api" "$work/t/old/.secrets/openbao"
   touch "$work/t/old/.secrets/db_password" "$work/t/old/.secrets/release-production/minisign.pub" \
     "$work/t/old/.secrets/approle/paddock-api/role_id" "$work/t/old/.secrets/openbao/auto-unseal-shares"
@@ -249,7 +251,7 @@ before "and before the bucket bootstrap" "$BROKER_CHECK" '^script rustfs-bundles
 not_called "the upgrade never runs the broker's apply-and-check in one" '^script rabbitmq-definitions.sh $'
 has "the plan names the broker import before up" 'broker +\./paddock bootstrap broker --import \(imports the RabbitMQ users and permissions of this release into the running broker before up'
 has "the plan names the broker check after up" 'broker-check +\./paddock bootstrap broker --check'
-if grep -nE '^  (broker|up|broker-check) ' <<<"$out" | cut -d: -f2 | awk '{print $1}' | paste -sd ' ' - | grep -qx 'broker up broker-check'; then
+if grep -qx 'broker up broker-check' < <(grep -nE '^  (broker|up|broker-check) ' <<<"$out" | cut -d: -f2 | awk '{print $1}' | paste -sd ' ' -); then
   pass "the plan lists broker, up, broker-check in this order"
 else fail "plan order: $(grep -E '^  (broker|up|broker-check) ' <<<"$out")"; fi
 not_called "only an upgrade from 0.1.0-alpha.8 stops the old pgBackRest" 'compose stop pgbackrest'
@@ -300,6 +302,23 @@ if [[ ! -e "$work/t/new/.env" ]]; then pass "nothing changed on another FAIL"; e
 rm -rf "$work/t/old/.secrets/approle"
 run 1 "--allow-unsupported-agents does not accept a secrets FAIL" "$work/t/old" --yes --allow-unsupported-agents
 has "the blocking item is named" 'the check failed \(secrets\)'
+
+# An old release whose restore.sh predates the backup schema history (PDK-1197): the upgrade stops at the check with
+# nothing changed, and --allow-unsupported-agents does not accept that FAIL.
+for flags in "" --allow-unsupported-agents; do
+  setup controlplane "Schema: migrations 00105–00106"
+  grep -vF 'schema.exact' "$scripts/restore.sh" >"$work/t/old/scripts/restore.sh"
+  # shellcheck disable=SC2086 # an empty flag is no argument
+  run 1 "an old release without the schema history stops the upgrade ${flags:-(no flag)}" "$work/t/old" --yes $flags
+  has "the check names the item ${flags:-(no flag)}" '^FAIL +backup schema history +0\.1\.0-alpha\.9 predates the backup schema history: .*upgrade through 0\.1\.0-alpha\.12 first'
+  has "the blocking item is the schema history ${flags:-(no flag)}" 'the check failed \(backup schema history\)'
+  has "it stops at the step upgrade-check ${flags:-(no flag)}" '^== upgrade-check$'
+  hasnt "no later step starts ${flags:-(no flag)}" '^== (migrate-from|secrets|pull|backup|up)$'
+  if [[ ! -e "$work/t/new/.env" && ! -e "$work/t/new/.upgrade-state" ]]; then pass "nothing changed ${flags:-(no flag)}"; else
+    fail "migrate-from or the state ran after the schema history FAIL ${flags:-(no flag)}"
+  fi
+  not_called "no backup and no up ${flags:-(no flag)}" '^(old backup|docker compose .* up -d$)'
+done
 
 # --skip-backup: refused on the control plane unless Schema: unchanged and Fleet's image stays.
 setup controlplane "Schema: migrations 00105–00106"
