@@ -313,6 +313,42 @@ func TestNetworkProfiles(t *testing.T) {
 		expectStatus(t, call(t, admin.Portal, http.MethodPost, networkWireGuard, full), http.StatusConflict, "name_taken")
 	})
 
+	// Plan M22 decisions 95–97: Wi-Fi and WireGuard profiles share one name space, a group's Wi-Fi profile may take the
+	// name of the organization's, and the tunnel's DNS servers and allowed IPs are IPv4 only.
+	t.Run("names and IPv4", func(t *testing.T) {
+		wifiFirst := map[string]any{"name": networkName("shared"), "ssid": "Gate", "security": "wpa_psk", "psk_secret_id": secret}
+		createNetwork(t, admin, networkWiFi, wifiFirst)
+		wgSame := wireGuardBody("unused")
+		wgSame["name"] = wifiFirst["name"]
+		admin.stepUp(t)
+		expectStatus(t, call(t, admin.Portal, http.MethodPost, networkWireGuard, wgSame), http.StatusConflict, "name_taken")
+
+		wgFirst := wireGuardBody("shared")
+		wgFirst["address_pool"] = "10.79.0.0/24"
+		createNetwork(t, admin, networkWireGuard, wgFirst)
+		wifiSame := map[string]any{"name": wgFirst["name"], "ssid": "Gate", "security": "wpa_psk", "psk_secret_id": secret}
+		admin.stepUp(t)
+		expectStatus(t, call(t, admin.Portal, http.MethodPost, networkWiFi, wifiSame), http.StatusConflict, "name_taken")
+
+		orgWide := map[string]any{"name": networkName("layered"), "ssid": "Gate", "security": "wpa_psk", "psk_secret_id": secret}
+		createNetwork(t, admin, networkWiFi, orgWide)
+		grouped := maps.Clone(orgWide)
+		grouped["device_group_id"] = group
+		createNetwork(t, admin, networkWiFi, grouped)
+
+		v6DNS := wireGuardBody("v6dns")
+		v6DNS["dns"] = []string{"fd00::53"}
+		v6Route := wireGuardBody("v6route")
+		v6Route["peer"].(map[string]any)["allowed_ips"] = []string{"10.0.0.0/8", "fd00::/64"}
+		for name, body := range map[string]map[string]any{"IPv6 DNS server": v6DNS, "IPv6 allowed IPs": v6Route} {
+			admin.stepUp(t)
+			res := call(t, admin.Portal, http.MethodPost, networkWireGuard, body)
+			if res.Status != http.StatusUnprocessableEntity || res.ProblemCode() != "invalid_request" {
+				t.Errorf("%s: HTTP %d %s", name, res.Status, res.Body)
+			}
+		}
+	})
+
 	scoped := wireGuardBody("scoped")
 	scoped["device_group_id"] = group
 	wg := createNetwork(t, admin, networkWireGuard, scoped)
