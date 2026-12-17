@@ -99,8 +99,8 @@ GitHub; the line above is the one of this documentation's version. The bundle's 
 with that image filled in and how to verify an image (`cosign verify` of the reference in `versions.env`). Run every command below inside the bundle directory, as
 the operator who runs Compose. Never edit the shipped files; local settings belong in `.env`.
 
-To pull the Paddock images from a mirror of your own, set `PADDOCK_IMAGE`, `PADDOCK_COMPILER_IMAGE` and
-`PADDOCK_PGBACKREST_IMAGE` in `.env` (tag and digest of the mirrored images); `.env` overrides `versions.env`.
+To pull the Paddock images from a mirror of your own, set `PADDOCK_IMAGE`, `PADDOCK_COMPILER_IMAGE`,
+`PADDOCK_PGBACKREST_IMAGE` and `PADDOCK_PG_UPGRADE_IMAGE` in `.env` (tag and digest of the mirrored images); `.env` overrides `versions.env`.
 
 ## 4. Configuration and secrets
 
@@ -493,11 +493,12 @@ the repository, Docker and Go, then copy the bundle to the hosts. Once any agent
 runs such a locally built `paddockd` raises `device.tamper_agent_binary_changed`.
 
 ```sh
-make image image-compiler image-pgbackrest      # paddock-server:dev, paddock-compiler:dev, paddock-pgbackrest:dev
+make image image-compiler image-pgbackrest image-pg-upgrade
+# paddock-server:dev, paddock-compiler:dev, paddock-pgbackrest:dev, paddock-pg-upgrade:dev
 make bundle                                     # dist/bundle/paddock-deploy-0.0.0-local.tar.gz (RELEASE_VERSION=… names it)
 ```
 
-Load the three images on the hosts (`docker save … | ssh <host> docker load`, or push them to your registry and set
+Load the four images on the hosts (`docker save … | ssh <host> docker load`, or push them to your registry and set
 the image variables in `.env`) and follow the sections above with the local bundle. A local bundle references the
 images by tag only, without digests, and carries no signature: `./paddock verify` checks the files, nothing checks
 their origin.
