@@ -2320,7 +2320,10 @@ PDK-1420 are folded into PDK-1346. One addition each for PDK-1191 and PDK-1192.
      2. **The report is attempted, not awaited for ever.** `networkProfiles` runs when `h.report` returned,
         whatever it returned: delivered; given up after `uninstall.ReportFor` (30 minutes of retries with a
         back-off from 15 seconds to 5 minutes, plan M8d decision 40 step 10, unchanged); not attempted because
-        the helper has no identity to send with; or interrupted. So the VPN keyfiles and keys are gone from the device at most 30
+        the helper has no identity to send with; or interrupted. The bound MUST hold for the whole report:
+        `h.report` checks the deadline before **every** send, also after a successful batch of spooled events,
+        and gives up (returns false) when it has passed — today it is checked only after a failed send, so a
+        long spool could run past it. So the VPN keyfiles and keys are gone from the device at most 30
         minutes plus one send timeout after the other steps finished, also when the server never hears of the
         removal; the tunnels themselves are down before the report (point 1a). The step and the directory removal run with `context.WithoutCancel(ctx)`, each command under the
         helper's existing command timeout: a cancelled helper context MUST NOT leave the WireGuard keyfiles in
@@ -2359,9 +2362,15 @@ PDK-1420 are folded into PDK-1346. One addition each for PDK-1191 and PDK-1192.
         active runs `nmcli --wait 30 connection up uuid <u>`. This `up` is allowed only here and only for a
         profile with an open series and `autoconnect: true` — a connection the guard itself took down and whose
         profile asks to connect by itself. A profile with `autoconnect: false` is never brought up (decision
-        61, unchanged). A user who connected by hand during the hold is found active and left alone; a user who
-        connected and disconnected again during the hold gets the connection back at the hold's end, as
-        NetworkManager's autoconnect would do it after a restart; accepted.
+        61, unchanged). **The user's disconnect wins** (contract point 8; the rule of decision 99 point 5): while a hold is
+        running, every `GuardTick` (every 30 seconds) and every `GuardCheckin` reads the active connections,
+        and when it finds the profile's connection active it sets `user_activated` on the series and saves
+        the record — only the user can have connected it, because the keyfile says `autoconnect=false` and the
+        agent runs no `up` during a hold. At the hold's end the keyfile is written and reloaded as above, but
+        **no `up` is run for a series with `user_activated`**: a connection the user connected is either still
+        active (nothing to do) or was disconnected by the user again (it stays down). The flag is cleared when
+        a new round of the series starts. Not seen, accepted: a connect and disconnect that both fall between
+        two reads (under 30 seconds); that connection is brought up at the hold's end.
         When that `up` fails, the profile gets the pending state of decision 99 with `reactivate_left_down =
         true`, and the retry rules of decision 99 point 5 apply (60 s, 300 s, 900 s, `reactivate_failed` in the
         next pass's result). Decision 99 point 6 is narrowed accordingly: the pending state is cleared and no
@@ -2384,7 +2393,9 @@ PDK-1420 are folded into PDK-1346. One addition each for PDK-1191 and PDK-1192.
         emitted, and an event is emitted only after its save succeeded. So that a stop in between loses no
         event, the saved series carries `pending_event` (`"disabled"`, or `"enabled:<reason>"` for a series
         that ended and is deleted after the event); the agent emits it, clears it (or deletes the series) and
-        saves again; `GuardTick` and `GuardCheckin` first complete every `pending_event` they find. A failed
+        saves again. The saved series also carries `pending_event_at`, the time of the change; the event is
+        emitted with that time as its `occurred_at`, also when it is emitted by a later process, so that the
+        server's per-profile ordering (point 5) and the attention entry's `since` do not move; `GuardTick` and `GuardCheckin` first complete every `pending_event` they find. A failed
         save therefore emits nothing and changes nothing; a stop between the event and the second save repeats
         one event, which the server takes (point 5).
      5. **Attention per profile (PDK-1419; review 2, medium 4; replaces the storage rule of decision 63).**
@@ -2414,7 +2425,10 @@ type networkGuard struct {
 	ProbeFailedAt *time.Time             `json:"probe_failed_at,omitempty"`
 	ProbeDown     []string               `json:"probe_down,omitempty"`    // profile IDs, decision 101 point 2
 }
-// guardSeries gains: PendingEvent string `json:"pending_event,omitempty"` // "disabled" | "enabled:<reason>"
+// guardSeries gains:
+//   PendingEvent   string     `json:"pending_event,omitempty"`    // "disabled" | "enabled:<reason>"
+//   PendingEventAt *time.Time `json:"pending_event_at,omitempty"` // occurred_at of that event
+//   UserActivated  bool       `json:"user_activated,omitempty"`   // seen active during the running hold
 
 // agent/internal/uninstall: step value of the report
 const stepAfterReport = "after_report"
@@ -2451,14 +2465,18 @@ WHERE d.state = 'active' AND s.network_state IS NOT NULL AND n.profiles > 0
   down uuid` and `connection reload` ran, the Wi-Fi keyfile and the CA file are byte for byte what they were, no
   `update-ca-certificates`; `result.json` has `network_profiles: "done"`. (3) `reset`: all three gone, both
   commands ran. (4) `Send` fails for the whole window (fake clock, 30 minutes) → the step still runs in both
-  modes, `Delivered` false. (5) No identity (`Send` nil) → the step runs. (6) The context is cancelled during
+  modes, `Delivered` false. (4a) A spool of many batches whose sends all succeed but each advance the fake clock
+  by 10 minutes → `h.report` stops before the send that would start after the deadline, returns false, and the
+  step runs. (5) No identity (`Send` nil) → the step runs. (6) The context is cancelled during
   the report → the WireGuard keyfile and the network directory are removed. (7) Nothing of Paddock's network on
   the device → `skipped` in the event and in `result.json`. (8) The step fails after a delivered report → event
   `after_report`, `result.json` `failed: …` and outcome `partial`. (9) A foreign keyfile and a `paddock-*` file
   without Paddock's header are untouched in both modes.
 - **§8 unit, guard (PDK-1346, `fakesys`, fake clock).** (10) Hold ends, connection not active → keyfile with
   `autoconnect=true`, `connection reload`, active list, `--wait 30 connection up uuid <u>`; connection active
-  (the user connected) → no `up`. (11) That `up` fails → pending with `reactivate_left_down`, the next apply pass
+  (the user connected) → no `up`. (10b) During the hold a tick sees the connection active (`user_activated`
+  saved), a later tick sees it inactive; the hold ends → keyfile and reload as in (10), **no `up`**; the next
+  round of the series starts with the flag cleared. (10c) Never seen active during the hold → `up` as in (10). (11) That `up` fails → pending with `reactivate_left_down`, the next apply pass
   after 60 s runs `up` and reports `reactivate_failed` until it succeeds. (12) A profile with `autoconnect:
   false` in a series → never an `up`. (13) During a running hold a pending reactivation is cleared and no `up`
   runs (decision 99 point 6 as narrowed). (14) Restart between down and probe: a new `Network` with `probe_down`
@@ -2469,7 +2487,8 @@ WHERE d.state = 'active' AND s.network_state IS NOT NULL AND n.profiles > 0
   the future → the next trigger is evaluated; `reactivate_not_before` 1 hour ahead → due. (17) A failing save
   when a series starts → no event, no keyfile write; the next round tries again. (18) A record with
   `pending_event: "disabled"` at start → exactly one `profile_disabled`, then cleared; with `"enabled:connected"`
-  → one `profile_enabled` and the series is gone.
+  → one `profile_enabled` and the series is gone; in both cases the event's `occurred_at` is the stored
+  `pending_event_at`, not the time of the restart.
 - **§8 integration, server (PDK-1346).** (19) Two profiles disabled, `profile_enabled` for the first → the device
   is still in the attention list, `detail` `1`, `since` the second's time; `profile_enabled` for the second → it
   leaves. (20) An older event for a profile does not replace its newer one; an event for profile A does not touch
