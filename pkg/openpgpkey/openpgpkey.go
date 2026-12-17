@@ -433,7 +433,7 @@ func parsePackets(raw []byte) (*Key, error) {
 			}
 			k.Subkeys = append(k.Subkeys, params)
 			bindings = append(bindings, nil)
-			subTimes = append(subCreated, subTime)
+			subTimes = append(subTimes, subTime)
 			sec = sectionSubkey
 		case tagSignature:
 			sig, err := inspectSignature(p.body, fp)
