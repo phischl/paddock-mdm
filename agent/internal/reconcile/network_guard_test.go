@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
+	"github.com/phischl/paddock-mdm/agent/internal/reconcile/fakesys"
 	"github.com/phischl/paddock-mdm/pkg/bundle"
 	"github.com/phischl/paddock-mdm/pkg/protocol"
 )
@@ -604,5 +605,60 @@ func TestNetworkGuardNoReactivation(t *testing.T) {
 	}
 	if strings.Contains(f.record(t), "reactivate") {
 		t.Fatalf("pending reactivation kept: %s", f.record(t))
+	}
+}
+
+// TestNetworkGuardHoldEndRecovers (review 4 medium 1): the save that ends a hold keeps the up due; a failed reload, a
+// failed read of the active connections, or a stop before the up repeat it at a later tick until it runs once.
+func TestNetworkGuardHoldEndRecovers(t *testing.T) {
+	for _, tc := range []struct {
+		name, fail string
+		restart    bool
+	}{
+		{"reload fails", "nmcli connection reload", false},
+		{"active list fails, then restart", "nmcli -t -f UUID connection show --active", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGuardFixture(t, autoconnect)
+			f.open(t)
+			f.sys.FailCmd = tc.fail
+			f.now = f.now.Add(300 * time.Second)
+			f.tick()
+			if f.upCalls(f.sys.TakeCalls()) != 0 || !strings.Contains(f.record(t), `"up_due":true`) {
+				t.Fatalf("record %s", f.record(t))
+			}
+			f.sys.FailCmd = ""
+			if tc.restart {
+				f.restart()
+			}
+			ups := 0
+			for i := 0; i < 5; i++ {
+				f.now = f.now.Add(30 * time.Second)
+				f.tick()
+				ups += f.upCalls(f.sys.TakeCalls())
+			}
+			if ups != 1 || strings.Contains(f.record(t), "up_due") || !strings.Contains(f.keyfile(t), "\nautoconnect=true\n") {
+				t.Fatalf("%d ups, record %s", ups, f.record(t))
+			}
+		})
+	}
+}
+
+// TestNetworkGuardProbeDownOtherBoot (review 4 low 3): connections taken down for a probe in an earlier boot are not
+// brought up by the first failed check-in of a new boot; the list is dropped without a call and without an event.
+func TestNetworkGuardProbeDownOtherBoot(t *testing.T) {
+	f := newGuardFixture(t, autoconnect)
+	f.sys.Files[reconcile.BootIDPath] = &fakesys.File{Data: []byte("boot-a\n"), Mode: 0o444}
+	f.trigger(t)
+	if !strings.Contains(f.record(t), `"probe_down_boot":"boot-a"`) {
+		t.Fatalf("record %s", f.record(t))
+	}
+	f.restart()
+	f.sys.Files[reconcile.BootIDPath] = &fakesys.File{Data: []byte("boot-b\n"), Mode: 0o444}
+	f.sys.TakeCalls()
+	f.fail(t)
+	calls := f.sys.TakeCalls()
+	if f.upCalls(calls) != 0 || len(f.events) != 0 || strings.Contains(f.record(t), "probe_down") || strings.Contains(f.record(t), "probe_failed_at") {
+		t.Fatalf("calls %v events %v record %s", calls, f.events, f.record(t))
 	}
 }

@@ -51,8 +51,11 @@ type networkGuard struct {
 	Series map[string]guardSeries `json:"series,omitempty"`
 	// ProbeFailedAt is the time of the last failed probe.
 	ProbeFailedAt *time.Time `json:"probe_failed_at,omitempty"`
-	// ProbeDown are the profiles taken down for a probe whose outcome is not stored yet, sorted.
-	ProbeDown []string `json:"probe_down,omitempty"`
+	// ProbeDown are the profiles taken down for a probe whose outcome is not stored yet, sorted, and ProbeDownBoot the
+	// boot they were taken down in: after a reboot the list is dropped, so that no connection comes up that the user has
+	// not started in this boot.
+	ProbeDown     []string `json:"probe_down,omitempty"`
+	ProbeDownBoot string   `json:"probe_down_boot,omitempty"`
 }
 
 type guardSeries struct {
@@ -66,6 +69,8 @@ type guardSeries struct {
 	// UserActivated records that the connection was seen active during the running hold: only the user can have
 	// connected it, and the hold's end then brings nothing up.
 	UserActivated bool `json:"user_activated,omitempty"`
+	// UpDue marks a hold that ended and whose up has not been decided yet.
+	UpDue bool `json:"up_due,omitempty"`
 	// BundleSHA256 is the SHA-256 of the keyfile the bundle asked for when the series began: a different one ends the
 	// series with profile_changed.
 	BundleSHA256 string `json:"bundle_sha256"`
@@ -151,6 +156,18 @@ func (n *Network) watched(ctx context.Context, deviceID string, rec networkRecor
 	return w, nil
 }
 
+// BootIDPath holds the kernel's ID of the current boot.
+const BootIDPath = "/proc/sys/kernel/random/boot_id"
+
+// bootID is the ID of the current boot, "" when it cannot be read.
+func (n *Network) bootID() string {
+	data, _, err := n.Sys.ReadFile(BootIDPath)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
 // activeUUIDs lists the UUIDs of the active connections.
 func (n *Network) activeUUIDs(ctx context.Context) ([]string, error) {
 	out, exit, err := n.Sys.Nmcli(ctx, "-t", "-f", "UUID", "connection", "show", "--active")
@@ -219,6 +236,7 @@ func (n *Network) GuardCheckin(ctx context.Context, deviceID string, reached boo
 		rec.Guard.ProbeDown = append(rec.Guard.ProbeDown, c.profileID)
 	}
 	slices.Sort(rec.Guard.ProbeDown)
+	rec.Guard.ProbeDownBoot = n.bootID()
 	// The list is on disk before the first down, so that a stop before the probe loses no connection.
 	if err := n.saveRecord(rec, &saved); err != nil {
 		slog.WarnContext(ctx, "network guard: saving the record failed; no connection taken down", "error", err)
@@ -236,7 +254,7 @@ func (n *Network) GuardCheckin(ctx context.Context, deviceID string, reached boo
 	slog.InfoContext(ctx, "network guard: server unreachable with Paddock VPN connections up; took them down for a probe",
 		"connections", down)
 	if down == 0 {
-		rec.Guard.ProbeDown = nil
+		rec.Guard.ProbeDown, rec.Guard.ProbeDownBoot = nil, ""
 		if err := n.saveRecord(rec, &saved); err != nil {
 			slog.WarnContext(ctx, "network guard: saving the record failed", "error", err)
 		}
@@ -265,7 +283,12 @@ func (n *Network) probeOutcome(ctx context.Context, deviceID string, rec *networ
 		slog.WarnContext(ctx, "network guard: reading the active connections failed", "error", err)
 	}
 	var down []watchedConnection
-	for _, id := range rec.Guard.ProbeDown {
+	listed := rec.Guard.ProbeDown
+	if boot := n.bootID(); boot != rec.Guard.ProbeDownBoot {
+		slog.InfoContext(ctx, "network guard: the connections taken down for a probe belong to another boot; dropped")
+		listed = nil
+	}
+	for _, id := range listed {
 		path := rec.guardKeyfile(id)
 		u := connectionUUID(deviceID, id)
 		if path == "" || slices.Contains(active, u) {
@@ -273,8 +296,14 @@ func (n *Network) probeOutcome(ctx context.Context, deviceID string, rec *networ
 		}
 		down = append(down, watchedConnection{profileID: id, uuid: u, keyfile: path})
 	}
-	rec.Guard.ProbeDown = nil
+	rec.Guard.ProbeDown, rec.Guard.ProbeDownBoot = nil, ""
 	now := n.now()
+	if len(down) == 0 {
+		if err := n.saveRecord(*rec, saved); err != nil {
+			slog.WarnContext(ctx, "network guard: saving the record failed", "error", err)
+		}
+		return
+	}
 	if !reached {
 		// Up before the save: a stop in between leaves the list on disk, and the connections it finds active again
 		// are dropped from it.
@@ -303,7 +332,7 @@ func (n *Network) probeOutcome(ctx context.Context, deviceID string, rec *networ
 				PendingEventAt: &now}
 		}
 		s.Round++
-		s.HoldUntil, s.HoldStartedAt, s.UserActivated = nil, nil, false
+		s.HoldUntil, s.HoldStartedAt, s.UserActivated, s.UpDue = nil, nil, false, false
 		if s.Autoconnect {
 			until := now.Add(guardHold(s.Round))
 			s.HoldUntil, s.HoldStartedAt = &until, &now
@@ -325,7 +354,8 @@ func (n *Network) probeOutcome(ctx context.Context, deviceID string, rec *networ
 
 // GuardTick completes pending events, notes a user's connect during a running hold, and ends the holds that are due:
 // the keyfile is written as the bundle says and reloaded, and the connection of an autoconnect profile the guard took
-// down is brought up unless the user connected it during the hold (decision 101 point 1).
+// down is brought up unless the user connected it during the hold (decision 101 point 1). The save that ends a hold
+// marks the up as due (up_due), so that a failed reload or read, or a stop before the up, repeats it at a later tick.
 func (n *Network) GuardTick(ctx context.Context, deviceID string) {
 	rec, saved, ok := n.guardState(ctx)
 	if !ok || len(rec.Guard.Series) == 0 {
@@ -333,48 +363,74 @@ func (n *Network) GuardTick(ctx context.Context, deviceID string) {
 	}
 	n.noteUserActivated(ctx, deviceID, &rec, &saved)
 	now := n.now()
-	var ended []string
 	var cs []watchedConnection
 	for _, id := range slices.Sorted(maps.Keys(rec.Guard.Series)) {
 		s := rec.Guard.Series[id]
 		if s.ending() || s.HoldUntil == nil || s.holdRunning(now) {
 			continue
 		}
-		s.HoldUntil = nil
+		s.HoldUntil, s.UpDue = nil, s.Autoconnect
 		rec.Guard.Series[id] = s
-		ended = append(ended, id)
 		if path := rec.guardKeyfile(id); path != "" {
 			cs = append(cs, watchedConnection{profileID: id, uuid: connectionUUID(deviceID, id), keyfile: path})
 		}
 	}
-	if len(ended) == 0 {
+	if len(cs) > 0 {
+		if stored, _ := n.setAutoconnect(ctx, &rec, &saved, cs, true); !stored {
+			return
+		}
+	}
+	n.upDue(ctx, deviceID, &rec, &saved, now)
+}
+
+// upDue brings up the connections whose hold ended (up_due), after a reload that is still pending; it stops, keeping
+// the mark, when the reload or the read of the active connections fails. The mark is cleared after a successful up,
+// when the user connected the connection during the hold or it is active, or when a failed up hands the retries to
+// decision 99 point 5.
+func (n *Network) upDue(ctx context.Context, deviceID string, rec *networkRecord, saved *[]byte, now time.Time) {
+	var due []string
+	for _, id := range slices.Sorted(maps.Keys(rec.Guard.Series)) {
+		if s := rec.Guard.Series[id]; s.UpDue && !s.ending() {
+			due = append(due, id)
+		}
+	}
+	if len(due) == 0 {
 		return
 	}
-	saved2, reloaded := n.setAutoconnect(ctx, &rec, &saved, cs, true)
-	if !saved2 || !reloaded {
-		return
+	if rec.PendingReload {
+		if out, exit, err := n.Sys.Nmcli(ctx, "connection", "reload"); err != nil || exit != 0 {
+			slog.WarnContext(ctx, "network guard: nmcli connection reload failed; the up waits", "exit", exit, "output", lastLine(out), "error", err)
+			return
+		}
+		rec.PendingReload = false
 	}
 	active, err := n.activeUUIDs(ctx)
 	if err != nil {
-		slog.WarnContext(ctx, "network guard: reading the active connections failed; nothing brought up", "error", err)
+		slog.WarnContext(ctx, "network guard: reading the active connections failed; the up waits", "error", err)
+		if err := n.saveRecord(*rec, saved); err != nil {
+			slog.WarnContext(ctx, "network guard: saving the record failed", "error", err)
+		}
 		return
 	}
-	for _, c := range cs {
-		s := rec.Guard.Series[c.profileID]
-		if !s.Autoconnect || s.UserActivated || slices.Contains(active, c.uuid) || n.activatedSince(ctx, c.uuid, s.HoldStartedAt, now) {
+	for _, id := range due {
+		s := rec.Guard.Series[id]
+		u := connectionUUID(deviceID, id)
+		s.UpDue = false
+		rec.Guard.Series[id] = s
+		if rec.guardKeyfile(id) == "" || s.UserActivated || slices.Contains(active, u) || n.activatedSince(ctx, u, s.HoldStartedAt, now) {
 			continue
 		}
-		if out, exit, err := n.Sys.Nmcli(ctx, "--wait", "30", "connection", "up", "uuid", c.uuid); err != nil || exit != 0 {
-			slog.WarnContext(ctx, "network guard: connection up at the end of the hold failed; retried", "profile_id", c.profileID,
+		if out, exit, err := n.Sys.Nmcli(ctx, "--wait", "30", "connection", "up", "uuid", u); err != nil || exit != 0 {
+			slog.WarnContext(ctx, "network guard: connection up at the end of the hold failed; retried", "profile_id", id,
 				"exit", exit, "output", lastLine(out), "error", err)
 			// The retries of decision 99 point 5 take over: the agent's own failed up left the connection down.
-			r := rec.WireGuard[c.profileID]
+			r := rec.WireGuard[id]
 			next := now.Add(reactivateBackoff[0])
 			r.ReactivateAttempts, r.ReactivateNotBefore, r.ReactivateLeftDown = 1, &next, true
-			rec.WireGuard[c.profileID] = r
+			rec.WireGuard[id] = r
 		}
 	}
-	if err := n.saveRecord(rec, &saved); err != nil {
+	if err := n.saveRecord(*rec, saved); err != nil {
 		slog.WarnContext(ctx, "network guard: saving the record failed", "error", err)
 	}
 }
@@ -495,7 +551,7 @@ func (n *Network) guardConnected(ctx context.Context, deviceID string, rec *netw
 func endSeries(rec *networkRecord, id, reason string, now time.Time) {
 	s := rec.Guard.Series[id]
 	s.PendingEvent, s.PendingEventAt = pendingEnabled+reason, &now
-	s.HoldUntil, s.HoldStartedAt = nil, nil
+	s.HoldUntil, s.HoldStartedAt, s.UpDue = nil, nil, false
 	rec.Guard.Series[id] = s
 }
 
