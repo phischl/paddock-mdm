@@ -52,6 +52,38 @@ services:
       PADDOCK_BACKUP_LEGACY_KEY_FILE: ""
     secrets: [backup_encryption_key]
 
+  # The RustFS scanner that applies the development bucket's lifecycle rule never finishes a cycle on a long-lived
+  # stack, so the delete markers of every expired full pile up and slow the S3 target's mirror from seconds to minutes
+  # (PDK-1416). This purge does the rule's work every hour. Root credential: listing and deleting versions needs
+  # permissions the target's credential must not have.
+  backup-dev-purge:
+    image: ${AWS_CLI_IMAGE}
+    user: "999:999"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 256m
+    restart: unless-stopped
+    entrypoint: ["bash", "/purge/rustfs-backup-purge.sh"]
+    environment:
+      PADDOCK_ENV: development
+      HOME: /tmp
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_PAGER: ""
+      PURGE_ENDPOINT: http://audit-rustfs:9000
+      PURGE_BUCKET: paddock-backup
+      PURGE_INTERVAL_S: "3600"
+      PURGE_ACCESS_KEY_FILE: /run/secrets/rustfs_audit_root_user
+      PURGE_SECRET_KEY_FILE: /run/secrets/rustfs_audit_root_password
+    secrets: [rustfs_audit_root_user, rustfs_audit_root_password]
+    volumes:
+      - ./scripts/rustfs-backup-purge.sh:/purge/rustfs-backup-purge.sh:ro
+    networks: [audit-store]
+    depends_on:
+      audit-rustfs: { condition: service_healthy }
+
 volumes:
   backup-local-dev: {}
 

@@ -209,7 +209,7 @@ project `paddock-systest-lab`, Nginx on 80/443 with a throwaway CA) and removes 
 root `/srv/paddock-systest-<run>` when it ends:
 
 ```sh
-make build web image image-compiler image-pgbackrest bundle
+make build web image image-compiler image-pgbackrest image-pg-upgrade bundle
 PADDOCK_SYSTEM_BACKUP=1 make system-test VM=all T='TestBackupGates'
 ```
 

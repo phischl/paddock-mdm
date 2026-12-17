@@ -172,6 +172,13 @@ type AttentionCondition struct {
 	LastContactAt *time.Time
 }
 
+type BackupInstallation struct {
+	ID             bool
+	InstallationID uuid.UUID
+	Source         string
+	RecordedAt     time.Time
+}
+
 type BackupKey struct {
 	KeyID              string
 	State              string

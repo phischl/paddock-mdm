@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -51,6 +52,16 @@ func loadBackupRole(l *config.Loader, common config.Common) backuprole.Config {
 			l.Invalid("PADDOCK_BACKUP_FULL_INTERVAL_S", "must be at least 60")
 		default:
 			cfg.FullInterval = time.Duration(s) * time.Second
+		}
+	}
+	// The system identifier of the cluster before a PostgreSQL major upgrade (plan M23 amendment 2026-12-16 c,
+	// decision 25): the source of the backup set's identity when no local manifest.json carries it.
+	if s := l.String("PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER", ""); s != "" {
+		v, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			l.Invalid("PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER", "must be a decimal 64-bit integer (written by ./paddock upgrade)")
+		} else {
+			cfg.PriorSystemIdentifier, cfg.HasPriorSystemIdentifier = v, true
 		}
 	}
 	if cfg.RoundInterval < 10*time.Second {
@@ -319,16 +330,22 @@ func printBackupStatus(out io.Writer, keys []pgstore.ListBackupKeyStatesRow, run
 	for _, s := range status {
 		byTarget[s.TargetID] = append(byTarget[s.TargetID], s)
 	}
-	_, _ = fmt.Fprint(w, "\nTARGET\tTYPE\tENABLED\tHOST STATE\tKIND\tLAST SUCCESS\tERROR\n")
+	// ERROR AT: the time of the last failed mirror, so that a script tells an error after a given time from an older
+	// one (./paddock upgrade's summary of the targets, plan M23 amendment 2026-12-16 c, decision 27).
+	_, _ = fmt.Fprint(w, "\nTARGET\tTYPE\tENABLED\tHOST STATE\tKIND\tLAST SUCCESS\tERROR\tERROR AT\n")
 	var unknown []string
 	for _, t := range targets {
 		rows := byTarget[t.ID]
 		if len(rows) == 0 {
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%t\t%s\t-\t-\t-\n", t.Name, t.Type, t.Enabled, t.HostState)
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%t\t%s\t-\t-\t-\t-\n", t.Name, t.Type, t.Enabled, t.HostState)
 		}
 		for _, s := range rows {
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%t\t%s\t%s\t%s\t%s\n", t.Name, t.Type, t.Enabled, t.HostState, s.Kind,
-				timeOrDash(s.LastSuccessAt), deref(s.LastError))
+			errAt := "-"
+			if deref(s.LastError) != "-" {
+				errAt = timeOrDash(s.LastErrorAt)
+			}
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%t\t%s\t%s\t%s\t%s\t%s\n", t.Name, t.Type, t.Enabled, t.HostState, s.Kind,
+				timeOrDash(s.LastSuccessAt), deref(s.LastError), errAt)
 		}
 		if slices.ContainsFunc(rows, func(s pgstore.BackupTargetStatus) bool {
 			return deref(s.LastError) == backuprole.ClassUnknownPath

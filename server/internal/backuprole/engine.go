@@ -106,6 +106,11 @@ type Config struct {
 	// HighWaterFile is the host-side file the highest device.bundle_seq is recorded in after every successful round
 	// (decisions-alpha9 item 68); empty: none.
 	HighWaterFile string
+	// PriorSystemIdentifier is the system identifier of the cluster before a PostgreSQL major upgrade, which
+	// ./paddock upgrade records (PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER, plan M23 amendment 2026-12-16 c, decision 25);
+	// HasPriorSystemIdentifier is false without one.
+	PriorSystemIdentifier    int64
+	HasPriorSystemIdentifier bool
 }
 
 // LeaderLocker runs fn while holding a cluster-wide advisory lock on one dedicated connection, checked every check;
@@ -971,11 +976,59 @@ func (e *Engine) kindState(idx repoIndex, keyID string, history map[string]KindH
 	return out
 }
 
+// installationID is the only source of manifest.json's installation_id (plan M23 amendment 2026-12-16 c, decision
+// 21): the recorded identity; else the one of the local manifest.json, which carries an installation across pg_upgrade
+// (its pre-upgrade backup wrote it) and a rollback; else the one derived from the system identifier the upgrade
+// recorded before pg_upgrade (no local manifest: --skip-backup, a lost repository); else the one derived from the
+// system identifier. The first time, the value is recorded and the recorded value returned, so that every process
+// agrees.
+func (e *Engine) installationID(ctx context.Context, repo *os.Root) (string, error) {
+	id, found, err := e.store.InstallationID(ctx)
+	if err != nil {
+		return "", err
+	}
+	if found {
+		return id, nil
+	}
+	source := "manifest"
+	id = ""
+	data, err := repo.ReadFile(backupset.ManifestPath)
+	switch {
+	case err == nil:
+		if m, perr := backupset.Parse(data); perr == nil {
+			id = m.InstallationID
+		} else {
+			slog.WarnContext(ctx, "backup: the local manifest.json does not parse; the installation identity is derived from the system identifier",
+				"error", perr)
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return "", fmt.Errorf("read the local manifest.json: %w", err)
+	}
+	if id == "" && e.cfg.HasPriorSystemIdentifier {
+		id, source = InstallationID(e.cfg.PriorSystemIdentifier), "upgrade"
+	}
+	if id == "" {
+		sys, err := e.store.SystemIdentifier(ctx)
+		if err != nil {
+			return "", fmt.Errorf("system identifier: %w", err)
+		}
+		id, source = InstallationID(sys), "system_identifier"
+	}
+	got, err := e.store.RecordInstallationID(ctx, id, source)
+	if err != nil {
+		return "", fmt.Errorf("record: %w", err)
+	}
+	if got == id {
+		slog.InfoContext(ctx, "backup: installation identity recorded", "installation_id", got, "source", source)
+	}
+	return got, nil
+}
+
 // writeManifest writes manifest.json when the set's content changed (decision 16 d). An escrowed header's time is
 // the escrow object's time of this round's escrow pass (copied), else the one the previous manifest recorded.
 func (e *Engine) writeManifest(ctx context.Context, repo *os.Root, idx repoIndex, key ActiveKey, kinds map[string]kindInfo,
 	copied map[string]time.Time) error {
-	installation, err := e.store.InstallationID(ctx)
+	installation, err := e.installationID(ctx, repo)
 	if err != nil {
 		return fmt.Errorf("manifest: installation ID: %w", err)
 	}
