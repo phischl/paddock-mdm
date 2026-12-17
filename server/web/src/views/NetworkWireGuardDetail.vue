@@ -210,23 +210,27 @@ onMounted(async () => {
         class="pd-panel"
         data-testid="gateway-export"
       >
-        <h2 class="pd-type-subtitle">
-          {{ t('network.gateway.title') }}
-        </h2>
-        <p>
-          <a
-            :href="peersExportPath(profile.id)"
-            download
-            data-testid="export-link"
-          >{{ t('network.gateway.export') }}</a>
-        </p>
-        <p class="pd-type-caption">
-          {{ t('network.gateway.pull') }}
-        </p>
-        <code
-          class="mono"
-          data-testid="pull-url"
-        >{{ pullURL }}</code>
+        <header class="pd-panel-header">
+          <h2 class="pd-type-subtitle">
+            {{ t('network.gateway.title') }}
+          </h2>
+        </header>
+        <div class="pd-panel-body">
+          <p>
+            <a
+              :href="peersExportPath(profile.id)"
+              download
+              data-testid="export-link"
+            >{{ t('network.gateway.export') }}</a>
+          </p>
+          <p class="pd-type-caption">
+            {{ t('network.gateway.pull') }}
+          </p>
+          <code
+            class="mono"
+            data-testid="pull-url"
+          >{{ pullURL }}</code>
+        </div>
       </section>
       <p
         v-if="pageProblem"

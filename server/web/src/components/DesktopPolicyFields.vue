@@ -6,7 +6,8 @@ import { desktopSwitches, idleLockError, idleLockRange, type DesktopSwitch } fro
 
 /**
  * The fields of a GNOME desktop policy (ADR 0062, plan M22 decision 44), shared by the organization's page and the device
- * group form; each setting says what the user notices.
+ * group form; each setting says what the user notices. The notices stand outside the fields: a disabled field fades its
+ * hint below the WCAG AA contrast (browser check of PDK-1191), and the notice matters most while the policy is off.
  */
 const props = defineProps<{
   modelValue: DesktopSettingsInput
@@ -54,26 +55,40 @@ function setSwitch(key: DesktopSwitch, value: boolean | null): void {
       :max="idleLockRange.max"
       :label="t('desktop.fields.idle_lock_minutes')"
       :suffix="t('common.units.minutes')"
-      :hint="t('desktop.notices.idle_lock_minutes')"
-      persistent-hint
-      class="mb-2"
+      :aria-describedby="idPrefix + '-idle-lock-notice'"
       :disabled="disabled || !modelValue.enabled"
+      :hide-details="idleError.length === 0"
       :error-messages="idleError"
       :data-testid="idPrefix + '-idle-lock'"
       @update:model-value="setIdle"
     />
-    <v-switch
+    <p
+      :id="idPrefix + '-idle-lock-notice'"
+      class="pd-type-caption pd-muted mb-2"
+    >
+      {{ t('desktop.notices.idle_lock_minutes') }}
+    </p>
+    <template
       v-for="k in desktopSwitches"
-      :id="idPrefix + '-' + k"
       :key="k"
-      :model-value="modelValue[k]"
-      :label="t('desktop.fields.' + k)"
-      :hint="t('desktop.notices.' + k)"
-      persistent-hint
-      color="primary"
-      :disabled="disabled || !modelValue.enabled"
-      :data-testid="idPrefix + '-' + k"
-      @update:model-value="setSwitch(k, $event)"
-    />
+    >
+      <v-switch
+        :id="idPrefix + '-' + k"
+        :model-value="modelValue[k]"
+        :label="t('desktop.fields.' + k)"
+        :aria-describedby="idPrefix + '-' + k + '-notice'"
+        hide-details
+        color="primary"
+        :disabled="disabled || !modelValue.enabled"
+        :data-testid="idPrefix + '-' + k"
+        @update:model-value="setSwitch(k, $event)"
+      />
+      <p
+        :id="idPrefix + '-' + k + '-notice'"
+        class="pd-type-caption pd-muted"
+      >
+        {{ t('desktop.notices.' + k) }}
+      </p>
+    </template>
   </div>
 </template>

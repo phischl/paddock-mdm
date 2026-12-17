@@ -4605,7 +4605,7 @@
     "createTitle": "Geheimnis hinzufügen",
     "replace": "Wert ersetzen",
     "replaceTitle": "Wert von {name} ersetzen",
-    "replaceLabel": "Wert von {name} ersetzen",
+    "replaceLabel": "Wert ersetzen: {name}",
     "created": "Geheimnis {name} hinzugefügt.",
     "replaced": "Der Wert von {name} wurde ersetzt; die Geräte erhalten ihn mit ihrer nächsten Konfiguration.",
     "version": "Version",

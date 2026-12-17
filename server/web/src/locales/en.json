@@ -4605,7 +4605,7 @@
     "createTitle": "Add secret",
     "replace": "Replace value",
     "replaceTitle": "Replace the value of {name}",
-    "replaceLabel": "Replace the value of {name}",
+    "replaceLabel": "Replace value: {name}",
     "created": "Secret {name} added.",
     "replaced": "The value of {name} was replaced; devices get it with their next configuration.",
     "version": "Version",

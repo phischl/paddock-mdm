@@ -66,6 +66,8 @@ describe('device list filters of the in-use alert (plan M22 decisions 89 and 89a
     expect(mocks.listDevices).toHaveBeenLastCalledWith(expect.objectContaining({ config_secret_id: ['s1'] }))
     expect(document.body.querySelector('[data-testid="device-carried-filter"]')?.textContent).toContain('Devices whose configuration still names the secret office-wifi')
     expect(router.currentRoute.value.query.config_secret_id).toBe('s1')
+    expect(document.body.textContent).not.toContain('Configuration secret')
+    expect(document.body.textContent).not.toContain('s1Configuration')
   })
 
   it('lists the devices of a CA certificate from the URL', async () => {
@@ -73,6 +75,16 @@ describe('device list filters of the in-use alert (plan M22 decisions 89 and 89a
     await mountAt('/devices?ca_certificate_id=c1')
     expect(mocks.listDevices).toHaveBeenLastCalledWith(expect.objectContaining({ ca_certificate_id: ['c1'] }))
     expect(document.body.querySelector('[data-testid="device-carried-filter"]')?.textContent).toContain('the CA certificate corp-ca')
+  })
+
+  it('closing the chip lists every device again', async () => {
+    mocks.listDevices.mockResolvedValue({ items: [], page: 1, page_size: 25, total: 0, total_capped: false, sort: 'hostname' })
+    await mountAt('/devices?config_secret_id=s1')
+    document.body.querySelector<HTMLElement>('[data-testid="device-carried-filter"] button')!.click()
+    await flushPromises()
+    expect(router.currentRoute.value.query.config_secret_id).toBeUndefined()
+    expect(document.body.querySelector('[data-testid="device-carried-filter"]')).toBeNull()
+    expect(mocks.listDevices).toHaveBeenLastCalledWith(expect.not.objectContaining({ config_secret_id: expect.anything() }))
   })
 
   it('links every blocking device from the in-use alert', async () => {

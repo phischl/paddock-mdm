@@ -7,14 +7,14 @@ import StatusChip from '../components/StatusChip.vue'
 import TimeCell from '../components/TimeCell.vue'
 import type { Device } from '../api/client'
 import {
-  allGroups, caCertificateFilter, componentFilter, configModeFilter, configSecretFilter, contactFilter, enrollmentMethodFilter, groupFilter, listDevices,
-  ownerFilter, ownerNames, rebootPendingFilter, securityFilter, stateFilter,
+  allGroups, componentFilter, configModeFilter, contactFilter, enrollmentMethodFilter, groupFilter, listDevices, ownerFilter, ownerNames,
+  rebootPendingFilter, securityFilter, stateFilter,
 } from '../lib/devices'
 import { allConfigSecrets } from '../lib/configSecrets'
 import { allCACertificates } from '../lib/network'
 import { paneQuery } from '../lib/deviceHealth'
 import { diskStateFilter } from '../lib/disk'
-import type { ListColumn } from '../lib/listQuery'
+import type { ListColumn, ListParams } from '../lib/listQuery'
 import { deviceStatus, encryptionStatus } from '../lib/status'
 import { allUsers } from '../lib/users'
 import { useSessionStore } from '../stores/session'
@@ -57,19 +57,36 @@ function leaveNameTip(id: string, e: MouseEvent): void {
 const filters = computed(() => [
   stateFilter, contactFilter, groupFilter(groups.value), diskStateFilter, securityFilter, ownerFilter(users.value), componentFilter,
   enrollmentMethodFilter, configModeFilter, rebootPendingFilter,
-  ...(secrets.value.length ? [configSecretFilter(secrets.value)] : []),
-  ...(caCertificates.value.length ? [caCertificateFilter(caCertificates.value)] : []),
 ])
 /**
- * The item whose blocking devices the list shows, named in a chip: the filter's own selection would show its ID, as the
- * list's filter options carry message keys, not names.
+ * The devices that keep a configuration secret or a CA certificate from being deleted (plan M22 decisions 89 and 89a):
+ * the in-use alert links here with the item's ID in the query. One closable chip names the item; it is not one of the
+ * list's filters, whose selection would show the ID.
  */
-const carried = computed(() => {
-  const secret = secrets.value.find((x) => x.id === route.query.config_secret_id)
-  if (secret) return { key: 'config_secret_id', label: t('devices.carriesSecret', { name: secret.name }) }
-  const ca = caCertificates.value.find((x) => x.id === route.query.ca_certificate_id)
-  return ca ? { key: 'ca_certificate_id', label: t('devices.carriesCA', { name: ca.name }) } : null
+const carriedKeys = ['config_secret_id', 'ca_certificate_id'] as const
+const carriedQuery = computed(() => {
+  const out: Partial<Record<(typeof carriedKeys)[number], string>> = {}
+  for (const k of carriedKeys) if (typeof route.query[k] === 'string') out[k] = route.query[k] as string
+  return out
 })
+const carried = computed(() => {
+  const q = carriedQuery.value
+  if (q.config_secret_id) {
+    const name = secrets.value.find((x) => x.id === q.config_secret_id)?.name ?? q.config_secret_id
+    return { key: 'config_secret_id', label: t('devices.carriesSecret', { name }) }
+  }
+  if (q.ca_certificate_id) {
+    const name = caCertificates.value.find((x) => x.id === q.ca_certificate_id)?.name ?? q.ca_certificate_id
+    return { key: 'ca_certificate_id', label: t('devices.carriesCA', { name }) }
+  }
+  return null
+})
+function fetchDevices(p: ListParams) {
+  const q = carriedQuery.value
+  return listDevices({
+    ...p, ...(q.config_secret_id ? { config_secret_id: [q.config_secret_id] } : {}), ...(q.ca_certificate_id ? { ca_certificate_id: [q.ca_certificate_id] } : {}),
+  })
+}
 function clearCarried(key: string): void {
   const query = { ...route.query }
   delete query[key]
@@ -105,8 +122,9 @@ const columns: ListColumn[] = [
       {{ carried.label }}
     </v-chip>
     <DataList
+      :key="JSON.stringify(carriedQuery)"
       :columns="columns"
-      :fetch="listDevices"
+      :fetch="fetchDevices"
       :filters="filters"
       searchable
       default-sort="hostname"

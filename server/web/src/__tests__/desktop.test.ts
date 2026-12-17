@@ -90,6 +90,16 @@ describe('Desktop policy page (plan M22 decision 44)', () => {
     expect(document.body.textContent).toContain('Between 1 and 60 minutes, or empty.')
   })
 
+  it('keeps every notice outside the disabled fields while the policy is off, linked to its field', async () => {
+    get.mockImplementation((path) => Promise.resolve(path === '/api/v1/settings/desktop' ? { data: { ...settings, enabled: false }, response: { status: 200 } } : { error: { code: 'not_found' }, response: { status: 404 } }))
+    await mountSettings('org_admin')
+    const notice = document.getElementById('desktop-hide_user_list-notice')!
+    expect(notice.textContent).toContain('The user notices: the login screen asks for the user name')
+    expect(notice.closest('.v-input--disabled')).toBeNull()
+    expect(document.body.querySelector('[data-testid="desktop-hide_user_list"] input')!.hasAttribute('disabled')).toBe(true)
+    expect(document.body.querySelector('[aria-describedby="desktop-hide_user_list-notice"]')).not.toBeNull()
+  })
+
   it('is read-only for an auditor', async () => {
     await mountSettings('org_auditor')
     expect(el('save-desktop')).toBeNull()

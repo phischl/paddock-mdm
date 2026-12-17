@@ -11,6 +11,7 @@ import { vuetify } from '../plugins/vuetify'
 import ConfigSecrets from '../views/ConfigSecrets.vue'
 import { useSessionStore } from '../stores/session'
 import type { ConfigSecret } from '../api/client'
+import { nameContainsVisibleText } from './labelInName'
 
 const wifi: ConfigSecret = { id: 's1', name: 'office-wifi', version: 2, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-02T00:00:00Z' }
 
@@ -64,13 +65,13 @@ afterEach(() => {
   wrapper = null
 })
 
-async function mountPage(role: string): Promise<void> {
+async function mountPage(role: string, locale: 'en' | 'de' = 'en'): Promise<void> {
   const pinia = createPinia()
   setActivePinia(pinia)
   useSessionStore().me = { id: 'a', username: 'alice', display_name: 'Alice', role, locale: 'en', organization: null } as never
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/devices', name: 'devices', component: { render: () => null } }, { path: '/devices/:id', name: 'device', component: { render: () => null } }, { path: '/:p(.*)', component: { render: () => null } }] })
   await router.push('/settings/secrets')
-  wrapper = mount(Host, { global: { plugins: [createPortalI18n(), vuetify, router, pinia] }, attachTo: document.body })
+  wrapper = mount(Host, { global: { plugins: [createPortalI18n(locale), vuetify, router, pinia] }, attachTo: document.body })
   await flushPromises()
 }
 
@@ -94,7 +95,7 @@ describe('ConfigSecrets: a value is entered, never read (plan M22 decision 43)',
     mocks.replaceConfigSecretValue.mockResolvedValue(null)
     await mountPage('org_admin')
     expect(document.body.textContent).toContain('office-wifi')
-    byLabel('Replace the value of office-wifi')!.click()
+    byLabel('Replace value: office-wifi')!.click()
     await flushPromises()
     const value = document.body.querySelector<HTMLInputElement>('#secret-value')!
     expect(value.type).toBe('password')
@@ -172,10 +173,21 @@ describe('ConfigSecrets: a value is entered, never read (plan M22 decision 43)',
     expect(el('in-use')?.textContent).toContain('still named by a network profile')
   })
 
+  it('names each row action with its visible label first (WCAG 2.5.3), in both locales', async () => {
+    for (const locale of ['en', 'de'] as const) {
+      await mountPage('org_admin', locale)
+      const actions = [...document.body.querySelectorAll<HTMLElement>('[data-testid="secret-list"] button[aria-label]')]
+      expect(actions.length).toBeGreaterThanOrEqual(2)
+      for (const b of actions) expect(nameContainsVisibleText(b), b.getAttribute('aria-label') ?? '').toBe(true)
+      wrapper!.unmount()
+      wrapper = null
+    }
+  })
+
   it('offers no actions to an auditor', async () => {
     await mountPage('org_auditor')
     expect(el('create-secret')).toBeNull()
-    expect(byLabel('Replace the value of office-wifi')).toBeNull()
+    expect(byLabel('Replace value: office-wifi')).toBeNull()
     expect(byLabel('Delete office-wifi')).toBeNull()
   })
 })
