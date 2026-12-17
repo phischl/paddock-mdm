@@ -2,7 +2,7 @@ package compiler_test
 
 import (
 	"fmt"
-	"maps"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -11,27 +11,38 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/domain/statechange"
 )
 
-// leftOut are the agent_too_old and secrets_unsupported warnings of dev by resource: the code, and for agent_too_old
-// the required version after a slash.
-func (w *secretsWorld) leftOut(dev uuid.UUID) map[string]string {
+// leftOut are the agent_too_old and secrets_unsupported warnings of dev, one "resource code" entry per warning, sorted,
+// so a duplicate shows up; for agent_too_old the code is followed by the required version after a slash.
+func (w *secretsWorld) leftOut(dev uuid.UUID) []string {
 	w.t.Helper()
-	out := map[string]string{}
+	var out []string
 	for _, x := range w.warnings(dev) {
 		switch x.code {
 		case compiler.WarningAgentTooOld:
-			out[fmt.Sprint(x.params["resource"])] = x.code + "/" + fmt.Sprint(x.params["required_version"])
+			out = append(out, fmt.Sprint(x.params["resource"])+" "+x.code+"/"+fmt.Sprint(x.params["required_version"]))
 		case compiler.WarningSecretsUnsupported:
-			out[fmt.Sprint(x.params["resource_id"])] = x.code
+			out = append(out, fmt.Sprint(x.params["resource_id"])+" "+x.code)
 		}
 	}
+	slices.Sort(out)
 	return out
 }
 
-func (w *secretsWorld) eapWiFi(name string, ca uuid.UUID) uuid.UUID {
+// warned is the sorted leftOut entries for the resource-to-code pairs in want.
+func warned(want map[string]string) []string {
+	out := make([]string, 0, len(want))
+	for resource, code := range want {
+		out = append(out, resource+" "+code)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (w *secretsWorld) eapWiFi(name string, group any, ca uuid.UUID) uuid.UUID {
 	w.t.Helper()
 	id := uuid.Must(uuid.NewV7())
-	w.exec(`INSERT INTO network_wifi_profile (id, organization_id, name, ssid, security, eap)
-		VALUES ($1, $2, $3, 'Corp', 'wpa_eap', $4::jsonb)`, id, w.org, name,
+	w.exec(`INSERT INTO network_wifi_profile (id, organization_id, device_group_id, name, ssid, security, eap)
+		VALUES ($1, $2, $3, $4, 'Corp', 'wpa_eap', $5::jsonb)`, id, w.org, group, name,
 		fmt.Sprintf(`{"method":"peap","ca_certificate_id":%q,"domain_suffix_match":"radius.example.org"}`, ca.String()))
 	return id
 }
@@ -42,7 +53,7 @@ func (w *secretsWorld) enableDesktop() {
 	w.t.Cleanup(func() { w.exec("DELETE FROM organization_desktop_policy WHERE organization_id = $1", w.org) })
 }
 
-const required = compiler.WarningAgentTooOld + "/0.1.0-alpha.13"
+const tooOldAlpha13 = compiler.WarningAgentTooOld + "/0.1.0-alpha.13"
 
 // TestNetworkAgentTooOldWarnings is plan M22 decision 104: an agent older than alpha.13 gets one agent_too_old warning
 // for every network entry and the desktop policy it is left without, and none for an entry that names a secret, which
@@ -56,7 +67,7 @@ func TestNetworkAgentTooOldWarnings(t *testing.T) {
 		w.store(sid, 1, "marker-one")
 		ca := w.ca("corp-ca", nil)
 		psk := w.pskWiFi("office", nil, sid)
-		eap := w.eapWiFi("corp", ca)
+		eap := w.eapWiFi("corp", nil, ca)
 		plain := w.wireguard("plain", "10.20.0.0/22", nil)
 		withKey := w.wireguard("keyed", "10.30.0.0/22", nil)
 		w.exec("UPDATE network_wireguard_profile SET preshared_key_secret_id = $2 WHERE id = $1", withKey, sid)
@@ -68,10 +79,10 @@ func TestNetworkAgentTooOldWarnings(t *testing.T) {
 			t.Fatalf("the older agent got network %+v, desktop %+v, %d secrets", b.Network, b.Desktop, len(b.Secrets))
 		}
 		want := map[string]string{
-			"network:ca_certificate:" + ca.String(): required, wifiRes(eap): required, wireGuardRes(plain): required, "desktop": required,
+			"network:ca_certificate:" + ca.String(): tooOldAlpha13, wifiRes(eap): tooOldAlpha13, wireGuardRes(plain): tooOldAlpha13, "desktop": tooOldAlpha13,
 			wifiRes(psk): compiler.WarningSecretsUnsupported, wireGuardRes(withKey): compiler.WarningSecretsUnsupported,
 		}
-		if got := w.leftOut(old); !maps.Equal(got, want) {
+		if got := w.leftOut(old); !slices.Equal(got, warned(want)) {
 			t.Fatalf("older agent: %v, want %v", got, want)
 		}
 		if got := w.leftOut(current); len(got) != 0 {
@@ -85,18 +96,18 @@ func TestNetworkAgentTooOldWarnings(t *testing.T) {
 			add  func(w *secretsWorld) map[string]string
 		}{
 			{"wireguard without a preshared key", func(w *secretsWorld) map[string]string {
-				return map[string]string{wireGuardRes(w.wireguard("plain", "10.20.0.0/22", nil)): required}
+				return map[string]string{wireGuardRes(w.wireguard("plain", "10.20.0.0/22", nil)): tooOldAlpha13}
 			}},
 			{"eap wifi with its CA", func(w *secretsWorld) map[string]string {
 				ca := w.ca("corp-ca", nil)
-				return map[string]string{wifiRes(w.eapWiFi("corp", ca)): required, "network:ca_certificate:" + ca.String(): required}
+				return map[string]string{wifiRes(w.eapWiFi("corp", nil, ca)): tooOldAlpha13, "network:ca_certificate:" + ca.String(): tooOldAlpha13}
 			}},
 			{"ca certificate", func(w *secretsWorld) map[string]string {
-				return map[string]string{"network:ca_certificate:" + w.ca("corp-ca", nil).String(): required}
+				return map[string]string{"network:ca_certificate:" + w.ca("corp-ca", nil).String(): tooOldAlpha13}
 			}},
 			{"desktop policy", func(w *secretsWorld) map[string]string {
 				w.enableDesktop()
-				return map[string]string{"desktop": required}
+				return map[string]string{"desktop": tooOldAlpha13}
 			}},
 			{"profile with a secret", func(w *secretsWorld) map[string]string {
 				sid := uuid.New()
@@ -109,13 +120,28 @@ func TestNetworkAgentTooOldWarnings(t *testing.T) {
 				want := tc.add(w)
 				old, _ := w.keyedDevice("0.1.0-alpha.12")
 				w.mustCompile(statechange.ScopeOrg, w.org)
-				if got := w.leftOut(old); !maps.Equal(got, want) {
+				if got := w.leftOut(old); !slices.Equal(got, warned(want)) {
 					t.Fatalf("got %v, want %v", got, want)
 				}
 				if got := w.leftOut(w.deviceWithAgent(compiler.SecretsAgent)); len(got) != 0 {
 					t.Fatalf("current agent: %v", got)
 				}
 			})
+		}
+	})
+
+	// The group's definition shadows the organization's of the same name, which a current agent would not get either.
+	t.Run("shadowed wifi profile", func(t *testing.T) {
+		w := newNetworkWorld(t)
+		ca := w.ca("corp-ca", nil)
+		w.eapWiFi("corp", nil, ca)
+		winner := w.eapWiFi("corp", w.g1, ca)
+		old, _ := w.keyedDevice("0.1.0-alpha.12")
+		w.join(old, w.g1)
+		w.mustCompile(statechange.ScopeOrg, w.org)
+		want := map[string]string{wifiRes(winner): tooOldAlpha13, "network:ca_certificate:" + ca.String(): tooOldAlpha13}
+		if got := w.leftOut(old); !slices.Equal(got, warned(want)) {
+			t.Fatalf("got %v, want %v", got, warned(want))
 		}
 	})
 
