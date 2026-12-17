@@ -295,6 +295,7 @@ test: ## Unit and integration tests (requires Docker)
 	bash $(COMPOSE_DIR)/scripts/rustfs-policy-removal_test.sh
 	bash $(COMPOSE_DIR)/scripts/offboard-prune_test.sh
 	bash $(COMPOSE_DIR)/scripts/bundles-prune_test.sh
+	bash $(COMPOSE_DIR)/scripts/rustfs-backup-purge_test.sh
 	bash $(COMPOSE_DIR)/scripts/rustfs-offboard_test.sh
 	bash $(COMPOSE_DIR)/scripts/rustfs-compiler-prune_test.sh
 	bash $(COMPOSE_DIR)/scripts/gen-secrets-upgrade_test.sh
