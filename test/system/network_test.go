@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -153,10 +154,16 @@ func (g *netGate) profiles(t *testing.T) netWorld {
 		t.Errorf("EAP profile %s: 802-1x.identity %q, want %q", w.eap, got, eapIdentityUnset)
 	}
 	// NetworkManager 1.46 and 1.54 log a refused keyfile as "failure to load" (measured for Amendment 2026-12-17 d), not
-	// as the plan's "failed to load"; both are matched, and so is the audit line of the refused load.
-	if out := g.MustRoot("journalctl -u NetworkManager --since @" + strconv.FormatInt(since, 10) + " --no-pager -o cat | " +
-		`grep -E 'fail(ure|ed) to load|op="connections-load".*result="fail"' | grep -F '` + keyfileDir + `/paddock-' || true`); out != "" {
-		t.Errorf("NetworkManager refused a Paddock keyfile since the case started:\n%s", out)
+	// as the plan's "failed to load"; both are matched, and so is the audit line of the refused load. The agent's
+	// `nmcli connection reload` is the positive control: without its audit line the window proves nothing.
+	journal := g.MustRoot("journalctl -u NetworkManager --since @" + strconv.FormatInt(since, 10) + " --no-pager -o cat")
+	if !strings.Contains(journal, `op="connections-reload"`) {
+		t.Errorf("NetworkManager's journal since the case started has no connections-reload audit line; the refused-keyfile check saw nothing")
+	}
+	for _, line := range strings.Split(journal, "\n") {
+		if strings.Contains(line, keyfileDir+"/paddock-") && refusedLoad.MatchString(line) {
+			t.Errorf("NetworkManager refused a Paddock keyfile since the case started: %s", line)
+		}
 	}
 	caFile := caDir + "/net-" + w.caName + ".crt"
 	pemLine := strings.Split(w.ca.CAPEM, "\n")[1]
@@ -223,30 +230,50 @@ hostapd -B -P "$dir/hostapd.pid" "$dir/hostapd.conf" >/dev/null
 echo "$ap"
 `), "bash -s -- "+dir)
 	t.Logf("%s: access point on %s", g.Name, ap)
-	Until(t, g.Name+": SSID "+w.eapSSID+" visible", 2*time.Minute, 5*time.Second, nil, func() bool {
-		return strings.Contains(g.MustRoot("nmcli device wifi rescan >/dev/null 2>&1; nmcli -t -f SSID device wifi list 2>/dev/null || true"), w.eapSSID)
-	})
-
 	conn := "paddock-" + w.eap
 	keyfile := keyfileDir + "/" + conn + ".nmconnection"
 	uuid := g.MustRoot("nmcli -g connection.uuid connection show " + conn)
 	netplanFile := netplanDir + "/90-NM-" + uuid + ".yaml"
-	runGlob := nmRunDir + "/netplan-NM-" + uuid + "-*.nmconnection"
+	// Step (iv) and the clean-up of a stopped case: the later cases need a managed connection and no access point.
+	restore := "nmcli connection down " + conn + " >/dev/null 2>&1; " +
+		"if [ -f " + dir + "/hostapd.pid ]; then kill \"$(cat " + dir + "/hostapd.pid)\" 2>/dev/null; rm -f " + dir + "/hostapd.pid; fi; " +
+		"rm -f " + netplanFile + " " + nmRunDir + "/netplan-NM-" + uuid + "-*.nmconnection; nmcli connection reload"
+	t.Cleanup(func() {
+		if out, err := g.SSH(context.Background(), nil, "sudo sh -c "+shellQuote(restore)); err != nil {
+			t.Errorf("%s: clean-up of the EAP case: %v: %s", g.Name, err, out)
+		}
+	})
+	Until(t, g.Name+": SSID "+w.eapSSID+" visible", 2*time.Minute, 5*time.Second, nil, func() bool {
+		return strings.Contains(g.MustRoot("nmcli device wifi rescan >/dev/null 2>&1; nmcli -t -f SSID device wifi list 2>/dev/null || true"), w.eapSSID)
+	})
+
 	filename := func() string {
 		return g.MustRoot("nmcli -t -f NAME,FILENAME connection show | sed -n 's/^" + conn + ":\\(.*\\)$/\\1/p'")
 	}
+	// A network drift of the profiles case still in the agent's spool would otherwise count as this case's.
+	g.auditBarrier(t)
 	drift := g.networkDrift()
 
-	// (i) The user's edit.
-	g.MustRoot("nmcli connection modify " + conn + " 802-1x.identity gate-user")
+	// (i) The user's edit. The simulated access point answers no DHCP and sends no router advertisement, so with
+	// method auto the activation would fail at the IP step and read as the product's stop condition. Link-local
+	// needs no server; it is part of the same edit, which moves the connection to the user's copy anyway, so it
+	// leaves Paddock's keyfile and the expectations on it untouched.
+	g.MustRoot("nmcli connection modify " + conn + " 802-1x.identity gate-user ipv4.method link-local ipv6.method link-local")
 	if !g.exists(netplanFile) || !strings.HasPrefix(filename(), nmRunDir+"/netplan-NM-"+uuid+"-") {
 		t.Fatalf("stop condition (Amendment 2026-12-17 d, fact 2): the edit did not move %s to NetworkManager's netplan copy "+
 			"(%s exists: %v, FILENAME %q); report to the architect", conn, netplanFile, g.exists(netplanFile), filename())
 	}
 	// (ii) Connect with the password alone.
+	upAt := g.vmNow(t)
 	if out, err := g.SSH(t.Context(), nil, "sudo nmcli --wait 90 connection up "+conn+" passwd-file "+dir+"/eap.pass"); err != nil {
+		states := g.MustRoot("journalctl -u NetworkManager --since @" + strconv.FormatInt(upAt, 10) +
+			" --no-pager -o cat | grep -E 'state change: .* -> failed|supplicant|ip-config' | tail -n 40 || true")
+		if activationIPFailure(states) {
+			t.Fatalf("harness failure, not a product stop condition: %s authenticated but its IP configuration failed: %v: %s\n%s",
+				conn, err, out, states)
+		}
 		t.Fatalf("stop condition (Amendment 2026-12-17 d, §11 (2)): %s does not come up with the user's identity and the password alone; "+
-			"report to the architect: %v: %s", conn, err, out)
+			"report to the architect: %v: %s\n%s", conn, err, out, states)
 	}
 	// (iii) Two drift passes put Paddock's keyfile back; the netplan copy stays in use.
 	WaitLogged(t, "two drift passes of 30 s after the user's edit and connection", 75*time.Second)
@@ -273,12 +300,29 @@ echo "$ap"
 	}
 
 	// (iv) Clean-up, so that the later cases see a managed connection (fact 3, the runbook's remedy).
-	g.MustRoot("nmcli connection down " + conn + " >/dev/null; kill \"$(cat " + dir + "/hostapd.pid)\"; " +
-		"rm -f " + netplanFile + " " + runGlob + " && nmcli connection reload")
+	g.MustRoot(restore)
 	if got, file := g.MustRoot("nmcli -g 802-1x.identity connection show "+conn), filename(); got != eapIdentityUnset || file != keyfile {
 		t.Fatalf("stop condition (Amendment 2026-12-17 d, fact 3): after removing the netplan copy %s has identity %q and FILENAME %q, "+
 			"want %q from %s; report to the architect", conn, got, file, eapIdentityUnset, keyfile)
 	}
+}
+
+// refusedLoad matches NetworkManager's journal lines of a keyfile it refused to load.
+var refusedLoad = regexp.MustCompile(`fail(ure|ed) to load|op="connections-load".*result="fail"`)
+
+// activationIPFailure reports whether NetworkManager's device state lines show an activation that failed at or after
+// the IP configuration (authentication passed), as opposed to one that failed while authenticating.
+func activationIPFailure(states string) bool {
+	for _, line := range strings.Split(states, "\n") {
+		if !strings.Contains(line, "-> failed") {
+			continue
+		}
+		if strings.Contains(line, "state change: ip-config -> failed") || strings.Contains(line, "state change: ip-check -> failed") ||
+			strings.Contains(line, "reason 'ip-config-unavailable'") {
+			return true
+		}
+	}
+	return false
 }
 
 // rotateUp requests a new key for the device while the profile's tunnel is up (plan M22 decision 99): the running

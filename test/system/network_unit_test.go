@@ -45,3 +45,34 @@ func TestWireGuardKeysUnit(t *testing.T) {
 		t.Fatalf("fingerprint %q", fingerprint(public))
 	}
 }
+
+// TestEAPActivationFailureUnit: the EAP case tells a failed IP configuration (a harness failure: the simulated access
+// point serves no addresses) from a failed authentication (the amendment's stop condition), and the refused-keyfile
+// pattern matches NetworkManager's measured wording.
+func TestEAPActivationFailureUnit(t *testing.T) {
+	for _, c := range []struct {
+		states string
+		ip     bool
+	}{
+		{"device (wlan1): state change: ip-config -> failed (reason 'ip-config-unavailable', managed-type: 'full')", true},
+		{"device (wlan1): state change: ip-check -> failed (reason 'ip-config-unavailable', managed-type: 'full')", true},
+		{"device (wlan1): state change: config -> failed (reason 'supplicant-timeout', managed-type: 'full')", false},
+		{"device (wlan1): state change: need-auth -> failed (reason 'no-secrets', managed-type: 'full')", false},
+		{"device (wlan1): supplicant interface state: associating -> disconnected", false},
+		{"", false},
+	} {
+		if got := activationIPFailure(c.states); got != c.ip {
+			t.Errorf("activationIPFailure(%q) = %v, want %v", c.states, got, c.ip)
+		}
+	}
+	for line, want := range map[string]bool{
+		`settings: load: failure to load "/etc/NetworkManager/system-connections/paddock-x.nmconnection": invalid connection`:            true,
+		`audit: op="connections-load" args="/etc/NetworkManager/system-connections/paddock-x.nmconnection" pid=1 uid=0 result="fail"`:    true,
+		`audit: op="connections-load" args="/etc/NetworkManager/system-connections/paddock-x.nmconnection" pid=1 uid=0 result="success"`: false,
+		`audit: op="connections-reload" pid=1 uid=0 result="success"`:                                                                    false,
+	} {
+		if got := refusedLoad.MatchString(line); got != want {
+			t.Errorf("refusedLoad(%q) = %v, want %v", line, got, want)
+		}
+	}
+}
