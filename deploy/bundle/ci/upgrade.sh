@@ -16,7 +16,8 @@
 #       nothing else but removing paddock-escrow-read, and a second run of it changes nothing (snapshots of
 #       assert-buckets.sh, checksums only);
 #    5  probes: the hosts, the hardening, every seeded object with its ID, the audit count, the chain verification, the
-#       API token, the escrowed password revealed with a step-up, the old device's check-in and events, a new device;
+#       API token, the escrowed password revealed with a step-up, the old device's check-in and events, its agent_too_old
+#       warnings for a CA certificate, a Wi-Fi and a WireGuard profile without a secret (M22 decision 104), a new device;
 #    6  ./paddock rollback --yes on the control plane (the backup key on stdin), then on the audit host (the
 #       candidate's audit writer reads what the previous control plane sends, never the other way round);
 #    7  probes on the previous release: the pre-upgrade set;
@@ -256,6 +257,12 @@ config_secrets_key_present() {
   echo "config-secrets key and policies present"
 }
 
+# old_agent_warned: the device of the previous release, which the probe's CA certificate, Wi-Fi and WireGuard profiles
+# (without a secret) apply to, got its bundle without the network section and one agent_too_old compile warning for
+# each of them (plan M22 decision 104). The previous release's simulator decodes a bundle with its own schema, so the
+# warnings are the evidence that the section was left out.
+old_agent_warned() { probe_env "$UPGRADEPROBE" network-warnings --state "$W/seed"; }
+
 # compiler_acl_current: the candidate's Valkey enforces its own ACL (PDK-1328a). The entrypoint renders the ACL only at
 # container start, so a container that was not recreated keeps the previous release's rules and the new time-ticket
 # commands fail with NOPERM. The probes touch keys that do not exist: an absent key answers nil, empty or 0, anything
@@ -494,9 +501,10 @@ upgraded_probes() {
     echo "upgrade: the escrow reveal is skipped (UPGRADE_SKIP_REVEAL=1); it must run before a release tag" >&2
     annotate warning "escrow reveal skipped (UPGRADE_SKIP_REVEAL=1)"
   fi
-  seeded "$3" --touch "$4" "${reveal[@]}"
+  seeded "$3" --touch "$4" --network "${reveal[@]}"
   step "$1.3 $2: the device of v$prev_version"
   device_checks_in "$W/bin/upgradesim-prev" "$4"
+  old_agent_warned
   step "$1.4 $2: a device of the candidate"
   probe_env "$W/bin/upgradesim" enroll --state "$W/seed/device-candidate.json" --hostname ci-upgrade-candidate \
     <"$W/seed/enroll.json"

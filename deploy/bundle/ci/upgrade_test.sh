@@ -384,6 +384,17 @@ if out="$(lib_cs 'PASS  postgres: connection budget' 2>&1)"; then failed "a chec
 fi
 rm "$work/w/init.json"
 
+# --- old_agent_warned -----------------------------------------------------------------------------------------------
+# Steps 5 and 9 (PDK-1192): the previous release's device must have one agent_too_old warning per network profile; the
+# helper runs the probe's network-warnings against the seed and fails with the probe's verdict.
+mkdir -p "$work/w/seed"
+if out="$(lib eval 'probe_env() { shift; [[ "$*" == "network-warnings --state $W/seed" ]]; }; UPGRADEPROBE=x; old_agent_warned' 2>&1)"; then
+  pass "the old agent's warnings are probed in the seed's state"
+else failed "old_agent_warned: $out"; fi
+if out="$(lib eval 'probe_env() { return 1; }; UPGRADEPROBE=x; old_agent_warned' 2>&1)"; then failed "a failing probe passes: $out"; else
+  pass "a missing agent_too_old warning fails"
+fi
+
 # --- compiler_acl_current -------------------------------------------------------------------------------------------
 # lib_acl <reply>: the three probes against a stubbed Valkey that answers <reply> to every command.
 lib_acl() {
