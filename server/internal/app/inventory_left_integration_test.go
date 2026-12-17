@@ -134,7 +134,8 @@ func TestRemoveLeftInventoryHost(t *testing.T) {
 		t.Fatal("refused: no error")
 	}
 	if n := h.count(t, `SELECT count(*) FROM device_inventory_left_host WHERE host_id = $1 AND attempted_at IS NOT NULL
-		AND removed_at IS NULL`, string(refused.Host)); n != 1 || len(actions(refused.Host)) != 1 || actions(refused.Host)[0]["outcome"] != "failure" {
+		AND removed_at IS NULL`, string(refused.Host)); n != 1 || len(actions(refused.Host)) != 1 || actions(refused.Host)[0]["outcome"] != "failure" ||
+		actions(refused.Host)[0]["fleet_ref_invalid"] != nil {
 		t.Fatalf("refused: %v", actions(refused.Host))
 	}
 
@@ -159,6 +160,28 @@ func TestRemoveLeftInventoryHost(t *testing.T) {
 	}
 	if admin.calls != calls || len(actions(used.Host)) != 0 || len(h.left(t, dev)) != 3 {
 		t.Fatalf("in use: %d calls, actions %v, rows %v", admin.calls-calls, actions(used.Host), h.left(t, dev))
+	}
+
+	// Plan M17 amendment 2026-12-17 ad: a reference that names no Fleet host ends the reservation as a success.
+	// device_inventory_left_host only stores digits; a leading zero is a reference the Fleet adapter refuses like "pc-1".
+	invalid := inventory.LeftHost{DeviceID: dev, OrganizationID: org, Host: ports.HostRef("0" + hostID()),
+		Reason: inventory.LeftRelisted, Hostname: "h", LeftAt: time.Now().UTC().Truncate(time.Microsecond)}
+	if _, err := h.super.Exec(ctx, `INSERT INTO device_inventory_left_host (device_id, organization_id, host_id, reason, left_at)
+		VALUES ($1, $2, $3, $4, $5)`, dev, org, string(invalid.Host), invalid.Reason, invalid.LeftAt); err != nil {
+		t.Fatal(err)
+	}
+	admin.failing[invalid.Host] = fleetRefInvalid(invalid.Host)
+	if got, err := h.sync.RemoveLeftInventoryHost(systemCtx(org), invalid, admin); err != nil || got != app.LeftHostRefInvalid {
+		t.Fatalf("invalid reference: %v %v", got, err)
+	}
+	want = map[string]any{"hostname": "h", "fleet_host": string(invalid.Host), "reason": "relisted", "fleet_host_deleted": false,
+		"fleet_ref_invalid": true, "left_at": audit.Timestamp(invalid.LeftAt).Format(time.RFC3339Nano), "outcome": "success"}
+	if got := actions(invalid.Host); len(got) != 1 || !maps.Equal(got[0], want) {
+		t.Fatalf("invalid reference: actions %v, want %v", got, want)
+	}
+	if n := h.count(t, `SELECT count(*) FROM device_inventory_left_host WHERE host_id = $1 AND removed_at IS NOT NULL
+		AND attempted_at IS NULL`, string(invalid.Host)); n != 1 {
+		t.Fatal("invalid reference: not marked removed without an attempt")
 	}
 }
 
