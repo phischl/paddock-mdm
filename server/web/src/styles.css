@@ -59,6 +59,9 @@ h3 { font-size: 13px; line-height: 18px; font-weight: 600; margin: 0; }
 .v-card { border: 1px solid var(--pd-border); }
 
 .form { display: flex; flex-direction: column; gap: 0.5rem; }
+/* A Vuetify input has flex: 1 1 auto, so in the full-height sheet every field grew to fill it (328 px per select, 664 px for one field) and hid the option menu. */
+.list-filter-sheet-body { flex: 1 1 auto; overflow-y: auto; }
+.list-filter-sheet-body > .v-input { flex: 0 0 auto; }
 .form-error { color: var(--pd-status-critical-fg); font-weight: 600; }
 /* Wraps so that a long button label (German at 375 px) moves to its own line instead of pushing the others off-screen. */
 .form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; margin-top: 0.5rem; }
