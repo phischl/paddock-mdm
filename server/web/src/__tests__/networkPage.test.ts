@@ -94,6 +94,7 @@ async function mountPage(role: string, tab?: string): Promise<void> {
     routes: [
       { path: '/network', name: 'network', component: Network },
       { path: '/network/wireguard/:id', name: 'network-wireguard', component: { render: () => null } },
+      { path: '/devices', name: 'devices', component: { render: () => null } },
       { path: '/devices/:id', name: 'device', component: { render: () => null } },
     ],
   })
@@ -163,6 +164,7 @@ describe('Network page (plan M22 decision 43)', () => {
     expect(mocks.blockingDevices).toHaveBeenCalledWith({ ca_certificate_id: 'c1' })
     expect(el('in-use')?.textContent).toContain('corp-ca is still in the published configuration of one device')
     expect(el('in-use')?.querySelector('a[href="/devices/d1"]')?.textContent).toContain('lap-1')
+    expect(el('in-use-all')?.getAttribute('href')).toBe('/devices?ca_certificate_id=c1')
   })
 
   it('creates an inline secret first and names it in the Wi-Fi profile', async () => {
@@ -204,5 +206,7 @@ describe('Network page (plan M22 decision 43)', () => {
     await mountPage('org_admin', 'wifi')
     expect(el('network-reenter')?.textContent).toContain('enter it again')
     expect(document.body.querySelector<HTMLInputElement>('#wifi-name')!.value).toBe('guest')
+    expect(document.body.querySelector<HTMLInputElement>('#wifi-psk-name')!.value).toBe('guest-psk')
+    expect(document.body.querySelector<HTMLInputElement>('#wifi-psk-value')!.value).toBe('')
   })
 })

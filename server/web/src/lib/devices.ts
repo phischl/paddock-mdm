@@ -54,6 +54,17 @@ export function groupFilter(groups: { id: string; name: string }[]): ListFilter 
   return { kind: 'enum', key: 'device_group_id', label: 'devices.group', options: groups.map((g) => ({ value: g.id, title: g.name })) }
 }
 
+/**
+ * The filters of the devices that keep a configuration secret or a CA certificate from being deleted (plan M22
+ * decisions 89 and 89a); the in-use alert links to them. Options are the items, so the chip names the item.
+ */
+export function configSecretFilter(secrets: { id: string; name: string }[]): ListFilter {
+  return { kind: 'enum', key: 'config_secret_id', label: 'devices.secretFilter', single: true, options: secrets.map((s) => ({ value: s.id, title: s.name })) }
+}
+export function caCertificateFilter(cas: { id: string; name: string }[]): ListFilter {
+  return { kind: 'enum', key: 'ca_certificate_id', label: 'devices.caFilter', single: true, options: cas.map((c) => ({ value: c.id, title: c.name })) }
+}
+
 /** The owner filter of the device list (plan M8d decision 5); options are the organization's users. */
 export function ownerFilter(users: { id: string; username: string }[]): ListFilter {
   return { kind: 'enum', key: 'owner_id', label: 'devices.ownerFilter', options: users.map((u) => ({ value: u.id, title: u.username })) }
@@ -78,6 +89,8 @@ export async function listDevices(p: ListParams): Promise<Page<Device>> {
           component_outdated: ((p.component_outdated as string[] | undefined) ?? [])[0] === 'true' ? true : undefined,
           enrollment_method: p.enrollment_method as EnrollmentMethod[], config_mode: p.config_mode as ConfigMode[],
           reboot_pending: ((p.reboot_pending as string[] | undefined) ?? [])[0] === 'true' ? true : undefined,
+          config_secret_id: ((p.config_secret_id as string[] | undefined) ?? [])[0],
+          ca_certificate_id: ((p.ca_certificate_id as string[] | undefined) ?? [])[0],
         },
       },
     }),

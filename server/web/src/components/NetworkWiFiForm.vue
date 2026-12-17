@@ -18,10 +18,12 @@ const props = withDefaults(
     caCertificates: NetworkCACertificate[]
     initial?: NetworkWiFiProfileWrite | null
     existing?: boolean
+    /** The name of a new secret typed before a step-up; its value is never kept, so it is asked again. */
+    newSecretName?: string
     problem?: RequestProblem | null
     pending?: boolean
   }>(),
-  { initial: null, existing: false, problem: null, pending: false },
+  { initial: null, existing: false, newSecretName: '', problem: null, pending: false },
 )
 const emit = defineEmits<{ submit: [draft: ProfileDraft<NetworkWiFiProfileWrite>]; cancel: [] }>()
 const { t } = useI18n()
@@ -33,7 +35,9 @@ const ssid = ref(props.initial?.ssid ?? '')
 const hidden = ref(props.initial?.hidden ?? false)
 const autoconnect = ref(props.initial?.autoconnect ?? true)
 const security = ref<'wpa_psk' | 'wpa_eap'>(props.initial?.security ?? 'wpa_psk')
-const psk = ref<SecretChoice>({ mode: 'existing', id: props.initial?.psk_secret_id ?? null })
+const psk = ref<SecretChoice>(
+  props.newSecretName ? { mode: 'new', name: props.newSecretName, value: '' } : { mode: 'existing', id: props.initial?.psk_secret_id ?? null },
+)
 const eap = ref<NetworkEAP>({
   method: props.initial?.eap?.method ?? 'peap',
   ca_certificate_id: props.initial?.eap?.ca_certificate_id ?? '',

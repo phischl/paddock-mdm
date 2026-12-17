@@ -10,9 +10,8 @@ import { createPortalI18n } from '../i18n'
 import { vuetify } from '../plugins/vuetify'
 import NetworkWireGuardDetail from '../views/NetworkWireGuardDetail.vue'
 import { useSessionStore } from '../stores/session'
-import type { NetworkWireGuardDevicePeer, NetworkWireGuardProfile, RevocationRequest } from '../api/client'
+import type { NetworkWireGuardDevicePeer, NetworkWireGuardProfile } from '../api/client'
 import type { ListParams } from '../lib/listQuery'
-import { reinstateBlockedReason } from '../lib/network'
 
 const profile: NetworkWireGuardProfile = {
   id: 'g1', name: 'office-vpn', device_group_id: null, address_pool: '10.99.0.0/24', dns: [], autoconnect: false,
@@ -30,7 +29,6 @@ const mocks = vi.hoisted(() => ({
   peers: vi.fn(),
   runPeerAction: vi.fn(),
   rotateAllKeys: vi.fn(),
-  deviceRevocations: vi.fn(),
   startStepUp: vi.fn(),
   resumeStepUp: vi.fn(),
 }))
@@ -41,7 +39,6 @@ vi.mock('../lib/network', async (original) => ({
   listWireGuardPeers: () => (p: ListParams) => mocks.peers(p),
   runPeerAction: mocks.runPeerAction,
   rotateAllKeys: mocks.rotateAllKeys,
-  deviceRevocations: mocks.deviceRevocations,
 }))
 vi.mock('../lib/stepUp', async (original) => ({
   ...(await original<typeof import('../lib/stepUp')>()),
@@ -74,7 +71,6 @@ beforeEach(() => {
   vi.resetAllMocks()
   mocks.resumeStepUp.mockReturnValue(null)
   mocks.getWireGuardProfile.mockResolvedValue(profile)
-  mocks.deviceRevocations.mockResolvedValue([])
   servePeers([peer({})])
 })
 
@@ -162,18 +158,23 @@ describe('WireGuard detail: the peers (plan M22 decisions 52, 54 and 98)', () =>
     expect(byLabel('Reinstate lap-1')).toBeNull()
   })
 
-  it('disables Reinstate of a revoked peer with the reason while its request is open, and enables it after a finished Lock', async () => {
+  it('disables Reinstate of a revoked peer with the reason while a Lock or Destroy blocks the device, without extra requests', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
     servePeers([peer({ status: 'revoked', blocking_revocation_id: 'r1', admin_revoked_reason: 'stolen' })])
-    mocks.deviceRevocations.mockResolvedValue([{ id: 'r1', action: 'lock', status: 'approved' }])
     await mountPage()
     expect((byLabel('Reinstate lap-1') as HTMLButtonElement).disabled).toBe(true)
-    expect(el('reinstate-blocked')!.textContent).toContain('still under way')
+    const reason = el('reinstate-blocked')!
+    expect(reason.textContent).toContain('a Lock or Destroy request blocks this device')
+    expect(reason.querySelector('a')!.getAttribute('href')).toBe('/devices/d1')
     expect(byLabel('Revoke lap-1')).toBeNull()
+    expect(fetchSpy).not.toHaveBeenCalled()
+    fetchSpy.mockRestore()
 
     wrapper!.unmount()
-    mocks.deviceRevocations.mockResolvedValue([{ id: 'r1', action: 'lock', status: 'confirmed' }])
+    servePeers([peer({ status: 'revoked', admin_revoked_reason: 'stolen' })])
     await mountPage()
     expect((byLabel('Reinstate lap-1') as HTMLButtonElement).disabled).toBe(false)
+    expect(el('reinstate-blocked')).toBeNull()
   })
 
   it('revokes only after the typed hostname and a reason', async () => {
@@ -237,15 +238,5 @@ describe('WireGuard detail: the peers (plan M22 decisions 52, 54 and 98)', () =>
       wrapper!.unmount()
       wrapper = null
     }
-  })
-})
-
-describe('reinstateBlockedReason', () => {
-  const req = (action: RevocationRequest['action'], status: RevocationRequest['status']) => ({ action, status })
-  it('holds Reinstate while a request is under way or a Destroy is confirmed', () => {
-    for (const s of ['requested', 'approved', 'issued', 'delivered'] as const) expect(reinstateBlockedReason(req('lock', s))).toBe('network.peers.reinstateBlocked.open')
-    expect(reinstateBlockedReason(req('destroy', 'confirmed'))).toBe('network.peers.reinstateBlocked.destroyed')
-    for (const s of ['confirmed', 'rejected', 'failed', 'expired'] as const) expect(reinstateBlockedReason(req('lock', s))).toBe('')
-    expect(reinstateBlockedReason(null)).toBe('')
   })
 })

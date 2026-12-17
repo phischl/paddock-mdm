@@ -6,13 +6,12 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import DataList from '../components/DataList.vue'
 import StatusChip from '../components/StatusChip.vue'
 import TimeCell from '../components/TimeCell.vue'
-import type { NetworkWireGuardDevicePeer, NetworkWireGuardPeerStatus, NetworkWireGuardProfile, RevocationRequest } from '../api/client'
+import type { NetworkWireGuardDevicePeer, NetworkWireGuardPeerStatus, NetworkWireGuardProfile } from '../api/client'
 import { useConfirm } from '../composables/useConfirm'
 import { formatDateTime } from '../lib/format'
-import type { ListColumn, ListParams, Page } from '../lib/listQuery'
+import type { ListColumn } from '../lib/listQuery'
 import {
-  deviceRevocations, getWireGuardProfile, listWireGuardPeers, peersExportPath, peerStatusFilter, reinstateBlockedReason, rotateAllKeys,
-  runPeerAction, type PeerAction,
+  getWireGuardProfile, listWireGuardPeers, peersExportPath, peerStatusFilter, rotateAllKeys, runPeerAction, type PeerAction,
 } from '../lib/network'
 import { useProblemText } from '../lib/problems'
 import type { Status } from '../lib/status'
@@ -39,8 +38,6 @@ const loadProblem = ref('')
 const pageProblem = ref('')
 const notice = ref('')
 const list = ref<{ reload: () => Promise<void> } | null>(null)
-/** The blocking Lock or Destroy requests of revoked peers, by request ID, to say why Reinstate waits. */
-const blocking = ref<Record<string, Pick<RevocationRequest, 'action' | 'status'>>>({})
 const rotating = ref<NetworkWireGuardDevicePeer | null>(null)
 const immediate = ref(false)
 
@@ -66,21 +63,15 @@ async function load(): Promise<void> {
   else profile.value = p
 }
 
-/** The page of peers; for an administrator also the requests that hold a revoked peer's Reinstate. */
-async function fetchPeers(p: ListParams): Promise<Page<NetworkWireGuardDevicePeer>> {
-  const page = await listWireGuardPeers(id.value)(p)
-  if (session.canDelete) {
-    const wanted = page.items.filter((x) => x.status === 'revoked' && x.blocking_revocation_id && !blocking.value[x.blocking_revocation_id])
-    const found = await Promise.all(wanted.map((x) => deviceRevocations(x.device_id)))
-    const next = { ...blocking.value }
-    for (const reqs of found) for (const r of reqs) next[r.id] = { action: r.action, status: r.status }
-    blocking.value = next
-  }
-  return page
-}
+const fetchPeers = computed(() => listWireGuardPeers(id.value))
 
+/**
+ * Why Reinstate of a revoked peer waits, or '': while a Lock or Destroy blocks the device, a reinstated peer would stay
+ * blocked (plan M22 decision 98), so the way back is Reinstate VPN access on the device, which the server refuses while
+ * the request is under way or after a confirmed Destroy.
+ */
 function reinstateReason(peer: NetworkWireGuardDevicePeer): string {
-  return peer.blocking_revocation_id ? reinstateBlockedReason(blocking.value[peer.blocking_revocation_id]) : ''
+  return peer.blocking_revocation_id ? 'network.peers.reinstateBlocked' : ''
 }
 
 function fingerprint(key: string | null): string {
@@ -319,7 +310,12 @@ onMounted(async () => {
                 v-if="reinstateReason(item)"
                 class="pd-type-caption"
                 data-testid="reinstate-blocked"
-              >{{ t(reinstateReason(item)) }}</span>
+              >
+                {{ t(reinstateReason(item)) }}
+                <RouterLink :to="{ name: 'device', params: { id: item.device_id } }">
+                  {{ t('network.peers.deviceReinstate') }}
+                </RouterLink>
+              </span>
             </template>
             <template v-else>
               <RouterLink

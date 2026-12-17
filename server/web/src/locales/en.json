@@ -1050,6 +1050,10 @@
     "back": "Go to the start page"
   },
   "devices": {
+    "carriesSecret": "Devices whose configuration still names the secret {name}",
+    "carriesCA": "Devices whose configuration still carries the CA certificate {name}",
+    "secretFilter": "Configuration secret",
+    "caFilter": "CA certificate",
     "vpnBlock": {
       "blocked": "VPN access is blocked: a Lock or Destroy request of this device keeps it out of every WireGuard profile.",
       "action": "Reinstate VPN access",
@@ -4631,6 +4635,7 @@
     "autoconnect": "Connect automatically",
     "reenter": "Your identity is confirmed. Check the form and save again; a new secret's value is never kept while you confirm, so enter it again.",
     "inUse": {
+      "all": "Show all {count, plural, one {one device} other {{count, number} devices}}",
       "devices": "{name} is still in the published configuration of {count, plural, one {one device} other {{count, number} devices}}:",
       "more": "and {count, number} more",
       "wayOut": "These devices keep a network profile in its earlier version because the current one cannot be sealed for them. Fix those devices (their encryption key or agent), or remove the profile or take the devices out of its audience. Replacing a value stays possible meanwhile."
@@ -4736,6 +4741,7 @@
       "pull": "The gateway fetches the list from this URL with an auditor API token:"
     },
     "peers": {
+      "reinstateBlocked": "Waits: a Lock or Destroy request blocks this device. Reinstate its VPN access on the device first; a request still under way or a confirmed Destroy keeps it blocked.",
       "title": "Peers",
       "status": "Status",
       "statuses": {
@@ -4755,10 +4761,6 @@
       "deviceReinstate": "Reinstate VPN access on the device",
       "interruption": "The device's tunnel is interrupted until the gateway fetched the new list.",
       "invalidState": "This is not possible for the peer in its current state. Reload the list.",
-      "reinstateBlocked": {
-        "open": "Waits: the Lock or Destroy request of this device is still under way.",
-        "destroyed": "Not possible: a Destroy was confirmed; the device returns only by a new enrollment."
-      },
       "rotatedAll": "{count, plural, one {One device was asked for a new key.} other {{count, number} devices were asked for a new key.}}",
       "done": {
         "revoke": "{hostname} was revoked.",

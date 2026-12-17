@@ -68,7 +68,7 @@ async function mountPage(role: string): Promise<void> {
   const pinia = createPinia()
   setActivePinia(pinia)
   useSessionStore().me = { id: 'a', username: 'alice', display_name: 'Alice', role, locale: 'en', organization: null } as never
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/devices/:id', name: 'device', component: { render: () => null } }, { path: '/:p(.*)', component: { render: () => null } }] })
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/devices', name: 'devices', component: { render: () => null } }, { path: '/devices/:id', name: 'device', component: { render: () => null } }, { path: '/:p(.*)', component: { render: () => null } }] })
   await router.push('/settings/secrets')
   wrapper = mount(Host, { global: { plugins: [createPortalI18n(), vuetify, router, pinia] }, attachTo: document.body })
   await flushPromises()
@@ -156,6 +156,7 @@ describe('ConfigSecrets: a value is entered, never read (plan M22 decision 43)',
     expect(alert.textContent).toContain('office-wifi is still in the published configuration of 12 devices')
     expect(alert.textContent).toContain('lap-1')
     expect(alert.textContent).toContain('and 10 more')
+    expect(el('in-use-all')?.getAttribute('href')).toBe('/devices?config_secret_id=s1')
     expect(alert.textContent).toContain('Fix those devices (their encryption key or agent)')
   })
 

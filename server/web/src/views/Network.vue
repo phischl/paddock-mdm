@@ -32,7 +32,8 @@ import { useSessionStore } from '../stores/session'
  */
 type Body = NetworkCACertificateWrite | NetworkWiFiProfileWrite | NetworkWireGuardProfileWrite
 type Item = NetworkCACertificate | NetworkWiFiProfile | NetworkWireGuardProfile
-interface PendingSave { kind: NetworkKind; id: string | null; body: Body; hadSecret: boolean }
+/** newSecretName: the name of an inline secret the step-up interrupted; never its value. */
+interface PendingSave { kind: NetworkKind; id: string | null; body: Body; newSecretName?: string }
 interface PendingDelete { kind: NetworkKind; id: string; name: string }
 const saveAction = 'network.save'
 const deleteAction = 'network.delete'
@@ -61,6 +62,7 @@ const editID = ref<string | null>(null)
 const initial = ref<Body | null>(null)
 const problem = ref<RequestProblem | null>(null)
 const reenter = ref(false)
+const newSecretName = ref('')
 const formKey = ref(0)
 const pageProblem = ref('')
 const inUse = ref<{ id: string; name: string } | null>(null)
@@ -129,7 +131,7 @@ async function loadChoices(k: NetworkKind): Promise<void> {
   caCertificates.value = c
 }
 
-async function openDialog(k: NetworkKind, id: string | null, body: Body | null, again = false): Promise<void> {
+async function openDialog(k: NetworkKind, id: string | null, body: Body | null, again = false, secretName = ''): Promise<void> {
   pageProblem.value = ''
   inUse.value = null
   await loadChoices(k)
@@ -138,6 +140,7 @@ async function openDialog(k: NetworkKind, id: string | null, body: Body | null, 
   initial.value = body
   problem.value = null
   reenter.value = again
+  newSecretName.value = secretName
   formKey.value++
   open.value = true
 }
@@ -150,7 +153,7 @@ async function save(draft: ProfileDraft<Body> | { body: Body; newSecret?: undefi
     const created = await createConfigSecret(draft.newSecret.name, draft.newSecret.value)
     if ('problem' in created) {
       if (created.problem === stepUpRequired) {
-        startStepUp(saveAction, 'list', { kind: k, id, body, hadSecret: true } satisfies PendingSave)
+        startStepUp(saveAction, 'list', { kind: k, id, body, newSecretName: draft.newSecret.name } satisfies PendingSave)
         return
       }
       problem.value = created.problem === 'name_taken' ? { problem: 'secret_name_taken' } : created
@@ -165,7 +168,7 @@ async function save(draft: ProfileDraft<Body> | { body: Body; newSecret?: undefi
   else if (k === 'wifi') res = await saveWiFiProfile(id, body as NetworkWiFiProfileWrite)
   else res = await saveWireGuardProfile(id, body as NetworkWireGuardProfileWrite)
   if (res?.problem === stepUpRequired) {
-    startStepUp(saveAction, 'list', { kind: k, id, body, hadSecret: false } satisfies PendingSave)
+    startStepUp(saveAction, 'list', { kind: k, id, body } satisfies PendingSave)
     return
   }
   if (res) {
@@ -173,6 +176,7 @@ async function save(draft: ProfileDraft<Body> | { body: Body; newSecret?: undefi
     if (draft.newSecret) {
       // The secret exists now: the form names it, so a second save does not create it again.
       initial.value = body
+      newSecretName.value = ''
       formKey.value++
     }
     return
@@ -213,7 +217,7 @@ onMounted(async () => {
   await router.replace(withoutStepUpParam())
   if (saved) {
     if (saved.failed) pageProblem.value = 'step_up_failed'
-    else await openDialog(saved.payload.kind, saved.payload.id, saved.payload.body, true)
+    else await openDialog(saved.payload.kind, saved.payload.id, saved.payload.body, true, saved.payload.newSecretName ?? '')
   } else if (del) {
     if (del.failed) pageProblem.value = 'step_up_failed'
     else await runDelete(del.payload)
@@ -379,6 +383,7 @@ const dialogTitle = computed(() => t(`network.${dialogKind.value}.${editID.value
             :secrets="secrets"
             :ca-certificates="caCertificates"
             :initial="wifiInitial"
+            :new-secret-name="newSecretName"
             :existing="editID !== null"
             :problem="problem?.problem === 'secret_name_taken' ? null : problem"
             :pending="pending"
@@ -391,6 +396,7 @@ const dialogTitle = computed(() => t(`network.${dialogKind.value}.${editID.value
             :groups="groups"
             :secrets="secrets"
             :initial="wgInitial"
+            :new-secret-name="newSecretName"
             :existing="editID !== null"
             :problem="problem?.problem === 'secret_name_taken' ? null : problem"
             :pending="pending"

@@ -18,10 +18,12 @@ const props = withDefaults(
     secrets: ConfigSecret[]
     initial?: NetworkWireGuardProfileWrite | null
     existing?: boolean
+    /** The name of a new secret typed before a step-up; its value is never kept, so it is asked again. */
+    newSecretName?: string
     problem?: RequestProblem | null
     pending?: boolean
   }>(),
-  { initial: null, existing: false, problem: null, pending: false },
+  { initial: null, existing: false, newSecretName: '', problem: null, pending: false },
 )
 const emit = defineEmits<{ submit: [draft: ProfileDraft<NetworkWireGuardProfileWrite>]; cancel: [] }>()
 const { t } = useI18n()
@@ -36,7 +38,11 @@ const publicKey = ref(props.initial?.peer.public_key ?? '')
 const endpoint = ref(props.initial?.peer.endpoint ?? '')
 const allowedIPs = ref((props.initial?.peer.allowed_ips ?? []).join('\n'))
 const keepalive = ref<number | string>(props.initial?.peer.persistent_keepalive ?? 0)
-const psk = ref<SecretChoice>({ mode: 'existing', id: props.initial?.peer.preshared_key_secret_id ?? null })
+const psk = ref<SecretChoice>(
+  props.newSecretName
+    ? { mode: 'new', name: props.newSecretName, value: '' }
+    : { mode: 'existing', id: props.initial?.peer.preshared_key_secret_id ?? null },
+)
 const touched = ref(false)
 
 const defaultRoute = computed(() => coversDefaultRoute(splitList(allowedIPs.value)))

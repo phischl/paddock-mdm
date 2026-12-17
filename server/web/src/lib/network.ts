@@ -2,7 +2,7 @@ import {
   api, listPage, problemCode, type NetworkCACertificate, type NetworkCACertificateSort, type NetworkCACertificateWrite,
   type NetworkWiFiProfile, type NetworkWiFiProfileSort, type NetworkWiFiProfileWrite, type NetworkWireGuardDevicePeer,
   type NetworkWireGuardPeerSort, type NetworkWireGuardPeerStatus, type NetworkWireGuardProfile, type NetworkWireGuardProfileSort,
-  type NetworkWireGuardProfileWrite, type RevocationRequest,
+  type NetworkWireGuardProfileWrite,
 } from '../api/client'
 import { requestProblem, type RequestProblem } from './configSecrets'
 import { maxListDepth, type ListFilter, type ListParams, type Page } from './listQuery'
@@ -160,29 +160,6 @@ export async function rotateAllKeys(profileID: string): Promise<number | Request
 export async function reinstateDeviceVPN(deviceID: string): Promise<{ cleared: number; peers: number } | RequestProblem> {
   const { data, error } = await api.POST('/api/v1/devices/{id}/reinstate-vpn', { params: { path: { id: deviceID }, header: csrf } })
   return data ?? requestProblem(error)
-}
-
-/** The revocation statuses of a request that is still under way. */
-const openRevocation: RevocationRequest['status'][] = ['requested', 'approved', 'issued', 'delivered']
-
-/**
- * Why Reinstate of a revoked peer waits, as a message key, or '' when it may run: the Lock or Destroy that blocks the
- * device is still under way, or a Destroy was confirmed (the device returns only by a new enrollment). A finished
- * Lock (confirmed, rejected, failed, expired) and a cancelled request do not hold it.
- */
-export function reinstateBlockedReason(request: Pick<RevocationRequest, 'action' | 'status'> | null | undefined): string {
-  if (!request) return ''
-  if (openRevocation.includes(request.status)) return 'network.peers.reinstateBlocked.open'
-  if (request.action === 'destroy' && request.status === 'confirmed') return 'network.peers.reinstateBlocked.destroyed'
-  return ''
-}
-
-/** The Lock and Destroy requests of a device, newest first, to look up a blocking request; empty when unreadable. */
-export async function deviceRevocations(deviceID: string): Promise<RevocationRequest[]> {
-  const { data } = await api.GET('/api/v1/revocation-requests', {
-    params: { query: { device_id: deviceID, page: 1, page_size: 25, sort: '-requested_at' } },
-  })
-  return data?.items ?? []
 }
 
 /** Whether the routes cover every IPv4 or every IPv6 address together, so autoconnect is refused (API rule). */

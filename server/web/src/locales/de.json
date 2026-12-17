@@ -1050,6 +1050,10 @@
     "back": "Zur Startseite"
   },
   "devices": {
+    "carriesSecret": "Geräte, deren Konfiguration das Geheimnis {name} noch nennt",
+    "carriesCA": "Geräte, deren Konfiguration das CA-Zertifikat {name} noch trägt",
+    "secretFilter": "Konfigurationsgeheimnis",
+    "caFilter": "CA-Zertifikat",
     "vpnBlock": {
       "blocked": "Der VPN-Zugang ist gesperrt: Eine Sperr- oder Löschanforderung dieses Geräts hält es aus jedem WireGuard-Profil heraus.",
       "action": "VPN-Zugang wiederherstellen",
@@ -4631,6 +4635,7 @@
     "autoconnect": "Automatisch verbinden",
     "reenter": "Deine Identität ist bestätigt. Prüfe das Formular und speichere erneut; der Wert eines neuen Geheimnisses wird während der Bestätigung nie aufbewahrt, gib ihn deshalb erneut ein.",
     "inUse": {
+      "all": "{count, plural, one {Das Gerät anzeigen} other {Alle {count, number} Geräte anzeigen}}",
       "devices": "{name} steht noch in der veröffentlichten Konfiguration {count, plural, one {eines Geräts} other {von {count, number} Geräten}}:",
       "more": "und {count, number} weitere",
       "wayOut": "Diese Geräte behalten ein Netzwerkprofil in seiner früheren Fassung, weil die aktuelle nicht für sie versiegelt werden kann. Repariere diese Geräte (Verschlüsselungsschlüssel oder Agent), oder entferne das Profil oder nimm die Geräte aus seiner Zielgruppe. Einen Wert zu ersetzen bleibt währenddessen möglich."
@@ -4736,6 +4741,7 @@
       "pull": "Das Gateway ruft die Liste mit einem API-Token der Rolle Auditor von dieser URL ab:"
     },
     "peers": {
+      "reinstateBlocked": "Wartet: Eine Sperr- oder Löschanforderung sperrt dieses Gerät. Stelle zuerst seinen VPN-Zugang am Gerät wieder her; eine noch laufende Anforderung oder eine bestätigte Löschung hält die Sperre aufrecht.",
       "title": "Peers",
       "status": "Status",
       "statuses": {
@@ -4755,10 +4761,6 @@
       "deviceReinstate": "VPN-Zugang am Gerät wiederherstellen",
       "interruption": "Der Tunnel des Geräts ist unterbrochen, bis das Gateway die neue Liste abgerufen hat.",
       "invalidState": "Das ist für den Peer in seinem aktuellen Zustand nicht möglich. Lade die Liste neu.",
-      "reinstateBlocked": {
-        "open": "Wartet: Die Sperr- oder Löschanforderung dieses Geräts läuft noch.",
-        "destroyed": "Nicht möglich: Eine Löschung wurde bestätigt; das Gerät kehrt nur durch eine neue Registrierung zurück."
-      },
       "rotatedAll": "{count, plural, one {Ein Gerät wurde um einen neuen Schlüssel gebeten.} other {{count, number} Geräte wurden um einen neuen Schlüssel gebeten.}}",
       "done": {
         "revoke": "{hostname} wurde widerrufen.",

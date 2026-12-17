@@ -40,6 +40,14 @@ onMounted(async () => {
         </RouterLink>
         <span v-if="result.total > result.devices.length">{{ t('network.inUse.more', { count: result.total - result.devices.length }) }}</span>
       </p>
+      <p>
+        <RouterLink
+          :to="{ name: 'devices', query: filter }"
+          data-testid="in-use-all"
+        >
+          {{ t('network.inUse.all', { count: result.total }) }}
+        </RouterLink>
+      </p>
       <p>{{ t('network.inUse.wayOut') }}</p>
     </template>
     <p v-else>

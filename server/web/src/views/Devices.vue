@@ -7,8 +7,11 @@ import StatusChip from '../components/StatusChip.vue'
 import TimeCell from '../components/TimeCell.vue'
 import type { Device } from '../api/client'
 import {
-  allGroups, componentFilter, configModeFilter, contactFilter, enrollmentMethodFilter, groupFilter, listDevices, ownerFilter, ownerNames, rebootPendingFilter, securityFilter, stateFilter,
+  allGroups, caCertificateFilter, componentFilter, configModeFilter, configSecretFilter, contactFilter, enrollmentMethodFilter, groupFilter, listDevices,
+  ownerFilter, ownerNames, rebootPendingFilter, securityFilter, stateFilter,
 } from '../lib/devices'
+import { allConfigSecrets } from '../lib/configSecrets'
+import { allCACertificates } from '../lib/network'
 import { paneQuery } from '../lib/deviceHealth'
 import { diskStateFilter } from '../lib/disk'
 import type { ListColumn } from '../lib/listQuery'
@@ -22,10 +25,17 @@ const router = useRouter()
 const session = useSessionStore()
 const groups = ref<{ id: string; name: string }[]>([])
 const users = ref<{ id: string; username: string }[]>([])
+const secrets = ref<{ id: string; name: string }[]>([])
+const caCertificates = ref<{ id: string; name: string }[]>([])
 onMounted(async () => {
-  const [g, u] = await Promise.all([allGroups(), allUsers()])
+  // Only organization administrators may list the secrets; the others never get the in-use link to that filter.
+  const [g, u, s, c] = await Promise.all([
+    allGroups(), allUsers(), session.canDelete ? allConfigSecrets().catch(() => []) : Promise.resolve([]), allCACertificates().catch(() => []),
+  ])
   groups.value = g
   users.value = u
+  secrets.value = s
+  caCertificates.value = c
 })
 
 /**
@@ -47,7 +57,25 @@ function leaveNameTip(id: string, e: MouseEvent): void {
 const filters = computed(() => [
   stateFilter, contactFilter, groupFilter(groups.value), diskStateFilter, securityFilter, ownerFilter(users.value), componentFilter,
   enrollmentMethodFilter, configModeFilter, rebootPendingFilter,
+  ...(secrets.value.length ? [configSecretFilter(secrets.value)] : []),
+  ...(caCertificates.value.length ? [caCertificateFilter(caCertificates.value)] : []),
 ])
+/**
+ * The item whose blocking devices the list shows, named in a chip: the filter's own selection would show its ID, as the
+ * list's filter options carry message keys, not names.
+ */
+const carried = computed(() => {
+  const secret = secrets.value.find((x) => x.id === route.query.config_secret_id)
+  if (secret) return { key: 'config_secret_id', label: t('devices.carriesSecret', { name: secret.name }) }
+  const ca = caCertificates.value.find((x) => x.id === route.query.ca_certificate_id)
+  return ca ? { key: 'ca_certificate_id', label: t('devices.carriesCA', { name: ca.name }) } : null
+})
+function clearCarried(key: string): void {
+  const query = { ...route.query }
+  delete query[key]
+  void router.replace({ query })
+}
+
 const columns: ListColumn[] = [
   { key: 'hostname', title: 'devices.hostname', sortable: true },
   { key: 'state', title: 'devices.state', sortable: true, role: 'status' },
@@ -67,6 +95,15 @@ const columns: ListColumn[] = [
 <template>
   <section class="page">
     <h1>{{ t('devices.title') }}</h1>
+    <v-chip
+      v-if="carried"
+      closable
+      :close-label="t('list.clearFilters')"
+      data-testid="device-carried-filter"
+      @click:close="clearCarried(carried.key)"
+    >
+      {{ carried.label }}
+    </v-chip>
     <DataList
       :columns="columns"
       :fetch="listDevices"
