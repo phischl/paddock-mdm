@@ -398,6 +398,45 @@ func (h *Helper) wireGuardDown(ctx context.Context, n paddockNetwork) []string {
 	return errs
 }
 
+// wireGuardBeforeReport makes Paddock's WireGuard connections stop connecting by themselves and brings the active ones
+// down (plan M22 decision 100 point 1a as amended, main §M53): each Paddock WireGuard keyfile is rewritten with
+// autoconnect=false and the connections are reloaded, so that a reboot during the report window, after which no
+// helper runs again, starts no tunnel whose peer the server drops (Amendment 2026-12-17 b). A keyfile that already says
+// autoconnect=false is not written. A failure is returned for the step's result and never prevents the down. The
+// agent is stopped by then, so no decision-99 reactivation follows the rewrite. The keyfiles themselves go after the
+// report.
+func (h *Helper) wireGuardBeforeReport(ctx context.Context, n paddockNetwork) []string {
+	var errs []string
+	rewritten := false
+	for _, p := range n.wireGuard {
+		data, err := os.ReadFile(p) //nolint:gosec // a Paddock-headed NetworkManager keyfile below the helper's root
+		if err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		off := strings.Replace(string(data), "\nautoconnect=true\n", "\nautoconnect=false\n", 1)
+		if off == string(data) {
+			continue
+		}
+		// Atomic, with the keyfile's mode; the helper runs as root, so the new file keeps the reconciler's root owner.
+		mode := fs.FileMode(0o600)
+		if info, err := os.Stat(p); err == nil {
+			mode = info.Mode().Perm()
+		}
+		if err := fsutil.WriteFile(p, []byte(off), mode, 0o755); err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		rewritten = true
+	}
+	if rewritten {
+		if err := h.run(ctx, "nmcli", "connection", "reload"); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	return append(errs, h.wireGuardDown(ctx, n)...)
+}
+
 // networkProfiles removes Paddock's network profiles after the final report (plan M22 decision 100). Both modes bring
 // Paddock's WireGuard connections that are active (again) down, remove the WireGuard keyfiles and
 // /var/lib/paddock/network/ (device keys, record) and reload the connections. Mode reset also removes the other

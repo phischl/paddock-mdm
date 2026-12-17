@@ -167,15 +167,15 @@ func (h *Helper) Execute(ctx context.Context, plan Plan) Summary {
 	if reset && plan.ClearTPM {
 		s.TPM, s.Steps[StepTPM] = h.clearTPM(ctx)
 	}
-	// Paddock's network goes after the report, so that a Paddock Wi-Fi uplink carries it; only its WireGuard tunnels go
-	// down before (plan M22 decision 100). The removal must happen also when the helper's context is cancelled.
+	// Paddock's network goes after the report, so that a Paddock Wi-Fi uplink carries it; only its WireGuard tunnels are
+	// set not to connect by themselves and go down before (plan M22 decision 100, main §M53). The removal must happen also when the helper's context is cancelled.
 	netCtx := context.WithoutCancel(ctx)
 	network := h.paddockNetwork()
 	hasNetwork := network.present(reset)
 	var downErrs []string
 	s.Steps[StepNetwork] = stepSkipped
 	if hasNetwork {
-		downErrs = h.wireGuardDown(netCtx, network)
+		downErrs = h.wireGuardBeforeReport(netCtx, network)
 		s.Steps[StepNetwork] = stepAfterReport
 	}
 	s.Outcome = protocol.UninstallCompleted
