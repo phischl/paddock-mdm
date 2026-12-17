@@ -2291,7 +2291,8 @@ gap of point 7 by at most one check-in interval and ties the reconciler to the c
 
 Source: PDK-1346 review 1 (blockers 1 and 2, minors 4 and 5) and review 2 (external; high 1, medium 2 to 4, low 5 to
 7); main §M51. Decisions 100 and 101. They amend decisions 59 to 64 and decision 99 point 6; nothing else changes.
-Ticket: PDK-1346 (open fix round; its migration `00203` is not merged and is changed in place). PDK-1419 and
+Ticket: PDK-1346 (open fix round; its migration is not merged, so its content can still change; it takes the next
+free number when it merges, decisions-alpha12 §23, expected `00204` — `00203` belongs to another change). PDK-1419 and
 PDK-1420 are folded into PDK-1346. One addition each for PDK-1191 and PDK-1192.
 
 100. **Network removal at uninstall (replaces the first sentence of decision 64).** Decision 64 put the step
@@ -2301,20 +2302,31 @@ PDK-1420 are folded into PDK-1346. One addition each for PDK-1191 and PDK-1192.
      that organization offboarding issues, ADR 0052, on every such device). And `leave` removed Wi-Fi profiles
      and CA certificates although ADR 0037 D3 leaves the device as it is.
      1. **Order (binding).** `uninstall.Helper.Execute` runs every step as today except `networkProfiles`, then
-        the final report (`h.report`), then `networkProfiles`, then the removal of `/var/lib/paddock` and
+        the WireGuard down of point 1a, then the final report (`h.report`), then `networkProfiles`, then the removal of `/var/lib/paddock` and
         `/etc/paddock`, then `finish`. Nothing before the report removes, rewrites or reloads a NetworkManager
-        keyfile, brings a connection down, removes a file below
+        keyfile, brings a connection other than those of point 1a down, removes a file below
         `/usr/local/share/ca-certificates/paddock/` or runs `update-ca-certificates`.
+     1a. **Exception: WireGuard connections go down before the report (main §M52), in both modes.** Directly
+         before `h.report` the helper reads the active connections (`nmcli -t -f UUID connection show --active`)
+         and runs `nmcli connection down uuid <u>` for every active connection whose Paddock-headed keyfile
+         `paddock-*.nmconnection` has the type `wireguard`. It deletes nothing, rewrites nothing and does not
+         reload at that point; the keyfiles are removed after the report (points 3 and 4). A failed `down` is
+         logged, does not stop the helper, and is part of the step's result after the report. Reason: the order
+         of point 1 protects the path the report needs, and by ADR 0066 decision 11 a WireGuard tunnel never is
+         that path; taking it down first ends VPN access at once instead of after the report window, and a dead
+         full tunnel can no longer keep the report from arriving while the guard is stopped. A connection that
+         comes up again during the report window (a profile with `autoconnect: true` after a NetworkManager
+         restart, or the user) is brought down by the step after the report.
      2. **The report is attempted, not awaited for ever.** `networkProfiles` runs when `h.report` returned,
         whatever it returned: delivered; given up after `uninstall.ReportFor` (30 minutes of retries with a
         back-off from 15 seconds to 5 minutes, plan M8d decision 40 step 10, unchanged); not attempted because
-        the helper has no identity to send with; or interrupted. So VPN access ends on the device at most 30
+        the helper has no identity to send with; or interrupted. So the VPN keyfiles and keys are gone from the device at most 30
         minutes plus one send timeout after the other steps finished, also when the server never hears of the
-        removal. The step and the directory removal run with `context.WithoutCancel(ctx)`, each command under the
+        removal; the tunnels themselves are down before the report (point 1a). The step and the directory removal run with `context.WithoutCancel(ctx)`, each command under the
         helper's existing command timeout: a cancelled helper context MUST NOT leave the WireGuard keyfiles in
         place.
-     3. **Mode `leave`: WireGuard only.** The step brings Paddock's active WireGuard connections down (`nmcli
-        connection down uuid <u>`), removes the Paddock-headed keyfiles `paddock-*.nmconnection` whose type is
+     3. **Mode `leave`: WireGuard only.** The step brings Paddock's WireGuard connections that are active
+        (again) down (`nmcli connection down uuid <u>`), removes the Paddock-headed keyfiles `paddock-*.nmconnection` whose type is
         `wireguard`, removes `/var/lib/paddock/network/` (device keys, record) and runs `nmcli connection
         reload`. It MUST NOT remove or change a Wi-Fi keyfile or a file below
         `/usr/local/share/ca-certificates/paddock/` and MUST NOT run `update-ca-certificates`: the device stays
@@ -2334,7 +2346,7 @@ PDK-1420 are folded into PDK-1346. One addition each for PDK-1191 and PDK-1192.
      6. The path that ends early because the self-lock token could not be deleted is unchanged: nothing is
         removed there. The diagnostics rule of decision 64 is unchanged.
      Options weighed for point 1: (a) the whole step after the report (chosen, main §M51): one rule, no
-     guess about which connection carries the route; (b) remove the files before, reload after: a reboot or a
+     guess about which connection carries the route, with the WireGuard exception of point 1a; (b) remove the files before, reload after: a reboot or a
      NetworkManager restart in the report window would apply the removal early; (c) keep only the connection
      with the route to the server until after the report: needs route inspection, and the route can change in
      30 minutes.
@@ -2386,10 +2398,12 @@ PDK-1420 are folded into PDK-1346. One addition each for PDK-1191 and PDK-1192.
         `network_profile_disabled:<device id>`), while **any** value has the type `network.profile_disabled`:
         `since` is the earliest `occurred_at` among those values, `detail` their number. Audit events and their
         params are unchanged.
-     6. **Server and migration.** Points 1 to 4 are agent only. Point 5 changes `00203` in place (the comment
-        and the attention branch; the column stays `network_state jsonb`), the query `SetDeviceNetworkState`,
-        `setNetworkState` and the attention message of the portal (`detail` is a count). No further migration.
-        The measured-plan evidence of the attention function (plan M17 amendments) is taken again.
+     6. **Server and migration.** Points 1 to 4 are agent only. Point 5 changes PDK-1346's own, unmerged
+        migration (the comment and the attention branch; the column stays `network_state jsonb`), the query
+        `SetDeviceNetworkState`, `setNetworkState` and the attention message of the portal (`detail` is a
+        count). No second migration is added. The migration keeps one file and takes the next free number at
+        merge time (expected `00204`); no migration that is merged is edited. The measured-plan evidence of the
+        attention function (plan M17 amendments) is taken again.
 
 ### Interfaces (binding)
 
@@ -2416,7 +2430,7 @@ WHERE device_status.network_state -> @profile_id::text IS NULL
    OR (device_status.network_state -> @profile_id::text ->> 'occurred_at')::timestamptz
       <= (@state::jsonb ->> 'occurred_at')::timestamptz;
 
--- attention branch of paddock_attention_conditions() in 00203 (replaces the branch of the first form)
+-- attention branch of paddock_attention_conditions() in PDK-1346's migration (replaces the branch of its first form)
 SELECT 'network_profile_disabled', d.id, d.hostname, n.since, n.profiles::text, 'network_profile_disabled:' || d.id::text
 FROM d JOIN s ON s.device_id = d.id
 CROSS JOIN LATERAL (
@@ -2428,7 +2442,10 @@ WHERE d.state = 'active' AND s.network_state IS NOT NULL AND n.profiles > 0
 ### Additions to §8, §9, §11 and §12
 
 - **§8 unit, uninstall (PDK-1346).** (1) Both modes: the fake `Send` sees every Paddock keyfile, the CA files
-  and `/var/lib/paddock/network/` still present, and no `nmcli` or `update-ca-certificates` call before it; the
+  and `/var/lib/paddock/network/` still present; the only calls before it are the active list and `connection
+  down uuid <u>` for the active WireGuard connection (no `down` for the active Wi-Fi connection, no `reload`, no
+  `update-ca-certificates`); a WireGuard connection that is not active gets no `down`; a failing `down` does not
+  stop the report; the
   sent event has `network_profiles: "after_report"`. (2) `leave` with a Wi-Fi keyfile, a WireGuard keyfile
   (active), a CA file: after `Execute` the WireGuard keyfile and the network directory are gone, `connection
   down uuid` and `connection reload` ran, the Wi-Fi keyfile and the CA file are byte for byte what they were, no
@@ -2481,11 +2498,7 @@ WHERE d.state = 'active' AND s.network_state IS NOT NULL AND n.profiles > 0
   a hold's end, or NetworkManager brings a held connection (`autoconnect=false`) up by itself during a hold; the
   attention function's tuple budget is exceeded with the new branch; `Execute` cannot run a step after `h.report`
   without changing the event's schema.
-- **§12 (risks).** (1) A dead Paddock full tunnel that is up when the helper starts can keep the final report from
-  arriving for the whole window, because the agent and with it the guard are stopped; the report is then lost and
-  the tunnel removed after 30 minutes. Default: accepted in alpha.13 (a full tunnel never connects by itself,
-  decision 27). Taking WireGuard connections down before the report would cure it and, by ADR 0066 decision 11,
-  never cuts the path to the server; it was not chosen because main §M51 orders all network changes after the
-  report — open for a later decision. (2) In `leave` the Wi-Fi passphrases stay readable for root on the device,
+- **§12 (risks).** (1) A tunnel is taken down before a report that may still fail; the device then has no VPN
+  and is still enrolled on the server until an administrator retires it. Accepted: the removal was ordered. (2) In `leave` the Wi-Fi passphrases stay readable for root on the device,
   as they were. (3) A device that is reinstalled without having sent `profile_enabled` leaves its last
   `network_state` on the old device row; that row is retired with the device.
