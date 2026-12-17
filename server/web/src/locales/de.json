@@ -614,7 +614,10 @@
       "clock_drift": "Die Uhr des Geräts {target} weicht um {offset_s, number} Sekunden von der des Servers ab (Schwelle {threshold_s, number} Sekunden)",
       "clock_drift_cleared": "Die Uhr des Geräts {target} weicht wieder um höchstens {threshold_s, number} Sekunden von der des Servers ab",
       "os_release_changed": "Das Betriebssystem des Geräts {target} wechselte von {old_id} {old_version_id} zu {new_id} {new_version_id}",
-      "secrets_key_changed": "Der Verschlüsselungsschlüssel des Geräts {target} wechselte von {old_fingerprint} zu {new_fingerprint}"
+      "secrets_key_changed": "Der Verschlüsselungsschlüssel des Geräts {target} wechselte von {old_fingerprint} zu {new_fingerprint}",
+      "vpn_reinstated": "{actor} hat den VPN-Zugang des Geräts {target} wiederhergestellt: {cleared, number} blockierende Anforderungen aufgehoben, {peers, number} WireGuard-Peers brauchen einen neuen Schlüssel",
+      "wireguard_key_changed": "Das Gerät {target} hat für das Profil {profile} den neuen WireGuard-Schlüssel {key_fingerprint} gemeldet ({cause})",
+      "wireguard_key_rejected": "Der WireGuard-Schlüssel {key_fingerprint}, den das Gerät {target} für das Profil {profile} gemeldet hat, wurde abgelehnt ({reason})"
     },
     "revocation": {
       "requested": "{actor} hat {action, select, lock {die Sperre} destroy {die Vernichtung} other {den Widerruf}} von {hostname} angefordert",
@@ -695,7 +698,12 @@
     "network_profile": {
       "created": "{actor} hat das Netzwerkprofil {name} ({kind}) angelegt",
       "updated": "{actor} hat das Netzwerkprofil {name} ({kind}) geändert",
-      "deleted": "{actor} hat das Netzwerkprofil {name} ({kind}) gelöscht"
+      "deleted": "{actor} hat das Netzwerkprofil {name} ({kind}) gelöscht",
+      "peers_exported": "{actor} hat die Peer-Liste des WireGuard-Profils {name} abgerufen ({peers, number} Peers)",
+      "peer_added": "Das Gerät {device_id} ist dem WireGuard-Profil {name} mit der Adresse {address} beigetreten",
+      "peer_revoked": "{actor} hat das Gerät {hostname} im WireGuard-Profil {name} gesperrt",
+      "peer_reinstated": "{actor} hat das Gerät {hostname} im WireGuard-Profil {name} wieder zugelassen",
+      "key_rotation_requested": "{actor} hat neue WireGuard-Schlüssel im Profil {name} angefordert"
     },
     "config_secret": {
       "created": "{actor} hat das Konfigurationsgeheimnis {name} gespeichert",
@@ -2938,6 +2946,8 @@
       "agent_binary_changed": "Agent-Binärdatei unbekannt",
       "reboot_overdue": "Neustart überfällig",
       "bundle_too_large": "Konfiguration zu groß",
+      "trigger_failed": "Änderungsauslöser fehlgeschlagen",
+      "secrets_carried": "Älteres Netzwerkprofil",
       "network_profile_disabled": "VPN-Verbindung zurückgehalten"
     },
     "action": {
@@ -2966,6 +2976,8 @@
       "agent_binary_changed": "Gerät öffnen",
       "reboot_overdue": "Gerät öffnen",
       "bundle_too_large": "Gerät öffnen",
+      "trigger_failed": "Gerät öffnen",
+      "secrets_carried": "Gerät öffnen",
       "network_profile_disabled": "Gerät öffnen"
     },
     "more": "+{count}",
@@ -4179,13 +4191,15 @@
         "audience_truncated": "Zu viele Benutzer angeboten",
         "flatpak_forbidden": "Flatpak verboten",
         "flatpak_users_truncated": "Zu viele Benutzer als Ziel",
-        "bundle_too_large": "Konfiguration zu groß"
+        "bundle_too_large": "Konfiguration zu groß",
+        "unit_refused": "Verwaltete Unit abgelehnt"
       },
       "text": {
         "audience_truncated": "Die Anwendung wird auf diesem Gerät {users} Benutzern angeboten; die Konfiguration enthält die ersten {kept} nach Benutzernamen, den übrigen wird sie nicht angeboten.",
         "flatpak_forbidden": "{flatpak_ref} fehlt auf diesem Gerät, weil eine Zuweisung Flatpak dort verbietet oder deinstalliert.",
         "flatpak_users_truncated": "{flatpak_ref} hat auf diesem Gerät {users} Benutzer als Ziel; die Konfiguration enthält die ersten {kept} nach Benutzernamen.",
         "bundle_too_large": "Die nächste Konfiguration dieses Geräts wäre {bytes, number} Byte groß, mehr als die {limit, number} Byte, die der Server veröffentlicht. Sie wurde nicht veröffentlicht: Das Gerät behält seine bisherige Konfiguration, bis die verwalteten Dateien des Geräts verkleinert sind.",
+        "unit_refused": "{unit} fehlt in der Konfiguration dieses Geräts: Paddock verwaltet keine sitzungs- oder systemkritischen Units wie den Nachrichtenbus, einen Display-Manager oder die Anmelde-Units, unter keinem ihrer Namen. Löschen Sie die verwaltete Unit.",
         "unknown": "Der Server hat die Konfiguration dieses Geräts gekürzt ({code})."
       },
       "empty": {

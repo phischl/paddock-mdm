@@ -14,7 +14,7 @@ SELECT d.id, d.state, d.bundle_seq, d.logins_suspended, coalesce(s.schema_versio
        coalesce(d.agent_update_requested_version, '')::text AS agent_update_requested_version, d.agent_update_requested_at,
        d.name, d.config_mode, coalesce(s.arch, '')::text AS arch,
        coalesce(d.os_release ->> 'id', '')::text AS os_id, coalesce(d.os_release ->> 'version_id', '')::text AS os_version_id,
-       d.secrets_public_key
+       d.secrets_public_key, d.compile_warnings_read_at
 FROM device d LEFT JOIN device_status s ON s.device_id = d.id
 WHERE d.id = ANY(@ids::uuid[]) ORDER BY d.id;
 
@@ -62,9 +62,13 @@ WHERE id = @id AND bundle_seq = @bundle_seq AND (compiled_arch, compiled_os_id, 
   IS DISTINCT FROM (@arch::text, @os_id::text, @os_version_id::text, @agent_version::text);
 
 -- Optimistic: a concurrent compile of the same device makes this update no row. A new bundle_seq clears the warning
--- write stamp, which orders writes of one bundle_seq only (PDK-923).
+-- write stamp, which orders writes of one bundle_seq only (PDK-923). The stamp must still be the one the compile's
+-- snapshot read: a compile that judged the device since (kept its bundle) wrote another, and an outdated publish
+-- must recompile instead of committing (PDK-923a). Equality, never order.
 -- name: SetDeviceBundleSeq :execrows
-UPDATE device SET bundle_seq = @new_seq, compile_warnings_read_at = NULL WHERE id = @id AND bundle_seq = @old_seq;
+UPDATE device SET bundle_seq = @new_seq, compile_warnings_read_at = NULL
+WHERE id = @id AND bundle_seq = @old_seq
+  AND compile_warnings_read_at IS NOT DISTINCT FROM sqlc.narg(seen_read_at)::timestamptz;
 
 -- name: InsertBundle :exec
 INSERT INTO bundle (device_id, version, organization_id, content_sha256, envelope_sha256, object_key, schema_version,

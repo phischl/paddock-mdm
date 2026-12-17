@@ -38,6 +38,20 @@ type Unit struct {
 	Failed bool
 	// Restarting is a crash loop: systemd waits to restart the unit (ActiveState activating, SubState auto-restart).
 	Restarting bool
+	// Invocation, NRestarts, InactiveEnter and ActiveEnter are the run systemctl show reports; an empty Invocation
+	// reports none. With an Invocation, a start or restart gives the unit a new one.
+	Invocation                 string
+	NRestarts                  int
+	InactiveEnter, ActiveEnter time.Time
+	// MainPID and ExecStart (a binary path) are the process systemctl show reports with a run.
+	MainPID   int
+	ExecStart string
+}
+
+// Cycle stops and starts u as systemd would: a new invocation that entered inactive at stopped and active at started.
+func (u *Unit) Cycle(stopped, started time.Time) {
+	u.Invocation += "+"
+	u.InactiveEnter, u.ActiveEnter, u.Active = stopped, started, true
 }
 
 // System is the fake. Fields may be changed between calls (not concurrently).
@@ -284,7 +298,7 @@ func (s *System) Owner(fi fs.FileInfo) (int, int) {
 	return f.UID, f.GID
 }
 
-// unitShow is the answer of `systemctl show -p LoadState -p ActiveState -p SubState` for u; nil is an unknown unit.
+// unitShow is the answer of `systemctl show` for u (the run only with an Invocation); nil is an unknown unit.
 func unitShow(u *Unit) string {
 	load, active, sub := "loaded", "inactive", "dead"
 	switch {
@@ -300,7 +314,24 @@ func unitShow(u *Unit) string {
 	if u != nil && u.State == "masked" {
 		load = "masked"
 	}
-	return "LoadState=" + load + "\nActiveState=" + active + "\nSubState=" + sub + "\n"
+	out := "LoadState=" + load + "\nActiveState=" + active + "\nSubState=" + sub + "\n"
+	if u != nil && u.Invocation != "" {
+		out += fmt.Sprintf("InvocationID=%s\nNRestarts=%d\nInactiveEnterTimestamp=%s\nActiveEnterTimestamp=%s\n",
+			u.Invocation, u.NRestarts, showTime(u.InactiveEnter), showTime(u.ActiveEnter))
+		out += fmt.Sprintf("MainPID=%d\n", u.MainPID)
+		if u.ExecStart != "" {
+			out += "ExecStart={ path=" + u.ExecStart + " ; argv[]=" + u.ExecStart + " ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n"
+		}
+	}
+	return out
+}
+
+// showTime is a timestamp of `systemctl show --timestamp=unix`; zero is empty.
+func showTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return fmt.Sprintf("@%d", t.Unix())
 }
 
 // Systemctl implements reconcile.System for is-enabled, is-active, enable, disable, start, stop, reload and
@@ -365,10 +396,27 @@ func (s *System) Systemctl(_ context.Context, args ...string) (string, int, erro
 	case "disable":
 		u.State = "disabled"
 	case "start", "restart":
+		if u.Invocation != "" && (verb == "restart" || !u.Active) {
+			now := time.Now()
+			if u.Active {
+				u.InactiveEnter = now
+			}
+			u.Invocation += "+"
+			u.ActiveEnter = now
+		}
 		u.Active = true
 	case "stop":
+		if u.Invocation != "" && u.Active {
+			u.InactiveEnter = time.Now()
+		}
 		u.Active = false
-	case "reset-failed", "reload", "try-restart":
+	case "try-restart":
+		if u.Invocation != "" && u.Active {
+			now := time.Now()
+			u.Invocation += "+"
+			u.InactiveEnter, u.ActiveEnter = now, now
+		}
+	case "reset-failed", "reload":
 	default:
 		return "", 1, fmt.Errorf("fake systemctl: unsupported %v", args)
 	}

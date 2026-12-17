@@ -26,7 +26,7 @@ vi.mock('../lib/users', async (original) => ({
 
 const record: DeviceHandover = {
   id: 'h1', device_id: 'd1', previous_owners: [{ id: 'u0', username: 'old@acme.test' }], new_owners: [{ id: 'u1', username: 'alice@acme.test' }],
-  reason: 'moved', moved_login_assignments: true, rotated_local_admin: true, boot_pin_changed: false, previous_user_data_handled: false,
+  reason: 'moved', moved_login_assignments: true, rotated_local_admin: true, rotated_vpn_keys: true, boot_pin_changed: false, previous_user_data_handled: false,
   created_by_name: 'Op', created_at: '2026-12-08T10:00:00Z',
 }
 let wrapper: VueWrapper | null = null

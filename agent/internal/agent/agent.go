@@ -246,8 +246,9 @@ func Load(l paths.Layout) (Deps, error) {
 	}
 	sys := reconcile.OS{Root: l.Root}
 	events := &reconcile.Events{}
+	actions := &reconcile.UnitActions{Sys: sys, LockFile: l.Join(reconcile.UnitActionsLock)}
 	shield := &reconcile.NSSShield{Sys: sys, Events: events, LockFile: l.Join(reconcile.NSSShieldLock),
-		DpkgBusy: reconcile.FrontendLockBusy(l.Join(reconcile.DpkgFrontendLock))}
+		DpkgBusy: reconcile.FrontendLockBusy(l.Join(reconcile.DpkgFrontendLock)), Actions: actions}
 	ApplyDevShieldDurations(shield)
 	pkgSys := reconcile.Shielded{System: sys, Shield: shield}
 	inventory := &reconcile.Inventory{Sys: pkgSys, Events: events, Download: c.Download, BundlesURL: BundlesURL(cfg.ServerURL)}
@@ -261,7 +262,9 @@ func Load(l paths.Layout) (Deps, error) {
 		Layout: l, Config: cfg, Trust: trust, Key: key, Client: c, Events: events, Sys: sys, Accounts: sys, Inventory: inventory,
 		Software: software, Network: network, Shield: shield, Integrity: integ,
 		Applier: apply.New(pkgSys, managed, events).WithInventory(inventory).
-			WithWatch(&reconcile.Watch{Sys: sys, Events: events}).WithSoftware(software).WithNetwork(network).WithNSSShield(shield).WithFileGuard(integ),
+			WithWatch(&reconcile.Watch{Sys: sys, Events: events, Actions: actions,
+				Runs: &reconcile.UnitRuns{Sys: sys, Path: reconcile.WatchRunsRecord}}).WithSoftware(software).WithNetwork(network).WithNSSShield(shield).
+			WithUnitActions(actions).WithLoginRuns(&reconcile.UnitRuns{Sys: sys, Path: reconcile.LoginRunsRecord}).WithFileGuard(integ),
 	}
 	if l.Root == "" || l.Root == "/" {
 		d.FollowLogins = localadmin.FollowJournal

@@ -56,6 +56,8 @@ var lists = map[string]struct {
 	"listNetworkWiFiProfiles":   {networkWiFiList, "postgres/queries/network.sql", "ListNetworkWiFiProfiles", "id"},
 	"listNetworkWireGuardProfiles": {networkWireGuardList, "postgres/queries/network.sql", "ListNetworkWireGuardProfiles",
 		"id"},
+	"listNetworkWireGuardPeers": {networkPeerList, "postgres/queries/network.sql", "ListWireGuardPeers",
+		`v\.device_id`},
 	"listPackageHolds":     {packageHoldList, "postgres/queries/updates.sql", "ListPackageHolds", "id"},
 	"listSoftwareSources":  {softwareSourceList, "postgres/queries/software.sql", "ListSoftwareSources", "id"},
 	"listSoftwarePackages": {softwarePackageList, "postgres/queries/software_repository.sql", "ListSoftwarePackages", "id"},
@@ -114,6 +116,8 @@ var sortColumns = map[string]map[string]string{
 	"listDeviceBaseline":       {"key": "c.key", "severity": "c.severity_rank", "failing_since": "r.failing_since"},
 	"listAgentReleases":        {"version": "version_key"},
 	"listDeviceBundles":        {"version": "b.version", "created_at": "b.created_at"},
+	"listNetworkWireGuardPeers": {"hostname": "v.hostname", "address": "v.address",
+		"key_updated_at": "v.key_updated_at"},
 	"listSoftwareCatalog": {
 		"name": "e.name", "category": "e.category", "created_at": "e.created_at", "updated_at": "e.updated_at",
 	},

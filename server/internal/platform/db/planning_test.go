@@ -165,16 +165,18 @@ const (
 )
 
 // planSeeded lists the tables planOrgs and planStatsOrgs fill, in the order that removes their rows (foreign keys).
-var planSeeded = []string{"compile_warning", "device_event_seen", "bundle", "inventory_policy_result", "device_inventory_ref",
+var planSeeded = []string{"device_resource_status", "compile_warning", "device_event_seen", "bundle", "inventory_policy_result", "device_inventory_ref",
 	"device_command", "vulnerability_finding", "device_status", "device"}
 
 // planOrgs seeds a small organization and one of planLargeDevices devices, each device with status, a bundle,
-// planEventsPerDev seen events, an inventory reference and the passing results of the agent's two inventory policies,
-// set-based like the devstack's; it returns both organizations and a device of each. In the large organization
-// planMarkedDevices devices have a reported fleetd silence, planMarkedDevices an alerted unknown agent binary,
-// planMarkedDevices a bundle_too_large compile warning and planMarkedDevices a network.profile_disabled network state,
-// so the attention branches fleetd_silent, agent_binary_changed (plan M5a amendment 2026-12-09 i, I-5),
-// bundle_too_large (plan M22 decision 68) and network_profile_disabled (decision 63) have rows.
+// planEventsPerDev seen events, an inventory reference, the passing results of the agent's two inventory policies and
+// an applied resource status, set-based like the devstack's; it returns both organizations and a device of each. In
+// the large organization planMarkedDevices devices have a reported fleetd silence, planMarkedDevices an alerted unknown
+// agent binary, planMarkedDevices a bundle_too_large compile warning, planMarkedDevices a resource failing with its
+// change trigger, planMarkedDevices two secrets_carried compile warnings each and planMarkedDevices a
+// network.profile_disabled network state, so the attention branches fleetd_silent, agent_binary_changed (plan M5a
+// amendment 2026-12-09 i, I-5), bundle_too_large (plan M22 decision 68), trigger_failed (decision 78), secrets_carried
+// (decision 85) and network_profile_disabled (decision 63) have rows.
 // The rows are removed again in Cleanup: the package's tests share one database.
 func planOrgs(t *testing.T) (small, large, smallDevice, largeDevice uuid.UUID) {
 	t.Helper()
@@ -229,7 +231,7 @@ func planSeedOrgs(t *testing.T) (super *pgx.Conn, small, large uuid.UUID) {
 
 // planSeedOrg fills one organization with n devices as planOrgs describes. The large organization (marked) also gets
 // the rare rows of the attention branches planMarkedDevices at a time: fleetd_silent, agent_binary_changed,
-// bundle_too_large, network_profile_disabled and, when rare is set, uninstall_pending (a device_command row each) and patch_sla_breached (a
+// bundle_too_large, trigger_failed, secrets_carried, network_profile_disabled and, when rare is set, uninstall_pending (a device_command row each) and patch_sla_breached (a
 // vulnerability_finding row each, past the organization's default critical SLA); ADR 0055 amendment 2026-12-09 (8),
 // condition 7.
 func planSeedOrg(t *testing.T, super *pgx.Conn, org uuid.UUID, n int, rare bool) {
@@ -253,6 +255,8 @@ func planSeedOrg(t *testing.T, super *pgx.Conn, org uuid.UUID, n int, rare bool)
 		{"INSERT INTO inventory_policy_result (device_id, organization_id, policy_key, passing, updated_at) " +
 			"SELECT d.id, d.organization_id, k, true, now() FROM device d, " +
 			"unnest(ARRAY['paddock_agent_running', 'paddock_agent_binary_known']) k WHERE d.organization_id = $1", []any{org}},
+		{"INSERT INTO device_resource_status (device_id, organization_id, resource_id, status, bundle_version, occurred_at) " +
+			"SELECT id, organization_id, 'file:/etc/plan', 'applied', 1, now() FROM device WHERE organization_id = $1", []any{org}},
 	}
 	if n == planLargeDevices {
 		stmts = append(stmts, []struct {
@@ -267,6 +271,12 @@ func planSeedOrg(t *testing.T, super *pgx.Conn, org uuid.UUID, n int, rare bool)
 			{"INSERT INTO compile_warning (organization_id, device_id, code, params) " +
 				"SELECT organization_id, id, 'bundle_too_large', '{\"bytes\": 13000000, \"limit\": 12582912}' " +
 				"FROM device WHERE organization_id = $1 ORDER BY id OFFSET $2 * 3 LIMIT $2", []any{org, planMarkedDevices}},
+			{"UPDATE device_resource_status SET status = 'failed', message = 'trigger_failed: restart_unit:plan.service' " +
+				"WHERE device_id IN (SELECT id FROM device WHERE organization_id = $1 ORDER BY id OFFSET $2 * 4 LIMIT $2)", []any{org, planMarkedDevices}},
+			{"INSERT INTO compile_warning (organization_id, device_id, code, params) " +
+				"SELECT d.organization_id, d.id, 'secrets_carried', jsonb_build_object('resource_id', 'network:' || n) " +
+				"FROM (SELECT organization_id, id FROM device WHERE organization_id = $1 ORDER BY id OFFSET $2 * 5 LIMIT $2) d, " +
+				"generate_series(1, 2) n", []any{org, planMarkedDevices}},
 			{"UPDATE device_status SET network_state = jsonb_build_object('type', 'network.profile_disabled', 'occurred_at', now(), " +
 				"'params', jsonb_build_object('profile_id', 'plan')) " +
 				"WHERE device_id IN (SELECT id FROM device WHERE organization_id = $1 ORDER BY id OFFSET $2 * 6 LIMIT $2)", []any{org, planMarkedDevices}},

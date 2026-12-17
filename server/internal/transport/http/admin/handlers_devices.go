@@ -267,6 +267,9 @@ func toDeviceDetail(d app.DeviceDetail) adminapi.DeviceDetail {
 		out.PresumedSelfLockedAt = d.Status.PresumedSelfLockedAt
 		out.PresumedLostAt = d.Status.PresumedLostAt
 	}
+	if d.VPNBlockingRevocationID.Valid {
+		out.VpnBlockingRevocationId = &d.VPNBlockingRevocationID.UUID
+	}
 	for i, u := range d.Login.Users {
 		out.LoginAssignment.Users[i] = toUserRef(u)
 	}

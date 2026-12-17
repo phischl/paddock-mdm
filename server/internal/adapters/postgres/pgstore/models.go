@@ -632,6 +632,7 @@ type DeviceHandover struct {
 	CreatedBy               uuid.UUID
 	CreatedByName           string
 	CreatedAt               time.Time
+	RotatedVpnKeys          bool
 }
 
 type DeviceIdentityKey struct {
@@ -795,6 +796,14 @@ type DeviceUserSeen struct {
 	DeviceID       uuid.UUID
 	Username       string
 	LastSeenAt     time.Time
+}
+
+type DeviceVpnClearance struct {
+	DeviceID          uuid.UUID
+	OrganizationID    uuid.UUID
+	ClearedRequestIds []uuid.UUID
+	UpdatedAt         time.Time
+	UpdatedBy         uuid.NullUUID
 }
 
 type EnrollmentToken struct {
@@ -968,7 +977,6 @@ type NetworkWireguardPeer struct {
 	AdminRevokedAt      *time.Time
 	AdminRevokedBy      uuid.NullUUID
 	AdminRevokedReason  *string
-	LockClearedAt       *time.Time
 	CreatedAt           time.Time
 }
 
