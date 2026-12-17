@@ -804,16 +804,21 @@ func (g *triggerGate) failedRetried(t *testing.T) {
 		t.Fatalf("%d reloads recorded while the reload fails", n-before)
 	}
 	g.MustRoot("rm -f " + block)
-	// The drift pass retries after the 5-minute backoff of decision 75; an apply pass would retry at once.
-	waitConfig(t, g.Device, "file applied after the retry", "file:"+path, 12*time.Minute, func(rows []ResourceStatus) bool {
+	// Decision 75 backs the retry off 5, 10, 20 min; a drift pass retries when due and reports drift_corrected
+	// (decision 77), an apply pass would report applied. trigger_failed may be seen up to 8 min late, so a drift retry
+	// that fell due while the block was still set has failed again and the next step lies 10 min after it. Budget
+	// after lifting the block: 10 min backoff + 30 s drift interval (Device.SetDriftInterval) + 65 s check-in of
+	// waitConfig + 2 min margin = 13 min 35 s, rounded up to 14 min.
+	waitConfig(t, g.Device, "file retried after the block was lifted", "file:"+path, 14*time.Minute, func(rows []ResourceStatus) bool {
 		for _, r := range rows {
-			if r.ResourceID == "file:"+path && r.Status == "applied" {
+			if r.ResourceID == "file:"+path && (r.Status == "drift_corrected" || r.Status == "applied") &&
+				!strings.Contains(r.Message, "trigger_failed") {
 				return true
 			}
 		}
 		return false
 	})
-	if g.lines(reloads) <= before {
-		t.Errorf("the retry did not reload %s", g.reloadUnit)
+	if n := g.lines(reloads); n != before+1 {
+		t.Errorf("%d reloads of %s after the retry, want exactly 1", n-before, g.reloadUnit)
 	}
 }
