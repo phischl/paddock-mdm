@@ -224,7 +224,7 @@ and can also be set one by one; unset, they keep the first stack's values.
 | Setting | First stack | Instance 2 |
 | --- | --- | --- |
 | `PADDOCK_PROJECT` (Compose project: containers, volumes, networks) | `paddock` | `paddock2` |
-| `PADDOCK_IMAGE`, `PADDOCK_COMPILER_IMAGE`, `PADDOCK_PGBACKREST_IMAGE` (built tags) | `paddock-*:dev` | `paddock-*:dev-2` |
+| `PADDOCK_IMAGE`, `PADDOCK_COMPILER_IMAGE`, `PADDOCK_PGBACKREST_IMAGE`, `PADDOCK_PG_UPGRADE_IMAGE` (built tags) | `paddock-*:dev` | `paddock-*:dev-2` |
 | `PADDOCK_HTTPS_PORT`, `PADDOCK_HTTPS_UNTRUSTED_PORT` (Caddy) | `8443`, `8444` | `8543`, `8544` |
 | `PADDOCK_PUBLIC_ADMIN_URL`, `PADDOCK_PUBLIC_DEVICE_URL` | `https://admin.paddock.localhost:8443`, … | `…:8543` |
 | `PADDOCK_DEV_POSTGRES_PORT`, `PADDOCK_DEV_AUDIT_POSTGRES_PORT` | `5432`, `5433` | `5532`, `5533` |
