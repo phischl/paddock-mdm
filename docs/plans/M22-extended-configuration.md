@@ -2535,3 +2535,42 @@ WHERE d.state = 'active' AND s.network_state IS NOT NULL AND n.profiles > 0
   and is still enrolled on the server until an administrator retires it. Accepted: the removal was ordered. (2) In `leave` the Wi-Fi passphrases stay readable for root on the device,
   as they were. (3) A device that is reinstalled without having sent `profile_enabled` leaves its last
   `network_state` on the old device row; that row is retired with the device.
+
+## Amendment 2026-12-17 b (decision 100 point 1a: no Paddock VPN that starts by itself during the report window)
+
+Source: main §M53. It changes point 1a of decision 100 and the sentences of points 1 and 1a that it contradicts;
+nothing else changes. Ticket: PDK-1346 (open fix round); one gate case for PDK-1192.
+
+Point 1a took Paddock's WireGuard connections down before the final report and left their keyfiles untouched until
+after it. A keyfile with `autoconnect=true` then brings its tunnel up again when the device reboots or
+NetworkManager restarts during the report window of up to 30 minutes, while the agent and its guard are stopped.
+
+**Point 1a as amended.** Directly before `h.report`, in both modes and in this order, the helper:
+1. rewrites every Paddock-headed keyfile `paddock-*.nmconnection` of the type `wireguard` that contains the line
+   `autoconnect=true` so that it reads `autoconnect=false` (one line replaced, mode and owner unchanged, written
+   atomically); a keyfile that already says `autoconnect=false` is not written;
+2. runs `nmcli connection reload` when at least one keyfile was written;
+3. reads the active connections and runs `nmcli connection down uuid <u>` for every active one of these
+   connections (unchanged).
+
+The sentence "It deletes nothing, rewrites nothing and does not reload at that point" of point 1a reads: it deletes
+nothing and changes no other line of a keyfile. The sentence of point 1 reads: nothing before the report removes a
+NetworkManager keyfile, rewrites or reloads one other than the `autoconnect` line of Paddock's WireGuard keyfiles,
+brings a connection other than those down, removes a CA file or runs `update-ca-certificates`. Wi-Fi keyfiles are
+not touched before the report in any mode. A failed write or reload is logged, does not stop the helper, does not
+prevent the `down`, and is part of the step's result after the report. The deletion after the report (points 3 and
+4) is unchanged; in `leave` it removes these keyfiles anyway, so no keyfile with a changed line stays on the
+device. A user can still connect such a profile by hand during the window; the step after the report brings it
+down.
+
+- **§8 unit (PDK-1346).** Test (1) of Amendment 2026-12-17 a reads: the calls before the fake `Send` are, in
+  order, the write of each WireGuard keyfile with `autoconnect=true` (afterwards `autoconnect=false`, every other
+  byte the same), one `connection reload`, the active list, `connection down uuid <u>` for each active Paddock
+  WireGuard connection; a WireGuard keyfile with `autoconnect=false` is not written and, when it is the only one,
+  no reload runs; Wi-Fi keyfiles are byte for byte unchanged at the time of the send. A failing keyfile write → the
+  `down` and the report still happen, `result.json` has `failed: …` and outcome `partial`.
+- **§8 gates (PDK-1192, `TestNetworkGates`, one VM).** With an active WireGuard profile with `autoconnect: true`
+  and the server made unreachable for the VM, start the removal in mode `leave` and reboot the VM while the helper
+  retries the report → after the boot no Paddock WireGuard interface exists and `nmcli -g connection.autoconnect
+  connection show paddock-<name>` is `no` (or the connection is already gone).
+- **§11 (stop condition).** NetworkManager on a test VM brings a connection with `autoconnect=false` up at boot.
