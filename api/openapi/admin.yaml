@@ -13646,7 +13646,7 @@ components:
     NetworkEAP:
       type: object
       additionalProperties: false
-      description: WPA-Enterprise settings. Each user enters their own identity and password; the profile stores neither.
+      description: "WPA-Enterprise settings. The profile stores no identity and no password: each user sets their own user name once on the device and enters their own password."
       required: [method, ca_certificate_id, domain_suffix_match]
       properties:
         method: { type: string, enum: [peap, ttls] }

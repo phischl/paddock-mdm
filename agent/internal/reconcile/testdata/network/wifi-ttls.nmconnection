@@ -14,6 +14,7 @@ eap=ttls;
 phase2-auth=pap
 ca-cert=/usr/local/share/ca-certificates/paddock/net-corp-ca.crt
 domain-suffix-match=radius.example.com
+identity=username-not-set
 anonymous-identity=anon@example.com
 password-flags=1
 [ipv4]
