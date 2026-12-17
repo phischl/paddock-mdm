@@ -146,6 +146,12 @@ type System struct {
 	// <uuid>` removes one, `nmcli --wait 30 connection up uuid <uuid>` adds one. FailCmd "nmcli connection reload"
 	// fails that call.
 	ActiveConnections []string
+	// Connections names the connections by UUID as `-t -f NAME,UUID,TYPE connection show --active` prints them
+	// ("<name>:<type>"); an active connection without an entry is printed as "other:<uuid>:ethernet".
+	Connections map[string]string
+	// Timestamps answers `nmcli -g connection.timestamp connection show uuid <uuid>` by UUID; "fail" exits 10, a
+	// missing entry prints nothing.
+	Timestamps map[string]string
 	// NmcliHook, when set, is called by Nmcli with the command line after the call, with the lock held: it may change
 	// ActiveConnections but must not call methods of System.
 	NmcliHook func(cmd string)
@@ -854,6 +860,24 @@ func (s *System) Nmcli(_ context.Context, args ...string) (string, int, error) {
 		var out strings.Builder
 		for _, u := range s.ActiveConnections {
 			out.WriteString(u + "\n")
+		}
+		return out.String(), 0, nil
+	case len(args) == 6 && args[0] == "-g" && args[1] == "connection.timestamp" && args[4] == "uuid":
+		if s.Timestamps[args[5]] == "fail" {
+			return "Error: no such connection\n", 10, nil
+		}
+		if v, ok := s.Timestamps[args[5]]; ok {
+			return v + "\n", 0, nil
+		}
+		return "", 0, nil
+	case cmd == "nmcli -t -f NAME,UUID,TYPE connection show --active":
+		var out strings.Builder
+		for _, u := range s.ActiveConnections {
+			name, typ, ok := strings.Cut(s.Connections[u], ":")
+			if !ok {
+				name, typ = "other", "ethernet"
+			}
+			out.WriteString(name + ":" + u + ":" + typ + "\n")
 		}
 		return out.String(), 0, nil
 	case len(args) == 4 && args[0] == "connection" && args[1] == "down" && args[2] == "uuid":

@@ -110,6 +110,7 @@ export function attentionStatus(kind: AttentionKind): StatusView {
     case 'bundle_too_large':
     case 'trigger_failed':
     case 'secrets_carried':
+    case 'network_profile_disabled':
       return { status: 'warn', label }
     case 'revocation_pending':
     case 'report_only':

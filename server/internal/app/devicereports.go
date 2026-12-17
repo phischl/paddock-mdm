@@ -597,6 +597,9 @@ var eventCodes = map[string]audit.Code{
 	protocol.EventRebootDeferred:  audit.CodeDeviceRebootDeferred,
 	protocol.EventRebootPerformed: audit.CodeDeviceRebootPerformed,
 	protocol.EventRebootFailed:    audit.CodeDeviceRebootFailed,
+
+	protocol.EventNetworkProfileDisabled: audit.CodeDeviceNetworkProfileDisabled,
+	protocol.EventNetworkProfileEnabled:  audit.CodeDeviceNetworkProfileEnabled,
 }
 
 // RecordEvent records one device event as an audit event with the device as actor, once per (device, event_seq).
@@ -759,6 +762,9 @@ func eventEntry(deviceID uuid.UUID, ev protocol.Event, receivedAt time.Time) (On
 		if area := loginStateArea(ev.Type, spec.Params); area != "" && err == nil {
 			err = setLoginState(ctx, q, deviceID, org, area, ev, spec.Params)
 		}
+		if strings.HasPrefix(ev.Type, "network.") && err == nil {
+			err = setNetworkState(ctx, q, deviceID, org, ev, spec.Params)
+		}
 		if configStatusEvent(ev.Type) && err == nil {
 			err = recordConfigStatus(ctx, q, org, deviceID, ev, receivedAt)
 		}
@@ -906,6 +912,33 @@ func setLoginState(ctx context.Context, q *pgstore.Queries, deviceID, org uuid.U
 	return q.SetDeviceLoginState(ctx, pgstore.SetDeviceLoginStateParams{DeviceID: deviceID, OrganizationID: org, Area: area, State: state})
 }
 
+// setNetworkState records ev as the newest network.* event of its profile unless a newer one is recorded already (plan
+// M22 decision 101 point 5); the attention kind network_profile_disabled reads it. A network.profile_disabled is stored
+// only for a WireGuard profile of the organization and a network.profile_enabled only for a profile that has a value,
+// so that a device cannot grow the object beyond the organization's profiles; the audit event is recorded either way.
+func setNetworkState(ctx context.Context, q *pgstore.Queries, deviceID, org uuid.UUID, ev protocol.Event, params map[string]any) error {
+	raw, _ := params["profile_id"].(string)
+	profile, err := uuid.Parse(raw)
+	if err != nil || profile.String() != raw {
+		return nil
+	}
+	var known bool
+	switch ev.Type {
+	case protocol.EventNetworkProfileDisabled:
+		known, err = q.WireGuardProfileExists(ctx, profile)
+	case protocol.EventNetworkProfileEnabled:
+		known, err = q.DeviceNetworkStateHas(ctx, pgstore.DeviceNetworkStateHasParams{DeviceID: deviceID, ProfileID: raw})
+	}
+	if err != nil || !known {
+		return err
+	}
+	state, err := json.Marshal(map[string]any{"type": ev.Type, "occurred_at": params["occurred_at"], "params": params})
+	if err != nil {
+		return err
+	}
+	return q.SetDeviceNetworkState(ctx, pgstore.SetDeviceNetworkStateParams{DeviceID: deviceID, OrganizationID: org, ProfileID: raw, State: state})
+}
+
 // updateOutcomes are the agent update events the rollout evaluation counts (agent_update_report.outcome).
 var updateOutcomes = map[string]string{
 	protocol.EventAgentUpdated:      "updated",
@@ -1000,7 +1033,7 @@ func eventParams(ev protocol.Event) map[string]any {
 		return params
 	}
 	for _, key := range []string{"bundle_version", "changed", "count", "from_seq", "to_seq", "sessions_locked", "sessions_terminated", "generation", "upgraded",
-		"data_bytes", "duration_s", "init_s", "deferrals_used", "max_deferrals"} {
+		"data_bytes", "duration_s", "init_s", "deferrals_used", "max_deferrals", "hold_seconds"} {
 		if v, ok := data[key].(float64); ok {
 			params[key] = int64(v)
 		}
@@ -1009,7 +1042,7 @@ func eventParams(ev protocol.Event) map[string]any {
 		"file", "quarantined_as", "sha256_before", "sha256_after", "service", "at", "field", "unit",
 		"kind", "started_at", "finished_at", "result", "error", "volume", "command_id", "mode", "local_admin", "tpm",
 		"conversion_id", "layout", "init_result", "by", "state", "package", "intent", "catalog_entry_id", "source",
-		"user", "entry_id", "flatpak_ref", "scope", "action", "pending_since"} {
+		"user", "entry_id", "flatpak_ref", "scope", "action", "pending_since", "profile_id"} {
 		if v, ok := boundedString(data[key]); ok {
 			params[key] = v
 		}

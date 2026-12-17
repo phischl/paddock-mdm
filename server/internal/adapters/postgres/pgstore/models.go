@@ -795,6 +795,7 @@ type DeviceStatus struct {
 	RebootPendingSince   *time.Time
 	RebootDueAt          *time.Time
 	RebootDeferralsUsed  *int32
+	NetworkState         json.RawMessage
 }
 
 type DeviceUserSeen struct {

@@ -20,7 +20,7 @@ gssh "$vm" '
     echo "--- sudoers mentioning himmelblau users or groups"; sudo grep -rn -E "dave|paddock\.acme|%users" /etc/sudoers /etc/sudoers.d/ || echo none
 ' >"$out/sudo.txt" 2>&1
 verdict=PASS
-grep -A1 -- "--- id" "$out/sudo.txt" | grep -q -E "\((sudo|admin|wheel)\)" && verdict=FAIL
+grep -q -E "\((sudo|admin|wheel)\)" < <(grep -A1 -- "--- id" "$out/sudo.txt") && verdict=FAIL
 grep -q "is not allowed to run sudo" "$out/sudo.txt" || verdict=FAIL
 cat "$out/sudo.txt"
 echo "$(ts) $vm C6 $verdict" | tee -a "$out/results.txt"

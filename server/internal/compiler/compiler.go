@@ -778,6 +778,7 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		}
 		rebootSection = keys.Reboot.section(groups, t.agent, windows)
 		desktopSection = keys.Desktop.section(groups, t.agent)
+		warnings = append(warnings, keys.Desktop.tooOld(groups, t.agent)...)
 		var networkWarnings []compileWarning
 		networkSection, shadowedWiFi, networkWarnings, err = keys.Network.section(t.id, groups)
 		switch {
@@ -787,6 +788,8 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 			// device shows why it has none (decisions 23 and 87); the section itself is removed after sealing.
 			if err != nil {
 				networkSection, shadowedWiFi = nil, nil
+			} else {
+				warnings = append(warnings, networkTooOld(networkSection)...)
 			}
 		case err != nil:
 			return rendered{}, false, &renderFailure{device: t.id, reason: err.Error() +

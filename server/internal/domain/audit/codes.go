@@ -384,6 +384,11 @@ const (
 	CodeDeviceRebootPerformed Code = "device.reboot_performed"
 	CodeDeviceRebootFailed    Code = "device.reboot_failed"
 
+	// The WireGuard guard of a device took a Paddock VPN connection down and ended that series (plan M22 decisions
+	// 61 and 63, ADR 0066 decision 9).
+	CodeDeviceNetworkProfileDisabled Code = "device.network_profile_disabled"
+	CodeDeviceNetworkProfileEnabled  Code = "device.network_profile_enabled"
+
 	// Patch SLA and the patch compliance report (plan M13c decisions 17 and 18): the settings, the report's view and
 	// export, and the worker's daily summary of findings open longer than the SLA (a notification code).
 	CodeSettingsPatchSLAChanged  Code = "settings.patch_sla_changed"
@@ -1177,9 +1182,9 @@ var registry = map[Code]Definition{
 	},
 	CodeDeviceInventoryPurged: {
 		Code: CodeDeviceInventoryPurged, Emitted: true,
-		Description: "The retention job deleted the inventory of a retired device in Paddock and its host in Fleet, retired_inventory_days after retirement (actor: system). software, findings and policy_results are the deleted rows. fleet_host_in_use is the answer of the check across all organizations before the host is deleted: ref (another device of any organization references the host; the host stays, the device's Paddock rows go), hardware (an active, quarantined or pending device with the same hardware has no reference yet) or none; it is absent when the device had no Fleet host or the check did not run. On none, Fleet's last check-in of the host is read first: fleet_host_seen_at is that time when known, and a host seen after the device's retirement and within the last 7 days is still in use. fleet_host_kept names why the host stays with the device's host reference while its other rows go: hardware or seen_recently; the device is checked again next round, and an event is recorded only when that answer changes (device.inventory_host_kept after 30 unchanged rounds). fleet_host_deleted is true only when the host was deleted or Fleet no longer knew it. A failure keeps all Paddock rows (the counts are the rows kept) and the device is retried next round: upstream_unavailable when Fleet failed or could not be reached (also an answer from a proxy in front of Fleet or a redirect), invalid_state when Fleet refused this host with its own error body, another code when a check failed or the device changed after it was listed.",
+		Description: "The retention job deleted the inventory of a retired device in Paddock and its host in Fleet, retired_inventory_days after retirement (actor: system). software, findings and policy_results are the deleted rows. fleet_host_in_use is the answer of the check across all organizations before the host is deleted: ref (another device of any organization references the host; the host stays, the device's Paddock rows go), hardware (an active, quarantined or pending device with the same hardware has no reference yet) or none; it is absent when the device had no Fleet host or the check did not run. On none, Fleet's last check-in of the host is read first: fleet_host_seen_at is that time when known, and a host seen after the device's retirement and within the last 7 days is still in use. fleet_host_kept names why the host stays with the device's host reference while its other rows go: hardware or seen_recently; the device is checked again next round, and an event is recorded only when that answer changes (device.inventory_host_kept after 30 unchanged rounds). fleet_host_deleted is true only when the host was deleted or Fleet no longer knew it. fleet_ref_invalid is true, and present only then, when the device's host reference cannot name a Fleet host (it is not Fleet's numeric host ID): Fleet is not asked, no host can exist under it, and the device's Paddock rows are deleted with fleet_host_deleted false. A failure keeps all Paddock rows (the counts are the rows kept) and the device is retried next round: upstream_unavailable when Fleet failed or could not be reached (also an answer from a proxy in front of Fleet or a redirect), invalid_state when Fleet refused this host with its own error body, another code when a check failed or the device changed after it was listed.",
 		Params: []string{"hostname", "retired_at", "software", "findings", "policy_results", "fleet_host_deleted", "fleet_host_in_use",
-			"fleet_host_kept", "fleet_host_seen_at"},
+			"fleet_host_kept", "fleet_host_seen_at", "fleet_ref_invalid"},
 		Outcomes: []Outcome{OutcomeSuccess, OutcomeFailure},
 		Note:     "Deletion evidence (ISO/IEC 27001 A.8.10); ADR 0032.",
 	},
@@ -1492,8 +1497,8 @@ var registry = map[Code]Definition{
 	},
 	CodeDeviceInventoryHostRemoved: {
 		Code: CodeDeviceInventoryHostRemoved, Emitted: true,
-		Description: "The inventory round removed from Fleet a host that the device no longer speaks from (actor: system). reason replaced: the host Paddock stores for the device changed and fleet_host was the previous one; reason relisted: Fleet lists fleet_host, the host stored for the device, with another hardware UUID; reason retired: the device was retired and fleet_host is the host Paddock stored for it. Until it is removed, the host is reserved for the device: no other device is bound to it or stores it. left_at is when it was left. fleet_host_deleted is true when Fleet deleted the host or no longer knew it. A host that another device stores, is bound to or holds reserved is not removed and records no event. A failure keeps the reservation: upstream_unavailable when Fleet failed or could not be reached (retried next round), invalid_state when Fleet refused this host (retried after an hour). After a Fleet rebuild, the removed host can be another machine's record; that machine's fleetd enrolls again under a new ID.",
-		Params:      []string{"hostname", "fleet_host", "reason", "left_at", "fleet_host_deleted"},
+		Description: "The inventory round removed from Fleet a host that the device no longer speaks from (actor: system). reason replaced: the host Paddock stores for the device changed and fleet_host was the previous one; reason relisted: Fleet lists fleet_host, the host stored for the device, with another hardware UUID; reason retired: the device was retired and fleet_host is the host Paddock stored for it. Until it is removed, the host is reserved for the device: no other device is bound to it or stores it. left_at is when it was left. fleet_host_deleted is true when Fleet deleted the host or no longer knew it. fleet_ref_invalid is true, and present only then, when fleet_host cannot name a Fleet host (it is not Fleet's numeric host ID): Fleet is not asked, the reservation ends and fleet_host_deleted stays false. A host that another device stores, is bound to or holds reserved is not removed and records no event. A failure keeps the reservation: upstream_unavailable when Fleet failed or could not be reached (retried next round), invalid_state when Fleet refused this host (retried after an hour). After a Fleet rebuild, the removed host can be another machine's record; that machine's fleetd enrolls again under a new ID.",
+		Params:      []string{"hostname", "fleet_host", "reason", "left_at", "fleet_host_deleted", "fleet_ref_invalid"},
 		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure},
 		Note:        "Deletion evidence (ISO/IEC 27001 A.8.10); ADR 0057.",
 	},
@@ -2352,6 +2357,19 @@ var registry = map[Code]Definition{
 		Params:      []string{"event_seq", "occurred_at", "pending_since", "deferrals_used"},
 		Outcomes:    []Outcome{OutcomeSuccess},
 		Note:        "Only an agent whose bundle carries a reboot section sends it.",
+	},
+	CodeDeviceNetworkProfileDisabled: {
+		Code: CodeDeviceNetworkProfileDisabled, Emitted: true,
+		Description: "A device lost the server while a Paddock WireGuard connection was up, took the connection down, and reached the server without it (actor: the device). reason is server_unreachable; hold_seconds is how long the connection is kept from connecting by itself in the first round (0 for a profile without autoconnect). The device is listed under attention until the series ends.",
+		Params:      []string{"event_seq", "occurred_at", "profile_id", "reason", "hold_seconds"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Recorded once per series; further rounds of the series (holds of 900 and 3600 seconds) are not reported. The device touches only Paddock's own WireGuard connections and keeps working.",
+	},
+	CodeDeviceNetworkProfileEnabled: {
+		Code: CodeDeviceNetworkProfileEnabled, Emitted: true,
+		Description: "The guard series of a Paddock WireGuard profile on a device ended (actor: the device): reason connected (a check-in succeeded while the connection was up), profile_changed (the profile the configuration asks for changed) or profile_removed (the profile left the device's configuration).",
+		Params:      []string{"event_seq", "occurred_at", "profile_id", "reason"},
+		Outcomes:    []Outcome{OutcomeSuccess},
 	},
 	CodeDeviceRebootFailed: {
 		Code: CodeDeviceRebootFailed, Emitted: true,

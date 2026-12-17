@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -164,7 +165,8 @@ func TestRetentionPurgeRetiredInventory(t *testing.T) {
 		p := ev.params
 		if ev.outcome != "success" || ev.target != want[i].dev.String() || p["software"] != want[i].software ||
 			p["findings"] != want[i].findings || p["policy_results"] != want[i].results ||
-			p["fleet_host_deleted"] != want[i].hostDeleted || p["fleet_host_in_use"] != want[i].use || p["hostname"] != "inv-"+want[i].dev.String()[24:] {
+			p["fleet_host_deleted"] != want[i].hostDeleted || p["fleet_host_in_use"] != want[i].use || p["hostname"] != "inv-"+want[i].dev.String()[24:] ||
+			p["fleet_ref_invalid"] != nil {
 			t.Fatalf("event %d: %+v", i, ev)
 		}
 	}
@@ -689,12 +691,128 @@ func TestRetentionPurgeRetiredInventoryRefusalsDoNotTrip(t *testing.T) {
 		t.Fatalf("organization A has %d device events, want 4", len(events))
 	}
 	for _, ev := range events[:3] {
-		if ev.outcome != "failure" || ev.errorCode != "invalid_state" || ev.params["software"] != float64(1) {
-			t.Fatalf("refused device event %+v, want failure invalid_state with its rows kept", ev)
+		if ev.outcome != "failure" || ev.errorCode != "invalid_state" || ev.params["software"] != float64(1) ||
+			ev.params["fleet_ref_invalid"] != nil {
+			t.Fatalf("refused device event %+v, want failure invalid_state with its rows kept and no fleet_ref_invalid", ev)
+		}
+		if dev, err := uuid.Parse(ev.target); err != nil || w.inventoryRows(t, dev) != 2 {
+			t.Fatalf("refused device %s keeps %d rows (%v), want 2", ev.target, w.inventoryRows(t, dev), err)
 		}
 	}
 	if skips := append(w.retiredInventorySkips(t, orgA), w.retiredInventorySkips(t, orgB)...); len(skips) != 0 {
 		t.Fatalf("skip events %v, want none", skips)
+	}
+}
+
+// fleetRefInvalid is the error of a reference that names no Fleet host (ports.InventoryAdmin: invalid_state wrapping
+// ports.ErrHostRefInvalid), in the Fleet adapter's shape.
+func fleetRefInvalid(ref ports.HostRef) error {
+	return fmt.Errorf("%w: %w: fleet: invalid host reference %q", problem.InvalidState, ports.ErrHostRefInvalid, ref)
+}
+
+// assertRefInvalidPurge checks that dev's last device.inventory_purged event is the success of plan M17 amendment
+// 2026-12-17 ad: fleet_ref_invalid true, no Fleet host deleted, the answer none without kept or seen_at, the deleted
+// counts; and that the device has no inventory rows and no held answer left.
+func (w retentionWorld) assertRefInvalidPurge(t *testing.T, org, dev uuid.UUID, software, findings, results float64) {
+	t.Helper()
+	var mine []inventoryPurgedEvent
+	for _, ev := range w.inventoryPurgedEvents(t, org) {
+		if ev.target == dev.String() {
+			mine = append(mine, ev)
+		}
+	}
+	if len(mine) == 0 {
+		t.Fatal("no device.inventory_purged event")
+	}
+	ev := mine[len(mine)-1]
+	p := ev.params
+	if ev.outcome != "success" || ev.target != dev.String() || p["fleet_ref_invalid"] != true ||
+		p["fleet_host_deleted"] != false || p["fleet_host_in_use"] != "none" || p["software"] != software ||
+		p["findings"] != findings || p["policy_results"] != results {
+		t.Fatalf("event %+v, want success with fleet_ref_invalid", ev)
+	}
+	if _, ok := p["fleet_host_kept"]; ok {
+		t.Fatalf("event %+v carries fleet_host_kept", ev)
+	}
+	if _, ok := p["fleet_host_seen_at"]; ok {
+		t.Fatalf("event %+v carries fleet_host_seen_at", ev)
+	}
+	if left := w.inventoryRows(t, dev); left != 0 {
+		t.Fatalf("device keeps %d inventory rows, want none", left)
+	}
+	if held := countRows(t, w.super, "SELECT count(*) FROM retention_inventory_hold WHERE device_id = $1", dev); held != 0 {
+		t.Fatalf("%d held answers left, want none", held)
+	}
+}
+
+// TestRetentionPurgeRetiredInventoryRefInvalid (plan M17 amendment 2026-12-17 ad): a retired device whose reference
+// names no Fleet host is purged without a Fleet deletion, whether the check-in lookup or the deletion reports it, as
+// one success with fleet_ref_invalid; the next round lists nothing and records nothing.
+func TestRetentionPurgeRetiredInventoryRefInvalid(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		atLookup bool
+	}{{"lookup reports it", true}, {"delete reports it", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newRetentionWorld(t)
+			now := time.Now().UTC()
+			org := w.emptyOrganization(t)
+			dev := w.inventoried(t, org, "retired", now.Add(-400*time.Second), "pc-invalid", 2, 1, 1)
+			if tc.atLookup {
+				w.fleet.seenErr = map[ports.HostRef]error{"pc-invalid": fleetRefInvalid("pc-invalid")}
+			} else {
+				w.fleet.failing = map[ports.HostRef]error{"pc-invalid": fleetRefInvalid("pc-invalid")}
+			}
+
+			n, err := w.retention.PurgeRetiredInventory(systemCtx(org), now, app.NewRetentionRound())
+			if err != nil || n != 1 {
+				t.Fatalf("purged %d devices (%v), want 1", n, err)
+			}
+			w.assertRefInvalidPurge(t, org, dev, 2, 1, 1)
+			wantCalls := 0
+			if !tc.atLookup {
+				wantCalls = 1
+			}
+			if w.fleet.lookups != 1 || w.fleet.calls != wantCalls || len(w.fleet.deleted) != 0 {
+				t.Fatalf("%d lookups, %d deletions, deleted %v; want 1, %d and none", w.fleet.lookups, w.fleet.calls,
+					w.fleet.deleted, wantCalls)
+			}
+
+			if n, err := w.retention.PurgeRetiredInventory(systemCtx(org), now, app.NewRetentionRound()); err != nil || n != 0 {
+				t.Fatalf("second pass %d (%v), want 0", n, err)
+			}
+			if events := w.inventoryPurgedEvents(t, org); len(events) != 1 {
+				t.Fatalf("%d events after the second pass, want 1", len(events))
+			}
+		})
+	}
+}
+
+// TestRetentionPurgeRetiredInventoryRefInvalidBreaker (plan M17 amendment 2026-12-17 ad): a reference that names no
+// Fleet host neither counts toward the round's Fleet breaker nor resets it: with two Fleet failures before it and one
+// after, the breaker trips after the third failure and the device behind it is not offered to Fleet.
+func TestRetentionPurgeRetiredInventoryRefInvalidBreaker(t *testing.T) {
+	w := newRetentionWorld(t)
+	now := time.Now().UTC()
+	org := w.emptyOrganization(t)
+	w.fleet.failing = map[ports.HostRef]error{"d1": fleetDown(), "d2": fleetDown(), "d3": fleetDown()}
+	w.fleet.seenErr = map[ports.HostRef]error{"pc-invalid": fleetRefInvalid("pc-invalid")}
+	var devs []uuid.UUID
+	for i, ref := range []string{"d1", "d2", "pc-invalid", "d3", "d4"} {
+		devs = append(devs, w.inventoried(t, org, "retired", now.Add(time.Duration(i-400)*time.Second), ref, 1, 0, 0))
+	}
+
+	n, err := w.retention.PurgeRetiredInventory(systemCtx(org), now, app.NewRetentionRound())
+	if !errors.Is(err, problem.UpstreamUnavailable) || !strings.Contains(err.Error(), "3 of 4 devices failed") || n != 1 {
+		t.Fatalf("purged %d (%v), want 1 and 3 of 4 failed with upstream_unavailable", n, err)
+	}
+	w.assertRefInvalidPurge(t, org, devs[2], 1, 0, 0)
+	if w.fleet.calls != 3 || w.inventoryRows(t, devs[4]) != 2 {
+		t.Fatalf("%d Fleet deletions, %d rows of the device behind the breaker; want 3 and 2", w.fleet.calls,
+			w.inventoryRows(t, devs[4]))
+	}
+	if skips := w.retiredInventorySkips(t, org); !slices.Equal(skips, []string{"failure/upstream_unavailable"}) {
+		t.Fatalf("skip events %v, want one upstream_unavailable", skips)
 	}
 }
 

@@ -2052,3 +2052,21 @@ API or the package format.
 3. **Mismatch unchanged.** A published key that differs from OpenBao's for the same version is detected as before
    (`ErrSigningKeyMismatch`, logged with both fingerprints); the startup publication does not retry it, because it
    persists until the key is rotated and every seal and export reports it again.
+
+### Amendment 2026-12-17 (PDK-1386: a host reference that names no Fleet host)
+
+Architect decision 2026-12-17; the binding text, tests and acceptance criteria are in plan M17, amendment 2026-12-17
+ad. It amends the amendments 2026-10-30 (PDK-138; PDK-583 and its rounds 2 and 3) where they differ.
+
+- **An invalid host reference no longer fails the device.** When the host check answers `none` and
+  `ports.InventoryAdmin.HostSeenAt` (or `DeleteHost`) returns an error that is `ports.ErrHostRefInvalid` (plan M17
+  amendment 2026-12-15 ac decision 1: the reference is not Fleet's canonical numeric host ID, no request is sent),
+  the device's action skips Fleet and succeeds: all its Paddock inventory rows and its reference are deleted, the held
+  answer is dropped, `fleet_host_deleted` stays false and the new param `fleet_ref_invalid` is true (present only
+  then). The device counts as purged. The worker logs `retention skips an inventory reference that names no Fleet
+  host` at WARN.
+- **This narrows "an invalid host reference is `invalid_state` … fail the device … and keep its rows"** (PDK-583,
+  first bullet): that sentence now holds only for Fleet's own refusal of a valid host, which stays a failure
+  `invalid_state` that keeps all rows, neither counts toward nor resets the breaker, and is retried next round.
+- **Breaker.** A skipped invalid reference neither counts toward the round's breaker nor resets it.
+- The answers `ref` and `hardware` of the host check behave as before for every reference.

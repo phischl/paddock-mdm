@@ -3,9 +3,14 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/phischl/paddock-mdm/agent/internal/client"
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile/fakesys"
 	"github.com/phischl/paddock-mdm/agent/internal/testgw"
@@ -91,5 +96,97 @@ func TestCheckinWireGuardKeys(t *testing.T) {
 	now = now.Add(25 * time.Hour)
 	if n := sent("no keys, a day later"); n != nil {
 		t.Fatalf("empty list resent: %+v", n)
+	}
+}
+
+// tunnelTransport fails every request without a response while broken is set and the connection is active: a VPN
+// profile whose routes swallow the server's traffic.
+type tunnelTransport struct {
+	sys    *fakesys.System
+	uuid   string
+	broken bool
+	next   http.RoundTripper
+}
+
+func (tt *tunnelTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if tt.broken && slices.Contains(tt.sys.ActiveConnections, tt.uuid) {
+		return nil, errors.New("connect: no route to host")
+	}
+	return tt.next.RoundTrip(r)
+}
+
+// TestCheckinNetworkGuard (plan M22 decisions 59 and 60): answers with 401, 426 and 503 reach the server and do not
+// count; two check-ins without a response followed by one that succeeds do nothing; the third without a response in a
+// row, with the Paddock WireGuard connection up, takes it down once and checks in again at once, which succeeds.
+func TestCheckinNetworkGuard(t *testing.T) {
+	g := testgw.New(t)
+	g.Checkin.NextCheckinS = 3600
+	a := newAgent(t, g)
+	sys := fakesys.New()
+	net := &reconcile.Network{Sys: sys}
+	a.d.Network = net
+	r, err := reconcile.NetworkResource(&bundle.Bundle{DeviceID: a.st.DeviceID, Network: &bundle.Network{WireGuard: []bundle.NetworkWireGuard{{
+		ID: "30000000-0000-4000-8000-000000000004", Name: "vpn", KeyEpoch: 1, Address: "10.20.0.7/22",
+		Peer: bundle.NetworkWireGuardPeer{PublicKey: "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=", Endpoint: "vpn.example.com:51820",
+			AllowedIPs: []string{"0.0.0.0/0"}}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := net.Apply(context.Background(), r); res.Status != reconcile.Changed {
+		t.Fatalf("%+v", res)
+	}
+	m := regexp.MustCompile(`(?m)^uuid=(.+)$`).FindSubmatch(sys.Files[reconcile.NetworkConnectionsDir+"/paddock-vpn.nmconnection"].Data)
+	if m == nil {
+		t.Fatal("no connection uuid")
+	}
+	u := string(m[1])
+	sys.Connections = map[string]string{u: "paddock-vpn:wireguard"}
+	sys.ActiveConnections = []string{u}
+	tt := &tunnelTransport{sys: sys, uuid: u, next: g.Server.Client().Transport}
+	a.d.Client = client.NewWithHTTP(g.URL, &http.Client{Transport: tt}, a.d.Key, time.Now)
+	downs := func() int {
+		n := 0
+		for _, c := range sys.Calls {
+			if c == "nmcli connection down uuid "+u {
+				n++
+			}
+		}
+		return n
+	}
+	checkins := func() int {
+		g.Mu.Lock()
+		defer g.Mu.Unlock()
+		return len(g.Checkins)
+	}
+
+	for _, status := range []int{http.StatusUnauthorized, http.StatusUpgradeRequired, http.StatusServiceUnavailable, http.StatusServiceUnavailable} {
+		g.Mu.Lock()
+		g.CheckinFail = status
+		g.Mu.Unlock()
+		a.Cycle(context.Background())
+	}
+	g.Mu.Lock()
+	g.CheckinFail = 0
+	g.Mu.Unlock()
+	if downs() != 0 {
+		t.Fatalf("answered check-ins triggered the guard: %v", sys.Calls)
+	}
+	tt.broken = true
+	a.Cycle(context.Background())
+	a.Cycle(context.Background())
+	tt.broken = false
+	a.Cycle(context.Background())
+	tt.broken = true
+	a.Cycle(context.Background())
+	a.Cycle(context.Background())
+	if downs() != 0 {
+		t.Fatalf("the guard acted before three failures in a row: %v", sys.Calls)
+	}
+	before := checkins()
+	if d := a.Cycle(context.Background()); d != 3600*time.Second {
+		t.Fatalf("next check-in in %v after the probe", d)
+	}
+	if downs() != 1 || slices.Contains(sys.ActiveConnections, u) || checkins() != before+1 {
+		t.Fatalf("downs %d, check-ins %d after %d: %v", downs(), checkins(), before, sys.Calls)
 	}
 }

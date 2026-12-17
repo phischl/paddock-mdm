@@ -167,9 +167,38 @@ func conflictWarnings(kind string, conflicts []managedconfig.Conflict) []compile
 
 // Resource IDs of the network profiles among the secret uses and their stored copies (plan M22 decision 89).
 const (
+	caResource        = "network:" + network.KindCACertificate + ":"
 	wifiResource      = "network:" + network.KindWiFi + ":"
 	wireGuardResource = "network:" + network.KindWireGuard + ":"
 )
+
+// networkTooOld is one agent_too_old warning for each entry of n that an agent older than secretsAgent does not get and
+// that sealSecrets does not already report with secrets_unsupported, so each left-out entry has exactly one warning
+// (plan M22 decision 104).
+func networkTooOld(n *bundle.Network) []compileWarning {
+	if n == nil {
+		return nil
+	}
+	var warnings []compileWarning
+	add := func(resource string) {
+		warnings = append(warnings, compileWarning{code: WarningAgentTooOld,
+			params: map[string]any{"resource": resource, "required_version": secretsAgent}})
+	}
+	for _, c := range n.CACertificates {
+		add(caResource + c.ID)
+	}
+	for _, w := range n.WiFi {
+		if w.PSKSecretID == "" {
+			add(wifiResource + w.ID)
+		}
+	}
+	for _, g := range n.WireGuard {
+		if g.Peer.PresharedKeySecretID == "" {
+			add(wireGuardResource + g.ID)
+		}
+	}
+	return warnings
+}
 
 // wifiCopy is the stored copy of a Wi-Fi entry: the entry as published and, for wpa_eap, the CA certificate entry it
 // named in that bundle (plan M22 decision 89), so a carried entry keeps the trust the device already had.

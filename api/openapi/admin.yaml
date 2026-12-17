@@ -3744,7 +3744,7 @@ paths:
       description: |
         Roles: org_admin. Defines the profile; its devices receive it with their next bundle. A body that breaks the
         validation rules, carries an unknown field, or names a device group, configuration secret or CA certificate the
-        organization does not have is 422 invalid_request; a name in use in the same scope is 409 name_taken. Needs a
+        organization does not have is 422 invalid_request; a name in use in the same scope, or by a WireGuard profile of the organization (Wi-Fi and WireGuard profiles share their names), is 409 name_taken. Needs a
         step-up within the last 5 minutes (403 step_up_required); API tokens never have one. Not available through a
         change request.
       x-paddock-audit: network_profile.created
@@ -3790,7 +3790,7 @@ paths:
       x-paddock-step-up: true
       tags: [managed-config]
       description: |
-        Roles: org_admin. Replaces every field of the profile with the rules of the create. Needs a step-up
+        Roles: org_admin. Replaces every field of the profile with the rules of the create; a name that a WireGuard profile of the organization uses is 409 name_taken. Needs a step-up
         within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
       x-paddock-audit: network_profile.updated
       parameters:
@@ -3864,7 +3864,7 @@ paths:
       description: |
         Roles: org_admin. Defines the profile; its devices receive it with their next bundle. A body that breaks the
         validation rules, carries an unknown field, or names a device group, configuration secret or CA certificate the
-        organization does not have is 422 invalid_request; a name in use in the same scope is 409 name_taken. Needs a
+        organization does not have is 422 invalid_request; a name in use by another WireGuard profile or by a Wi-Fi profile of the organization (Wi-Fi and WireGuard profiles share their names) is 409 name_taken; when the interface name derived from the new profile's ID equals that of another WireGuard profile of the organization, nothing is stored and the answer is 409 conflict ("send the request again"). Needs a
         step-up within the last 5 minutes (403 step_up_required); API tokens never have one. Not available through a
         change request.
       x-paddock-audit: network_profile.created
@@ -3910,7 +3910,7 @@ paths:
       x-paddock-step-up: true
       tags: [managed-config]
       description: |
-        Roles: org_admin. Replaces every field of the profile with the rules of the create. device_group_id and address_pool never change after creation: another value is 422 invalid_request. Needs a step-up
+        Roles: org_admin. Replaces every field of the profile with the rules of the create. device_group_id and address_pool never change after creation: another value is 422 invalid_request. A name that a Wi-Fi profile of the organization uses is 409 name_taken. Needs a step-up
         within the last 5 minutes (403 step_up_required). 404 not_found when it is unknown or another organization's.
       x-paddock-audit: network_profile.updated
       parameters:
@@ -13697,7 +13697,7 @@ components:
           minItems: 1
           maxItems: 32
           items: { type: string }
-          description: CIDRs routed through the tunnel. When they cover every IPv4 or every IPv6 address together (0.0.0.0/0, ::/0, or halves such as 0.0.0.0/1 with 128.0.0.0/1), autoconnect must be false.
+          description: 1 to 32 IPv4 CIDRs in network form; IPv6 CIDRs are refused because the tunnel is IPv4 only. When they cover every IPv4 address together (0.0.0.0/0, or halves such as 0.0.0.0/1 with 128.0.0.0/1), autoconnect must be false.
         persistent_keepalive: { type: integer, minimum: 0, maximum: 600, default: 0 }
         preshared_key_secret_id: { type: string, format: uuid, description: A configuration secret of the organization holding the preshared key. Never the value. }
     NetworkWireGuardProfile:
@@ -13738,7 +13738,7 @@ components:
           type: array
           maxItems: 8
           items: { type: string }
-          description: IP addresses of DNS servers for the tunnel.
+          description: IPv4 addresses of DNS servers for the tunnel; the tunnel is IPv4 only.
         autoconnect: { type: boolean, default: false }
         peer: { $ref: "#/components/schemas/NetworkWireGuardPeer" }
     NetworkWireGuardPeerStatus:
@@ -13978,7 +13978,7 @@ components:
              login_apply_failed, sudo_apply_failed, revocation_pending, revocation_expired, agent_rollback_pending,
              agent_not_running, uninstall_pending, config_behind, disk_conversion_failed, clock_drift, event_gap, report_only,
               software_requests_open, patch_sla_breached, baseline_failed, fleetd_silent, agent_binary_changed,
-              reboot_overdue, bundle_too_large, trigger_failed, secrets_carried]
+              reboot_overdue, bundle_too_large, trigger_failed, secrets_carried, network_profile_disabled]
     Attention:
       type: object
       required: [id, kind, device_id, hostname, since, detail, finding]
@@ -13992,10 +13992,10 @@ components:
         kind: { $ref: "#/components/schemas/AttentionKind" }
         device_id: { type: string, format: uuid }
         hostname: { type: string }
-        since: { type: string, format: date-time, description: When the condition began (for disk and agent the last contact; for a pending rollback the first rollback_failed report; for agent_not_running when the stopped agent was reported; for config_behind when the newest bundle was compiled; for clock_drift when the drift was first measured; for event_gap when the gap was reported; for report_only when the device enrolled; for software_requests_open when the oldest open request was made; for patch_sla_breached when the first of the device's findings exceeded its severity's SLA; for baseline_failed when the first of the device's baseline results had failed for 24 hours; for fleetd_silent when the silence of fleetd was reported; for agent_binary_changed when the unknown agent binary was reported; for bundle_too_large when the compiler first refused the device's next bundle as too large; for trigger_failed when the device last reported the failing trigger; for secrets_carried when the device first got an older version of a network profile because its secret could not be sealed). }
+        since: { type: string, format: date-time, description: When the condition began (for disk and agent the last contact; for a pending rollback the first rollback_failed report; for agent_not_running when the stopped agent was reported; for config_behind when the newest bundle was compiled; for clock_drift when the drift was first measured; for event_gap when the gap was reported; for report_only when the device enrolled; for software_requests_open when the oldest open request was made; for patch_sla_breached when the first of the device's findings exceeded its severity's SLA; for baseline_failed when the first of the device's baseline results had failed for 24 hours; for fleetd_silent when the silence of fleetd was reported; for agent_binary_changed when the unknown agent binary was reported; for bundle_too_large when the compiler first refused the device's next bundle as too large; for trigger_failed when the device last reported the failing trigger; for secrets_carried when the device first got an older version of a network profile because its secret could not be sealed; for network_profile_disabled when the device took the first of its held VPN connections down). }
         detail:
           type: string
-          description: "disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as \"<applied> < <newest>\"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as \"<seconds> s\" (server time minus device time); event_gap: the missing event sequence numbers as \"<from>-<to>\"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; baseline_failed: the number of the device's baseline checks failing for more than 24 hours; reboot_overdue: the whole days the restart has been pending (since: when it crossed the device's resolved deadline_days); bundle_too_large: the size bound in bytes of the refused bundle envelope; trigger_failed: the number of the device's resources failing because their change trigger fails; secrets_carried: the number of network profiles the device runs in an older version because their secret could not be sealed; otherwise empty."
+          description: "disk_not_compliant: the disk state; agent_outdated: the agent version; agent_rollback_pending: the agent version whose rollback failed; *_apply_failed: the stage; revocation_*: action:status; uninstall_pending: mode:command status; config_behind: the applied and the newest bundle version as \"<applied> < <newest>\"; disk_conversion_failed: stage:reason of the device's latest in-place encryption; clock_drift: the clock offset of the last check-in as \"<seconds> s\" (server time minus device time); event_gap: the missing event sequence numbers as \"<from>-<to>\"; report_only: the enrollment method; software_requests_open: the number of the device's open software requests; patch_sla_breached: the number of the device's findings open longer than their severity's patch SLA; baseline_failed: the number of the device's baseline checks failing for more than 24 hours; reboot_overdue: the whole days the restart has been pending (since: when it crossed the device's resolved deadline_days); bundle_too_large: the size bound in bytes of the refused bundle envelope; trigger_failed: the number of the device's resources failing because their change trigger fails; secrets_carried: the number of network profiles the device runs in an older version because their secret could not be sealed; network_profile_disabled: the number of the device's WireGuard profiles whose connection the device took down because the server was reachable only without it; otherwise empty."
     FindingKind:
       type: string
       enum: [tamper, attention]
