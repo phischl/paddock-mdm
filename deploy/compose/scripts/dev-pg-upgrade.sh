@@ -42,13 +42,14 @@ clusters_of() {
   pgu_run "$1" --entrypoint sh "$IMAGE" -c 'for d in /var/lib/postgresql/*/docker; do [ -f "$d/PG_VERSION" ] && echo "${d#/var/lib/postgresql/}"; done; true' </dev/null
 }
 
-# checkpoint_of <volume> <major>: the epoch of the cluster's latest checkpoint, read offline from its control file.
-checkpoint_of() {
+# modified_of <volume> <major>: the epoch of the control file's last modification, read offline. Unlike the latest checkpoint time it moves at every
+# startup and shutdown, so it shows which cluster ran last; the C-locale time has no zone (UTC).
+modified_of() {
   local t
   t="$(pgu_run "$1" --entrypoint sh "$IMAGE" -c \
     "LC_ALL=C /usr/lib/postgresql/$2/bin/pg_controldata /var/lib/postgresql/$2/docker" </dev/null |
-    sed -n 's/^Time of latest checkpoint: *//p')" || return 1
-  [[ -n "$t" ]] && date -d "$t" +%s 2>/dev/null
+    sed -n 's/^pg_control last modified: *//p')" || return 1
+  [[ -n "$t" ]] && TZ=UTC0 date -d "$t" +%s 2>/dev/null
 }
 
 if [[ "${1:-}" == --after-up ]]; then
@@ -84,9 +85,9 @@ while read -r svc vol db; do
   if grep -qx "$NEW/docker" <<<"$found" && grep -qx "$OLD/docker" <<<"$found"; then
     # Both is the normal state after an upgrade (the old cluster is kept). It is also what an abandoned new-major run
     # leaves behind after a return to the old major, and then "already upgraded" would start the abandoned cluster
-    # (PDK-1417). The live cluster is the one that checkpointed last: after an upgrade that is the new one.
-    old_ts="$(checkpoint_of "$v" "$OLD")" || old_ts=""
-    new_ts="$(checkpoint_of "$v" "$NEW")" || new_ts=""
+    # (PDK-1417). The live cluster is the one whose control file changed last: after an upgrade that is the new one.
+    old_ts="$(modified_of "$v" "$OLD")" || old_ts=""
+    new_ts="$(modified_of "$v" "$NEW")" || new_ts=""
     if [[ -n "$old_ts" && -n "$new_ts" ]] && ((new_ts > old_ts)); then
       echo "pg-upgrade: $v already holds PostgreSQL $NEW"
     else
