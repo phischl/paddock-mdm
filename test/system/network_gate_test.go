@@ -51,6 +51,12 @@ const (
 	keyfileDir = "/etc/NetworkManager/system-connections"
 	caDir      = "/usr/local/share/ca-certificates/paddock"
 	netDir     = "/var/lib/paddock/network"
+	// netplanDir and nmRunDir hold NetworkManager's netplan copy of a connection a user edited (Amendment
+	// 2026-12-17 d, fact 2).
+	netplanDir = "/etc/netplan"
+	nmRunDir   = "/run/NetworkManager/system-connections"
+	// eapIdentityUnset is the placeholder identity the agent writes into every wpa_eap keyfile (decision 105).
+	eapIdentityUnset = "username-not-set"
 )
 
 // gwSetupScript creates the gateway namespace, its veth pair, NAT in both directions and the routing rules of gwTable.

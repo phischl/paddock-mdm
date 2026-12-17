@@ -20,8 +20,9 @@ import (
 //   - profiles: a CA, a WPA-PSK and a WPA-EAP Wi-Fi profile and two WireGuard profiles created back to back reach the
 //     device with the expected properties, the passphrase is the secret's value, the two interfaces have different
 //     names, and the device's key is the key of the peer list and of the running interface;
-//   - EAP identity: a connection to an EAP access point (mac80211_hwsim and hostapd) with the identity a user enters
-//     leaves Paddock's keyfile without identity= and two drift passes report no drift;
+//   - EAP identity: the user sets their identity by editing the connection through NetworkManager (Amendment
+//     2026-12-17 d, decision 106), connects to an EAP access point (mac80211_hwsim and hostapd) with the password
+//     alone and stays connected while two drift passes put Paddock's keyfile back with the placeholder identity;
 //   - rotation (keepalive 0, without and with immediate) while the tunnel is up: the running interface takes the new
 //     key by itself with interface name, UUID and autoconnect unchanged; after the gateway's sync a ping from the VM
 //     answers within 90 s and the gateway's handshake is newer than the sync;
@@ -119,6 +120,7 @@ func (g *netGate) profiles(t *testing.T) netWorld {
 		eapSSID: "paddock-gate-" + g.run, passphrase: "gate-" + unique() + unique(),
 		ca: newTestCA(t, "radius."+g.run+".gate.test"),
 	}
+	since := g.vmNow(t)
 	caID := g.create(t, "/api/v1/network/ca-certificates", map[string]any{"name": w.caName, "device_group_id": g.Group, "pem": w.ca.CAPEM})
 	sealed := g.create(t, "/api/v1/config-secrets", map[string]any{
 		"name": "gate-" + g.run + "-wifi", "value": base64.StdEncoding.EncodeToString([]byte(w.passphrase)),
@@ -146,6 +148,16 @@ func (g *netGate) profiles(t *testing.T) netWorld {
 	if got := g.MustRoot("nmcli -g 802-11-wireless-security.key-mgmt,802-1x.eap,802-1x.domain-suffix-match,802-1x.password-flags connection show paddock-" + w.eap); !strings.HasPrefix(got, "wpa-eap\npeap\ngate.test\n") {
 		t.Errorf("EAP profile %s: %q", w.eap, got)
 	}
+	// Decision 105: NetworkManager refuses a PEAP or TTLS keyfile without identity=, so the agent writes a placeholder.
+	if got := g.MustRoot("nmcli -g 802-1x.identity connection show paddock-" + w.eap); got != eapIdentityUnset {
+		t.Errorf("EAP profile %s: 802-1x.identity %q, want %q", w.eap, got, eapIdentityUnset)
+	}
+	// NetworkManager 1.46 and 1.54 log a refused keyfile as "failure to load" (measured for Amendment 2026-12-17 d), not
+	// as the plan's "failed to load"; both are matched, and so is the audit line of the refused load.
+	if out := g.MustRoot("journalctl -u NetworkManager --since @" + strconv.FormatInt(since, 10) + " --no-pager -o cat | " +
+		`grep -E 'fail(ure|ed) to load|op="connections-load".*result="fail"' | grep -F '` + keyfileDir + `/paddock-' || true`); out != "" {
+		t.Errorf("NetworkManager refused a Paddock keyfile since the case started:\n%s", out)
+	}
 	caFile := caDir + "/net-" + w.caName + ".crt"
 	pemLine := strings.Split(w.ca.CAPEM, "\n")[1]
 	if !g.exists(caFile) || g.MustRoot("grep -cF "+shellQuote(pemLine)+" /etc/ssl/certs/ca-certificates.crt || true") == "0" {
@@ -172,10 +184,14 @@ func (g *netGate) profiles(t *testing.T) netWorld {
 	return w
 }
 
-// eapIdentity connects to an EAP access point with the identity entered for the connection, as GNOME's dialog
-// returns it to NetworkManager (here nmcli's secret agent, which asks the same identity and password), and expects
-// two drift passes to leave Paddock's keyfile as written and to report no drift (PDK-1192 addendum of PDK-1188's
-// review). A drift is a stop condition: it is reported to the architect.
+// eapIdentity is the case "EAP identity is the user's" of Amendment 2026-12-17 d (decision 106): the user sets their
+// identity by editing the connection, connects with the password alone, and two drift passes put Paddock's keyfile
+// back with the placeholder while NetworkManager keeps its netplan copy with the user's identity active.
+//
+// The earlier expectations of this case (no identity= line in Paddock's keyfile, no drift after the user connected)
+// are replaced by architect decision 106, not weakened: NetworkManager loads no PEAP or TTLS keyfile without
+// identity= (decision 105), and it takes an identity only through an edit, never from a secret agent. The amendment's
+// unverified points are stop conditions (§11): reported to the architect, never relaxed here.
 func (g *netGate) eapIdentity(t *testing.T, w netWorld) {
 	dir := gwStateDir + "/eap"
 	g.MustRoot("install -d -m 0700 " + dir)
@@ -184,7 +200,8 @@ func (g *netGate) eapIdentity(t *testing.T, w netWorld) {
 	g.MustRootIn([]byte(w.ca.ServerKeyPEM), "umask 077 && cat >"+dir+"/server.key")
 	userPass := unique() + unique()
 	g.MustRootIn([]byte("* PEAP\n\"gate-user\" MSCHAPV2 \""+userPass+"\" [2]\n"), "umask 077 && cat >"+dir+"/eap_user")
-	g.MustRootIn([]byte("802-1x.identity:gate-user\n802-1x.password:"+userPass+"\n"), "umask 077 && cat >"+dir+"/eap.pass")
+	// The password alone: GNOME's dialog returns only the password, the identity comes from the edit (fact 1).
+	g.MustRootIn([]byte("802-1x.password:"+userPass+"\n"), "umask 077 && cat >"+dir+"/eap.pass")
 	conf := "driver=nl80211\nssid=" + w.eapSSID + "\nhw_mode=g\nchannel=1\nieee8021x=1\neap_server=1\n" +
 		"eap_user_file=" + dir + "/eap_user\nca_cert=" + dir + "/ca.pem\nserver_cert=" + dir + "/server.pem\n" +
 		"private_key=" + dir + "/server.key\nwpa=2\nwpa_key_mgmt=WPA-EAP\nrsn_pairwise=CCMP\n"
@@ -210,30 +227,58 @@ echo "$ap"
 		return strings.Contains(g.MustRoot("nmcli device wifi rescan >/dev/null 2>&1; nmcli -t -f SSID device wifi list 2>/dev/null || true"), w.eapSSID)
 	})
 
-	keyfile := keyfileDir + "/paddock-" + w.eap + ".nmconnection"
-	// Inode and mtime as well as the hash: a drift pass that rewrote NetworkManager's change away restores the hash
-	// but not the file.
-	facts := "sha256sum " + keyfile + " | cut -c1-64; stat -c %i:%Y " + keyfile
-	sum := g.MustRoot(facts)
-	drift := g.networkDrift()
-	if out, err := g.SSH(t.Context(), nil, "sudo nmcli --wait 90 connection up paddock-"+w.eap+" passwd-file "+dir+"/eap.pass"); err != nil {
-		t.Fatalf("%s: connect to the EAP access point: %v: %s", g.Name, err, out)
+	conn := "paddock-" + w.eap
+	keyfile := keyfileDir + "/" + conn + ".nmconnection"
+	uuid := g.MustRoot("nmcli -g connection.uuid connection show " + conn)
+	netplanFile := netplanDir + "/90-NM-" + uuid + ".yaml"
+	runGlob := nmRunDir + "/netplan-NM-" + uuid + "-*.nmconnection"
+	filename := func() string {
+		return g.MustRoot("nmcli -t -f NAME,FILENAME connection show | sed -n 's/^" + conn + ":\\(.*\\)$/\\1/p'")
 	}
-	WaitLogged(t, "two drift passes of 30 s after the EAP connection", 75*time.Second)
+	drift := g.networkDrift()
+
+	// (i) The user's edit.
+	g.MustRoot("nmcli connection modify " + conn + " 802-1x.identity gate-user")
+	if !g.exists(netplanFile) || !strings.HasPrefix(filename(), nmRunDir+"/netplan-NM-"+uuid+"-") {
+		t.Fatalf("stop condition (Amendment 2026-12-17 d, fact 2): the edit did not move %s to NetworkManager's netplan copy "+
+			"(%s exists: %v, FILENAME %q); report to the architect", conn, netplanFile, g.exists(netplanFile), filename())
+	}
+	// (ii) Connect with the password alone.
+	if out, err := g.SSH(t.Context(), nil, "sudo nmcli --wait 90 connection up "+conn+" passwd-file "+dir+"/eap.pass"); err != nil {
+		t.Fatalf("stop condition (Amendment 2026-12-17 d, §11 (2)): %s does not come up with the user's identity and the password alone; "+
+			"report to the architect: %v: %s", conn, err, out)
+	}
+	// (iii) Two drift passes put Paddock's keyfile back; the netplan copy stays in use.
+	WaitLogged(t, "two drift passes of 30 s after the user's edit and connection", 75*time.Second)
 	g.waitContact(t, time.Now())
 	g.auditBarrier(t)
-	if got := g.MustRoot(facts); got != sum || g.MustRoot("grep -c '^identity=' "+keyfile+" || true") != "0" {
-		t.Fatalf("stop condition: NetworkManager wrote the user's identity into Paddock's keyfile %s; report to the architect:\n%s",
-			keyfile, g.MustRoot("grep -v '^psk=\\|^password=' "+keyfile))
+	if g.MustRoot("nmcli -t -f NAME connection show --active | grep -cx "+conn+" || true") != "1" {
+		t.Fatalf("stop condition (Amendment 2026-12-17 d, §11 (2)): %s did not stay active through the drift passes "+
+			"(the agent's reload disturbed the netplan copy); report to the architect", conn)
 	}
-	if now := g.networkDrift(); len(now) != len(drift) {
-		t.Fatalf("stop condition: drift of the network resource after a user's EAP connection (%d new events); report to the architect",
-			len(now)-len(drift))
+	if got := g.MustRoot("nmcli -g 802-1x.identity connection show " + conn); got != "gate-user" {
+		t.Errorf("%s: 802-1x.identity %q after the drift passes, want the user's gate-user", conn, got)
 	}
-	if g.MustRoot("nmcli -t -f NAME connection show --active | grep -cx paddock-"+w.eap+" || true") != "1" {
-		t.Errorf("the EAP connection did not stay active through the drift passes")
+	if !g.exists(keyfile) || g.MustRoot("grep -cx 'identity="+eapIdentityUnset+"' "+keyfile+" || true") != "1" ||
+		g.MustRoot("grep -c gate-user "+keyfile+" || true") != "0" {
+		t.Errorf("Paddock's keyfile %s is not back with the placeholder identity:\n%s", keyfile,
+			g.MustRoot("test -e "+keyfile+" && grep -v '^psk=\\|^password=' "+keyfile+" || echo missing"))
 	}
-	g.MustRoot("nmcli connection down paddock-" + w.eap + " >/dev/null; kill \"$(cat " + dir + "/hostapd.pid)\"")
+	switch n := len(g.networkDrift()) - len(drift); {
+	case n > 1:
+		t.Fatalf("stop condition (Amendment 2026-12-17 d, §11 (2)): %d config.drift_corrected for network since the edit, want one; "+
+			"report to the architect", n)
+	case n != 1:
+		t.Errorf("no config.drift_corrected for network after the edit removed Paddock's keyfile")
+	}
+
+	// (iv) Clean-up, so that the later cases see a managed connection (fact 3, the runbook's remedy).
+	g.MustRoot("nmcli connection down " + conn + " >/dev/null; kill \"$(cat " + dir + "/hostapd.pid)\"; " +
+		"rm -f " + netplanFile + " " + runGlob + " && nmcli connection reload")
+	if got, file := g.MustRoot("nmcli -g 802-1x.identity connection show "+conn), filename(); got != eapIdentityUnset || file != keyfile {
+		t.Fatalf("stop condition (Amendment 2026-12-17 d, fact 3): after removing the netplan copy %s has identity %q and FILENAME %q, "+
+			"want %q from %s; report to the architect", conn, got, file, eapIdentityUnset, keyfile)
+	}
 }
 
 // rotateUp requests a new key for the device while the profile's tunnel is up (plan M22 decision 99): the running
