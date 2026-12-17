@@ -359,6 +359,10 @@ func TestBackupRuns(t *testing.T) {
 	for _, k := range kinds {
 		wait = append(wait, ids[k])
 	}
+	// The bound behind 3 minutes (PDK-1416): a run that finishes while a target's mirror is in flight waits for the
+	// next mirror of that target, so the wait is run time + 2 mirrors, and a mirror to each development target must
+	// stay below about 80 s. That holds while the dev-s3 bucket stays free of delete markers (service
+	// backup-dev-purge); a failure here with mirrors of minutes points to that, not to a short timeout.
 	done := waitBackupRunsMirrored(t, a.Portal, wait, 3*time.Minute)
 	for _, k := range kinds {
 		r := done[ids[k]]

@@ -352,6 +352,20 @@ groups:
         annotations:
           summary: "The backup target {{ $labels.target }} is unreachable"
           description: "The backup set has not reached {{ $labels.target }} for 30 minutes (share not mounted, endpoint down, credentials refused); the local repository and the other targets still receive it (./paddock backup status)."
+      # The gauge exists only while a target's mirror runs, so its age is the age of that mirror. A round starts one every
+      # minute (PADDOCK_BACKUP_ROUND_INTERVAL); copying is capped at the 10-minute copy budget per mirror, the rest
+      # follows in the next one. A mirror running for an hour is therefore no longer copying: it is listing or deleting.
+      # On a versioned S3 bucket with the recommended 30-day expiry of noncurrent versions, a listing walks about 30 days
+      # of deletions (about 30 full backups' files with daily fulls), which takes seconds to minutes. An hour means the
+      # expiry does not run and the deleted objects pile up (PDK-1416), or a list page hangs (20-minute limit per page,
+      # RR-132). It fires long before PaddockBackupStale (26 hours).
+      - alert: PaddockBackupMirrorSlow
+        expr: time() - max by (target) (paddock_backup_target_mirror_started_timestamp_seconds) > 3600
+        labels:
+          severity: warning
+        annotations:
+          summary: "The mirror to the backup target {{ $labels.target }} has been running for more than an hour"
+          description: "The copy to {{ $labels.target }} has been listing or deleting for more than an hour; on an S3 target, the bucket's expiry of noncurrent versions and delete markers is probably not running (docs/operations/backup.md, \"Target lifecycle not expiring\")."
       # A held object is no error (plan M15, amendment 2026-11-05): the target keeps what the local set lacks until the
       # local expire would have removed it. A hold that lasts a week means a local loss nobody repaired.
       - alert: PaddockBackupTargetHolding
