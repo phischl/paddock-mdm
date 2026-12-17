@@ -262,6 +262,8 @@ func (e *Engine) lead(ctx context.Context) error {
 	defer stop()
 	e.metrics.leader.Set(1)
 	defer e.metrics.leader.Set(0)
+	// A former leader's last value must not hide the current leader's 0 under max().
+	defer e.metrics.manifestOK.Reset()
 	defer e.forgetPasses()
 	defer e.waitLanes()
 	tick := time.NewTicker(e.cfg.RoundInterval)
@@ -311,6 +313,7 @@ func (e *Engine) round(ctx context.Context) error {
 		e.metrics.keyConfirmed.Set(0)
 		e.metrics.series.Set(0)
 		e.metrics.walStanzas.Set(0)
+		e.metrics.manifestOK.Reset()
 		return errors.Join(append(errs, e.dropStaleDumps(ctx))...)
 	}
 	raw, err := e.keys.DecryptPlatform(ctx, app.BackupWrapKey, key.Ciphertext)
@@ -400,10 +403,10 @@ func (e *Engine) round(ctx context.Context) error {
 	kinds := e.kindState(idx, key.ID, history, runs)
 	if err := e.writeManifest(ctx, repo, idx, key, kinds, ret.escrow.copied); err != nil {
 		errs = append(errs, err)
-		e.metrics.manifestOK.Set(0)
+		e.metrics.manifestOK.WithLabelValues().Set(0)
 	} else {
 		ret.manifestOK = true
-		e.metrics.manifestOK.Set(1)
+		e.metrics.manifestOK.WithLabelValues().Set(1)
 	}
 	if idx, err = indexRepo(repo); err != nil {
 		return errors.Join(append(errs, err)...)

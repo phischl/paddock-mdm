@@ -385,10 +385,10 @@ repository), `paddock_backup_target_reachable{target}`, `paddock_backup_target_h
 `paddock_backup_key_confirmed`, `paddock_backup_runs_total{kind,outcome}`, `paddock_backup_repo_bytes{what}`,
 `paddock_backup_wal_last_archived_timestamp_seconds{stanza}`, `paddock_backup_escrow_unevidenced_missing`,
 `paddock_backup_escrow_listing_suspicious`, `paddock_backup_target_mirror_started_timestamp_seconds{target}` (when
-the mirror to the target that is still running started; absent while none runs), `paddock_backup_manifest_ok` (1 when the last round wrote or confirmed the manifest, 0 when that step failed),
-`paddock_backup_leader` (1 while the
-process holds the role's leader lock)
-and `paddock_backup_leader_lost_total`. Only the process that holds the leader lock runs rounds and mirrors; it holds
+the mirror to the target that is still running started; absent while none runs),
+`paddock_backup_manifest_ok` (1 when the last manifest step wrote or confirmed the manifest, 0 when it failed; absent
+before the first step, without a confirmed key and on a process that does not lead), `paddock_backup_leader` (1 while
+the process holds the role's leader lock) and `paddock_backup_leader_lost_total`. Only the process that holds the leader lock runs rounds and mirrors; it holds
 the lock on one database connection for its whole life. When that connection stops answering, it stops its rounds and
 mirrors before writing anything more, logs `backup role lost its leader lock` and takes the lock again once it is
 free; the runs it had not finished are mirrored by the next leader. Every leadership takes a new epoch; a process whose epoch another leader has replaced is

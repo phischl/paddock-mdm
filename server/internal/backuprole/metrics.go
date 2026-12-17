@@ -29,8 +29,9 @@ type Metrics struct {
 	// mirrorStarted is the start of each target's lane in flight, absent without one (amendment 2026-11-11, C3.8;
 	// RR-132).
 	mirrorStarted *prometheus.GaugeVec
-	// manifestOK is the outcome of the last manifest step of a round (PDK-1430).
-	manifestOK prometheus.Gauge
+	// manifestOK is the outcome of the last manifest step of a round (PDK-1430). It is a label-less vector so that the
+	// series can be absent: a plain gauge would read 0 from registration and fire the alert before any step ran.
+	manifestOK *prometheus.GaugeVec
 }
 
 // NewMetrics registers the metrics with reg.
@@ -88,10 +89,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "paddock_backup_target_mirror_started_timestamp_seconds",
 			Help: "Start of the mirror to the target that is in flight; absent while none runs.",
 		}, []string{"target"}),
-		manifestOK: prometheus.NewGauge(prometheus.GaugeOpts{
+		manifestOK: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "paddock_backup_manifest_ok",
-			Help: "1 when the last round wrote or confirmed the backup set's manifest.json, 0 when that step failed (every mirror then deletes nothing); absent before the first round with a confirmed key.",
-		}),
+			Help: "1 when the last manifest step wrote or confirmed the backup set's manifest.json, 0 when it failed (every mirror then deletes nothing); absent before the first manifest step, without a confirmed key and while this process does not lead.",
+		}, nil),
 		leaderLost: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "paddock_backup_leader_lost_total",
 			Help: "Leaderships this backup role process lost because the connection holding the leader lock stopped answering.",
