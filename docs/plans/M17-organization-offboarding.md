@@ -3998,3 +3998,242 @@ retention round, `RemoveLeftInventoryHost`, the Authentik adapter, the data mode
 5. Still open, default applies: retention round and `RemoveLeftInventoryHost` with an invalid reference of a retired
    device — check whether a purge then fails in every round; if so apply decision 2's skip there (analysis ticket,
    created by the implementer of PDK-1375).
+
+## Amendment 2026-12-17 ad — a reference that names no host is skipped by the retention round and by the removal of a left host too (architect decision; closes amendment ac §7 point 5; ticket PDK-1386)
+
+Status: Accepted. Binding. It replaces, in amendment ac, the words "so the retention round and
+`RemoveLeftInventoryHost` behave unchanged" of decision 1 and the entries "the retention round,
+`RemoveLeftInventoryHost`" of §6; everything else of amendment ac stands. It amends plan M10 (amendments 2026-10-30,
+PDK-138 and PDK-583: `device.inventory_purged`) and plan M5a (amendment e, review round 2, decision 5:
+`RemoveLeftInventoryHost`); both plans carry a pointer to this amendment. It changes no ADR: ADR 0032 (retired
+inventory is deleted after `retired_inventory_days`), ADR 0052 decision 3 and ADR 0057 (a left host is removed from
+Fleet) are applied, not changed. No migration, no API contract change, no dependency, no new audit code.
+
+### 1. What was found (PDK-1386, confirmed from the code)
+
+- **Retention round.** `Retention.purgeDeviceInventory` (`server/internal/app/retention.go`) calls `answerHost`,
+  which on the answer `none` calls `HostSeenAt` before any deletion. For a reference that is not a valid host
+  reference (amendment ac decision 1) the adapter sends no request and returns an error wrapping
+  `problem.InvalidState` and `ports.ErrHostRefInvalid`. The action fails, all Paddock rows stay, a failed
+  `device.inventory_purged` is recorded, and the device is listed again in every later round, for ever: personal
+  inventory data is kept past `retired_inventory_days` and the audit log gets one failure per device and round.
+- **Left host.** `InventorySync.RemoveLeftInventoryHost` (`server/internal/app/inventory.go`) gets the same error from
+  `DeleteHost`; its branch `errors.Is(externalErr, problem.InvalidState)` runs `MarkLeftInventoryHostAttempted`, so the
+  reservation is never marked removed and is retried every `inventory.LeftHostRetryAfter`, with one failed
+  `device.inventory_host_removed` per attempt, for ever.
+- Production writes only Fleet's numeric host ID; the cases come from fixtures of tests against a running stack, which
+  amendment ac decision 6 obliges to use references that are not numbers. A retired device's reference is also
+  recorded as a left host with the reason `retired` (`RecordRetiredInventoryHost`), so one such device hits both paths.
+
+### 2. Options
+
+| Question | Option | Assessment |
+| --- | --- | --- |
+| What happens with the reference | A: skip the Fleet calls, finish the deletion in Paddock | **Chosen.** No Fleet host can exist under the reference, so nothing stays in Fleet; the same reasoning as amendment ac decision 2 and "a host Fleet no longer knows counts as deleted". |
+| | B: keep failing | Rejected: no operator action resolves it, the retired device's inventory is never deleted (ADR 0032), and the failure events are noise without end. |
+| | C: report `fleet_host_deleted` true | Rejected: nothing was deleted and Fleet was not asked; the registry promises true "only when the host was deleted or Fleet no longer knew it". |
+| Evidence | A: a param on the existing event plus a WARN log line | **Chosen.** Both events are deletion evidence (ISO/IEC 27001 A.8.10). Without a param, a successful event with `fleet_host_deleted` false, `fleet_host_in_use` `none` and no `fleet_host_kept` does not say why the host was not deleted. Same pattern as `fleet_refs_invalid` in amendment ac decision 4. |
+| | B: WARN log only | Rejected: the log is not part of the audit trail and is not retained with it. |
+| | C: a new audit code | Rejected: the action is the same deletion; a code per reason splits the evidence of one store. |
+| Left host: what happens with the reservation | A: mark removed and record the event | **Chosen.** The row keeps its meaning (`removed_at` = the reservation ended) and the trail shows why. |
+| | B: delete the reservation without an event, like `LeftHostInUse` | Rejected: that silence exists to hide another organization's device; here nothing is to hide and the reservation's end would leave no evidence. |
+
+### 3. Decisions
+
+1. **Param `fleet_ref_invalid`** (JSON boolean) joins the closed param lists of `device.inventory_purged` and
+   `device.inventory_host_removed` in `server/internal/domain/audit/codes.go`, appended as the last param of each.
+   It is present with the value `true` exactly when the action skipped Fleet because the reference is not a valid host
+   reference (error wraps `ports.ErrHostRefInvalid`); it is absent in every other event. It MUST NOT be set to `false`.
+   The reference itself is not a param of `device.inventory_purged` (as today); `device.inventory_host_removed` already
+   carries it in `fleet_host`.
+2. **Retention round** (`Retention.answerHost`, `Retention.purgeDeviceInventory`). The order of the checks is
+   unchanged: `FleetHostInUse` first; its answers `ref` and `hardware` behave as today, whatever the reference looks
+   like (validity is only learnt from the adapter, on the answer `none`). On the answer `none`:
+   - `HostSeenAt` returns an error that is `ports.ErrHostRefInvalid` → `answerHost` returns no error and marks the
+     answer as an invalid reference (`use` stays `none`, `kept` stays empty, `seen` stays zero). The action MUST NOT
+     call `DeleteHost`.
+   - `DeleteHost` returns an error that is `ports.ErrHostRefInvalid` (a port implementation whose lookup accepted the
+     reference) → treated the same; the external step returns nil.
+   - The action then finishes as a **success**: `DeleteDeviceInventory` with `KeepRef` false (software, findings,
+     policy results and the reference row are deleted), `DeleteInventoryHold`, params `fleet_host_deleted` false,
+     `fleet_host_in_use` `none`, `fleet_ref_invalid` true, no `fleet_host_kept`, no `fleet_host_seen_at`; `software`,
+     `findings` and `policy_results` are the deleted rows as today.
+   - The device counts as purged (`PurgeRetiredInventory` return value and
+     `paddock_retention_deleted_total{store="retired_inventory"}`), because its rows were deleted.
+   - The round's Fleet breaker is neither counted up nor reset: Fleet was not asked.
+   - The external step logs, at WARN, `retention skips an inventory reference that names no Fleet host` with the
+     fields `organization` (the organization of the system principal in `ctx`), `device` and `reference`.
+   - `Retention.unchangedHold` needs no rule of its own: with the invalid answer `kept` is empty, which differs from
+     every held answer, so the held answer is dropped and the action runs as above. It MUST NOT log the WARN line and
+     MUST NOT count the breaker for this case.
+3. **Left host** (`InventorySync.RemoveLeftInventoryHost`, `Inventory.removeLeftHosts`). The check `FleetHostInUse`
+   and the outcome `LeftHostInUse` are unchanged. When `DeleteHost` returns an error that is
+   `ports.ErrHostRefInvalid`:
+   - the external step returns nil (so the runner records a success), and finalize runs
+     `MarkLeftInventoryHostRemoved`, leaves `fleet_host_deleted` false and sets `fleet_ref_invalid` true;
+   - the function returns the new outcome `LeftHostRefInvalid` and a nil error;
+   - the worker counts `paddock_inventory_previous_hosts_total{result="ref_invalid"}` (new label value) and logs, at
+     WARN, `inventory left host names no Fleet host; reservation ended` with the fields the other outcomes log
+     (`organization_id`, `device_id`, `host`) plus `reason`. It counts toward `LeftHostDeletesPerRound` like every
+     handled host.
+   The sentinel MUST be checked before `problem.InvalidState`, in the app and in the worker, because the error wraps
+   both.
+4. **Fleet refusing a valid host stays a failure** (confirmed; ADR 0032, ADR 0052, ADR 0057: the host's data must not
+   stay in Fleet unnoticed). An error that is `problem.InvalidState` and is **not** `ports.ErrHostRefInvalid`:
+   - retention: the action fails with `invalid_state`, all Paddock rows stay, no `fleet_ref_invalid`, the breaker is
+     not counted, the device is retried next round — as before;
+   - left host: `MarkLeftInventoryHostAttempted`, a failed `device.inventory_host_removed` with `invalid_state`,
+     metric result `failed`, retried after `inventory.LeftHostRetryAfter` — as before.
+   `upstream_unavailable` and every other error are unchanged in both paths.
+5. **Registry texts** (`codes.go`; `docs/compliance/audit-codes.md` is regenerated with `make gen`, never edited by
+   hand). Exact changes:
+   - `device.inventory_purged`, `Description`: the sentence "fleet_host_deleted is true only when the host was deleted
+     or Fleet no longer knew it." is followed by the new sentence "fleet_ref_invalid is true, and present only then,
+     when the device's host reference cannot name a Fleet host (it is not Fleet's numeric host ID): Fleet is not
+     asked, no host can exist under it, and the device's Paddock rows are deleted with fleet_host_deleted false."
+     In the last sentence "invalid_state when Fleet refused this host with its own error body" stays as it is.
+   - `device.inventory_host_removed`, `Description`: the sentence "fleet_host_deleted is true when Fleet deleted the
+     host or no longer knew it." is followed by "fleet_ref_invalid is true, and present only then, when fleet_host
+     cannot name a Fleet host (it is not Fleet's numeric host ID): Fleet is not asked, the reservation ends and
+     fleet_host_deleted stays false."
+   - `Params` of both codes: `"fleet_ref_invalid"` appended.
+   No message key changes: `audit.device.inventory_purged` and `audit.device.inventory_host_removed` in
+   `server/web/src/locales/*.json` stay as they are (the left-host text says "was removed from Fleet"; for a fixture
+   reference that is imprecise, accepted because the case does not occur with production data and the param states
+   the fact).
+6. **Documentation.**
+   - `docs/operations/monitoring.md`, row `paddock_inventory_previous_hosts_total{result}`: add "`ref_invalid` (the
+     stored reference cannot name a Fleet host; the reservation ends without a Fleet call; 0 on a production system)";
+     the metric's `Help` text in `server/internal/worker/inventory.go` names the fifth result.
+   - `docs/operations/fleet.md`, the paragraph on the retired inventory (after "only that device fails and is
+     retried."): add "A host reference that is not Fleet's numeric host ID names no host: the round does not ask
+     Fleet, deletes the device's inventory and records `fleet_ref_invalid` true; production data has no such
+     reference, a non-zero count is to be reported with the worker's WARN line."
+   - `docs/operations/testing-strategy.md` §4 stays as it is.
+   - Changelog fragment `changelog.d/PDK-1386.fixed.md`, one entry from the operator's view (a retired device or a
+     left host whose stored inventory reference cannot name a Fleet host no longer fails every round; the audit event
+     shows `fleet_ref_invalid`; new metric result `ref_invalid`).
+7. **Doc comments** of `purgeDeviceInventory`, `answerHost`, `RemoveLeftInventoryHost`, `LeftHostOutcome` and
+   `ports.InventoryAdmin` (`server/internal/ports/inventory.go`, the sentence on `ErrHostRefInvalid`) are brought in
+   line and name this amendment.
+
+### 4. Interfaces (binding)
+
+```go
+// server/internal/app/inventory.go
+const (
+	LeftHostRemoved    LeftHostOutcome = iota // deleted from the inventory system (or unknown to it)
+	LeftHostInUse                             // another device uses it; the reservation was deleted, nothing recorded
+	LeftHostRefInvalid                        // the reference names no host; the reservation ended without a call
+)
+
+// server/internal/domain/audit/codes.go
+// CodeDeviceInventoryPurged.Params:
+[]string{"hostname", "retired_at", "software", "findings", "policy_results", "fleet_host_deleted", "fleet_host_in_use",
+	"fleet_host_kept", "fleet_host_seen_at", "fleet_ref_invalid"}
+// CodeDeviceInventoryHostRemoved.Params:
+[]string{"hostname", "fleet_host", "reason", "left_at", "fleet_host_deleted", "fleet_ref_invalid"}
+```
+
+Signatures of `PurgeRetiredInventory`, `RemoveLeftInventoryHost`, `ports.InventoryAdmin`, `fleet.Client` and every SQL
+query are unchanged. How `hostAnswer` carries the invalid mark (a field) is the implementer's choice.
+
+### 5. Files
+
+| Path | Action | Purpose |
+| --- | --- | --- |
+| `server/internal/app/retention.go` | change | decision 2 |
+| `server/internal/app/inventory.go` | change | decision 3, `LeftHostRefInvalid` |
+| `server/internal/worker/inventory.go` | change | decision 3 (metric result, WARN line, `Help`) |
+| `server/internal/domain/audit/codes.go` | change | decisions 1 and 5 |
+| `server/internal/ports/inventory.go` | change | doc comment only (decision 7) |
+| `docs/compliance/audit-codes.md` | change | generated by `make gen` |
+| `docs/operations/monitoring.md`, `docs/operations/fleet.md` | change | decision 6 |
+| `changelog.d/PDK-1386.fixed.md` | new | decision 6 |
+| `server/internal/app/retention_inventory_integration_test.go`, `server/internal/app/retention_hold_integration_test.go`, `server/internal/app/inventory_left_integration_test.go`, `server/internal/worker/inventory_left_test.go` | change | §6 |
+
+Not to be touched: `server/internal/adapters/fleet/` (the helper and both sentinels stay as amendment ac decision 1
+built them), `server/internal/app/offboarding_job.go`, `server/migrations/`, `api/openapi/`, `server/web/`,
+`docs/adr/`, `docs/architecture.md`, `test/acceptance/` and `test/system/` fixtures (they keep references that are not
+numbers).
+
+### 6. Tests (binding)
+
+The fakes return the adapter's error shape: `fmt.Errorf("%w: %w: fleet: invalid host reference %q",
+problem.InvalidState, ports.ErrHostRefInvalid, ref)`.
+
+Integration, `server/internal/app` (fake `fakeInventoryAdmin`, integration database as today):
+
+1. `TestRetentionPurgeRetiredInventoryRefInvalid`: a retired device past the cutoff with software, a finding, a policy
+   result and the reference `pc-invalid`; `seenErr[ref]` is the error above. After one round: return value 1, no
+   error; no row of the device in the inventory tables, the reference row gone, no `retention_inventory_hold` row;
+   exactly one `device.inventory_purged` action, outcome success, with `fleet_ref_invalid` true, `fleet_host_deleted`
+   false, `fleet_host_in_use` `none`, the deleted counts, and without `fleet_host_kept` and `fleet_host_seen_at`; the
+   fake saw one lookup and zero `DeleteHost` calls. A second round lists nothing and records no further action.
+2. Same test, variant "delete reports it": the lookup succeeds (zero time) and `failing[ref]` is the error above →
+   same outcome and params; the host is not in `deleted`.
+3. `TestRetentionPurgeRetiredInventoryRefInvalidBreaker`: two devices failing with `fleetDown()`, then the device
+   with the invalid reference, then a third `fleetDown()` device, in one organization and round: the invalid device
+   succeeds, and the breaker trips after the third `fleetDown()` failure (the invalid device neither counted nor reset).
+4. `TestRetentionPurgeRetiredInventoryRefusalsDoNotTrip` (existing) passes with unchanged assertions and additionally
+   asserts that the refused device's event (`fleetRefused`) is a failure `invalid_state` **without** the param
+   `fleet_ref_invalid` and that its rows are kept (negative case of decision 4).
+5. `TestRetentionPurgeRetiredInventoryHoldRefInvalid` (`retention_hold_integration_test.go`): a device held with
+   `hardware` and nothing but an invalid reference left; the host check now answers `none` and the lookup returns the
+   error above → one `device.inventory_purged` success with `fleet_ref_invalid` true, reference and hold row gone.
+6. `TestRemoveLeftInventoryHost` gets the case "invalid reference": outcome `LeftHostRefInvalid`, nil error, the row's
+   `removed_at` set and `attempted_at` NULL, exactly one `device.inventory_host_removed` success with
+   `fleet_host_deleted` false and `fleet_ref_invalid` true. Its existing refusal case additionally asserts
+   `attempted_at` set, `removed_at` NULL, outcome failure, no `fleet_ref_invalid`.
+7. Every other existing `device.inventory_purged` and `device.inventory_host_removed` assertion passes unchanged; a
+   test that compares whole param maps MUST NOT need `fleet_ref_invalid` for a valid reference (absence is asserted in
+   at least one success case of each code).
+
+Worker, `server/internal/worker/inventory_left_test.go` (`fakeAdmin`):
+
+8. `TestInventoryRoundLeftHostRefInvalid`: a reserved left host with the reference `pc-invalid`; after one round the
+   reservation is removed, `paddock_inventory_previous_hosts_total{result="ref_invalid"}` rose by 1 and `failed` did
+   not; a second round, also after `LeftHostRetryAfter`, makes no `DeleteHost` call for it.
+   `TestInventoryRoundLeftHostDeleteRetried` passes unchanged.
+
+Domain: the registry test (`server/internal/domain/audit`, `doc_test.go`) is green after `make gen`; `make gen`
+leaves no diff. No new acceptance gate: the existing gates of `test/acceptance/retention_test.go` pass with unchanged
+assertions (run by the cluster's acceptance stage, not by this ticket alone).
+
+### 7. Acceptance criteria
+
+- AC1 (auditor, organization admin reading the audit log): given a retired device past `retired_inventory_days` whose
+  reference cannot name a Fleet host, when the retention round runs, then the audit log shows one successful
+  `device.inventory_purged` with `fleet_ref_invalid` true and `fleet_host_deleted` false, the device's inventory is
+  gone from Paddock, and no later round records another event for it. (Tests 1, 2, 5.)
+- AC2 (auditor): given a left host whose reference cannot name a Fleet host, when the inventory round handles it,
+  then the audit log shows one successful `device.inventory_host_removed` with `fleet_ref_invalid` true and
+  `fleet_host_deleted` false, and no later round records another event for it. (Tests 6, 8.)
+- AC3 (operator): given the cases of AC1 and AC2, then the worker log has one WARN line per skipped reference with the
+  device and the reference, and `paddock_inventory_previous_hosts_total{result="ref_invalid"}` counts the left host;
+  `docs/operations/monitoring.md` and `docs/operations/fleet.md` describe both. (Test 8, review of the documents.)
+- AC4 (auditor, operator): given Fleet refuses a valid host with its own error body, when either path runs, then the
+  event is a failure `invalid_state` without `fleet_ref_invalid`, the Paddock rows and the reservation stay, and the
+  retry happens as before. (Tests 4, 6.)
+- AC5 (operator): given Fleet is unavailable, then the breaker and the `unavailable` result behave as before, and a
+  skipped invalid reference neither trips nor resets the breaker. (Test 3.)
+- AC6 (compliance reader): `docs/compliance/audit-codes.md` lists `fleet_ref_invalid` for both codes with the texts of
+  decision 5, and `make gen` leaves no diff.
+
+### 8. Stop conditions
+
+The implementer stops and reports instead of deciding when: `RunExternal` records a failure although the external
+step returned nil; a test or gate asserts a failed `device.inventory_purged` or a retried reservation for a reference
+that is not a number (that assertion would contradict this amendment); the portal or another consumer validates
+audit params against a list other than the registry; any change outside the files of §5 seems necessary.
+
+### 9. Not changed, risks
+
+- Not changed: the step `fleet` of the organization deletion (amendment ac), the Fleet adapter, the validity rule,
+  the order of the checks, the breaker rules for every other error, the hold table, the retry interval, the audit
+  codes, the OpenAPI contracts, the data model.
+- Risk: a production reference that is wrongly not numeric (a future inventory system, a defect) would be skipped
+  while a host exists. Countermeasure: only `fleet.Client` produces the sentinel, from the same helper that builds the
+  request, so for Fleet "invalid" and "no request possible" are the same fact; the WARN line, the param and the metric
+  result make every skip visible, and the documents state that the expected value in production is 0.
+- Revocation path, agent, supervisor: not affected. Two-person rule: not applicable.
