@@ -232,7 +232,7 @@ decision 23). Its build job calls, in this order:
    Debian packages and the agent binaries for amd64 and arm64 with the production public key compiled into
    `paddock-supervisor`. It refuses the development keys, `TAGS` and `REVOKE_TAGS`.
 3. `make release-sbom`: one SPDX SBOM per image and platform with `syft`, read from the registry.
-4. `make release-bundle`: the operator bundle `paddock-deploy-<version>.tar.gz`, which references the three images
+4. `make release-bundle`: the operator bundle `paddock-deploy-<version>.tar.gz`, which references the four images
    by tag and index digest (`docs/operations/install.md`).
 5. `make release-sums`: `SHA256SUMS` over every release file.
 6. `make release-sign`: signs each image index recursively (index and platform manifests) with `cosign` keyless (the
@@ -308,7 +308,7 @@ cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json … (same identi
 
 ### Edge channel
 
-Every green commit on `main` publishes the three images with the tags `edge` and `edge-<yyyymmdd>-<sha7>` (never
+Every green commit on `main` publishes the four images with the tags `edge` and `edge-<yyyymmdd>-<sha7>` (never
 `latest` or a version tag; edge job of `.github/workflows/ci.yml`), signed and attested the same way, and a bundle
 `paddock-deploy-edge-<yyyymmdd>-<sha7>.tar.gz` as the workflow artifact `paddock-deploy-edge` (30 days). Edge builds
 are unsupported and never for production. Verify them with the identity
