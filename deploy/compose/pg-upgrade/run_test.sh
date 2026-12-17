@@ -286,6 +286,10 @@ SQL
   out="$(pgb "$old" "$pgb_image" backup 2>&1)" || rc=$?
   check "a full backup of the PostgreSQL $old cluster (exit $rc)" "$(ok test "$rc" = 0)"
   ((rc == 0)) || tail -n 20 <<<"$out" >&2
+  # The point is a whole second: taken in the second the backup stopped (18:20:48.3 stop, point 18:20:48), it lies
+  # before the stop time and pgBackRest finds no set to restore it from (ERROR [075]). One second later its floor is
+  # after the stop; the 2 s before the next insert keep that insert after the point (CI run 49862713869).
+  sleep 1
   point="$(date -u '+%Y-%m-%d %H:%M:%S+00')"
   sleep 2
   sql -c 'insert into device select generate_series(301, 400)'
