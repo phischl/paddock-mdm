@@ -235,3 +235,24 @@ func TestRefusedStoredTriggerLongValues(t *testing.T) {
 		t.Errorf("resource %q (%d bytes), trigger %q (%d bytes)", resource, len(resource), cut, len(cut))
 	}
 }
+
+// TestRefusedStoredDisplayManagerUnits (plan M22 decision 122, PDK-1407): a stored managed unit of greetd, lxdm or xdm
+// is left out of the bundle with a unit_refused warning, like the older display managers.
+func TestRefusedStoredDisplayManagerUnits(t *testing.T) {
+	for _, unit := range []string{"greetd.service", "lxdm.service", "xdm.service"} {
+		t.Run(unit, func(t *testing.T) {
+			w := newWorld(t)
+			d := w.v2Device("{1,2}")
+			w.agentAt(d, "0.1.0-alpha.13")
+			w.exec("INSERT INTO managed_unit (id, organization_id, unit, enabled, active) VALUES ($1, $2, $3, false, false)", uuid.Must(uuid.NewV7()), w.org, unit)
+			w.mustCompile(statechange.ScopeOrg, w.org)
+			if ids := strings.Split(resourceIDs(w.fetch(d)), ","); slices.Contains(ids, "unit:"+unit) {
+				t.Errorf("bundle resources %v", ids)
+			}
+			ws := w.warnings(d)
+			if len(ws) != 1 || ws[0].code != compiler.WarningUnitRefused || ws[0].params["unit"] != unit {
+				t.Errorf("warnings %+v", ws)
+			}
+		})
+	}
+}
