@@ -163,6 +163,9 @@ func TestSoftwarePackages(t *testing.T) {
 	}
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
+	// The step-up comes first: between the first read, which creates the repository, and the keyless requests nothing
+	// may wait, because the worker's round (every 60 s, PDK-1415) generates the key and publishes InRelease.
+	s.stepUp(t)
 	repo := getRepository(t, alice)
 	if !strings.HasPrefix(repo.URL, stack.BundlesURL()+"/apt/") || !strings.HasSuffix(repo.URL, "/") {
 		t.Fatalf("repository url %q", repo.URL)
@@ -171,18 +174,22 @@ func TestSoftwarePackages(t *testing.T) {
 		if repo.State != "disabled" || repo.Source != nil {
 			t.Fatalf("repository without a key: %+v", repo)
 		}
-		s.stepUp(t)
-		expectRefusal(t, alice, uploadStoredPackage(t, admin.Portal, gateDeb("gate-pkg-"+uniqueSuffix(), "1.0", "amd64", "control.tar.gz"), nil),
-			http.StatusConflict, "repository_not_ready", "software_package.uploaded")
-		s.stepUp(t)
+		upload := uploadStoredPackage(t, admin.Portal, gateDeb("gate-pkg-"+uniqueSuffix(), "1.0", "amd64", "control.tar.gz"), nil)
 		res := call(t, admin.Portal, http.MethodPost, softwareRepository+"/rotate-credential", nil)
 		expectStatus(t, res, http.StatusOK, "")
 		var cred struct{ Secret string }
 		if err := res.JSON(&cred); err != nil {
 			t.Fatal(err)
 		}
-		if resp := aptGet(t, hc, repo.URL+"dists/paddock/InRelease", cred.Secret); resp.StatusCode != http.StatusNotFound {
-			t.Fatalf("InRelease without a signing key: HTTP %d, want 404", resp.StatusCode)
+		inRelease := aptGet(t, hc, repo.URL+"dists/paddock/InRelease", cred.Secret)
+		// A key never returns to none, so a repository still without one after the requests had none during them.
+		if getRepository(t, alice).Fingerprint == nil {
+			expectRefusal(t, alice, upload, http.StatusConflict, "repository_not_ready", "software_package.uploaded")
+			if inRelease.StatusCode != http.StatusNotFound {
+				t.Fatalf("InRelease without a signing key: HTTP %d, want 404", inRelease.StatusCode)
+			}
+		} else {
+			acceptKeyArrivedDuringCheck(t, alice, admin, upload, inRelease)
 		}
 		repo = awaitSigningKey(t, alice)
 	}
@@ -390,6 +397,34 @@ func TestSoftwarePackages(t *testing.T) {
 			}
 		}
 	})
+}
+
+// acceptKeyArrivedDuringCheck checks the keyless requests of TestSoftwarePackages when the worker generated the key
+// while they ran: each request may have seen the repository with or without the key, so the upload is either refused
+// with repository_not_ready (audited once) or stored, and InRelease is 404 or 302. The run logs it, so a CI log shows
+// whether the strict keyless assertions ran.
+func acceptKeyArrivedDuringCheck(t *testing.T, viewer *env.Portal, admin *mfaUser, upload env.Response, inRelease aptAnswer) {
+	t.Helper()
+	t.Logf("the signing key arrived during the keyless check (upload HTTP %d, InRelease HTTP %d); the keyless assertions "+
+		"accept both states", upload.Status, inRelease.StatusCode)
+	switch upload.Status {
+	case http.StatusCreated:
+		var stored struct {
+			ID string `json:"id"`
+		}
+		if err := upload.JSON(&stored); err != nil || stored.ID == "" {
+			t.Fatalf("stored package: %v %s", err, upload.Body)
+		}
+		t.Cleanup(func() {
+			admin.stepUp(t)
+			call(t, admin.Portal, http.MethodDelete, softwarePackages+"/"+stored.ID, nil)
+		})
+	default:
+		expectRefusal(t, viewer, upload, http.StatusConflict, "repository_not_ready", "software_package.uploaded")
+	}
+	if inRelease.StatusCode != http.StatusNotFound && inRelease.StatusCode != http.StatusFound {
+		t.Fatalf("InRelease while the signing key arrived: HTTP %d, want 404 or 302", inRelease.StatusCode)
+	}
 }
 
 // awaitSigningKey waits for the worker to generate the repository's signing key and publish the first build (PDK-813).
