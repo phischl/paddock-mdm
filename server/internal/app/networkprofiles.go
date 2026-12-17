@@ -531,8 +531,9 @@ func caPublished(ctx context.Context, q *pgstore.Queries, name string, id uuid.U
 		list += fmt.Sprintf(" and %d more", more)
 	}
 	return problem.InUse.WithDetail(fmt.Sprintf("CA certificate %q is still in the published configuration of %d devices "+
-		"(%s); list them with GET /api/v1/devices?ca_certificate_id=%s. A device keeps a Wi-Fi profile in its earlier "+
-		"version, with the CA certificate it named, while the current one cannot be sealed for it (compile warning "+
-		"secrets_carried): fix those devices (their encryption key or agent), or remove the profile or take the devices "+
-		"out of its audience. Once they were compiled without the CA certificate it can be deleted", name, count, list, id))
+		"(%s); list them with GET /api/v1/devices?ca_certificate_id=%s. A device carries the CA certificate while its "+
+		"bundle still names it, either with the current Wi-Fi profile or because the profile stays in its earlier version "+
+		"while the current one cannot be sealed for it (compile warning secrets_carried): fix those devices (their "+
+		"encryption key or agent), or remove the profile or take the devices out of its audience. Once they were "+
+		"compiled without the CA certificate it can be deleted. Retired devices do not count", name, count, list, id))
 }

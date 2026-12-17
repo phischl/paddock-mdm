@@ -373,3 +373,40 @@ func TestConfigSecretsDeleteWaitsForPublish(t *testing.T) {
 		t.Fatalf("the deletion after the publish: %v", err)
 	}
 }
+
+// TestConfigSecretsDeleteIgnoresRetiredDevices (PDK-1422): a retired or rejected device is never compiled again and
+// cannot release its copy, so it neither blocks the delete nor appears in the 409 count and the device list filter; a
+// quarantined device can come back and keeps blocking.
+func TestConfigSecretsDeleteIgnoresRetiredDevices(t *testing.T) {
+	ctx := context.Background()
+	w := newConfigSecretWorld(t)
+	admin := stepped(w.org, principal.RoleOrgAdmin)
+	s, err := w.s.Create(admin, "office-wifi", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	retired := w.publish(t, w.org, "gone-a", s.ID)
+	rejected := w.publish(t, w.org, "gone-b", s.ID)
+	quarantined := w.publish(t, w.org, "held", s.ID)
+	for id, state := range map[uuid.UUID]string{retired: "retired", rejected: "rejected", quarantined: "quarantined"} {
+		if _, err := w.super.Exec(ctx, "UPDATE device SET state = $2 WHERE id = $1", id, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = w.s.Delete(admin, s.ID)
+	var p *problem.Error
+	if !errors.As(err, &p) || p.Code != "in_use" || !strings.Contains(p.Detail, "1 devices (held)") {
+		t.Fatalf("a quarantined device must block and be the only one counted: %v", err)
+	}
+	listed, err := app.NewDevices(w.runner, w.orgPool, nil).List(stepped(w.org, principal.RoleOrgAuditor),
+		app.DeviceQuery{Page: app.ListPage{Sort: "hostname", Limit: 25}, ConfigSecretID: &s.ID})
+	if err != nil || listed.Count != 1 || listed.Items[0].Device.Hostname != "held" {
+		t.Fatalf("the device list filter: %d devices, %v", listed.Count, err)
+	}
+	if _, err := w.super.Exec(ctx, "UPDATE device SET state = 'retired' WHERE id = $1", quarantined); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.s.Delete(admin, s.ID); err != nil {
+		t.Fatalf("delete with only retired devices left: %v", err)
+	}
+}

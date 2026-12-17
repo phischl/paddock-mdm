@@ -15,11 +15,13 @@ import (
 )
 
 const countDevicesPublishingCA = `-- name: CountDevicesPublishingCA :one
-SELECT count(DISTINCT device_id) FROM device_published_secret_use WHERE spec -> 'ca' ->> 'id' = $1::text
+SELECT count(DISTINCT u.device_id) FROM device_published_secret_use u JOIN device d ON d.id = u.device_id
+WHERE d.state IN ('active', 'quarantined') AND u.spec -> 'ca' ->> 'id' = $1::text
 `
 
 // The devices whose published bundle still carries the CA certificate in the stored copy of a Wi-Fi profile (plan M22
 // decision 89); the CA cannot be deleted while there are any.
+// Retired and rejected devices do not count (PDK-1422); a quarantined device can come back and still does.
 func (q *Queries) CountDevicesPublishingCA(ctx context.Context, caCertificateID string) (int64, error) {
 	row := q.db.QueryRow(ctx, countDevicesPublishingCA, caCertificateID)
 	var count int64
@@ -654,7 +656,8 @@ func (q *Queries) InsertWireGuardPeer(ctx context.Context, arg InsertWireGuardPe
 
 const listDevicesPublishingCA = `-- name: ListDevicesPublishingCA :many
 SELECT d.id, d.hostname FROM device d
-WHERE EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND u.spec -> 'ca' ->> 'id' = $1::text)
+WHERE d.state IN ('active', 'quarantined')
+  AND EXISTS (SELECT 1 FROM device_published_secret_use u WHERE u.device_id = d.id AND u.spec -> 'ca' ->> 'id' = $1::text)
 ORDER BY d.hostname, d.id
 LIMIT $2
 `
