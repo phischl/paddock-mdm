@@ -43,6 +43,12 @@ func (h *Helper) report(ctx context.Context, plan Plan, data protocol.AgentUnins
 	deadline := h.Now().Add(h.ReportFor)
 	delay := 15 * time.Second
 	for len(batches) > 0 {
+		// The bound holds for the whole report, also after a successful batch (plan M22 decision 100 point 2): the
+		// steps after the report wait for it.
+		if !h.Now().Before(deadline) {
+			slog.ErrorContext(ctx, "reporting the removal took too long; giving up")
+			return false
+		}
 		err := h.Send(ctx, batches[0])
 		if err == nil {
 			batches = batches[1:]

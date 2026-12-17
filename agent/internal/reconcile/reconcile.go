@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/fsutil"
 	"github.com/phischl/paddock-mdm/pkg/bundle"
@@ -115,6 +116,9 @@ type System interface {
 // dropped.
 type Events struct {
 	Emit func(typ string, data any)
+	// EmitAt emits an event with the given occurred_at (the WireGuard guard re-emits a stored event with the time of
+	// its change, plan M22 decision 101 point 4); nil falls back to Emit.
+	EmitAt func(typ string, at time.Time, data any)
 	// loginReports counts the login.* events emitted: the server keeps only the latest of them per device, so a
 	// reconciler can tell whether its own report was replaced since.
 	loginReports atomic.Uint64
@@ -130,6 +134,18 @@ func (e *Events) emit(typ string, data any) {
 	if e.Emit != nil {
 		e.Emit(typ, data)
 	}
+}
+
+// emitAt emits an event that happened at at.
+func (e *Events) emitAt(typ string, at time.Time, data any) {
+	if e == nil {
+		return
+	}
+	if e.EmitAt != nil {
+		e.EmitAt(typ, at, data)
+		return
+	}
+	e.emit(typ, data)
 }
 
 // loginCount is the number of login.* events emitted so far; 0 without Events.

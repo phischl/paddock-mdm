@@ -75,6 +75,11 @@ RETURNING *;
 -- name: GetNetworkWireGuardProfile :one
 SELECT * FROM network_wireguard_profile WHERE id = @id;
 
+-- Whether a WireGuard profile of the organization in the context has the ID (the worker stores a guard event only
+-- for such a profile, plan M22 decision 101 point 5).
+-- name: WireGuardProfileExists :one
+SELECT EXISTS (SELECT 1 FROM network_wireguard_profile WHERE id = @id);
+
 -- name: GetNetworkWireGuardProfileForUpdate :one
 SELECT * FROM network_wireguard_profile WHERE id = @id FOR UPDATE;
 

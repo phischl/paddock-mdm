@@ -2574,3 +2574,193 @@ down.
   retries the report → after the boot no Paddock WireGuard interface exists and `nmcli -g connection.autoconnect
   connection show paddock-<name>` is `no` (or the connection is already gone).
 - **§11 (stop condition).** NetworkManager on a test VM brings a connection with `autoconnect=false` up at boot.
+
+## Amendment 2026-12-17 c (decision 99: tickets, a failed read of the active connections, what ends a pending state; which resources are carried; a warning for what an older agent does not get)
+
+Source: PDK-1192 (open plan items of its ticket and result document, and its review 1, finding L5); PDK-1188
+reviews 4 to 7; main §M21 and §M26. Decisions 102 to 104. They add to decision 99, to decisions 87 to 93 and to
+decisions 29 and 38; no earlier text is rewritten. The
+statements "as built" were checked on 2026-12-17 against `agent/internal/reconcile/network.go` and
+`network_guard.go` at `cbc3efb7` (branch `PDK-1346-wireguard-guard`, which contains PDK-1188 at `c52a5196`) and
+against `server/internal/compiler/secrets.go` and `network.go` at `28aaa5e8`, with probe tests on the agent's fake
+system for points 3 to 5 of decision 102. Tickets: one follow-up of PDK-1188 for decision 102 point 5 (agent, not
+below `agent/internal/revoke/`); one follow-up of PDK-1187 for decision 104 (compiler); for PDK-1192 the runbook
+sentences of decision 102 point 6 and the wording of `docs/operations/upgrade.md` by decision 104 point 5.
+
+102. **Decision 99: who builds it, and three cases it left open.**
+     1. **Tickets (corrects the header of Amendment 2026-12-16 e, which names PDK-1188 and PDK-1192 only).**
+        Decision 99 is built by four tickets: **PDK-1188** — points 1 to 5 and 8 to 10 (the two reads, the order,
+        the bound, the record fields, retry and crash case, held profiles, report-only) and of point 6 the cases
+        "left the bundle", "empty address" and `name_conflict`; **PDK-1346** — of point 6 the guard case as
+        narrowed by decision 101 point 1 (`networkRecord.guardSuppresses`), the hand-over of a failed `up` at a
+        hold's end into the pending state (decision 101 point 1) and the clock rule for `reactivate_not_before`
+        (decision 101 point 3); **PDK-1191** — of point 7 the field hint, message key
+        `network.wireguard.keepaliveHint` in `en.json` and `de.json`; **PDK-1192** — the gate cases, the stop
+        condition and the runbook. A change to decision 99 names all four.
+     2. **Terms.** *Recorded profile*: a WireGuard profile whose keyfile is in the record's `files`. *Pending
+        state*: the three fields of decision 99 point 4. *Left down*: a pending state with `reactivate_left_down =
+        true`.
+     3. **The first read of the active connections fails (interpretation of point 1; as built, no code
+        change).** Point 1 asks for the UUID in both lists and does not say what holds without a first list.
+        Options: (a) skip every rewrite of a recorded WireGuard keyfile in that pass — a failing `nmcli` would then
+        hold back a key rotation whose new key the device already reports; rejected; (b) write and never
+        reactivate — the tunnel goes dead at the gateway's next fetch without a report (PDK-1188 review 5,
+        finding 4); rejected; (c) write, and let the second list decide alone (chosen, as built). The rule:
+        - The pass reports `failed` with `nmcli active connections: …` and still creates keys and writes keyfiles.
+        - Every recorded profile whose keyfile is rewritten in the pass and which the guard does not suppress
+          (decision 101 point 1) becomes pending as in point 4. After the reload the second list decides alone:
+          active → `up`; not active → the pending state is cleared, no `up`.
+        - So a connection that became active between the start of the pass and the reload is brought up too. That
+          goes beyond "in both lists" and is accepted: the connection is active at that moment, and `up` only
+          replaces its activation by one made from the new file. An inactive connection is never started by this
+          rule.
+        - When the second read fails as well, no `up` runs, the pass stays `failed`, the pending state stays, and
+          the next pass at or after `reactivate_not_before` decides by the rules of point 5.
+        - The removal of a recorded WireGuard keyfile that left the bundle is **not** made in that pass (the
+          agent cannot tell whether a `connection down` is needed): the file stays, the pass reports `network
+          <path>: the active connections are unknown`, and the next pass removes it. Wi-Fi keyfiles and CA files
+          are written and removed as in any pass.
+     4. **A keyfile rewritten while its profile is left down (as built, no code change).** When the first read
+        succeeded, a profile that is not in the first list is no candidate, so the write does not touch an
+        existing pending state: `reactivate_not_before`, `reactivate_attempts` and `reactivate_left_down` stay,
+        the pass reports `reactivate_failed: <profile id>`, and the retry at `reactivate_not_before` runs `up`
+        with the newest file. The ticket note of PDK-1192 that a rewrite during a pending retry clears
+        `reactivate_left_down` describes an earlier fix round and does not hold for `c52a5196`. A pending profile
+        that **is** in the first list (its failed `up` left the old activation running) gets a fresh pending state
+        by point 4 and its `up` in the same pass.
+     5. **A pending state of an earlier pass survives a failed keyfile write and a failed first read (rule; NOT
+        as built — follow-up ticket).** Point 5 and point 6 of decision 99 list completely what ends a pending
+        state. Two more paths exist in the code at `c52a5196`, and both lose `reactivate_left_down`:
+        - *Failed keyfile write.* `Apply` clears the profile's pending state when `WriteFileAtomic` fails for its
+          keyfile (PDK-1188 review 5, finding 2: a write that fails in every pass restarted the tunnel in every
+          pass). It clears a state that an earlier pass left as well.
+        - *Failed first read plus a rewrite.* By point 3 the profile is marked pending anew with
+          `reactivate_left_down = false`; the second list does not contain it; the state is cleared.
+        In both the connection that the agent's own failed `up` took down stays down, the pass with the failure
+        reports the write or read error once, and later passes report `ok`: an `org_admin` no longer sees
+        `reactivate_failed` (F-12-12) although the VPN of that device is off. The agent does not bring the
+        connection back; the user's reconnect does, with the newest file. Options: (a) accept and document — the
+        safe side of contract point 8, but it contradicts the completeness sentence of point 6 and hides a tunnel
+        the agent itself ended; (b) keep the earlier state (chosen). **Rule (binding for the follow-up ticket):**
+        - A failed write of a WireGuard keyfile leaves the profile's three fields exactly as they were **when the
+          pass started** (absent stays absent, so a state the pass itself would have set is not kept: the file did
+          not change and the profile is not due, as today).
+        - When the first read fails, a profile that is pending at the start of the pass keeps its three fields
+          unchanged and is not marked anew; point 3 applies to the profiles that were not pending.
+        - Nothing else changes: the kept state follows point 5 (an `up` at or after `reactivate_not_before` when
+          the connection is active or left down, at most four failures) and is ended by point 6 and decision 101.
+          No loop arises: a kept state runs at most the remaining attempts, and a state set by the failing pass
+          itself is still dropped.
+        Until the follow-up ticket is merged the behaviour is the one described above; it is on the not-connecting
+        side and blocks no release. The follow-up ticket MUST NOT change `reconcile.System`, the record's fields
+        or any file below `agent/internal/revoke/`.
+     6. **Runbook (PDK-1192, `docs/operations/network-profiles.md`).** The section on rotation states points 3
+        and 5 in one sentence each: with a failing `nmcli` the key is still changed and the running tunnel
+        reconnected; after a failed reconnect that was followed by a failed keyfile write, the VPN can stay off
+        until the user connects it, and the device's configuration status then shows no `reactivate_failed`.
+103. **Which resources are carried when a secret cannot be sealed (main §M21; binding for every later resource
+     kind).** Decisions 87 to 93 describe the carry and build it for network profiles; they do not say which
+     kinds of resource carry. The rule, as built (`secretUse.carry` is set for Wi-Fi and WireGuard uses only, in
+     `server/internal/compiler/network.go`):
+     1. **Transient failure.** A Transit or server failure that may pass on a retry fails the organization's
+        compile round. No bundle is published in that round, every device keeps the bundle it has, and the round
+        is retried. No resource is dropped or carried for such a failure.
+     2. **Permanent failure for one device, network profile (Wi-Fi, WireGuard and the CA a Wi-Fi profile
+        names).** The resource is **never removed for that reason**. A device whose latest published bundle
+        contains the resource keeps it exactly as last published (decision 87 case b), with the compile warning
+        `secrets_carried`, its reason, and the attention entry of decision 91. The reasons are
+        `secrets_unsupported` (the device has no stored key and its agent is at or above `secretsAgent`),
+        `secrets_key_invalid`, `secrets_unavailable` and `key_changed`. `key_changed` (main §M26) is the reason
+        when the device replaced its encryption key and the fresh seal failed: the copy sealed to the old key is
+        carried although the device cannot open it, because the agent keeps a profile's existing files when a
+        value does not open (decision 92) while a dropped profile would be removed; whoever holds the old key
+        could already open the earlier bundle, so nothing new is exposed. Reason: removing a network can cut the
+        device off from its server (design contract point 8). The only removals are the ones decisions 87 and 88
+        name: the profile was deleted or no longer targets the device (the administrator's removal wins), an
+        agent older than `secretsAgent`, `secrets_truncated`, and a missing copy or sealed row.
+     3. **Permanent failure for one device, every other kind of resource that names a secret.** The resource
+        MAY be left out of that device's bundle with the warning of its reason (the drop of decision 23). No such
+        kind exists in this plan. A later plan that lets a resource name a secret MUST state for that kind
+        whether it carries or drops, and MUST choose carry when losing the resource can cut the device off from
+        Paddock's server.
+     4. **A compile never withholds a device's whole bundle because of a secret** (decision 87, repeated here
+        because §M21's first wording, "the device keeps its current bundle", was replaced by it for permanent
+        failures and holds only for point 1).
+104. **A compile warning for every network profile and desktop policy an older agent does not get (adds to
+     decisions 29 and 38; NOT as built — follow-up ticket of PDK-1187).** Decision 7 leaves a file out for an agent
+     older than `triggerAgent` and records `agent_too_old`. Decisions 29 and 38 leave the sections `network` and
+     `desktop` out for an agent older than `secretsAgent` and `desktopAgent` and name no warning. As built at
+     `28aaa5e8` (`server/internal/compiler/compiler.go`, `desktop.go`): an entry that names a secret (a Wi-Fi
+     profile with `wpa_psk`, a WireGuard profile with a preshared key) gets `secrets_unsupported` through
+     `sealSecrets` (decision 23); a WireGuard profile without a preshared key, a Wi-Fi profile with `wpa_eap`, a CA
+     certificate and the desktop policy are left out without any trace. An `org_admin` who assigns a VPN profile
+     then sees a device without it and nothing that says why. Options: (a) silence, and the runbook says that
+     profiles need the new agent — the cause stays invisible per device, and the attention kind `agent_outdated`
+     does not name what is missing; rejected; (b) one warning per left-out item, as decision 7 does for files
+     (chosen); (c) one warning per device and section — cheaper, but the configuration status then cannot name the
+     profile; rejected.
+     1. **Rule.** For a device whose agent is older than `secretsAgent`, every entry of the rendered network
+        section (each CA certificate, Wi-Fi profile and WireGuard profile the device would get) that does not
+        already get `secrets_unsupported` gets one compile warning `agent_too_old` with the params of decision 7:
+        `resource` = the entry's resource ID (`network:ca_certificate:<id>`, `network:wifi:<id>`, `network:wireguard:<id>`, the
+        IDs the compiler uses for secret uses and copies) and `required_version` = `secretsAgent`. For a device
+        whose agent is older than `desktopAgent` and for which `domain/desktop.Resolve` yields a policy, one
+        `agent_too_old` with `resource` = `desktop` and `required_version` = `desktopAgent`.
+     2. **Exactly one warning per left-out item.** An entry that names a secret keeps `secrets_unsupported` and
+        gets no `agent_too_old`. A Wi-Fi profile that resolution shadows for the device gets none (it would not be
+        delivered to a current agent either). A device for which nothing would be rendered gets none.
+     3. **Nothing else changes.** The section is still not rendered for that agent, nothing is carried (decision
+        87), the warnings count toward `maxDeviceWarnings` like those of decision 7, no attention kind is added, no
+        migration, no change of the OpenAPI contract (`agent_too_old` is a known warning code with these params).
+        A render error of the network section for such a device stays swallowed as today (the section is not
+        delivered); it produces no warning.
+     4. **Portal.** No change: the text of `agent_too_old` that PDK-1191 ships ("{resource} is left out on this
+        device: it needs agent {required_version} or later.") fits every resource ID.
+     5. **Until the follow-up ticket is merged** the behaviour is the silent one. `docs/operations/upgrade.md`
+        (PDK-1192) MUST describe what the release does: with the follow-up ticket merged, "every network profile
+        and the desktop policy that a device on an older agent does not get is listed as a compile warning
+        (`agent_too_old`, or `secrets_unsupported` for a profile with a secret)"; without it, only profiles with
+        a secret are listed. The criterion of PDK-1192 "no network section for agents of the previous release,
+        with the compile warning" is met in full only with the follow-up ticket; its gate asserts a warning for a
+        WireGuard profile without a preshared key and for a Wi-Fi profile with `wpa_psk`.
+
+### Additions to §8, §9 and §12
+
+- **§8 integration (follow-up ticket of PDK-1187; decision 104).** A device with agent `0.1.0-alpha.12` in an
+  organization with one CA certificate, one `wpa_psk` Wi-Fi profile, one `wpa_eap` Wi-Fi profile, one WireGuard
+  profile without and one with a preshared key, and an enabled desktop policy → the published bundle has no
+  `network`, no `desktop` and no `secrets`; the device's warnings are exactly: `agent_too_old` for the CA, the EAP
+  profile, the WireGuard profile without a preshared key and `desktop`, each with `required_version`
+  `0.1.0-alpha.13`; `secrets_unsupported` for the other two. The same device with agent `0.1.0-alpha.13` and a
+  stored key → none of these warnings. A device with the old agent and no profile and no policy → no warning.
+- **§9, F-12-16 (org_admin; decision 104).** Given a device whose agent is older than 0.1.0-alpha.13, when an
+  `org_admin` assigns it a network profile or switches the desktop policy on, then the device's configuration
+  status in the portal lists each item the device does not get, with the agent version it needs.
+- **§8 unit (follow-up ticket of PDK-1188, `fakesys`, fake clock; decision 102 point 5).** Start for both: a
+  rotation whose `up` fails and leaves the connection inactive (`reactivate_left_down` true, attempts 1, retry in
+  60 s). (1) 10 s later a bundle with the next key epoch arrives and the keyfile write fails → the pass is
+  `failed` with the write error, the record still has `reactivate_left_down: true`, attempts 1 and the same
+  `reactivate_not_before`; the write then works; the pass 60 s after the first failure runs `nmcli --wait 30
+  connection up uuid <u>` and is `changed`. (2) The same, but instead of the write the first read of the active
+  connections fails → the three fields are unchanged after the pass, and the pass at the retry time runs `up`.
+  (3) Unchanged and still required: a keyfile write that fails in four passes for an active connection that was
+  not pending → no `up` (`TestNetworkWriteFailsNoUp`); the three cases of `TestNetworkFirstListFails`.
+- **§8 unit, already present (PDK-1188; decision 102 points 3 and 4).** `TestNetworkFirstListFails` covers point
+  3. Point 4 has no test of its own; the follow-up ticket adds it: left down, next epoch with a working first
+  read and the connection inactive → the pass reports `reactivate_failed`, no `up`, the fields unchanged; the pass
+  at the retry time runs `up`.
+- **§9, F-12-12 (addition; org_admin).** Given a device whose VPN connection the agent's failed reconnect left
+  down, when a further profile change for it cannot be written or the active connections cannot be read, then the
+  `org_admin` still sees `reactivate_failed` for that device until the reconnect succeeded or the fourth attempt
+  failed (after the follow-up ticket; before it the entry ends with that pass).
+- **§12 (risks; they add to risk (2) of Amendment 2026-12-16 e).** (5) Until the follow-up ticket of decision 102
+  point 5 is merged, a failed reconnect followed, within its retries of about 21 minutes, by a failed keyfile write
+  or by a failed first read together with a further keyfile change leaves the VPN off without an entry in the
+  portal; the device works otherwise, and the user's reconnect ends it. Two faults must coincide; accepted for
+  0.1.0-alpha.13. (6) After the fourth failed attempt the pending state ends by decision 99 point 5 in every case,
+  so a connection that was left down stays down then too; unchanged and accepted there. (7) With decision 102
+  point 3 a failing `nmcli` read postpones the removal of a WireGuard keyfile whose profile was withdrawn by one
+  pass per failure; VPN access is ended on the server side by the peer list (ADR 0066), not by that file.
+  (8) Decision 103 point 2 keeps an outdated or unreadable network profile on a device for as long as sealing
+  fails for it; the attention entry `secrets_carried` is the only signal, and the administrator's removal of the
+  profile or of the device from its audience ends it (decision 88).

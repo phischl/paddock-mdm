@@ -384,6 +384,11 @@ const (
 	CodeDeviceRebootPerformed Code = "device.reboot_performed"
 	CodeDeviceRebootFailed    Code = "device.reboot_failed"
 
+	// The WireGuard guard of a device took a Paddock VPN connection down and ended that series (plan M22 decisions
+	// 61 and 63, ADR 0066 decision 9).
+	CodeDeviceNetworkProfileDisabled Code = "device.network_profile_disabled"
+	CodeDeviceNetworkProfileEnabled  Code = "device.network_profile_enabled"
+
 	// Patch SLA and the patch compliance report (plan M13c decisions 17 and 18): the settings, the report's view and
 	// export, and the worker's daily summary of findings open longer than the SLA (a notification code).
 	CodeSettingsPatchSLAChanged  Code = "settings.patch_sla_changed"
@@ -2352,6 +2357,19 @@ var registry = map[Code]Definition{
 		Params:      []string{"event_seq", "occurred_at", "pending_since", "deferrals_used"},
 		Outcomes:    []Outcome{OutcomeSuccess},
 		Note:        "Only an agent whose bundle carries a reboot section sends it.",
+	},
+	CodeDeviceNetworkProfileDisabled: {
+		Code: CodeDeviceNetworkProfileDisabled, Emitted: true,
+		Description: "A device lost the server while a Paddock WireGuard connection was up, took the connection down, and reached the server without it (actor: the device). reason is server_unreachable; hold_seconds is how long the connection is kept from connecting by itself in the first round (0 for a profile without autoconnect). The device is listed under attention until the series ends.",
+		Params:      []string{"event_seq", "occurred_at", "profile_id", "reason", "hold_seconds"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Recorded once per series; further rounds of the series (holds of 900 and 3600 seconds) are not reported. The device touches only Paddock's own WireGuard connections and keeps working.",
+	},
+	CodeDeviceNetworkProfileEnabled: {
+		Code: CodeDeviceNetworkProfileEnabled, Emitted: true,
+		Description: "The guard series of a Paddock WireGuard profile on a device ended (actor: the device): reason connected (a check-in succeeded while the connection was up), profile_changed (the profile the configuration asks for changed) or profile_removed (the profile left the device's configuration).",
+		Params:      []string{"event_seq", "occurred_at", "profile_id", "reason"},
+		Outcomes:    []Outcome{OutcomeSuccess},
 	},
 	CodeDeviceRebootFailed: {
 		Code: CodeDeviceRebootFailed, Emitted: true,

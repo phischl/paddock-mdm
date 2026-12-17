@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/apply"
 	"github.com/phischl/paddock-mdm/agent/internal/fsutil"
@@ -116,6 +117,13 @@ func (a *Agent) reportOnly() bool {
 // event spools an event; a spool failure is logged (the device keeps working).
 func (a *Agent) event(typ string, data any) {
 	if err := a.d.Spool.Add(typ, a.d.Now(), data); err != nil {
+		slog.Error("spooling event failed", "type", typ, "error", err)
+	}
+}
+
+// eventAt spools an event that happened at at (a re-emitted event keeps the time of its change).
+func (a *Agent) eventAt(typ string, at time.Time, data any) {
+	if err := a.d.Spool.Add(typ, at, data); err != nil {
 		slog.Error("spooling event failed", "type", typ, "error", err)
 	}
 }

@@ -68,6 +68,7 @@ const (
 	StepAccess      = "sudoers_and_notices"
 	StepQuarantine  = "quarantine_copy"
 	StepManaged     = "managed_files"
+	StepNetwork     = "network_profiles"
 	StepHimmelblau  = "himmelblau"
 	StepLocalAdmin  = "local_admin"
 	StepPackages    = "packages"
@@ -76,6 +77,10 @@ const (
 	stepSkipped     = "skipped"
 	stepFailedLabel = "failed:"
 )
+
+// stepAfterReport is the report's value of a step that runs after the report (plan M22 decision 100 point 5); the
+// summary carries its real result.
+const stepAfterReport = "after_report"
 
 // Results of the managed local administrator and of the TPM in AgentUninstalled.
 const (
@@ -162,6 +167,17 @@ func (h *Helper) Execute(ctx context.Context, plan Plan) Summary {
 	if reset && plan.ClearTPM {
 		s.TPM, s.Steps[StepTPM] = h.clearTPM(ctx)
 	}
+	// Paddock's network goes after the report, so that a Paddock Wi-Fi uplink carries it; only its WireGuard tunnels are
+	// set not to connect by themselves and go down before (plan M22 decision 100, main §M53). The removal must happen also when the helper's context is cancelled.
+	netCtx := context.WithoutCancel(ctx)
+	network := h.paddockNetwork()
+	hasNetwork := network.present(reset)
+	var downErrs []string
+	s.Steps[StepNetwork] = stepSkipped
+	if hasNetwork {
+		downErrs = h.wireGuardBeforeReport(netCtx, network)
+		s.Steps[StepNetwork] = stepAfterReport
+	}
 	s.Outcome = protocol.UninstallCompleted
 	for _, st := range s.Steps {
 		if strings.HasPrefix(st, stepFailedLabel) {
@@ -169,6 +185,12 @@ func (h *Helper) Execute(ctx context.Context, plan Plan) Summary {
 		}
 	}
 	s.Delivered = h.report(ctx, plan, s.AgentUninstalled)
+	if hasNetwork {
+		s.Steps[StepNetwork] = h.networkProfiles(netCtx, h.paddockNetwork(), reset, downErrs)
+		if strings.HasPrefix(s.Steps[StepNetwork], stepFailedLabel) {
+			s.Outcome = protocol.UninstallPartial
+		}
+	}
 	for _, dir := range []string{"/var/lib/paddock", "/etc/paddock"} {
 		if err := os.RemoveAll(h.path(dir)); err != nil {
 			slog.ErrorContext(ctx, "removing a Paddock directory failed", "path", dir, "error", err)
