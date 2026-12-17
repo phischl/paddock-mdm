@@ -331,11 +331,26 @@ test: ## Unit and integration tests (requires Docker)
 	bash scripts/release-notes-check_test.sh
 	bash scripts/acceptance-scope_test.sh
 	$(MAKE) --no-print-directory test-selfservice
-	$(MAKE) --no-print-directory image-pgbackrest
-	PADDOCK_PGBACKREST_IMAGE=$(PGBACKREST_IMAGE) bash $(COMPOSE_DIR)/pgbackrest/pgbackrest_test.sh
-	$(MAKE) --no-print-directory image-pg-upgrade
-	PADDOCK_PG_UPGRADE_IMAGE=$(PG_UPGRADE_IMAGE) bash $(COMPOSE_DIR)/pg-upgrade/run_test.sh
+	$(MAKE) --no-print-directory test-backup-images
 	@if [ -f $(WEB_DIR)/package.json ]; then $(NODE_RUN) sh -c 'npm ci --no-audit --no-fund >/dev/null && npm run test'; fi
+
+# Tags private to this run: parallel sessions build the shared :dev tags from other trees (PDK-1413). They are computed
+# once per make invocation, passed to the builds (target-specific variables reach the prerequisites) and to the tests,
+# and the images are removed afterwards without the removal masking a test result. `override` keeps them private even
+# when PGBACKREST_IMAGE or PG_UPGRADE_IMAGE is set on the command line. pg-upgrade's run_test.sh also runs pgBackRest, so
+# it gets the private pgBackRest image too.
+TEST_IMAGE_SUFFIX := test-$(shell git rev-parse --short HEAD 2>/dev/null || echo nogit)-$(shell echo $$PPID)
+
+.PHONY: test-backup-images
+test-backup-images: override PGBACKREST_IMAGE := paddock-pgbackrest:$(TEST_IMAGE_SUFFIX)
+test-backup-images: override PG_UPGRADE_IMAGE := paddock-pg-upgrade:$(TEST_IMAGE_SUFFIX)
+test-backup-images: image-pgbackrest image-pg-upgrade ## Test the pgBackRest and pg-upgrade images under run-private tags (part of make test)
+	@rc=0; \
+	PADDOCK_PGBACKREST_IMAGE=$(PGBACKREST_IMAGE) bash $(COMPOSE_DIR)/pgbackrest/pgbackrest_test.sh || rc=$$?; \
+	PADDOCK_PGBACKREST_IMAGE=$(PGBACKREST_IMAGE) PADDOCK_PG_UPGRADE_IMAGE=$(PG_UPGRADE_IMAGE) \
+		bash $(COMPOSE_DIR)/pg-upgrade/run_test.sh || rc=$$?; \
+	docker rmi $(PGBACKREST_IMAGE) $(PG_UPGRADE_IMAGE) >/dev/null 2>&1 || true; \
+	exit $$rc
 
 .PHONY: fuzz
 fuzz: ## Run every fuzz test of pkg for FUZZTIME each (default 30s)
