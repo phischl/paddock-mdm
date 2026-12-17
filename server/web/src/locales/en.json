@@ -4248,7 +4248,9 @@
         "flatpak_forbidden": "Flatpak forbidden",
         "flatpak_users_truncated": "Too many users targeted",
         "bundle_too_large": "Configuration too large",
-        "unit_refused": "Managed unit refused"
+        "unit_refused": "Managed unit refused",
+        "trigger_refused": "File trigger refused",
+        "watched_unit_refused": "Watched unit refused"
       },
       "text": {
         "agent_too_old": "{resource} is left out on this device: it needs agent {required_version} or later.",
@@ -4265,6 +4267,8 @@
         "flatpak_users_truncated": "{flatpak_ref} targets {users} users on this device; the configuration carries the first {kept} by user name.",
         "bundle_too_large": "The next configuration of this device would be {bytes, number} bytes, more than the {limit, number} bytes the server publishes. It was not published: the device keeps its previous configuration until the managed files of the device are reduced.",
         "unit_refused": "{unit} is left out of the configuration of this device: Paddock does not manage session- or system-critical units such as the message bus, a display manager or the login units, under any of their names. Delete the managed unit.",
+        "trigger_refused": "{resource} reaches this device without its trigger {trigger}: Paddock does not run this trigger, because the unit name is not valid or the unit is session- or system-critical (the message bus, a display manager, the login units). A change to the file no longer reloads or restarts that unit. Remove the trigger from the managed file.",
+        "watched_unit_refused": "{unit} is not watched on this device: it is not a service unit name Paddock accepts. The other watched units are still watched. Remove it from the watched units.",
         "unknown": "The server shortened the configuration of this device ({code})."
       },
       "empty": {
