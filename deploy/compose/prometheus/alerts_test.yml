@@ -1456,3 +1456,30 @@ tests:
       - eval_time: 20m
         alertname: PaddockTimeTicketLadderDisabled
         exp_alerts: []
+
+  - name: a backup mirror running for more than an hour fires, short and renewed mirrors do not (PDK-1416)
+    interval: 1m
+    input_series:
+      # One mirror to s3 starts at 0 and runs for 90 minutes; the gauge goes away when it ends.
+      - series: 'paddock_backup_target_mirror_started_timestamp_seconds{target="s3", role="paddock-backup"}'
+        values: "0x90"
+      # nfs gets a new mirror every 10 minutes: each carries its own start.
+      - series: 'paddock_backup_target_mirror_started_timestamp_seconds{target="nfs", role="paddock-backup"}'
+        values: "0x9 600x9 1200x9 1800x9 2400x9 3000x9 3600x9 4200x9"
+      # A mirror to local from minute 30 to 50.
+      - series: 'paddock_backup_target_mirror_started_timestamp_seconds{target="local", role="paddock-backup"}'
+        values: "_x30 1800x20"
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: PaddockBackupMirrorSlow
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: PaddockBackupMirrorSlow
+        exp_alerts:
+          - exp_labels: { severity: warning, target: s3 }
+            exp_annotations:
+              summary: "The mirror to the backup target s3 has been running for more than an hour"
+              description: "The copy to s3 has been listing or deleting for more than an hour; on an S3 target, the bucket's expiry of noncurrent versions and delete markers is probably not running (docs/operations/backup.md, \"Target lifecycle not expiring\")."
+      - eval_time: 100m
+        alertname: PaddockBackupMirrorSlow
+        exp_alerts: []
