@@ -252,6 +252,12 @@ on 0.1.0-alpha.13 needs one check-in to report its encryption key before a profi
 agent out before you create network profiles for production devices; the desktop policy likewise reaches only agents
 of 0.1.0-alpha.13 or later.
 
+**Backup sets without a schema history (PDK-1197a).** A manifest without a schema history, as releases before
+0.1.0-alpha.12 wrote it, now proves its schema only from its own `generated_at` on: with this release such a set can be
+restored to a point in time only from that time on, and an earlier point needs the bundle of the release that wrote
+the set; restoring its newest point is unaffected. An invalid `manifest.json` in the repository is replaced on the next
+backup round with a warning, and its schema history starts at that round.
+
 ### 0.1.0-alpha.12, from 0.1.0-alpha.11
 
 The release notes of this release carry these lines (the lines of `CHANGELOG.md` are authoritative):

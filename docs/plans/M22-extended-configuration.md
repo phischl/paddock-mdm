@@ -2764,3 +2764,161 @@ sentences of decision 102 point 6 and the wording of `docs/operations/upgrade.md
   (8) Decision 103 point 2 keeps an outdated or unreadable network profile on a device for as long as sealing
   fails for it; the attention entry `secrets_carried` is the only signal, and the administrator's removal of the
   profile or of the device from its audience ends it (decision 88).
+
+## Amendment 2026-12-17 d (decision 120: stored watched units and stored file triggers the agent refuses are left out by the compiler)
+
+Author: architect. Source: PDK-1408, the follow-up that "Known limit of decision 120" (Amendment 2026-12-16 d) names;
+its implementer stopped with three questions (which warning code for a trigger, which for a watched unit, drop the
+trigger or the file). Maintenance lane: this amendment adds decisions 123–125. The letter `d` is used because an open
+documentation branch already carries an "Amendment 2026-12-17 c". The statements "as built" were checked on
+2026-12-17 at `2117c482` (`cluster/alpha13-features`). Where it contradicts "Known limit of decision 120", this
+amendment wins; decisions 71, 72 and 120–122 are unchanged.
+
+As built: `server/internal/compiler/watch.go::loadWatchedUnits` copies every stored row into the watch section, and
+`managedconfig.Resources` copies every stored trigger into the file resource. The agent checks both again
+(`agent/internal/reconcile/watch.go`: `policy.ValidateUnit` and the suffix `.service`, one failing unit rejects the
+whole watch spec; `agent/internal/reconcile/file.go`: `policy.ValidateTriggers`, one failing trigger rejects the
+file resource). Entries are stored only through the API, which validates them, so a failing stored entry exists only
+where the check became stricter after it was stored: decision 71 (session-critical units, `.service` only),
+decision 120 (leading `-`) and decision 122 (`greetd`, `lxdm`, `xdm`). No such entry is known.
+
+123. **A stored file trigger that fails `policy.ValidateTrigger` is left out; the file stays.** For every file the
+     device gets after `gateFiles`, the compiler removes each trigger for which `policy.ValidateTrigger` returns an
+     error and renders the file with its remaining triggers, in their stored order (none left: the file resource has
+     no `triggers`). Path, mode, owner, group, content and encoding are untouched. Each removed trigger records one
+     compile warning `trigger_refused` for the device with the params `resource` (the bundle resource ID
+     `file:<path>`, cut to 100 bytes) and `trigger` (the stored trigger, cut to 64 bytes); both cuts are at a rune
+     boundary and end in `...`, as `warningResource` cuts. The bounds are smaller than `maxWarningResource` because
+     the row holds two free values: 6 × (100 + 64) bytes plus the keys stay below the 1024 bytes of
+     `compile_warning.params`.
+     Options: (a) leave the whole file out — the agent deletes a file that left its bundle (`File.Remove`), so a valid
+     and possibly deployed configuration file would disappear from every device because of one reaction to its
+     change; rejected; (b) keep the file, drop the trigger (chosen) — the file content is still what the
+     administrator stored and still valid under every other check; the cost is that a change of the file no longer
+     reloads or restarts anything by itself, which the warning text says; (c) keep the trigger and let the agent
+     refuse the file — the state before this amendment: the file is neither written nor corrected and the cause is
+     visible only in the device's resource status; rejected.
+     Only the per-trigger check is applied. The list rules of `policy.ValidateTriggers` (at most
+     `bundle.MaxFileTriggers`, none twice) never became stricter and are not re-checked; a subset of a valid list
+     stays valid under them. A file that `gateFiles` leaves out for an agent before `managedconfig.TriggerAgent`
+     records `agent_too_old` only, never `trigger_refused`. The stored row is not changed and stays sensitive
+     (decision 4); the warning ends when an administrator removes the trigger from the managed file.
+124. **A stored watched unit the agent would refuse is left out; the other watched units stay.** The compiler
+     leaves out of the watch section every stored unit for which `policy.ValidateUnit` returns an error or whose
+     name does not end in `.service` — exactly the check of `agent/internal/reconcile/watch.go`, so no name the
+     compiler lets through can reject the watch spec. All units refused: the bundle has no watch section, as for
+     an organization without watched units. Every device that gets the watch section's bundle schema (a v2 device;
+     `b.Watch` is set for those only) records one compile warning `watched_unit_refused` per left-out unit with the
+     param `unit` (cut by `warningResource`). A v1 device records none: it never got the section.
+     Options for the code: (a) reuse `unit_refused` with its text — the text says that Paddock does not manage
+     critical units and tells the administrator to delete the managed unit; both are wrong for a watched unit
+     (decision 121: watching a critical unit is valid, and there is no managed unit to delete); rejected;
+     (b) reword `unit_refused` to cover both — one text can then name neither the place to fix (managed units or
+     watched units) nor the reason, and the released meaning of a code would change; rejected; (c) a new code
+     (chosen). Decision 121 stands: the compiler applies `ValidateUnit`, never `ValidateManagedUnit`, to watched
+     units, so `display-manager.service` and `dbus.service` stay in the watch section.
+125. **Two codes join the closed list of compile warnings; `unit_refused` is unchanged.** `trigger_refused` and
+     `watched_unit_refused` are added in every place the list lives: the constants in
+     `server/internal/compiler/warnings.go`, the three descriptions in `api/openapi/admin.yaml` (the operation
+     text of the compile-warning list and the `code` and `params` descriptions of schema `CompileWarning`; the
+     field stays a free string, "the list of codes may grow"), `compileWarningCodes` in
+     `server/web/src/lib/software.ts`, and `software.compileWarnings.codes.*` and `.text.*` in `en.json` and
+     `de.json`. Code, params and texts of `unit_refused` MUST NOT change. Both warnings concern the device only
+     (no assignment, no catalog entry), count toward `maxDeviceWarnings` and open no attention entry. Texts
+     (binding, ICU):
+
+     | Key | en | de |
+     |---|---|---|
+     | `codes.trigger_refused` | `File trigger refused` | `Dateiauslöser abgelehnt` |
+     | `text.trigger_refused` | `{resource} reaches this device without its trigger {trigger}: Paddock does not run this trigger, because the unit name is not valid or the unit is session- or system-critical (the message bus, a display manager, the login units). A change to the file no longer reloads or restarts that unit. Remove the trigger from the managed file.` | `{resource} erreicht dieses Gerät ohne den Auslöser {trigger}: Paddock führt diesen Auslöser nicht aus, weil der Unit-Name ungültig ist oder die Unit sitzungs- oder systemkritisch ist (der Nachrichtenbus, ein Display-Manager, die Anmelde-Units). Eine Änderung der Datei lädt oder startet diese Unit nicht mehr neu. Entfernen Sie den Auslöser aus der verwalteten Datei.` |
+     | `codes.watched_unit_refused` | `Watched unit refused` | `Überwachter Dienst abgelehnt` |
+     | `text.watched_unit_refused` | `{unit} is not watched on this device: it is not a service unit name Paddock accepts. The other watched units are still watched. Remove it from the watched units.` | `{unit} wird auf diesem Gerät nicht überwacht: Der Name ist kein Service-Unit-Name, den Paddock akzeptiert. Die übrigen überwachten Dienste werden weiter überwacht. Entfernen Sie den Eintrag aus den überwachten Diensten.` |
+
+### Interfaces (binding)
+
+```go
+// server/internal/compiler/warnings.go
+WarningTriggerRefused     = "trigger_refused"      // params resource, trigger (decision 123)
+WarningWatchedUnitRefused = "watched_unit_refused" // params unit (decision 124)
+
+// server/internal/compiler/files.go
+const (
+	maxWarningTriggerResource = 100
+	maxWarningTrigger         = 64
+)
+
+// cutWarningValue is s cut to max bytes at a rune boundary, with "..." when cut; warningResource(id) becomes
+// cutWarningValue(id, maxWarningResource) with unchanged results.
+func cutWarningValue(s string, max int) string
+
+// refuseTriggers MUST NOT write to e.Files or to a File.Triggers of its input: both back the definitions that every
+// device of the compile shares. It returns new slices for what it changes.
+func refuseTriggers(e managedconfig.Effective) (managedconfig.Effective, []compileWarning)
+
+// server/internal/compiler/watch.go: refused are the left-out units in stored order; the spec is nil when no unit
+// is kept.
+func loadWatchedUnits(ctx context.Context, q *pgstore.Queries) (spec *bundle.WatchSpec, refused []string, err error)
+
+// server/internal/compiler/compiler.go, type v2Trust, next to Watch:
+WatchRefused []string `json:"-"` // not part of the reconcile digest, as Watch
+```
+
+Order in `Compiler.render`: `gateFiles`, then `refuseTriggers`, then `refuseUnits`; the three warning lists are
+appended in that order. The `watched_unit_refused` warnings are appended to the device's warnings inside the
+existing `if t.v2 { … }` block of `render`, one per entry of `keys.WatchRefused`. `readInputs` assigns both results
+of `loadWatchedUnits` (`in.keys.Watch`, `in.keys.WatchRefused`).
+
+### Additions to §4, §8, §9, §11 and §12
+
+- **§4 (non-goals).** No agent change, no change below `pkg/policy`, no migration and no deletion or rewrite of a
+  stored row. `managedconfig.Resources`, `managedconfig.GateFiles` and `app.Devices.EffectiveConfig` are not
+  changed: the effective-configuration view keeps showing the stored trigger, as it shows a stored managed unit
+  that `refuseUnits` leaves out (known difference between that view and the bundle since PDK-1377; a ticket of its
+  own, not PDK-1408). No attention entry and no audit event for the two warnings.
+- **§8 integration (PDK-1408, `server/internal/compiler`, pattern `TestRefusedStoredUnit`).**
+  (1) `TestRefusedStoredTrigger` in `files_test.go`: files inserted directly — `/etc/app/a.conf` with
+  `{restart_unit:-x.service,systemd_daemon_reload}`, `/etc/app/b.conf` with `{restart_unit:display-manager.service}`,
+  `/etc/app/c.conf` with `{restart_unit:app.service}` — and two v2 devices, agent `0.1.0-alpha.13` and
+  `0.1.0-alpha.12`. Current agent: all three file resources are in the bundle; `a.conf` has exactly
+  `[systemd_daemon_reload]`, `b.conf` no triggers, `c.conf` exactly `[restart_unit:app.service]`; content and mode
+  as stored; exactly two warnings `trigger_refused` with (`file:/etc/app/a.conf`, `restart_unit:-x.service`) and
+  (`file:/etc/app/b.conf`, `restart_unit:display-manager.service`), no assignment, no entry. Old agent: none of the
+  three files, three `agent_too_old`, no `trigger_refused`. After the two triggers are removed by `UPDATE` and a
+  compile: no warning on the current device. A second current device compiled in the same round gets the same
+  bundle content for `a.conf` (guards the shared slices).
+  (2) `TestRefusedStoredTriggerLongValues` in `files_test.go`: a path `"/opt/" + strings.Repeat("<&", 500)` with the
+  trigger `"restart_unit:-" + strings.Repeat("a", 240) + ".service"` on a current agent: the compile succeeds, one
+  `trigger_refused` is stored, `resource` and `trigger` both end in `...`, `len(resource) <= 100`,
+  `len(trigger) <= 64`.
+  (3) `TestRefusedStoredWatchedUnit` in `v2_test.go`: `watched_unit` rows `-x.service`, `wazuh-agent.service`,
+  `display-manager.service` and `backup.timer` inserted directly; a v2 and a v1 device. v2: `Watch.Units` is
+  exactly `[display-manager.service wazuh-agent.service]`; exactly two warnings `watched_unit_refused` with `unit`
+  `-x.service` and `backup.timer`, no assignment, no entry. v1: no watch section, no warning. After the two rows
+  are deleted and a compile: no warning. With only `-x.service` stored: the v2 bundle has no watch section and the
+  device has one warning.
+  `TestRefusedStoredUnit`, `TestFileTriggerGate`, `TestFileTriggerGateLongPath` and `TestWatchSection` stay green
+  unchanged.
+- **§8 portal (PDK-1408, `server/web/src/__tests__/software.test.ts`).** One case per new code, as the case
+  "names a refused managed unit in English and German (PDK-1377)": `compileWarningMessage` returns the key
+  `software.compileWarnings.text.<code>`; the English and German texts contain the param values and the title
+  strings of decision 125. The existing `unit_refused` case stays unchanged.
+- **§9 (acceptance, PDK-1408).**
+  - Given a stored watched unit `-x.service` next to valid ones, when the organization is compiled, then the
+    agent of every v2 device receives a watch section without it and with all others, and an `org_admin`, `org_operator` or
+    `org_auditor` sees on the compile-warning list of the portal, for each such device, "Watched unit refused" naming
+    `-x.service` (decision 124).
+  - Given a stored file with the trigger `restart_unit:-x.service`, when the organization is compiled, then the
+    agent (0.1.0-alpha.13 or later) receives the file resource with the remaining triggers and applies it, and an
+    `org_admin`, `org_operator` or `org_auditor` sees "File trigger refused" naming the file and the trigger (decision 123).
+  - Given the administrator removed the entry, when the organization is compiled again, then the warning is gone
+    from the list.
+  - Given a managed unit refused by decision 72, then code and text of `unit_refused` are as before (decision 125).
+- **§11 (stop conditions).** A warning row with both params at their bound is refused by the check of
+  `compile_warning.params`; the compile of a path as in test (2) fails for a reason other than the warning; a third
+  caller of `loadWatchedUnits` exists besides `readInputs` and tests.
+- **§12 (risks).** (1) One stored refused watched unit records one row per v2 device of the organization at every
+  compile; the row count is bounded by 32 units (`app.MaxWatchedUnits`) per device and ends with the entry;
+  accepted, as for `unit_refused`. (2) A file delivered without its trigger is written but the unit keeps running
+  with the old content until its next restart; this is the visible, stated trade-off of decision 123 option (b).
+  (3) The filter takes effect with the first compile of the organization after the server starts (the reconcile
+  round after start recompiles every organization once); no manual step.

@@ -614,8 +614,9 @@ type EffectiveConfig struct {
 	Rollout   *DeviceRollout // the open configuration rollout; nil without one
 }
 
-// EffectiveConfig resolves the managed files and units of a device (plan M2a decision 7), without the files its
-// agent is too old for (managedconfig.GateFiles), as the compiler renders them.
+// EffectiveConfig resolves the managed files and units of a device (plan M2a decision 7) as the compiler renders them
+// (managedconfig.Deliverable): without the files its agent is too old for, the refused file triggers and the refused
+// managed units.
 func (d *Devices) EffectiveConfig(ctx context.Context, id uuid.UUID) (EffectiveConfig, error) {
 	if _, err := RequireOrg(ctx, RolesRead); err != nil {
 		return EffectiveConfig{}, err
@@ -637,7 +638,7 @@ func (d *Devices) EffectiveConfig(ctx context.Context, id uuid.UUID) (EffectiveC
 		if err != nil {
 			return fmt.Errorf("agent version: %w", err)
 		}
-		eff, _ := managedconfig.GateFiles(defs.Resolve(groups), agent)
+		eff, _ := managedconfig.Deliverable(defs.Resolve(groups), agent)
 		for _, f := range eff.Files {
 			out.Files = append(out.Files, defs.fileRows[f.ID])
 		}

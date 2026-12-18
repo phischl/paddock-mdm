@@ -3590,8 +3590,12 @@ export interface paths {
          *     profile of one name; the smallest ID applies; params kind, resource_id, losers) and network_ca_missing (a
          *     Wi-Fi profile names a CA certificate that does not apply to the device and is left out; params resource_id,
          *     ca_certificate_id). A stored managed unit that Paddock no longer manages (a session- or system-critical unit
-         *     or one of its aliases) is left out with unit_refused (params unit; plan M22 decision 72). A warning names the
-         *     assignment and catalog entry it concerns, or none when it concerns the device only.
+         *     or one of its aliases) is left out with unit_refused (params unit; plan M22 decision 72). A stored file
+         *     trigger the agent would refuse is left out of its file, which keeps its other triggers, with trigger_refused
+         *     (params resource and trigger; plan M22 decision 123). A stored watched unit the agent would refuse (not a
+         *     valid service unit name) is left out of the watch section of a schema 2 device with watched_unit_refused
+         *     (params unit; plan M22 decision 124). A warning names the assignment and catalog entry it concerns, or none
+         *     when it concerns the device only.
          *     The search matches the hostname and the code. A device, assignment or entry of another organization matches
          *     nothing.
          */
@@ -9335,9 +9339,9 @@ export interface components {
              * @description The catalog entry of that assignment.
              */
             catalog_entry_id: string | null;
-            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated, agent_too_old, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated, secrets_carried, bundle_too_large, unit_refused, address_pool_exhausted, network_profile_conflict or network_ca_missing; the list of codes may grow. */
+            /** @description audience_truncated, flatpak_forbidden, flatpak_users_truncated, agent_too_old, secrets_unsupported, secrets_key_invalid, secrets_unavailable, secrets_truncated, secrets_carried, bundle_too_large, unit_refused, trigger_refused, watched_unit_refused, address_pool_exhausted, network_profile_conflict or network_ca_missing; the list of codes may grow. */
             code: string;
-            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version, the secrets_ codes resource_id, secrets_carried also reason, bundle_too_large bytes and limit, unit_refused unit, address_pool_exhausted profile_id, network_profile_conflict kind, resource_id and losers, network_ca_missing resource_id and ca_certificate_id); never user names or secret values. */
+            /** @description The values of the code (audience_truncated users and kept, flatpak_forbidden flatpak_ref, flatpak_users_truncated users, kept and flatpak_ref, agent_too_old resource and required_version, the secrets_ codes resource_id, secrets_carried also reason, bundle_too_large bytes and limit, unit_refused unit, trigger_refused resource and trigger, watched_unit_refused unit, address_pool_exhausted profile_id, network_profile_conflict kind, resource_id and losers, network_ca_missing resource_id and ca_certificate_id); never user names or secret values. */
             params: {
                 [key: string]: unknown;
             };
@@ -11439,7 +11443,7 @@ export interface components {
              * @description Reactions the agent runs once after the file was created, changed or removed, each at most once per file:
              *     systemd_daemon_reload, update_ca_certificates, dconf_update, reload_unit:<unit>, restart_unit:<unit>. The
              *     unit must be a .service unit Paddock may control and not session- or system-critical (not dbus*, including
-             *     the dbus-org.* aliases, display-manager, gdm, lightdm, sddm, user@*, user-runtime-dir@*, the getty units,
+             *     the dbus-org.* aliases, display-manager, gdm, lightdm, sddm, greetd, lxdm, xdm, user@*, user-runtime-dir@*, the getty units,
              *     emergency or rescue); reload_unit:ssh.service, restart_unit:systemd-resolved.service and
              *     restart_unit:systemd-timesyncd.service are allowed as well. A file with triggers is sensitive. Devices
              *     with an agent before 0.1.0-alpha.13 do not get a file with triggers, base64 content or below the CA root

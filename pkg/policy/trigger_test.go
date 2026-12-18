@@ -37,6 +37,8 @@ func TestValidateTrigger(t *testing.T) {
 		"reload_unit:backup.path", "restart_unit:multi-user.target", "restart_unit:user.slice", "restart_unit:emergency.target",
 		// Plan M22 decision 71: every display manager.
 		"restart_unit:lightdm.service", "reload_unit:sddm.service", "restart_unit:LightDM.service", "restart_unit:foo.socket",
+		// Plan M22 decision 122: greetd, lxdm and xdm.
+		"restart_unit:greetd.service", "reload_unit:lxdm.service", "restart_unit:xdm.service", "restart_unit:Greetd.service",
 	}
 	for _, tr := range refused {
 		if err := ValidateTrigger(tr); !errors.Is(err, ErrInvalidTrigger) {
@@ -93,6 +95,9 @@ func TestCARoot(t *testing.T) {
 		{"/etc/systemd/system/getty@tty1.service.d/x.conf", "0644", TierDenied},
 		{"/etc/systemd/system/lightdm.service", "0644", TierDenied},
 		{"/etc/systemd/system/sddm.service.d/x.conf", "0644", TierDenied},
+		{"/etc/systemd/system/greetd.service", "0644", TierDenied},
+		{"/etc/systemd/system/lxdm.service.d/x.conf", "0644", TierDenied},
+		{"/etc/systemd/system/xdm.service", "0644", TierDenied},
 		{"/etc/systemd/system/emergency.service", "0644", TierDenied},
 		{"/etc/systemd/system/NetworkManager.service.d/x.conf", "0644", TierSensitive},
 	} {

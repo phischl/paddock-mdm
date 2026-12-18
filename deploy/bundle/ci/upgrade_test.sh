@@ -521,7 +521,7 @@ fi
 # --- the backup schema history (PDK-1197) ---------------------------------------------------------------------------
 # run_hist runs in the shell that sourced upgrade.sh: cp_paddock answers `backup manifest` with STUB_MANIFEST (or, with
 # --at, STUB_MANIFEST_AT) and `migrate --version` with STUB_VERSION, and counts the manifest reads in STUB_READS.
-# shellcheck disable=SC2317 # the stubs are called by the helpers
+# shellcheck disable=SC2317,SC2329 # the stubs are called by the helpers
 run_hist() {
   sleep() { :; }
   cp_paddock() {

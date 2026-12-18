@@ -138,3 +138,121 @@ func TestRefusedStoredUnit(t *testing.T) {
 		t.Errorf("warnings after the delete %+v", ws)
 	}
 }
+
+// TestRefusedStoredTrigger (plan M22 decision 123, PDK-1408): a file trigger stored before ValidateTrigger refused it
+// is left out of the file, which a current agent still gets with its remaining triggers in stored order, with one
+// trigger_refused warning per left-out trigger; an old agent gets agent_too_old only. Two current devices of the same
+// compile get the same triggers, so the definitions they share stay untouched; once removed, the warning clears.
+func TestRefusedStoredTrigger(t *testing.T) {
+	w := newWorld(t)
+	current := w.v2Device("{1,2}")
+	second := w.v2Device("{1,2}")
+	old := w.v2Device("{1,2}")
+	w.agentAt(current, "0.1.0-alpha.13")
+	w.agentAt(second, "0.1.0-alpha.13")
+	w.agentAt(old, "0.1.0-alpha.12")
+	insert := func(path string, triggers []string) {
+		w.exec(`INSERT INTO managed_file (id, organization_id, path, mode, content, triggers)
+			VALUES ($1, $2, $3, '0640', 'x=1', $4)`, uuid.Must(uuid.NewV7()), w.org, path, triggers)
+	}
+	insert("/etc/app/a.conf", []string{"restart_unit:-x.service", "systemd_daemon_reload"})
+	insert("/etc/app/b.conf", []string{"restart_unit:display-manager.service"})
+	insert("/etc/app/c.conf", []string{"restart_unit:app.service"})
+	w.mustCompile(statechange.ScopeOrg, w.org)
+
+	want := map[string][]string{
+		"/etc/app/a.conf": {"systemd_daemon_reload"},
+		"/etc/app/b.conf": nil,
+		"/etc/app/c.conf": {"restart_unit:app.service"},
+	}
+	for _, d := range []uuid.UUID{current, second} {
+		files := fileSpecs(t, w.fetch(d))
+		if len(files) != 3 {
+			t.Fatalf("current agent got files %v", files)
+		}
+		for path, triggers := range want {
+			s := files[path]
+			if !slices.Equal(s.Triggers, triggers) || s.Content != "x=1" || s.Mode != "0640" {
+				t.Errorf("%s: %+v, want triggers %v", path, s, triggers)
+			}
+		}
+		var got [][2]string
+		for _, ws := range w.warnings(d) {
+			if ws.code != compiler.WarningTriggerRefused || ws.assignment.Valid || ws.entry.Valid {
+				t.Errorf("warning %+v", ws)
+				continue
+			}
+			got = append(got, [2]string{ws.params["resource"].(string), ws.params["trigger"].(string)})
+		}
+		slices.SortFunc(got, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
+		wantWarnings := [][2]string{
+			{"file:/etc/app/a.conf", "restart_unit:-x.service"},
+			{"file:/etc/app/b.conf", "restart_unit:display-manager.service"},
+		}
+		if !slices.Equal(got, wantWarnings) {
+			t.Errorf("trigger_refused %v, want %v", got, wantWarnings)
+		}
+	}
+
+	if files := fileSpecs(t, w.fetch(old)); len(files) != 0 {
+		t.Errorf("old agent got files %v", files)
+	}
+	ws := w.warnings(old)
+	if len(ws) != 3 {
+		t.Errorf("old agent warnings %+v", ws)
+	}
+	for _, s := range ws {
+		if s.code != compiler.WarningAgentTooOld {
+			t.Errorf("old agent warning %+v", s)
+		}
+	}
+
+	w.exec("UPDATE managed_file SET triggers = '{systemd_daemon_reload}' WHERE path = '/etc/app/a.conf'")
+	w.exec("UPDATE managed_file SET triggers = '{}' WHERE path = '/etc/app/b.conf'")
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	if ws := w.warnings(current); len(ws) != 0 {
+		t.Errorf("warnings after the removal %+v", ws)
+	}
+}
+
+// TestRefusedStoredTriggerLongValues: a trigger_refused warning with a path and a trigger far beyond their bounds fits
+// compile_warning.params, both values cut.
+func TestRefusedStoredTriggerLongValues(t *testing.T) {
+	w := newWorld(t)
+	current := w.v2Device("{1,2}")
+	w.agentAt(current, "0.1.0-alpha.13")
+	path := "/opt/" + strings.Repeat("<&", 500)
+	trigger := "restart_unit:-" + strings.Repeat("a", 240) + ".service"
+	w.exec(`INSERT INTO managed_file (id, organization_id, path, mode, content, triggers)
+		VALUES ($1, $2, $3, '0644', 'x', $4)`, uuid.Must(uuid.NewV7()), w.org, path, []string{trigger})
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	ws := w.warnings(current)
+	if len(ws) != 1 || ws[0].code != compiler.WarningTriggerRefused {
+		t.Fatalf("warnings %+v", ws)
+	}
+	resource, cut := ws[0].params["resource"].(string), ws[0].params["trigger"].(string)
+	if !strings.HasSuffix(resource, "...") || len(resource) > 100 || !strings.HasSuffix(cut, "...") || len(cut) > 64 {
+		t.Errorf("resource %q (%d bytes), trigger %q (%d bytes)", resource, len(resource), cut, len(cut))
+	}
+}
+
+// TestRefusedStoredDisplayManagerUnits (plan M22 decision 122, PDK-1407): a stored managed unit of greetd, lxdm or xdm
+// is left out of the bundle with a unit_refused warning, like the older display managers.
+func TestRefusedStoredDisplayManagerUnits(t *testing.T) {
+	for _, unit := range []string{"greetd.service", "lxdm.service", "xdm.service"} {
+		t.Run(unit, func(t *testing.T) {
+			w := newWorld(t)
+			d := w.v2Device("{1,2}")
+			w.agentAt(d, "0.1.0-alpha.13")
+			w.exec("INSERT INTO managed_unit (id, organization_id, unit, enabled, active) VALUES ($1, $2, $3, false, false)", uuid.Must(uuid.NewV7()), w.org, unit)
+			w.mustCompile(statechange.ScopeOrg, w.org)
+			if ids := strings.Split(resourceIDs(w.fetch(d)), ","); slices.Contains(ids, "unit:"+unit) {
+				t.Errorf("bundle resources %v", ids)
+			}
+			ws := w.warnings(d)
+			if len(ws) != 1 || ws[0].code != compiler.WarningUnitRefused || ws[0].params["unit"] != unit {
+				t.Errorf("warnings %+v", ws)
+			}
+		})
+	}
+}

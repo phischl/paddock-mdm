@@ -366,6 +366,20 @@ groups:
         annotations:
           summary: "The mirror to the backup target {{ $labels.target }} has been running for more than an hour"
           description: "The copy to {{ $labels.target }} has been listing or deleting for more than an hour; on an S3 target, the bucket's expiry of noncurrent versions and delete markers is probably not running (docs/operations/backup.md, \"Target lifecycle not expiring\")."
+      # A round that cannot write or confirm manifest.json (an unreadable manifest, a full or read-only repository) fails
+      # as a whole, yet the age gauges keep advancing, so PaddockBackupStale stays silent while every mirror deletes
+      # nothing and the schema history stops growing (PDK-1430). A round runs every minute (PADDOCK_BACKUP_ROUND_INTERVAL):
+      # 15 minutes is 15 rounds in a row, long enough that one round failing on a passing hiccup does not alert (the gauge
+      # returns to 1 with the next round), and it matches PaddockWALArchiveLag, so the operator hears of the fault within
+      # the time that is lost for point-in-time recovery, not after the 26 hours of PaddockBackupStale.
+      - alert: PaddockBackupManifestFailing
+        expr: max(paddock_backup_manifest_ok) == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The backup set's manifest cannot be written"
+          description: "The backup role has failed to write or confirm manifest.json of the backup set in every round for 15 minutes; the mirrors delete nothing from the targets meanwhile and the set's schema history does not advance. Read the paddock-backup log for the manifest error (docs/operations/backup.md, \"Manifest step failing\")."
       # A held object is no error (plan M15, amendment 2026-11-05): the target keeps what the local set lacks until the
       # local expire would have removed it. A hold that lasts a week means a local loss nobody repaired.
       - alert: PaddockBackupTargetHolding

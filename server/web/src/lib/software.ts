@@ -610,7 +610,8 @@ export function listUserSoftware(userID: string): (p: ListParams) => Promise<Pag
 
 /** The codes of compile warnings the portal names (architect decisions A10-9, A10-10, A10-11); the list may grow. */
 export const compileWarningCodes = [
-  'audience_truncated', 'flatpak_forbidden', 'flatpak_users_truncated', 'bundle_too_large', 'unit_refused', 'agent_too_old',
+  'audience_truncated', 'flatpak_forbidden', 'flatpak_users_truncated', 'bundle_too_large', 'unit_refused', 'trigger_refused',
+  'watched_unit_refused', 'agent_too_old',
   'secrets_unsupported', 'secrets_key_invalid', 'secrets_unavailable', 'secrets_truncated', 'secrets_carried', 'address_pool_exhausted',
   'network_profile_conflict', 'network_ca_missing',
 ] as const

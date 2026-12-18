@@ -1,10 +1,15 @@
 package backuprole
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,14 +155,13 @@ func TestManifestSchemaHistoryFallsBackToPreviousManifest(t *testing.T) {
 	wantHistory(t, f.manifest(t).SchemaHistory, paddockSchema(f.now.Add(-50*time.Hour), 107), paddockSchema(previous, 108))
 }
 
-// TestManifestSchemaHistoryMigratesAlpha10Manifest: a manifest without history (0.1.0-alpha.10) gets one entry with
-// its schema from the set's oldest restorable point, then the current schema from the migration's apply time.
-func TestManifestSchemaHistoryMigratesAlpha10Manifest(t *testing.T) {
-	f := newFixture(t)
-	f.confirmKey()
+// writePreviousManifest writes a manifest without schema_history, as releases before 0.1.0-alpha.12 wrote it, with
+// paddock at version paddock and generated at generatedAt, and full backups older than generatedAt.
+func (f *fixture) writePreviousManifest(t *testing.T, generatedAt time.Time, paddock int) {
+	t.Helper()
 	old := backupset.Manifest{Schema: backupset.ManifestSchema, InstallationID: InstallationID(42),
-		ServerVersion: "0.1.0-alpha.10", GeneratedAt: f.now.Add(-time.Hour), KeyID: testKeyID,
-		KeyFingerprint: backupset.Fingerprint(testKey), SchemaVersions: map[string]int{"paddock": 100}}
+		ServerVersion: "0.1.0-alpha.10", GeneratedAt: generatedAt, KeyID: testKeyID,
+		KeyFingerprint: backupset.Fingerprint(testKey), SchemaVersions: map[string]int{"paddock": paddock}}
 	old.Contents.PgBackRest.Path = backupset.RepoPath(testKeyID)
 	raw, err := old.Marshal()
 	if err != nil {
@@ -171,12 +175,113 @@ func TestManifestSchemaHistoryMigratesAlpha10Manifest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	upgraded := f.now.Add(-time.Minute)
-	f.store.schemaSince = upgraded
+}
+
+// TestManifestSchemaHistoryMigratesAlpha10Manifest: a previous manifest without history proves its schema only from
+// its own generated_at on, not from the set's oldest backup; the current schema follows from the migration's apply
+// time (plan M19 amendment 2026-12-15 b point 1).
+func TestManifestSchemaHistoryMigratesAlpha10Manifest(t *testing.T) {
+	f := newFixture(t)
+	f.confirmKey()
+	g0 := f.now.Add(-time.Hour)
+	f.writePreviousManifest(t, g0, 164)
+	t1 := f.now.Add(-time.Minute)
+	f.store.schema, f.store.schemaSince = 166, t1
 	f.round(t)
-	oldest := time.Date(2026, 11, 1, 23, 0, 0, 0, time.UTC)
-	wantHistory(t, f.manifest(t).SchemaHistory, paddockSchema(oldest, 100), paddockSchema(upgraded, 107))
-	if want := []int{100}; !slices.Equal(f.store.sincePrevious, want) {
+	wantHistory(t, f.manifest(t).SchemaHistory, paddockSchema(g0, 164), paddockSchema(t1, 166))
+	if want := []int{164}; !slices.Equal(f.store.sincePrevious, want) {
+		t.Fatalf("SchemaSince read with previous versions %v, want %v", f.store.sincePrevious, want)
+	}
+}
+
+// TestManifestSchemaHistoryWithoutHistoryFailsClosed: a history-less previous manifest with schema 164, written after
+// an abandoned 166 period the set still holds backups of (PDK-1197), does not claim 164 for points before its
+// generated_at: such a point reports an inexact schema, so the restore preflight refuses it.
+func TestManifestSchemaHistoryWithoutHistoryFailsClosed(t *testing.T) {
+	f := newFixture(t)
+	f.confirmKey()
+	g0 := f.now.Add(-time.Hour)
+	f.writePreviousManifest(t, g0, 164)
+	f.store.schema = 164
+	f.round(t)
+	h := f.manifest(t).SchemaHistory
+	wantHistory(t, h, paddockSchema(g0, 164))
+	if _, exact := backupset.SchemaAt(h, time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)); exact {
+		t.Error("a point in the abandoned period before the manifest's generated_at reports an exact schema")
+	}
+	if v, exact := backupset.SchemaAt(h, g0); !exact || v["paddock"] != 164 {
+		t.Errorf("at generated_at: %v exact %t", v, exact)
+	}
+}
+
+// TestManifestSchemaHistoryInvalidPreviousStartsNow: a previous manifest that does not parse is replaced with a
+// warning; the new history has one entry from the new manifest's generated_at, without reading an apply time (plan
+// M19 amendment 2026-12-15 b point 2).
+func TestManifestSchemaHistoryInvalidPreviousStartsNow(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	f := newFixture(t)
+	f.confirmKey()
+	if err := os.WriteFile(filepath.Join(f.cfg.RepoDir, backupset.ManifestPath), []byte("{not json"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	f.store.schemaSince = f.now.Add(-48 * time.Hour)
+	f.round(t)
+	m := f.manifest(t)
+	wantHistory(t, m.SchemaHistory, paddockSchema(m.GeneratedAt, 107))
+	if len(f.store.sincePrevious) != 0 {
+		t.Errorf("SchemaSince read with previous versions %v, want no read", f.store.sincePrevious)
+	}
+	if !strings.Contains(logs.String(), "manifest: the previous manifest is invalid, the schema history starts now") {
+		t.Errorf("no warning in the log:\n%s", logs.String())
+	}
+}
+
+// TestManifestSchemaHistoryReadErrorKeepsFile: a previous manifest that exists but cannot be read fails the round's
+// manifest step and is left as it is; the first round records the installation identity, so the second reads the
+// manifest only for the history (plan M19 amendment 2026-12-15 b point 2).
+func TestManifestSchemaHistoryReadErrorKeepsFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file without read permission")
+	}
+	f := newFixture(t)
+	f.confirmKey()
+	f.round(t)
+	f.now = f.now.Add(time.Hour)
+	path := filepath.Join(f.cfg.RepoDir, backupset.ManifestPath)
+	content := []byte("unreadable previous manifest")
+	if err := os.WriteFile(path, content, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	err := f.engine.Round(context.Background())
+	f.engine.waitLanes()
+	if err == nil || !strings.Contains(err.Error(), "manifest: read previous") || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("round: %v, want the manifest read error", err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, content) { //nolint:gosec // test file
+		t.Fatalf("manifest %q (%v), want it unchanged", got, err)
+	}
+}
+
+// TestManifestSchemaHistoryNewRepository: without a previous manifest the first entry starts at the apply time of
+// the migrations after version 0, as before (plan M19 amendment 2026-12-15 b point 3).
+func TestManifestSchemaHistoryNewRepository(t *testing.T) {
+	f := newFixture(t)
+	f.confirmKey()
+	installed := f.now.Add(-48 * time.Hour)
+	f.store.schemaSince = installed
+	f.round(t)
+	wantHistory(t, f.manifest(t).SchemaHistory, paddockSchema(installed, 107))
+	if want := []int{0}; !slices.Equal(f.store.sincePrevious, want) {
 		t.Fatalf("SchemaSince read with previous versions %v, want %v", f.store.sincePrevious, want)
 	}
 }
