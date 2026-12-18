@@ -59,6 +59,13 @@ async function submit(): Promise<void> {
 }
 
 describe('ManagedFileForm: encoding and upload (plan M22 decision 42)', () => {
+  it('gives the encoding select and the content textarea distinct accessible names', () => {
+    mountForm()
+    const name = (sel: string) => q(`#${q(sel)!.getAttribute('aria-labelledby')}`)?.textContent?.trim()
+    expect(name('#file-encoding')).toBe('Content type')
+    expect(name('#file-content')).toBe('Content')
+  })
+
   it('refuses a 600 KiB file before any request', async () => {
     const { submitted } = mountForm()
     await type('#file-path', '/etc/app/blob.bin')
