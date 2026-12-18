@@ -26,7 +26,7 @@ import (
 //     agent then takes the connection back from NetworkManager's netplan copy with the user's identity while it stays
 //     connected, again after a second edit, keeps the identity through a profile change and leaves nothing behind when
 //     the profile is deleted (Amendment 2026-12-17 f, decisions 108 to 110);
-//   - a moved VPN connection (first VM only): an edit through NetworkManager is taken back, the tunnel is up again with
+//   - a moved VPN connection (every VM): an edit through NetworkManager is taken back, the tunnel is up again with
 //     the key the server lists, and the netplan copy's names are logged (decision 126);
 //   - rotation (keepalive 0, without and with immediate) while the tunnel is up: the running interface takes the new
 //     key by itself with interface name, UUID and autoconnect unchanged; after the gateway's sync a ping from the VM
@@ -62,9 +62,7 @@ func TestNetworkGates(t *testing.T) {
 			return
 		}
 		run("EAP identity is the user's", func(t *testing.T) { g.eapIdentity(t, &w) })
-		if idx == 0 {
-			run("a moved VPN connection is taken back", func(t *testing.T) { g.vpnTakeBack(t, w.p0) })
-		}
+		run("a moved VPN connection is taken back", func(t *testing.T) { g.vpnTakeBack(t, w.p0) })
 		run("rotation while the tunnel is up", func(t *testing.T) {
 			g.rotateUp(t, w.p0, false, true)
 			g.rotateUp(t, w.p0, true, true)
@@ -230,8 +228,50 @@ func (g *netGate) connFile(conn string) string {
 	return g.MustRoot("nmcli -t -f NAME,FILENAME connection show | sed -n 's/^" + conn + ":\\(.*\\)$/\\1/p'")
 }
 
-// passwordRequest matches NetworkManager's journal lines of a connection that asks for its secrets again.
-var passwordRequest = regexp.MustCompile(`-> need-auth|asking for new secrets|no secrets`)
+// passwordRequest matches NetworkManager's journal lines of a connection that asks for its secrets; wlanDropped
+// matches a Wi-Fi device leaving the activated state.
+var (
+	passwordRequest = regexp.MustCompile(`-> need-auth|asking for new secrets|no secrets`)
+	wlanDropped     = regexp.MustCompile(`state change: activated -> `)
+)
+
+// wlanLines returns the lines of NetworkManager's journal that re matches and that name a Wi-Fi device (the simulated
+// radios are wlan*) or the connection. The journal is matched here, not with grep on the VM, so that a pattern the
+// shell or grep would misread cannot make the check see nothing.
+func wlanLines(journal, conn string, re *regexp.Regexp) []string {
+	var out []string
+	for _, line := range strings.Split(journal, "\n") {
+		if re.MatchString(line) && (strings.Contains(line, "device (wlan") || strings.Contains(line, conn)) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// nmJournal is NetworkManager's journal on the VM since the VM time since.
+func (g *netGate) nmJournal(since int64) string {
+	return g.MustRoot("journalctl -u NetworkManager --since @" + strconv.FormatInt(since, 10) + " --no-pager -o cat")
+}
+
+// connState is the connection's GENERAL.STATE ("activated" when it is up, "" when it is not active).
+func (g *netGate) connState(conn string) string {
+	return g.MustRoot("nmcli -g GENERAL.STATE connection show " + shellQuote(conn) + " 2>/dev/null || true")
+}
+
+// identityQuery runs the agent's identity read of plan M22 decision 109 point 4 on the VM and returns its exit code
+// and its standard output, byte for byte.
+func (g *netGate) identityQuery(t *testing.T, uuid string) (int, string) {
+	t.Helper()
+	out := g.MustRoot("f=" + gwStateDir + "/identity.out; nmcli --escape no -g 802-1x.identity connection show uuid " + uuid +
+		" >\"$f\" 2>/dev/null; e=$?; printf '%s ' \"$e\"; base64 -w0 <\"$f\"; rm -f \"$f\"")
+	code, b64, _ := strings.Cut(out, " ")
+	exit, err := strconv.Atoi(code)
+	raw, derr := base64.StdEncoding.DecodeString(b64)
+	if err != nil || derr != nil {
+		t.Fatalf("%s: identity query: unreadable result %q", g.Name, out)
+	}
+	return exit, string(raw)
+}
 
 // eapIdentity is the case "EAP identity is the user's" of Amendment 2026-12-17 f (decisions 108 to 110), in the order
 // of 2026-12-18. Paddock's keyfile says method=auto and the simulated access point serves no DHCP and no router
@@ -288,13 +328,14 @@ echo "$ap"
 		return strings.Contains(g.MustRoot("nmcli device wifi rescan >/dev/null 2>&1; nmcli -t -f SSID device wifi list 2>/dev/null || true"), w.eapSSID)
 	})
 
-	active := func() bool {
-		return g.MustRoot("nmcli -t -f NAME connection show --active | grep -cx "+conn+" || true") == "1"
+	// Still connected: activated now, and no Wi-Fi device left the activated state since the given time (a drop
+	// followed by a new activation would otherwise pass).
+	stayedUp := func(since int64) (bool, []string) {
+		dropped := wlanLines(g.nmJournal(since), conn, wlanDropped)
+		return g.connState(conn) == "activated" && len(dropped) == 0, dropped
 	}
-	askedAgain := func(since int64) string {
-		return g.MustRoot("journalctl -u NetworkManager --since @" + strconv.FormatInt(since, 10) +
-			" --no-pager -o cat | grep -E " + shellQuote(passwordRequest.String()) + " | grep -E 'device \\(wlan|" + conn + "' || true")
-	}
+	askedAgain := func(since int64) []string { return wlanLines(g.nmJournal(since), conn, passwordRequest) }
+	caseAt := g.vmNow(t)
 	keyfileHas := func(line string) bool { return g.MustRoot("grep -cxF "+shellQuote(line)+" "+keyfile+" || true") == "1" }
 	// A network drift of the profiles case still in the agent's spool would otherwise count as this case's.
 	g.auditBarrier(t)
@@ -332,6 +373,12 @@ echo "$ap"
 		t.Fatalf("stop condition (1a): %s does not come up from the netplan copy with the user's identity and the password alone; "+
 			"report to the architect: %v: %s\n%s", conn, err, out, states)
 	}
+	// Positive control of the password check: the activation with passwd-file goes through need-auth, so a check that
+	// finds nothing here could not see a request after the take-back either.
+	if len(askedAgain(upAt)) == 0 {
+		t.Fatalf("harness failure: NetworkManager's journal since the activation of %s has no secrets request; the password check "+
+			"would see nothing", conn)
+	}
 	startAt := g.vmNow(t)
 	g.Must("sudo systemctl start paddock-supervisor")
 
@@ -339,17 +386,27 @@ echo "$ap"
 	Until(t, g.Name+": "+conn+" taken back within two drift passes after the agent's start", 2*time.Minute, 5*time.Second, nil, func() bool {
 		return g.connFile(conn) == keyfile && !g.exists(netplanFile)
 	})
-	if !active() {
-		t.Fatalf("stop condition (1): %s dropped with the take-back; report to the architect", conn)
+	if up, dropped := stayedUp(startAt); !up {
+		t.Fatalf("stop condition (1): %s dropped with the take-back (state %q); report to the architect:\n%s", conn, g.connState(conn),
+			strings.Join(dropped, "\n"))
 	}
-	if asked := askedAgain(startAt); asked != "" {
-		t.Fatalf("stop condition (1): NetworkManager asked for the password of %s again after the take-back; report to the architect:\n%s", conn, asked)
+	if asked := askedAgain(startAt); len(asked) != 0 {
+		t.Fatalf("stop condition (1): NetworkManager asked for the password of %s again after the take-back; report to the architect:\n%s",
+			conn, strings.Join(asked, "\n"))
 	}
 	if left := g.netplanCopy(uuid); len(left) != 0 {
 		t.Fatalf("stop condition (3): the netplan copy of %s is still there or came back after the reload: %v; report to the architect", conn, left)
 	}
 	if got := g.MustRoot("nmcli -g 802-1x.identity connection show " + conn); got != "gate-user" {
 		t.Errorf("%s: 802-1x.identity %q after the take-back, want the user's gate-user", conn, got)
+	}
+	// Stop condition (2): the agent's exact query prints the identity and a newline, and exits 10 for an unknown UUID.
+	if exit, out := g.identityQuery(t, uuid); exit != 0 || out != "gate-user\n" {
+		t.Fatalf("stop condition (2): the identity query for %s exits %d and prints %q, want 0 and \"gate-user\\n\"; report to the architect",
+			conn, exit, out)
+	}
+	if exit, _ := g.identityQuery(t, "00000000-0000-4000-8000-000000000000"); exit != 10 {
+		t.Fatalf("stop condition (2): the identity query for an unknown UUID exits %d, want 10; report to the architect", exit)
 	}
 	ipv4Auto := g.MustRoot("sed -n '/^\\[ipv4\\]/,/^\\[/p' " + keyfile + " | grep -cx method=auto || true")
 	if !keyfileHas("identity=gate-user") || ipv4Auto != "1" {
@@ -367,12 +424,13 @@ echo "$ap"
 	g.MustRoot("nmcli connection modify " + conn + " connection.autoconnect yes")
 	t.Logf("%s: after the second edit %s runs from %s; netplan copy %v", g.Name, conn, g.connFile(conn), g.netplanCopy(uuid))
 	WaitLogged(t, "two drift passes of 30 s after the second edit", 75*time.Second)
-	if !active() {
-		t.Fatalf("stop condition (1): %s dropped with the second take-back; report to the architect", conn)
+	if up, dropped := stayedUp(editAt); !up {
+		t.Fatalf("stop condition (1): %s dropped with the second take-back (state %q); report to the architect:\n%s", conn,
+			g.connState(conn), strings.Join(dropped, "\n"))
 	}
-	if asked := askedAgain(editAt); asked != "" {
+	if asked := askedAgain(editAt); len(asked) != 0 {
 		t.Fatalf("stop condition (1): NetworkManager asked for the password of %s again after the second take-back; report to the architect:\n%s",
-			conn, asked)
+			conn, strings.Join(asked, "\n"))
 	}
 	if file := g.connFile(conn); file != keyfile || len(g.netplanCopy(uuid)) != 0 {
 		t.Errorf("%s not taken back after the second edit: FILENAME %q, netplan copy %v", conn, file, g.netplanCopy(uuid))
@@ -411,16 +469,21 @@ echo "$ap"
 	if left := g.netplanCopy(uuid); len(left) != 0 {
 		t.Errorf("the deleted profile left its netplan copy: %v", left)
 	}
+	// Decision 109 point 5: the user's identity is never in the agent's log.
+	if n := strings.Count(g.MustRoot("journalctl -u paddock-supervisor --since @"+strconv.FormatInt(caseAt, 10)+" --no-pager -o cat"), "gate-user"); n != 0 {
+		t.Errorf("the agent's journal names the user's identity %d times since the case started", n)
+	}
 
 	// The later cases (the removal) expect the profile; it comes back under its name with a new connection UUID.
 	w.eapID = g.create(t, "/api/v1/network/wifi-profiles", g.eapProfile(*w, "gate.test"))
 	Until(t, g.Name+": "+keyfile+" again", 6*time.Minute, 5*time.Second, g.checkinTick(), func() bool { return g.exists(keyfile) })
 }
 
-// vpnTakeBack is the case "a moved VPN connection is taken back" of Amendment 2026-12-17 f (decision 110, one VM): an
-// edit of an active WireGuard connection through NetworkManager is taken back within two drift passes, the tunnel is
-// up again with the key the server lists, and no file of the netplan copy is left. The names found after the edit are
-// logged: the /run name of a WireGuard copy is not measured yet (decision 126).
+// vpnTakeBack is the case "a moved VPN connection is taken back" of Amendment 2026-12-17 f (decision 110), on every
+// VM: an edit of an active WireGuard connection through NetworkManager is taken back within two drift passes, the
+// tunnel is up again with the key the server lists, and no file of the netplan copy is left. The edit is made with the
+// agent stopped, so that no pass takes it back before the copy's names are logged: the /run name of a WireGuard copy
+// is not measured yet (decision 126).
 func (g *netGate) vpnTakeBack(t *testing.T, p *wgProfile) {
 	if !g.active(p) {
 		t.Fatalf("%s: the tunnel of %s is not up before the edit", g.Name, p.Name)
@@ -428,6 +491,12 @@ func (g *netGate) vpnTakeBack(t *testing.T, p *wgProfile) {
 	conn := p.connection()
 	uuid := g.MustRoot("nmcli -g connection.uuid connection show " + conn)
 	yaml := netplanDir + "/90-NM-" + uuid + ".yaml"
+	t.Cleanup(func() {
+		if out, err := g.SSH(context.Background(), nil, "sudo systemctl start paddock-supervisor"); err != nil {
+			t.Errorf("%s: starting the supervisor again: %v: %s", g.Name, err, out)
+		}
+	})
+	g.Must("sudo systemctl stop paddock-supervisor && ! pgrep -x paddockd")
 	g.MustRoot("nmcli connection modify " + conn + " ipv4.dns 192.0.2.53")
 	file := g.connFile(conn)
 	t.Logf("MEASURED (decision 126): on %s the edit of the WireGuard connection %s left FILENAME %s and the netplan copy %v",
@@ -436,10 +505,13 @@ func (g *netGate) vpnTakeBack(t *testing.T, p *wgProfile) {
 		t.Fatalf("stop condition (3): the edit did not move %s to NetworkManager's netplan copy of decision 126 "+
 			"(%s exists: %v, FILENAME %q); report to the architect", conn, yaml, g.exists(yaml), file)
 	}
+	g.Must("sudo systemctl start paddock-supervisor")
 	Until(t, g.Name+": "+conn+" taken back within two drift passes", 2*time.Minute, 5*time.Second, nil, func() bool {
 		return g.connFile(conn) == p.keyfile() && len(g.netplanCopy(uuid)) == 0
 	})
-	Until(t, g.Name+": the tunnel of "+p.Name+" up after the take-back", time.Minute, 3*time.Second, nil, func() bool { return g.active(p) })
+	Until(t, g.Name+": the tunnel of "+p.Name+" activated after the take-back", time.Minute, 3*time.Second, nil, func() bool {
+		return g.connState(conn) == "activated"
+	})
 	if g.MustRoot("grep -c 192.0.2.53 "+p.keyfile()+" || true") != "0" {
 		t.Errorf("Paddock's keyfile %s carries the user's edit", p.keyfile())
 	}

@@ -67,7 +67,8 @@ names off the air.
 **The agent keeps the user's identity, and the connection keeps following the profile** (plan M22 decisions 108 to
 112). On Ubuntu the user's edit makes NetworkManager delete Paddock's keyfile and keep the connection as its own netplan
 copy (`/etc/netplan/90-NM-<uuid>.yaml`, rendered to `/run/NetworkManager/system-connections/netplan-NM-<uuid>-<ssid>.nmconnection`
-for a Wi-Fi connection and `netplan-NM-<uuid>.nmconnection` for a WireGuard connection). At its next drift pass the
+for a Wi-Fi connection; a WireGuard connection is expected to get `netplan-NM-<uuid>.nmconnection`, not measured yet,
+and the agent accepts both forms for every connection, plan M22 decision 126). At its next drift pass the
 agent reads the user name NetworkManager holds for the connection, keeps it in its own record
 (`/var/lib/paddock/network/state.json`, readable by root only), writes its keyfile again with that user name instead of
 the placeholder, removes the netplan copy and reloads NetworkManager; the device reports one
