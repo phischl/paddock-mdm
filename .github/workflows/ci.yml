@@ -43,6 +43,7 @@ jobs:
       # The release build runs the same downloads and fails on any change to the sums (release.yml, PDK-1447): a
       # dependency bump that leaves a zip hash out of go.work.sum is caught on the PR, not at the tag.
       - name: Go modules leave the checkout untouched (as in the release build)
+        shell: bash # -o pipefail: a failing git status fails this step instead of leaving an empty drift file
         env:
           GOFLAGS: -mod=readonly
         run: |
