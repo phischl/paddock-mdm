@@ -577,7 +577,7 @@
       "escrow_destroyed": "Die in der Treuhand-Ablage hinterlegten Festplattenschlüssel von {hostname} wurden vernichtet und die Vernichtung des Geräts wurde ausgestellt",
       "escrow_refused_destroyed": "Ein Festplattenschlüssel von {target} wurde nicht hinterlegt: Die Vernichtung des Geräts ist ausgestellt",
       "revocation_confirmed": "Das Gerät {target} hat bestätigt, dass seine Keyslots gelöscht sind",
-      "revocation_refused": "Das Gerät {target} hat einen Widerruf abgelehnt ({reason})",
+      "revocation_refused": "{reason, select, no_self_lock_token {Die Frist des Totmannschalters ist auf {target} abgelaufen, aber das Gerät besitzt kein Token des Totmannschalters; es wurde nichts gesperrt} other {Das Gerät {target} hat einen Widerruf abgelehnt ({reason})}}",
       "presumed_self_locked": "Das Gerät {target} hat Paddock länger als die Frist des Totmannschalters nicht erreicht und hat sich vermutlich selbst gesperrt",
       "install_now_requested": "{actor} hat {target} beauftragt, {packages} sofort zu installieren",
       "diagnostics_requested": "{actor} hat {target} um ein Diagnosepaket gebeten",
