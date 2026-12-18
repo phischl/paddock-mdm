@@ -51,6 +51,8 @@ CI_GOMODCACHE_FILES := $(if $(PADDOCK_CI_GOMODCACHE),compose.ci-gomodcache.yaml,
 # proxy.golang.org: go-licenses itself is in no go.sum, so its own modules always come from there, checked against
 # sum.golang.org. Recursive, because comma is defined further down.
 CI_GOMODCACHE_BUILD = $(if $(PADDOCK_CI_GOMODCACHE),--build-context 'gomodcache=$(PADDOCK_CI_GOMODCACHE)',)
+# Release images read the cache only: a module missing from it fails the build instead of being fetched (PDK-1203).
+RELEASE_GOMODCACHE_BUILD = $(if $(PADDOCK_CI_GOMODCACHE),$(CI_GOMODCACHE_BUILD) --build-arg GOPROXY=file:///gomodcache,)
 CI_GOMODCACHE_RUN   = $(if $(PADDOCK_CI_GOMODCACHE),-v '$(PADDOCK_CI_GOMODCACHE):/gomodcache:ro' \
 	-e GOPROXY=file:///gomodcache$(comma)https://proxy.golang.org$(comma)direct,)
 
@@ -816,7 +818,7 @@ release-images: release-check ## Build and push the four images for RELEASE_PLAT
 	@set -e; $(RELEASE_RUN); mkdir -p $(RELEASE_DIR); [ -n "$(DRY_RUN)" ] || : >$(RELEASE_DIR)/images.txt; \
 	meta=$$(mktemp); trap 'rm -f "$$meta"' EXIT; \
 	for entry in $(RELEASE_IMAGES); do \
-		key=$${entry%%=*}; repo=$${entry#*=}; repo=$${repo%:*}; target=; set -- $(CI_GOMODCACHE_BUILD); dockerfile=$(COMPOSE_DIR)/Dockerfile; \
+		key=$${entry%%=*}; repo=$${entry#*=}; repo=$${repo%:*}; target=; set -- $(RELEASE_GOMODCACHE_BUILD); dockerfile=$(COMPOSE_DIR)/Dockerfile; \
 		case $$key in \
 			server) desc="Paddock server with the embedded portal: every role but the compiler, prod-check and the admin commands" ;; \
 			compiler) desc="Paddock compiler role: the server binary on Debian with visudo"; target="--target compiler" ;; \
