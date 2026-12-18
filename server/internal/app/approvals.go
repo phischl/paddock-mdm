@@ -128,8 +128,8 @@ func WithChangeRequest(ctx context.Context, id uuid.UUID, requestedBy string) co
 }
 
 // nameChangeRequest names the approved request in the event of a change executed for it, also when the change never
-// reaches the gate (nothing needed approval), and remembers the first such event as the request's executed event; the
-// gate, when reached, overrides both with the same values (PDK-1339).
+// reaches the gate (nothing needed approval), and remembers the ID of the first recorder created for the execution as
+// the request's executed event; the gate, when reached, overrides both with the same values (PDK-1339).
 func nameChangeRequest(ctx context.Context, rec *recorder) {
 	m, ok := ctx.Value(changeRequestKey{}).(*changeRequestMarker)
 	if !ok {

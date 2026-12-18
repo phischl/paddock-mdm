@@ -379,6 +379,11 @@ func TestChangeRequestLifecycle(t *testing.T) {
 func TestChangeRequestUngatedExecutionIsTraceable(t *testing.T) {
 	w := newFourEyesWorld(t)
 	w.setFourEyes(t, true)
+	// Pins the scenario as ungated: with four-eyes on, the same actor renames directly without approval_required.
+	direct := "apt-direct"
+	if _, err := w.privileges.UpdateProfile(w.ctx(w.alice), w.profile, app.ProfilePatch{Name: &direct}); err != nil {
+		t.Fatalf("direct rename with four-eyes on = %v, want success", err)
+	}
 	in := w.fullRequest()
 	in.Body = json.RawMessage(`{"name":"apt-renamed"}`)
 	r, err := w.requests.Create(w.ctx(w.alice), in, w.resolve)

@@ -279,7 +279,7 @@ func (c *ChangeRequests) Approve(ctx context.Context, id uuid.UUID, resolve Chan
 			failed := problem.From(execErr).Code
 			state, code = changerequest.StateFailed, &failed
 		default:
-			// The change never reached the gate, so the first event recorded for it is the executed one (PDK-1339).
+			// The change never reached the gate, so the first recorder created for the execution (nameChangeRequest) is the executed event (PDK-1339).
 			executed = uuid.NullUUID{UUID: m.executed, Valid: m.executed != uuid.Nil}
 		}
 		var ferr error
