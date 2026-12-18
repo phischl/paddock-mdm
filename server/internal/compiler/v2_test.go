@@ -759,6 +759,52 @@ func TestWatchSection(t *testing.T) {
 	}
 }
 
+// TestRefusedStoredWatchedUnit (plan M22 decision 124, PDK-1408): a stored watched unit the agent would refuse (a
+// leading "-", not a service) is left out of the watch section of a v2 device with one watched_unit_refused warning
+// each, while every other unit stays, a critical one included (decision 121); a v1 device gets neither section nor
+// warning. Once deleted, the warning clears; with only refused units the bundle has no watch section.
+func TestRefusedStoredWatchedUnit(t *testing.T) {
+	w := newWorld(t)
+	v2, v1 := w.v2Device("{1,2}"), w.v2Device("{1}")
+	w.exec(`INSERT INTO watched_unit (organization_id, unit) VALUES ($1, '-x.service'), ($1, 'wazuh-agent.service'),
+		($1, 'display-manager.service'), ($1, 'backup.timer')`, w.org)
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	if got := w.fetch(v2).Watch; got == nil || !slices.Equal(got.Units, []string{"display-manager.service", "wazuh-agent.service"}) {
+		t.Fatalf("watch %+v", got)
+	}
+	var units []string
+	for _, ws := range w.warnings(v2) {
+		if ws.code != compiler.WarningWatchedUnitRefused || ws.assignment.Valid || ws.entry.Valid {
+			t.Errorf("warning %+v", ws)
+			continue
+		}
+		units = append(units, ws.params["unit"].(string))
+	}
+	slices.Sort(units)
+	if !slices.Equal(units, []string{"-x.service", "backup.timer"}) {
+		t.Errorf("watched_unit_refused %v", units)
+	}
+	if b := w.fetch(v1); b.Watch != nil || len(w.warnings(v1)) != 0 {
+		t.Errorf("v1: watch %+v, warnings %+v", b.Watch, w.warnings(v1))
+	}
+
+	w.exec("DELETE FROM watched_unit WHERE organization_id = $1 AND unit IN ('-x.service', 'backup.timer')", w.org)
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	if ws := w.warnings(v2); len(ws) != 0 {
+		t.Errorf("warnings after the delete %+v", ws)
+	}
+
+	w.exec("DELETE FROM watched_unit WHERE organization_id = $1", w.org)
+	w.exec("INSERT INTO watched_unit (organization_id, unit) VALUES ($1, '-x.service')", w.org)
+	w.mustCompile(statechange.ScopeOrg, w.org)
+	if b := w.fetch(v2); b.Watch != nil {
+		t.Errorf("only refused units: watch %+v", b.Watch)
+	}
+	if ws := w.warnings(v2); len(ws) != 1 || ws[0].code != compiler.WarningWatchedUnitRefused || ws[0].params["unit"] != "-x.service" {
+		t.Errorf("only refused units: warnings %+v", ws)
+	}
+}
+
 // TestReconcileRecompilesOnPlatformChange (PDK-695): a device whose reported architecture or stored os-release no
 // longer match what its latest compile saw is recompiled by the reconcile loop, once; the compile records what it saw
 // (also when no bundle changed); without a change and with an architecture the agent stopped reporting the loop does
