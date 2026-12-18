@@ -2922,3 +2922,355 @@ of `loadWatchedUnits` (`in.keys.Watch`, `in.keys.WatchRefused`).
   with the old content until its next restart; this is the visible, stated trade-off of decision 123 option (b).
   (3) The filter takes effect with the first compile of the organization after the server starts (the reconcile
   round after start recompiles every organization once); no manual step.
+
+## Amendment 2026-12-17 e (WPA-Enterprise keyfiles always carry `identity`; who sets the user's identity; what an edit through NetworkManager does)
+
+Author: architect. Source: the PDK-1192 gate `TestNetworkGates/*/profiles` on both test VMs (the `wpa_eap` profile
+never appeared on the device) and main §M71. Decisions 105 to 107, with 106a and 106b. They change the `[802-1x]`
+block of §6.5 and narrow the words "no stored identity or password" of decision 27; decision 34 and every other
+earlier text stay as they are. Tickets: one follow-up of PDK-1188 (PDK-1442; agent, not below
+`agent/internal/revoke/`; it also carries one description text of `api/openapi/admin.yaml`); PDK-1444 for decisions
+106a and 106b (uninstall helper); for PDK-1192 the gate cases and runbook sentences named below; PDK-1443 for
+decision 107, designed in Amendment 2026-12-17 f. All of them belong to 0.1.0-alpha.13 (maintainer, 2026-12-18).
+
+The letter `e`: this amendment was written as "Amendment 2026-12-17 d" on a documentation branch while
+`cluster/alpha13-features` received another amendment of that name (decisions 123 to 125, PDK-1408). A text, a code
+comment or a test message that cites "Amendment 2026-12-17 d" for decisions 105 to 107, for "facts 1 to 4" or for the
+gate case "EAP identity is the user's" means this amendment.
+
+### What was measured (2026-12-17, both test VMs, sample keyfiles `archprobe-*`, no Paddock profile involved)
+
+Ubuntu 24.04.5 with NetworkManager 1.46.0 and Ubuntu 26.04.1 with NetworkManager 1.54.3 behave identically:
+
+| `eap` | Keyfile `[802-1x]` | `nmcli connection load` |
+|---|---|---|
+| PEAP | neither `identity=` nor `anonymous-identity=` (what the agent writes today without an anonymous identity) | refused: `invalid connection: 802-1x.identity: property is missing` |
+| PEAP | `anonymous-identity=anonymous`, no `identity=` | refused with the same message |
+| TTLS | `anonymous-identity=anonymous`, no `identity=` | refused with the same message |
+| PEAP | `identity=anonymous`, no `anonymous-identity=` | loaded |
+| TTLS | `identity=alice` and `anonymous-identity=anonymous` | loaded |
+| — | `identity=` with an empty value | **not measured**; from libnm `verify_identity`: refused with `property is empty` |
+
+Not measured: TTLS without both lines, and PEAP with both; libnm applies the same check to both methods.
+
+So `identity` itself is required; `anonymous-identity` does not replace it (libnm `verify_identity`, called for
+PEAP and TTLS). A profile **with** an anonymous identity is refused today too. Further facts the decisions rest on:
+
+1. NetworkManager takes only secrets from a secret agent and silently ignores `identity` there (libnm
+   `update_one_secret`: "Silently ignore non-secrets"); GNOME Shell's password dialog shows the user name of the
+   profile read-only and returns only the password (`networkAgent.js`, key `null`). Read from the sources of
+   NetworkManager 1.46.0 and GNOME Shell 46, not measured. A user's identity therefore reaches a connection only
+   by editing the connection (GNOME Settings, `nmcli connection modify`), never by connecting.
+2. Measured: on both Ubuntu releases an edit of a Paddock connection through NetworkManager (`nmcli connection
+   modify <uuid> 802-1x.identity alice`) **deletes** Paddock's keyfile and stores the connection as
+   `/etc/netplan/90-NM-<uuid>.yaml`, rendered to
+   `/run/NetworkManager/system-connections/netplan-NM-<uuid>-<id>.nmconnection` (Ubuntu's netplan integration).
+   When the keyfile is then written again under `/etc/NetworkManager/system-connections/` with the same UUID and
+   `nmcli connection reload` runs, NetworkManager keeps using the netplan copy (`FILENAME` stays the `/run` path,
+   `802-1x.identity` stays `alice`), whatever Paddock's keyfile says.
+3. Measured: after writing Paddock's keyfile, removing `/etc/netplan/90-NM-<uuid>.yaml` and
+   `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection` and running `nmcli connection
+   reload`, NetworkManager uses Paddock's keyfile again and nothing else is left behind.
+4. Editing a system connection requires authentication for the test VMs' user. Measured over SSH, not in a
+   desktop session: `nmcli general permissions` shows
+   `org.freedesktop.NetworkManager.settings.modify.system: auth` on both releases. Which password a GNOME session
+   asks for (the user's own as a local administrator is expected) is not measured; the lab checklist notes it.
+
+### Decisions
+
+105. **A `wpa_eap` keyfile always has an `identity=` line; without a user's identity it is the fixed text
+     `username-not-set` (follow-up of PDK-1188).**
+     Options: (a) the agent writes `anonymous-identity=anonymous` when the profile has none — rejected, measured:
+     NetworkManager refuses the keyfile all the same; (b) `eap.anonymous_identity` becomes required (422) —
+     rejected for the same reason, and it changes the API contract; (c) an identity from the server (a field of
+     the profile, or a value the compiler derives per device) — rejected for 0.1.0-alpha.13: one value for all
+     devices of a profile is a shared account, which with a stored password is a non-goal (§4), and the bundle
+     names no single user of a device, so a derived value needs a design of its own; (d) a fixed placeholder that
+     the user replaces once (chosen: no change of the API or the bundle, the profile loads, and GNOME shows the
+     placeholder in the user-name field, which tells the user what is missing).
+     1. `renderWiFi` (`agent/internal/reconcile/network.go`) MUST write, for `security` `wpa_eap`, the line
+        `identity=username-not-set` directly after `domain-suffix-match=` and before `anonymous-identity=`. The
+        text is the unexported constant `eapIdentityUnset = "username-not-set"` in that file. It is written for
+        PEAP and TTLS, with and without `eap.anonymous_identity`.
+     2. `anonymous-identity=` is unchanged: written only when `eap.anonymous_identity` is not empty. No default is
+        invented: NetworkManager does not need one, and a RADIUS server that routes by realm gets exactly what the
+        administrator entered (`anonymous@example.com`). Without it the outer identity is the value of
+        `identity` — the user's name once they set it; the runbook says so.
+     3. No change of `pkg/bundle`, of the server's validation, of the admin API schema, of the portal or of its
+        texts. `eap.anonymous_identity` stays optional. The agent MUST NOT read an identity from NetworkManager,
+        from netplan or from a file, and MUST NOT write any identity other than the constant.
+     4. Decision 27's "no stored identity or password" reads: the profile on the server and the bundle hold no
+        identity and no password; the keyfile holds the placeholder. The description of `NetworkEAP` in
+        `api/openapi/admin.yaml` reads: `WPA-Enterprise settings. The profile stores no identity and no password:
+        each user sets their own user name once on the device and enters their own password.` (`make gen` after
+        it; a description only, no schema change.)
+     5. Upgrade: no release contains the network reconciler yet, so there is no keyfile in the field to migrate.
+        On a development device the next pass rewrites the keyfile (the bytes differ) and reloads.
+
+106. **The user's identity is set by editing the connection once; the agent neither keeps nor reverts it in
+     0.1.0-alpha.13 on Ubuntu, and that is a stated limit (PDK-1192: gate and runbook).**
+     The plan did not cover this: decision 34 calls every local change of a keyfile drift, and the PDK-1192 gate
+     case "EAP identity" expected a keyfile without `identity=` and no drift after a user connected. Both
+     expectations rest on a premise that fact 1 disproves (an identity entered while connecting) and cannot hold
+     (a keyfile without `identity=` does not load).
+     1. What a user does (runbook `docs/operations/network-profiles.md`, new section "WPA-Enterprise: the user's
+        identity"): GNOME Settings → Wi-Fi → the network's settings → Security → user name and password, or
+        `nmcli connection modify paddock-<name> 802-1x.identity <user name>`; the password is asked on the first
+        connection and kept in the user's keyring (`password-flags=1`). The edit asks for the user's own password
+        (fact 4).
+     2. What happens then, by facts 2 and 3: NetworkManager deletes Paddock's keyfile and uses its netplan copy
+        with the user's identity. The agent's next pass writes its keyfile again (decision 34, one
+        `config.drift_corrected` for `network`) with `identity=username-not-set`; NetworkManager keeps the netplan
+        copy. The user is **not** asked again and the connection is **not** broken — the feared loop (the agent
+        reverts the identity on every pass) does not exist on Ubuntu.
+     3. The limit, to be written into the runbook and `docs/compliance/residual-risks.md` as its own entry by
+        PDK-1192: from that edit on, the connection on that device no longer follows the profile. A later change
+        of the profile (SSID, method, domain suffix match, anonymous identity, autoconnect) and its deletion do
+        not reach the netplan copy; neither does the clean-up of an uninstall, except for WireGuard in both modes
+        (decision 106a) and for Wi-Fi in mode `reset` (decision 106b). The CA certificate file
+        stays managed, because the copy names it by path. The same holds for a WPA-PSK or WireGuard connection that
+        a user edits through NetworkManager (for WireGuard the copy keeps the private key it had at the edit, a
+        key rotation then stops that tunnel, and VPN access is still ended on the server side, ADR 0066). The
+        operator's remedy today, verified (fact 3): remove `/etc/netplan/90-NM-<uuid>.yaml` and
+        `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection`, then `nmcli connection reload`;
+        for a `wpa_eap` profile the user sets the identity again afterwards.
+     4. On a distribution without the netplan integration NetworkManager rewrites Paddock's keyfile in place; the
+        agent then restores its own bytes (decision 34) and the user's identity is lost at the next pass. Not
+        measured — both supported releases have the integration; decision 107 (Amendment 2026-12-17 f) covers
+        both forms.
+     5. The header line of §6.5 ("local changes are reverted") is not changed.
+
+106a. **Uninstall removes the netplan copy of Paddock's WireGuard connections (PDK-1444; 0.1.0-alpha.13 by the
+     maintainer's decision of 2026-12-18).** By decision 106 point 3 a WireGuard connection
+     that a user edited through NetworkManager has a netplan copy. Read from fact 2 for Wi-Fi, where the copy held
+     every setting of the connection; **not measured for WireGuard**: the copy then holds the device's private
+     key, the preshared key and `autoconnect`. The uninstall helper does not know that copy, so two promises of
+     decision 100 fail on such a device: the autoconnect rewrite of point 1a changes Paddock's keyfile, which
+     NetworkManager does not use, and after points 3 and 4 the copy stays — a private key on a device that left,
+     and, with `autoconnect: true` and a full tunnel, a connection to a gateway that no longer accepts the device,
+     with no agent and no guard to take it down. Options: (a) name it as a risk only — rejected by the architect:
+     the harm is a device without network after an uninstall, and 0.1.0-alpha.13 is the first release with these
+     profiles; (b) the helper removes the copy for the UUIDs it already knows (chosen; fact 3 shows the removal
+     and a reload suffice); (c) wait for decision 107 — it does not cover the helper either (decision 111).
+     1. For every UUID of a Paddock-headed keyfile of the type `wireguard` (the helper's existing list), the
+        **netplan copy** is `/etc/netplan/90-NM-<uuid>.yaml` and every file
+        `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection`, both below the helper's root.
+     2. **Before the report (adds to decision 100 point 1a as amended), both modes:** the helper first removes the
+        netplan copy of each of these UUIDs (a missing file is not an error), then rewrites `autoconnect` as
+        today; `nmcli connection reload` runs when at least one keyfile was written **or one copy file was
+        removed**; then the `down` as today. NetworkManager then uses Paddock's keyfile again, and everything
+        decision 100 says applies to it.
+     3. **After the report (adds to decision 100 points 3 and 4), both modes:** before it removes the WireGuard
+        keyfiles the step removes the netplan copy of the UUIDs its keyfiles name then (a retry of a removal that
+        failed before the report; an edit during the report window is point 6); the step's existing reload
+        follows.
+     4. A failed removal is logged, does not stop the helper, does not prevent the `down`, and is part of the
+        step's result (`failed: …`, outcome `partial`), as a failed rewrite is.
+     5. The helper MUST NOT remove a netplan copy of a Wi-Fi connection before the report in any mode and MUST
+        NOT remove one in mode `leave` at all (the device keeps its networks, decision 100 point 3); mode `reset`
+        after the report is decision 106b. It MUST NOT touch any other file below `/etc/netplan` or
+        `/run/NetworkManager/system-connections`, and MUST NOT run `netplan`.
+     6. Not covered: a WireGuard connection edited after the agent's last pass — before the uninstall or during
+        the report window — has no Paddock keyfile when the helper reads the keyfiles (the edit deletes it, fact
+        2, and no agent pass writes it again), so the helper does not know its UUID and the copy stays (risk
+        (9a)).
+     Files: `agent/internal/uninstall/steps.go` and its tests; one gate case in `test/system/network_test.go`; not
+     below `agent/internal/revoke/`. It is a ticket of its own (PDK-1444), not PDK-1442: another package, the code
+     of PDK-1346, and PDK-1442 must not wait for it.
+
+106b. **Mode `reset` also removes the netplan copy of Paddock's Wi-Fi connections, after the report (PDK-1444;
+     maintainer, 2026-12-18, by the rule of main §M51 that a reset removes everything).** In mode `reset` the step
+     after the report (decision 100 point 4) removes, for the UUID of every Paddock-headed keyfile of the type
+     `wifi`, the netplan copy as defined in decision 106a point 1, together with the copies of decision 106a point
+     3 and before it removes the keyfiles; the step's existing `nmcli connection reload` follows. Nothing of it
+     happens before the report in any mode — the report goes first, the network clean-up second (decisions 100
+     and 101), because the copy can be the device's uplink — and nothing of it happens in mode `leave`. Decision
+     106a points 4 (a failed removal), 5 (no other file, no `netplan`) and 6 (a connection without a Paddock
+     keyfile is not known to the helper) apply unchanged. Options: (a) remove after the report (chosen); (b) leave
+     the copy and name it as a risk — rejected by the maintainer: a reset device would keep a connection, for
+     WPA-PSK with its passphrase, that the operator believes removed.
+
+     **Interfaces of decisions 106a and 106b (binding, `agent/internal/uninstall/steps.go`).**
+
+     ```go
+     const (
+     	netplanDir    = "/etc/netplan"                            // file: 90-NM-<uuid>.yaml
+     	netplanRunDir = "/run/NetworkManager/system-connections" // files: netplan-NM-<uuid>-*.nmconnection
+     )
+
+     type paddockNetwork struct {
+     	// existing fields unchanged
+     	wifiUUIDs []string // UUIDs of the Paddock-headed keyfiles of type wifi
+     }
+
+     // removeNetplanCopies removes the netplan copy (plan M22 decision 106a point 1) of every UUID below the helper's
+     // root. removed reports whether at least one file was removed; errs has one entry per file that exists and
+     // could not be removed.
+     func (h *Helper) removeNetplanCopies(ctx context.Context, uuids []string) (removed bool, errs []string)
+     ```
+
+     1. `paddockNetwork()` fills `wifiUUIDs` from the `uuid=` line of the Paddock-headed keyfiles whose content has
+        the line `type=wifi`, exactly as it fills `wgUUIDs` for `type=wireguard` today; `wgUUIDs` is unchanged.
+        `removeNetplanCopies` skips a UUID that is not in the canonical form (36 characters: lower-case hexadecimal
+        digits in groups of 8, 4, 4, 4 and 12, separated by `-`) and logs it with `slog.WarnContext`; a skipped
+        UUID is neither a failure nor a removal. The check is there because the UUID becomes part of a file name.
+     2. `removeNetplanCopies` builds the YAML path as `netplanDir + "/90-NM-" + uuid + ".yaml"` and finds the `/run`
+        files with `os.ReadDir(h.path(netplanRunDir))` and the name test "starts with `netplan-NM-<uuid>-` and ends
+        with `.nmconnection`"; it MUST NOT use `filepath.Glob` with the UUID. Files are removed with
+        `fsutil.Remove`; `fs.ErrNotExist` (file or directory) is neither a failure nor a removal. An error of
+        `os.ReadDir` other than `fs.ErrNotExist` is one entry in `errs`; the YAML files are still tried.
+     3. Callers: `wireGuardBeforeReport` calls it with `n.wgUUIDs` before the rewrite loop and reloads when
+        `rewritten || removed`; `networkProfiles` calls it after `wireGuardDown` and before the keyfile removal,
+        with `n.wgUUIDs` in mode `leave` and with `n.wgUUIDs` followed by `n.wifiUUIDs` in mode `reset`. Its errors
+        join the step's failures. No other caller; `present` is unchanged.
+     4. The two constants and the name test exist a second time in `agent/internal/reconcile/network.go`
+        (Amendment 2026-12-17 f, PDK-1443), unexported. Both copies stay in 0.1.0-alpha.13 on purpose: PDK-1443
+        and PDK-1444 then share no file below `agent/` and merge in either order, and the helper matches below
+        its own root with `os.ReadDir` while the reconciler goes through `System`. PDK-1444 MUST NOT import or
+        export them from `agent/internal/reconcile`. One exported definition in `agent/internal/reconcile`, used
+        by both, is part of PDK-1446.
+
+107. **Taking a moved connection back and keeping the user's identity (PDK-1443; 0.1.0-alpha.13 by the
+     maintainer's decision of 2026-12-18; designed in Amendment 2026-12-17 f, decisions 108 to 112).** The target
+     behaviour: the agent notices that NetworkManager does not use Paddock's keyfile
+     for a Paddock UUID, takes the connection back by fact 3, and treats `identity` of a `wpa_eap` connection as
+     the user's value (read before the take-back, recorded in `state.json`, rendered instead of the placeholder),
+     for all three kinds, with the guard and the reactivation of decision 99 in mind. Amendment 2026-12-17 f is
+     that design with its gate cases; nothing of it is built by the follow-up of PDK-1188.
+
+### §6.5, `[802-1x]` block as amended (binding, complete; every other block of §6.5 is unchanged)
+
+```ini
+[802-1x]                       # wpa_eap only
+eap=<peap|ttls>;
+phase2-auth=mschapv2           # ttls: phase2-auth=pap
+ca-cert=/usr/local/share/ca-certificates/paddock/net-<ca name>.crt
+domain-suffix-match=<value>
+identity=username-not-set      # always, this exact text
+anonymous-identity=<value>     # only when eap.anonymous_identity is not empty
+password-flags=1               # the user's own password, kept in the user's keyring
+```
+
+### Files (follow-up of PDK-1188)
+
+| Path | Action | Purpose |
+|---|---|---|
+| `agent/internal/reconcile/network.go` | change | constant `eapIdentityUnset`, one line in `renderWiFi`, its doc comment names this amendment |
+| `agent/internal/reconcile/network_test.go` | change | tests below |
+| `agent/internal/reconcile/testdata/network/wifi-peap.nmconnection`, `wifi-ttls.nmconnection` | change | golden files with the new line |
+| `api/openapi/admin.yaml`, generated files of `make gen` | change | description of `NetworkEAP` (decision 105 point 4) |
+| `changelog.d/<ticket id>.fixed.md` | new | "WPA-Enterprise Wi-Fi profiles now appear on devices" in operator words |
+
+Not touched by that ticket: `pkg/bundle/`, `server/internal/`, `server/web/src/` other than generated files,
+`agent/internal/revoke/`, `agent/cmd/paddock-revoke/`, `network_guard.go`, `test/system/` and
+`docs/operations/` (PDK-1192 owns the last two).
+
+### Additions to §8, §9, §11 and §12
+
+- **§8 unit (follow-up of PDK-1188, `agent/internal/reconcile/network_test.go`).**
+  1. `TestNetworkKeyfileGolden`: the two EAP golden files contain `identity=username-not-set` between
+     `domain-suffix-match=` and `anonymous-identity=`; the PSK and WireGuard golden files are byte for byte
+     unchanged.
+  2. New `TestNetworkKeyfileNMRequiredProperties`. A test helper `checkNMRequired(keyfile []byte) error` parses the
+     keyfile (sections, `key=value`, `#` comments) and returns an error naming the first rule broken. The rules are
+     NetworkManager's own, as measured above and as libnm 1.46.0 and 1.54.3 verify them: (R1) `[connection]` has
+     non-empty `id`, `uuid`, `type`; (R2) `type=wifi` needs `[wifi]` with a non-empty `ssid`; (R3)
+     `key-mgmt=wpa-eap` needs a section `[802-1x]` with a non-empty `eap`; (R4) with `eap` `peap` or `ttls`,
+     `identity` is present and not empty — `anonymous-identity` does not satisfy this rule; (R5) with `eap` `peap`
+     or `ttls`, exactly one of `phase2-auth` and `phase2-autheap` is present. The test renders, through the
+     reconciler with the fake system, five profiles — `wpa_psk`; PEAP and TTLS, each with and without
+     `eap.anonymous_identity` — and requires `checkNMRequired` to return nil for each keyfile written. It also
+     proves the helper can fail: the two refused shapes measured above (no identity; only
+     `anonymous-identity=anonymous`) and the one taken from libnm (`identity=` with an empty value) each return an
+     error that names R4, and a
+     keyfile with both `phase2-auth` and `phase2-autheap` returns one that names R5. The helper MUST NOT call
+     `nmcli` or any library outside the Go standard library.
+  3. New case in the drift tests: after an apply, the EAP keyfile on the fake system is replaced by the same bytes
+     with `identity=alice`; the next apply writes the golden bytes again, reports `Changed` and calls `nmcli
+     connection reload` once (decision 34 unchanged; the agent keeps no identity).
+- **§8 unit (PDK-1444, decisions 106a and 106b, `agent/internal/uninstall/uninstall_test.go`).** With a Paddock WireGuard keyfile
+  (`autoconnect=true`), its YAML and its `/run` file below the test root, plus a YAML and a `/run` file of another
+  UUID and the netplan copy of a Paddock Wi-Fi UUID: (1) the calls before the fake `Send` are, in order, the
+  removal of the two copy files, the keyfile write, one `connection reload`, the active list, the `down`; (2) with
+  `autoconnect=false` in the keyfile and a copy present, the reload still runs; without a copy and without a
+  rewrite no reload runs (unchanged); (3) after the helper, in `leave` and in `reset`, no file of the WireGuard
+  UUID exists in the three directories, and the files of the other UUID are byte for byte unchanged; in `leave`
+  the copy files of the Wi-Fi UUID are byte for byte unchanged, in `reset` they are gone (decision 106b); (4) a
+  copy file that cannot be removed → the `down` and the report still happen, `result.json` has `failed: …` and
+  outcome `partial`; (5) in both modes, inside the fake `Send`, the copy files of the Wi-Fi UUID still exist (the
+  report goes first); (6) a Paddock-headed Wi-Fi keyfile whose `uuid=` value is `../../x` or `*` → no file outside
+  the keyfile itself is removed and the step is `done`.
+- **§8 gates (PDK-1444, `TestNetworkGates`, case `uninstall`, the VM that runs mode `leave`).** With an active WireGuard profile with
+  `autoconnect: true`, `sudo nmcli connection modify paddock-<vpn> ipv4.dns 192.0.2.53`, wait one drift pass
+  (Paddock's keyfile is back), then the removal in mode `leave` → after it no file whose name contains the
+  connection UUID exists below `/etc/netplan`, `/run/NetworkManager/system-connections` and
+  `/etc/NetworkManager/system-connections`, `nmcli connection show uuid <uuid>` exits 10, no interface `wg-…` of
+  the profile exists, also after a reboot. The case also records, for the result document, whether the YAML held
+  the private key (the "not measured" of decision 106a) and whether the YAML still existed when the removal was
+  requested (with PDK-1443 merged the agent takes the copy back in that drift pass, and the case then proves the
+  end state, not the helper; the unit tests prove the helper). Decision 106b has no gate case of its own: the unit
+  tests (3) and (5) cover it, and the `reset` run of the case `uninstall` stays as it is. Stop condition: the copy is not at the paths of fact 2,
+  or NetworkManager keeps the connection after the removal and the reload.
+- **§8 gates (PDK-1192, `TestNetworkGates`, both VMs).**
+  1. Case `profiles`: the `wpa_eap` profile is created **without** `anonymous_identity` (as today) and
+     `nmcli -g 802-1x.identity connection show paddock-<eap>` prints `username-not-set`; the NetworkManager
+     journal since the start of the case has no line `failed to load connection` for a `paddock-` keyfile. This is
+     the check against a real NetworkManager; it MUST NOT be replaced by a unit test.
+  2. Case "EAP identity is the user's", replacing its present expectations (architect decision 106, not a weakened
+     test: the old expectations could not be met by any keyfile NetworkManager loads): (i) `sudo nmcli connection
+     modify paddock-<eap> 802-1x.identity gate-user`; the gate's command also sets `ipv4.method link-local` and
+     `ipv6.method link-local` in the same edit, because the test access point serves no DHCP — that changes only
+     the user's netplan copy and no expectation on Paddock's keyfile, and MUST NOT be "corrected" back to the
+     literal command (PDK-1192 review 10); (ii) `nmcli --wait 90 connection up paddock-<eap>
+     passwd-file <file>` where the file has only the line `802-1x.password:<password>` — the connection comes up
+     against the hostapd access point; (iii) after two drift passes the connection is still active,
+     `nmcli -g 802-1x.identity connection show paddock-<eap>` prints `gate-user`, Paddock's keyfile exists with
+     the line `identity=username-not-set` and without `gate-user`, and the device sent exactly one
+     `config.drift_corrected` for `network` since step (i); (iv) clean-up, so that the later cases see a managed
+     connection: bring the connection down, remove `/etc/netplan/90-NM-<uuid>.yaml` and
+     `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection`, `nmcli connection reload`, and
+     require `nmcli -g 802-1x.identity connection show paddock-<eap>` to print `username-not-set` and `nmcli -t -f
+     NAME,FILENAME connection show` to name Paddock's keyfile for it.
+- **§8 lab checklist (PDK-1192, `network-profiles.md`, point 2).** It reads: a WPA-Enterprise profile (PEAP and
+  TTLS) with the lab RADIUS server's CA and its domain appears in GNOME's Wi-Fi list; before the user's edit the
+  password dialog shows the user name `username-not-set` and the connection fails; after the user set their user
+  name in GNOME Settings and entered the password the connection comes up and comes up again after a reboot
+  without a question; `journalctl -u paddock-supervisor` shows one drift of `network` and no more. Whether the
+  edit in GNOME Settings asks for the administrator password is noted in the result.
+- **§8 documents (PDK-1192).** `network-profiles.md`: the table row for Wi-Fi reads "… CA, domain suffix match, an
+  optional anonymous identity and the placeholder identity `username-not-set`, never the user's password; the
+  user's identity only in NetworkManager's own copy after the user set it"; the new section of decision 106 point
+  1 with the limit of point 3 and the remedy; a sentence that without an anonymous identity the user name is sent
+  outside the TLS tunnel. `docs/compliance/residual-risks.md`: the entry of decision 106 point 3.
+- **§8 documents (PDK-1444).** `docs/operations/uninstall.md`: the sentence before the report names the removal of
+  the netplan copy of an edited VPN connection; the table row `network_profiles` names, for both modes, the copy
+  of an edited VPN connection and, for `reset`, the copy of an edited Wi-Fi connection.
+  `docs/operations/network-profiles.md`, section "Removing Paddock from a device": the same two facts and the
+  limit of decision 106a point 6. `docs/compliance/residual-risks.md`: in the entry of decision 106 point 3 the
+  words about the clean-up of a removal read as decision 106 point 3 above.
+- **§9.** F-12 (operator, device user): Given a `wpa_eap` Wi-Fi profile with or without an anonymous identity,
+  when the device applied its bundle, then `nmcli connection show` on the device lists `paddock-<name>` and the
+  network is offered in GNOME's Wi-Fi list with the profile's CA and domain; when the user sets their user name
+  once and enters their password, then the device connects and keeps connecting without a further question.
+- **§11 (stop conditions).** (1) NetworkManager on a test VM refuses a keyfile rendered by decision 105. (2) In
+  gate case 2 the connection does not come up after step (i) with the password alone, does not stay active
+  through the two drift passes, or more than one `config.drift_corrected` arrives. (3) Fact 2 or 3 does not
+  reproduce on a VM (the keyfile is rewritten in place, or the clean-up of step (iv) does not give the connection
+  back to Paddock's keyfile). In each case: report to the architect, change no expectation.
+- **§12 (risks and open points).** (9) Until decision 107 is built, every `wpa_eap` connection is unmanaged on a
+  device from the moment its user set their identity, and any Paddock connection a user edits through
+  NetworkManager is too (decision 106 point 3); it ends with PDK-1443 (Amendment 2026-12-17 f) in the same
+  release. In mode `leave` the netplan copy of a Wi-Fi connection stays on the device by intent (with its
+  passphrase for WPA-PSK), as the keyfile does. (9a) Until PDK-1444 is merged, an uninstall leaves the netplan
+  copy of an edited WireGuard connection on the device — the private key, and with `autoconnect: true` a tunnel
+  that starts by itself towards a gateway that dropped the peer — and a `reset` leaves the copy of an edited Wi-Fi
+  connection; after PDK-1444 this remains only for an edit made after the agent's last pass, before the
+  uninstall or during its report window (decision 106a point 6), in which case no Paddock keyfile names the UUID. VPN access is ended on the server side in every case (ADR 0066).
+  (10) Facts 1 (sources only) and 4 (measured over SSH, not in a desktop session) are confirmed or refuted
+  by gate case 2 and the lab checklist. (11) Not measured: whether `nmcli connection reload` after the agent's
+  rewrite disturbs an active connection that runs from the netplan copy; gate case 2 step (iii) decides it.
+  **Open question 1 (maintainer), answered 2026-12-18:** decision 107 moves into 0.1.0-alpha.13 — Amendment
+  2026-12-17 f, PDK-1443, with its gate cases before the release regression; decisions 106a and 106b (PDK-1444)
+  are part of 0.1.0-alpha.13 too. **Open question 2 (maintainer):** should a later release let the
+  compiler supply the identity per device (option c of decision 105)? Default: not planned; it needs a rule for
+  which user of a device is meant and an identity format per organization.
