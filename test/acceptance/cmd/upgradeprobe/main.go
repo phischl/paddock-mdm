@@ -5,7 +5,8 @@
 //
 //	upgradeprobe seed --state <dir> --ak-shell <cmd> --enrollment-config <file>
 //	upgradeprobe snapshot --state <dir> --label <name> --device-id <id>
-//	upgradeprobe probe --state <dir> --label <name> --since <label> [--touch <text>] [--reveal <device state file>]
+//	upgradeprobe probe --state <dir> --label <name> --since <label> [--touch <text>] [--reveal <device state file>] [--network]
+//	upgradeprobe network-warnings --state <dir> --agent-version <version>
 //	upgradeprobe backup-key --state <dir> --key-out <file>
 //
 // seed runs against the previous release; it may only use the admin API both releases have. It creates a platform
@@ -15,6 +16,9 @@
 // requires every seeded object with its ID, an audit event count of at least the one of <since>, no failed audit
 // chain verification, an API token that still reads; --touch rewrites the managed file's content (a new bundle),
 // --reveal steps up and reveals the device's escrowed password, which must equal the one the device escrowed.
+// --network first defines a CA certificate, a Wi-Fi and a WireGuard profile for every device (candidate only; none names a
+// secret), and network-warnings requires for the seeded device, which runs the previous release's agent, exactly one
+// agent_too_old compile warning for each of them (plan M22 decision 104).
 // backup-key confirms a backup key (written to <file>, 0600) and creates the local backup target ci-local.
 // Configuration: PADDOCK_SECRETS_DIR (caddy-root.crt, authentik_bootstrap_token), PADDOCK_TEST_ADMIN_URL,
 // PADDOCK_TEST_AUTH_URL. Secrets go to files in <dir> (0600), never to the output.
@@ -22,12 +26,19 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -60,6 +71,7 @@ type seed struct {
 	Passwords     map[string]string `json:"passwords"`
 	DeviceID      string            `json:"device_id,omitempty"`
 	AuditCounts   map[string]int    `json:"audit_counts,omitempty"`
+	NetworkIDs    map[string]string `json:"network_ids,omitempty"`
 }
 
 func main() {
@@ -69,7 +81,7 @@ func main() {
 	}
 }
 
-const usage = "usage: upgradeprobe seed|snapshot|probe|backup-key --state <dir> [options]"
+const usage = "usage: upgradeprobe seed|snapshot|probe|network-warnings|backup-key --state <dir> [options]"
 
 func run(args []string) error {
 	if len(args) == 0 {
@@ -84,6 +96,8 @@ func run(args []string) error {
 	deviceID := fs.String("device-id", "", "the seeded device (snapshot)")
 	touch := fs.String("touch", "", "new content line of the managed file (probe)")
 	reveal := fs.String("reveal", "", "state file of the device whose password is revealed (probe)")
+	network := fs.Bool("network", false, "define a CA certificate, a Wi-Fi and a WireGuard profile for every device (probe)")
+	agentVersion := fs.String("agent-version", "", "version the seeded device must report (network-warnings)")
 	keyOut := fs.String("key-out", "", "file for the backup key (backup-key)")
 	timeout := fs.Duration("timeout", 10*time.Minute, "overall time limit")
 	if err := fs.Parse(args[1:]); err != nil || *dir == "" {
@@ -106,7 +120,12 @@ func run(args []string) error {
 		if *label == "" || *since == "" {
 			return errors.New(usage)
 		}
-		return runProbe(ctx, *dir, *label, *since, *touch, *reveal)
+		return runProbe(ctx, *dir, *label, *since, *touch, *reveal, *network)
+	case "network-warnings":
+		if *agentVersion == "" {
+			return errors.New(usage)
+		}
+		return runNetworkWarnings(ctx, *dir, *agentVersion)
 	case "backup-key":
 		if *keyOut == "" {
 			return errors.New(usage)
@@ -328,7 +347,7 @@ func runSnapshot(ctx context.Context, dir, label, deviceID string) error {
 	return saveSeed(dir, s)
 }
 
-func runProbe(ctx context.Context, dir, label, since, touch, reveal string) error {
+func runProbe(ctx context.Context, dir, label, since, touch, reveal string, network bool) error {
 	s, err := loadSeed(dir)
 	if err != nil {
 		return err
@@ -380,8 +399,13 @@ func runProbe(ctx context.Context, dir, label, since, touch, reveal string) erro
 		return fmt.Errorf("the audit chain verification failed at %s", *integrity.LastFailureAt)
 	}
 	say("audit chain: no failed verification")
-	if touch != "" || reveal != "" {
+	if touch != "" || reveal != "" || network {
 		if err := stepUp(ctx, p, s.Passwords[orgUser], key); err != nil {
+			return err
+		}
+	}
+	if network {
+		if err := ensureNetwork(ctx, p, &s); err != nil {
 			return err
 		}
 	}
@@ -399,6 +423,149 @@ func runProbe(ctx context.Context, dir, label, since, touch, reveal string) erro
 	}
 	s.AuditCounts[label] = n
 	return saveSeed(dir, s)
+}
+
+// network profiles of the probe: one of each kind for every device, none of them naming a configuration secret, so
+// an agent older than 0.1.0-alpha.13 leaves each out with agent_too_old alone (plan M22 decision 104).
+var networkKinds = []string{"ca_certificate", "wifi", "wireguard"}
+
+// ensureNetwork defines the profiles once; a profile that exists already (409 name_taken, the second upgrade) keeps its
+// ID from the seed.
+func ensureNetwork(ctx context.Context, p *env.Portal, s *seed) error {
+	if s.NetworkIDs == nil {
+		s.NetworkIDs = map[string]string{}
+	}
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "paddock ci upgrade ca"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		return err
+	}
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	gwKey := make([]byte, 32)
+	if _, err := rand.Read(gwKey); err != nil {
+		return err
+	}
+	create := func(kind, path string, body map[string]any) (string, error) {
+		var out struct {
+			ID string `json:"id"`
+		}
+		res, err := p.Do(ctx, http.MethodPost, path, body)
+		if err != nil {
+			return "", fmt.Errorf("POST %s: %w", path, err)
+		}
+		switch res.Status {
+		case http.StatusCreated:
+			if err := res.JSON(&out); err != nil {
+				return "", err
+			}
+			s.NetworkIDs[kind] = out.ID
+			say("network %s: %s", kind, out.ID)
+		case http.StatusConflict:
+			if res.ProblemCode() != "name_taken" {
+				return "", fmt.Errorf("POST %s: HTTP 409 (%s), want name_taken", path, res.ProblemCode())
+			}
+			if s.NetworkIDs[kind] == "" {
+				return "", fmt.Errorf("POST %s: HTTP 409 and no ID in the seed", path)
+			}
+		default:
+			return "", fmt.Errorf("POST %s: HTTP %d (%s)", path, res.Status, res.ProblemCode())
+		}
+		return s.NetworkIDs[kind], nil
+	}
+	caID, err := create("ca_certificate", "/api/v1/network/ca-certificates",
+		map[string]any{"name": "ci-upgrade-ca", "pem": caPEM})
+	if err != nil {
+		return err
+	}
+	if _, err := create("wifi", "/api/v1/network/wifi-profiles", map[string]any{
+		"name": "ci-upgrade-wifi", "ssid": "ci-upgrade", "security": "wpa_eap",
+		"eap": map[string]any{"method": "peap", "ca_certificate_id": caID, "domain_suffix_match": "radius.example.com"},
+	}); err != nil {
+		return err
+	}
+	_, err = create("wireguard", "/api/v1/network/wireguard-profiles", map[string]any{
+		"name": "ci-upgrade-wg", "address_pool": "10.77.0.0/24",
+		"peer": map[string]any{"public_key": base64.StdEncoding.EncodeToString(gwKey), "endpoint": "vpn.example.com:51820",
+			"allowed_ips": []string{"10.77.0.0/24"}},
+	})
+	return err
+}
+
+// runNetworkWarnings requires, for the seeded device on the previous release's agent, one agent_too_old compile warning
+// for each of the probe's network profiles and no secrets_unsupported for them (plan M22 decision 104). The compile
+// that follows the device's check-in replaces the warnings, so it waits for them.
+func runNetworkWarnings(ctx context.Context, dir, agentVersion string) error {
+	s, err := loadSeed(dir)
+	if err != nil {
+		return err
+	}
+	if len(s.NetworkIDs) != len(networkKinds) {
+		return fmt.Errorf("the seed holds %d network profiles, want %d (probe --network first)", len(s.NetworkIDs), len(networkKinds))
+	}
+	p, _, err := session(ctx, dir, orgUser, s.Passwords[orgUser])
+	if err != nil {
+		return err
+	}
+	// The warnings exist only for a device the server sees as an older release; a simulator that reports a development
+	// version would fail them without saying why.
+	if err := waitFor(ctx, "the device reports the previous release's agent version", func() (bool, error) {
+		var dev struct {
+			AgentVersion *string `json:"agent_version"`
+		}
+		if err := do(ctx, p, http.MethodGet, "/api/v1/devices/"+s.DeviceID, nil, http.StatusOK, &dev); err != nil {
+			return false, err
+		}
+		if dev.AgentVersion == nil {
+			return false, fmt.Errorf("the device reports no agent version, want %s", agentVersion)
+		}
+		if *dev.AgentVersion != agentVersion {
+			return false, fmt.Errorf("the device reports agent version %s, want %s", *dev.AgentVersion, agentVersion)
+		}
+		return true, nil
+	}); err != nil {
+		return err
+	}
+	return waitFor(ctx, "one agent_too_old warning for each network profile", func() (bool, error) {
+		var page struct {
+			Items []struct {
+				Code   string `json:"code"`
+				Params struct {
+					Resource string `json:"resource"`
+				} `json:"params"`
+			} `json:"items"`
+		}
+		path := "/api/v1/compile-warnings?page_size=100&device_id=" + s.DeviceID
+		if err := do(ctx, p, http.MethodGet, path, nil, http.StatusOK, &page); err != nil {
+			return false, err
+		}
+		tooOld := map[string]int{}
+		for _, w := range page.Items {
+			if w.Code == "agent_too_old" {
+				tooOld[w.Params.Resource]++
+			}
+		}
+		for _, k := range networkKinds {
+			id := s.NetworkIDs[k]
+			for _, w := range page.Items {
+				if w.Code == "secrets_unsupported" && strings.HasSuffix(w.Params.Resource, id) {
+					return false, fmt.Errorf("%s %s has secrets_unsupported, it names no secret", k, id)
+				}
+			}
+			if n := tooOld["network:"+k+":"+id]; n != 1 {
+				return false, fmt.Errorf("%s %s has %d agent_too_old warnings, want 1 (have %v)", k, id, n, tooOld)
+			}
+		}
+		say("agent_too_old: one warning for each of %d network profiles", len(networkKinds))
+		return true, nil
+	})
 }
 
 // revealMatches reveals the device's local administrator password and compares it with the escrowed one.

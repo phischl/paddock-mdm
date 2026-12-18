@@ -26,7 +26,9 @@ A failed step does not stop the following ones, except that `delete_user` runs o
 succeeded.
 
 **What the offboarding never does:** lock, destroy, suspend, retire or uninstall a device; delete or change anything on
-a device; change the portal roles of the user. A user who holds a portal role (administrator, operator, auditor) keeps
+a device; rotate VPN keys (a device's WireGuard keys change only with a hand-over with *New VPN keys*, a
+reinstatement or a rotation in the peer list, [network-profiles.md](network-profiles.md)); change the portal roles of
+the user. A user who holds a portal role (administrator, operator, auditor) keeps
 it until you remove the membership of the role group in the identity provider; the dialog says so. Residual risk: RR-160.
 
 ## Before you start
@@ -81,6 +83,7 @@ The request that was interrupted records nothing more.
 - Remove the user's portal role membership in the identity provider if there is one.
 - Remove an upstream-owned group membership and, for a synced user, the account in the directory.
 - Change the boot PIN of the user's devices if the user knew it, and reinstall or hand over each device
-  ([device-handover.md](device-handover.md), [disk-recovery.md](disk-recovery.md)).
+  ([device-handover.md](device-handover.md), [disk-recovery.md](disk-recovery.md)). A device that stays in use without
+  a hand-over keeps its VPN keys: rotate them in the VPN profile's peer list if the user had root on it.
 - Keep the record and the audit events with the leaving-employee evidence of your ISMS
   ([iso27001-mapping.md](../compliance/iso27001-mapping.md), A.5.18, A.6.5).
