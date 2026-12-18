@@ -16,6 +16,10 @@ request, cluster, release), the flake policy and how to read the acceptance shar
   `PADDOCK_HTTPS_UNTRUSTED_PORT` in `deploy/compose/.env`), `127.0.0.1:5432`, `5433`, `5672`, `6379`, `15672`, `8200`,
   `9001`, `8412`, `9091` (development port mappings, `PADDOCK_DEV_*_PORT`; see "Running a second dev stack").
 - Node is not needed on the host; the portal is built in a container.
+- shellcheck is not needed on the host either: `make lint-shell` (part of `make lint`) runs it from the pinned
+  `SHELLCHECK_IMAGE` of `deploy/compose/versions.env`, the same image as in CI, without network access and with the
+  repository mounted read-only. A host `shellcheck` is never used; without Docker the target fails. The first run pulls
+  the image (8 MB).
 
 ## Start
 

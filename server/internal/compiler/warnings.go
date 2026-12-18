@@ -39,6 +39,12 @@ const (
 	// WarningUnitRefused: a stored managed unit fails policy.ValidateManagedUnit, so it is left out (plan M22 decision
 	// 72); params unit.
 	WarningUnitRefused = "unit_refused"
+	// WarningTriggerRefused: a stored file trigger fails policy.ValidateTrigger, so the file reaches the device without
+	// it (plan M22 decision 123); params resource (the bundle resource ID) and trigger.
+	WarningTriggerRefused = "trigger_refused"
+	// WarningWatchedUnitRefused: a stored watched unit is not a service unit name the agent accepts, so it is left out
+	// of the watch section (plan M22 decision 124); params unit.
+	WarningWatchedUnitRefused = "watched_unit_refused"
 )
 
 // maxDeviceWarnings bounds the warnings one compile stores for a device, so a catalog with many assignments cannot

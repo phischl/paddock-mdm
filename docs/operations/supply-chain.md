@@ -77,10 +77,10 @@ until a device runs an agent with a new keyring.
 `TestEmbeddedKeysNotNearExpiry` (`agent/internal/reconcile/keyring_expiry_test.go`, part of `make test`) reads every key
 file in its table `embeddedKeyFiles` and fails when the primary key expires in fewer than 270 days: two release cycles
 plus the time devices need to pick up an agent release through staged rollout. A key without an expiry passes. The test
-logs the number of checked files and each key's ID and expiry date; a run that checked no file fails. Only the primary
-key's expiry is read (the OpenPGP reader of `pkg/openpgpkey` does not expose subkey expiry); `himmelblau.gpg` has no
-subkey. `TestEmbeddedKeyExpiryBound` runs the same check with a fixed clock and proves that 269 days before the expiry
-it is red.
+logs the number of checked files and each key's ID and expiry date; a run that checked no file fails. The same bound
+applies to the newest signing subkey of a key (`Key.NewestSigningSubkey`); neither shipped key has a subkey today.
+`TestEmbeddedKeyExpiryBound` runs the same check with a fixed clock and proves that 269 days before the expiry it is
+red.
 
 `TestEveryKeyFileIsChecked` fails for every `*.gpg` or `*.asc` file in `git ls-files` that is neither in
 `embeddedKeyFiles` nor in `exemptKeyFiles` (with a reason). A new key file is added to the table in one line.
