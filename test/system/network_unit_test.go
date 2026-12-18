@@ -60,8 +60,12 @@ func TestEAPActivationFailureUnit(t *testing.T) {
 		{"device (wlan1): state change: need-auth -> failed (reason 'no-secrets', managed-type: 'full')", false},
 		{"device (wlan1): supplicant interface state: associating -> disconnected", false},
 		{"", false},
+		{"device (wg0): state change: ip-config -> failed (reason 'ip-config-unavailable', managed-type: 'full')", false},
+		{"device (wg0): state change: ip-config -> failed (reason 'ip-config-unavailable', managed-type: 'full')\n" +
+			"device (wlan1): state change: need-auth -> failed (reason 'no-secrets', managed-type: 'full')", false},
+		{"device (eth0): activation of paddock-eap: state change: ip-check -> failed (reason 'x')", true},
 	} {
-		if got := activationIPFailure(c.states); got != c.ip {
+		if got := activationIPFailure(c.states, "paddock-eap"); got != c.ip {
 			t.Errorf("activationIPFailure(%q) = %v, want %v", c.states, got, c.ip)
 		}
 	}

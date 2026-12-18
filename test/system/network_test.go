@@ -268,7 +268,7 @@ echo "$ap"
 	if out, err := g.SSH(t.Context(), nil, "sudo nmcli --wait 90 connection up "+conn+" passwd-file "+dir+"/eap.pass"); err != nil {
 		states := g.MustRoot("journalctl -u NetworkManager --since @" + strconv.FormatInt(upAt, 10) +
 			" --no-pager -o cat | grep -E 'state change: .* -> failed|supplicant|ip-config' | tail -n 40 || true")
-		if activationIPFailure(states) {
+		if activationIPFailure(states, conn) {
 			t.Fatalf("harness failure, not a product stop condition: %s authenticated but its IP configuration failed: %v: %s\n%s",
 				conn, err, out, states)
 		}
@@ -312,9 +312,12 @@ var refusedLoad = regexp.MustCompile(`fail(ure|ed) to load|op="connections-load"
 
 // activationIPFailure reports whether NetworkManager's device state lines show an activation that failed at or after
 // the IP configuration (authentication passed), as opposed to one that failed while authenticating.
-func activationIPFailure(states string) bool {
+//
+// Only lines of a Wi-Fi device (the simulated radios are wlan*) or naming the connection count, so an IP failure of
+// another interface (WireGuard, say) cannot relabel an authentication failure.
+func activationIPFailure(states, conn string) bool {
 	for _, line := range strings.Split(states, "\n") {
-		if !strings.Contains(line, "-> failed") {
+		if !strings.Contains(line, "-> failed") || !(strings.Contains(line, "device (wlan") || strings.Contains(line, conn)) {
 			continue
 		}
 		if strings.Contains(line, "state change: ip-config -> failed") || strings.Contains(line, "state change: ip-check -> failed") ||
