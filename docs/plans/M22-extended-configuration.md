@@ -3352,7 +3352,18 @@ of a `wpa_eap` profile is the value of `802-1x.identity` that a user set on the 
      connection in mode `reset`, for every UUID a Paddock keyfile names. What remains with both tickets merged: a
      connection edited through NetworkManager after the agent's last pass has no Paddock keyfile at the uninstall
      (decision 106a point 6) and keeps its netplan copy. The window is one drift interval; it stays in
-     `docs/compliance/residual-risks.md` in the reduced form of §12 below.
+     `docs/compliance/residual-risks.md` in the reduced form of §12 below. The helper keeps finding UUIDs through
+     Paddock's keyfiles only in 0.1.0-alpha.13 (main §M77, 2026-12-18); deriving them from the agent's network
+     record, which would close the window, is PDK-1446 for 0.1.0-alpha.14 and needs an amendment of its own first.
+     **Residual risk, binding wording** for RR-173, for `docs/operations/uninstall.md` and for the section
+     "Removing Paddock from a device" of `docs/operations/network-profiles.md` (PDK-1444 writes it; PDK-1443 keeps
+     it when it reduces RR-173 by decision 112): "A Paddock connection that a user edits through NetworkManager
+     after the agent's last pass and before Paddock is removed keeps NetworkManager's netplan copy
+     (`/etc/netplan/90-NM-<uuid>.yaml`) on the device, in mode `leave` and in mode `reset`: at that moment no
+     Paddock keyfile names the connection, so the removal does not know it. The window is one drift interval. For a
+     VPN connection the copy holds the device's private key of that moment; VPN access is ended on the server side
+     in every case. To remove it by hand: delete that file and
+     `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection`, then run `nmcli connection reload`."
 
 112. **What replaces the limit of decision 106.** With PDK-1443 merged, the runbook section "WPA-Enterprise: the
      user's identity" reads: the user sets their user name once; the agent keeps it, and the connection keeps
@@ -3446,9 +3457,12 @@ No new method on `System`; `ReadFile`, `ReadDir`, `Remove` and `Nmcli` suffice. 
   In each case: report to the architect, change no expectation.
 - **§12 (risks and open points).** (12) The agent removes two files that NetworkManager's netplan integration
   wrote; a later Ubuntu release that changes their names makes the detection miss and the limit of decision 106
-  returns silently — the gate case on every supported release is the detector. (13) Decision 111: a netplan copy
-  made within one drift interval before an uninstall stays, also with PDK-1444 merged (for WireGuard with the
-  private key of that moment; VPN access is ended on the server side, ADR 0066). (13a) With PDK-1443 merged, the
+  returns silently — the gate case on every supported release is the detector. (13) **Residual risk of 0.1.0-alpha.13
+  (decision 111, main §M77):** a netplan copy made by an edit after the agent's last pass and before a removal —
+  a window of one drift interval — stays on the device in mode `leave` and in mode `reset`, also with PDK-1443 and
+  PDK-1444 merged (for WireGuard with the private key of that moment; VPN access is ended on the server side,
+  ADR 0066); a `reset` is therefore not complete in that window. Accepted for 0.1.0-alpha.13 with the wording of
+  decision 111 in RR-173 and the two runbooks; PDK-1446 (0.1.0-alpha.14) closes it. (13a) With PDK-1443 merged, the
   agent takes a copy back within one drift pass, so the gate case of decision 106a (edit, one drift pass, removal)
   reaches the helper without a copy; the helper's removal is then proven by its unit tests alone. (14) A device with two users has one identity per
   connection: the last one set wins; per-user connections are not part of M22. (15) Not measured: the behaviour of
