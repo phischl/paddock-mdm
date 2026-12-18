@@ -3061,16 +3061,19 @@ PEAP and TTLS). A profile **with** an anonymous identity is refused today too. F
         removed**; then the `down` as today. NetworkManager then uses Paddock's keyfile again, and everything
         decision 100 says applies to it.
      3. **After the report (adds to decision 100 points 3 and 4), both modes:** before it removes the WireGuard
-        keyfiles the step removes the netplan copy of the same UUIDs again (an edit during the report window); the
-        step's existing reload follows.
+        keyfiles the step removes the netplan copy of the UUIDs its keyfiles name then (a retry of a removal that
+        failed before the report; an edit during the report window is point 6); the step's existing reload
+        follows.
      4. A failed removal is logged, does not stop the helper, does not prevent the `down`, and is part of the
         step's result (`failed: …`, outcome `partial`), as a failed rewrite is.
      5. The helper MUST NOT remove a netplan copy of a Wi-Fi connection before the report in any mode and MUST
         NOT remove one in mode `leave` at all (the device keeps its networks, decision 100 point 3); mode `reset`
         after the report is decision 106b. It MUST NOT touch any other file below `/etc/netplan` or
         `/run/NetworkManager/system-connections`, and MUST NOT run `netplan`.
-     6. Not covered: a WireGuard connection edited after the agent's last pass has no Paddock keyfile at the time
-        of the uninstall, so the helper does not know its UUID and the copy stays (risk (9a)).
+     6. Not covered: a WireGuard connection edited after the agent's last pass — before the uninstall or during
+        the report window — has no Paddock keyfile when the helper reads the keyfiles (the edit deletes it, fact
+        2, and no agent pass writes it again), so the helper does not know its UUID and the copy stays (risk
+        (9a)).
      Files: `agent/internal/uninstall/steps.go` and its tests; one gate case in `test/system/network_test.go`; not
      below `agent/internal/revoke/`. It is a ticket of its own (PDK-1444), not PDK-1442: another package, the code
      of PDK-1346, and PDK-1442 must not wait for it.
@@ -3114,11 +3117,18 @@ PEAP and TTLS). A profile **with** an anonymous identity is refused today too. F
      2. `removeNetplanCopies` builds the YAML path as `netplanDir + "/90-NM-" + uuid + ".yaml"` and finds the `/run`
         files with `os.ReadDir(h.path(netplanRunDir))` and the name test "starts with `netplan-NM-<uuid>-` and ends
         with `.nmconnection`"; it MUST NOT use `filepath.Glob` with the UUID. Files are removed with
-        `fsutil.Remove`; `fs.ErrNotExist` (file or directory) is neither a failure nor a removal.
+        `fsutil.Remove`; `fs.ErrNotExist` (file or directory) is neither a failure nor a removal. An error of
+        `os.ReadDir` other than `fs.ErrNotExist` is one entry in `errs`; the YAML files are still tried.
      3. Callers: `wireGuardBeforeReport` calls it with `n.wgUUIDs` before the rewrite loop and reloads when
         `rewritten || removed`; `networkProfiles` calls it after `wireGuardDown` and before the keyfile removal,
         with `n.wgUUIDs` in mode `leave` and with `n.wgUUIDs` followed by `n.wifiUUIDs` in mode `reset`. Its errors
         join the step's failures. No other caller; `present` is unchanged.
+     4. The two constants and the name test exist a second time in `agent/internal/reconcile/network.go`
+        (Amendment 2026-12-17 f, PDK-1443), unexported. Both copies stay in 0.1.0-alpha.13 on purpose: PDK-1443
+        and PDK-1444 then share no file below `agent/` and merge in either order, and the helper matches below
+        its own root with `os.ReadDir` while the reconciler goes through `System`. PDK-1444 MUST NOT import or
+        export them from `agent/internal/reconcile`. One exported definition in `agent/internal/reconcile`, used
+        by both, is part of PDK-1446.
 
 107. **Taking a moved connection back and keeping the user's identity (PDK-1443; 0.1.0-alpha.13 by the
      maintainer's decision of 2026-12-18; designed in Amendment 2026-12-17 f, decisions 108 to 112).** The target
@@ -3254,8 +3264,8 @@ Not touched by that ticket: `pkg/bundle/`, `server/internal/`, `server/web/src/`
   passphrase for WPA-PSK), as the keyfile does. (9a) Until PDK-1444 is merged, an uninstall leaves the netplan
   copy of an edited WireGuard connection on the device — the private key, and with `autoconnect: true` a tunnel
   that starts by itself towards a gateway that dropped the peer — and a `reset` leaves the copy of an edited Wi-Fi
-  connection; after PDK-1444 this remains only for an edit made after the agent's last pass (decision 106a point
-  6), in which case no Paddock keyfile names the UUID. VPN access is ended on the server side in every case (ADR 0066).
+  connection; after PDK-1444 this remains only for an edit made after the agent's last pass, before the
+  uninstall or during its report window (decision 106a point 6), in which case no Paddock keyfile names the UUID. VPN access is ended on the server side in every case (ADR 0066).
   (10) Facts 1 (sources only) and 4 (measured over SSH, not in a desktop session) are confirmed or refuted
   by gate case 2 and the lab checklist. (11) Not measured: whether `nmcli connection reload` after the agent's
   rewrite disturbs an active connection that runs from the netplan copy; gate case 2 step (iii) decides it.
