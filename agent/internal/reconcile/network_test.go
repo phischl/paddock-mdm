@@ -15,6 +15,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -1264,7 +1265,7 @@ func TestNetworkFirstListFails(t *testing.T) {
 }
 
 // checkNMRequired is a validator for the properties NetworkManager's libnm requires of a keyfile (plan M22 amendment
-// 2026-12-17 d, rules R1 to R5); it reads the text only and does not look at what the renderer intends.
+// 2026-12-17 e, rules R1 to R5); it reads the text only and does not look at what the renderer intends.
 func checkNMRequired(keyfile []byte) error {
 	sections := map[string]map[string][]string{}
 	var cur map[string][]string
@@ -1303,11 +1304,16 @@ func checkNMRequired(keyfile []byte) error {
 	if val("wifi-security", "key-mgmt") != "wpa-eap" {
 		return nil
 	}
-	eap := strings.TrimSuffix(val("802-1x", "eap"), ";")
-	if eap == "" {
+	var methods []string
+	for _, m := range strings.Split(val("802-1x", "eap"), ";") {
+		if m != "" {
+			methods = append(methods, m)
+		}
+	}
+	if len(methods) == 0 {
 		return errors.New("R3: [802-1x] eap is missing or empty")
 	}
-	if eap == "peap" || eap == "ttls" {
+	if slices.Contains(methods, "peap") || slices.Contains(methods, "ttls") {
 		if val("802-1x", "identity") == "" {
 			return errors.New("R4: [802-1x] identity is missing or empty")
 		}
@@ -1360,6 +1366,7 @@ func TestNetworkKeyfileNMRequiredProperties(t *testing.T) {
 		"double phase2":                     {"[802-1x]\neap=peap;\nphase2-auth=mschapv2\nphase2-autheap=mschapv2\nidentity=u\n", "R5"},
 		"no phase2":                         {"[802-1x]\neap=ttls;\nidentity=u\n", "R5"},
 		"no 802-1x section":                 {"", "R3"},
+		"method list without identity":      {"[802-1x]\neap=tls;peap;\nphase2-auth=mschapv2\n", "R4"},
 	} {
 		err := checkNMRequired([]byte(head + c.body))
 		if err == nil || !strings.Contains(err.Error(), c.rule) {
@@ -1371,8 +1378,8 @@ func TestNetworkKeyfileNMRequiredProperties(t *testing.T) {
 	}
 }
 
-// TestNetworkEAPIdentityDrift (decision 34 unchanged, PDK-1442): an identity set by hand in the keyfile is rewritten
-// to the placeholder with one reload; the agent keeps no identity.
+// TestNetworkEAPIdentityDrift (decision 34, PDK-1442): an identity set by hand in the keyfile is rewritten to the
+// placeholder with one reload when NetworkManager reports no identity for the connection (decision 109 point 4).
 func TestNetworkEAPIdentityDrift(t *testing.T) {
 	f := newNetFixture(t)
 	b := &bundle.Bundle{Network: &bundle.Network{
@@ -1397,5 +1404,508 @@ func TestNetworkEAPIdentityDrift(t *testing.T) {
 	}
 	if reloads != 1 {
 		t.Fatalf("reloads %d", reloads)
+	}
+}
+
+// identitySys is the fake system with an answer to the identity query of plan M22 decision 109 point 4: reply gets the
+// connection UUID and returns stdout and the exit code. The call is still logged, and FailCmd still fails it.
+type identitySys struct {
+	*fakesys.System
+	reply func(uuid string) (string, int)
+}
+
+const identityQuery = "nmcli --escape no -g 802-1x.identity connection show uuid "
+
+func (s *identitySys) Nmcli(ctx context.Context, args ...string) (string, int, error) {
+	out, exit, err := s.System.Nmcli(ctx, args...)
+	if err != nil || exit != 0 || !strings.HasPrefix("nmcli "+strings.Join(args, " "), identityQuery) || s.reply == nil {
+		return out, exit, err
+	}
+	out, exit = s.reply(args[len(args)-1])
+	return out, exit, nil
+}
+
+// replies answers the identity query with out and exit.
+func replies(out string, exit int) func(string) (string, int) {
+	return func(string) (string, int) { return out, exit }
+}
+
+// takeBackFixture is a network reconciler on a fake system that answers the identity query, with the wpa_eap test
+// profile (PEAP) and the PSK profile applied.
+type takeBackFixture struct {
+	*netFixture
+	id   *identitySys
+	b    *bundle.Bundle
+	uuid string
+}
+
+func newTakeBackFixture(t *testing.T) *takeBackFixture {
+	t.Helper()
+	f := &takeBackFixture{netFixture: newNetFixture(t)}
+	f.id = &identitySys{System: f.sys, reply: replies("Error: no such connection\n", 10)}
+	f.n.Sys = f.id
+	f.b = &bundle.Bundle{Network: &bundle.Network{
+		CACertificates: []bundle.NetworkCA{{ID: netCAID, Name: "corp-ca", PEM: netCA(t)}},
+		WiFi:           []bundle.NetworkWiFi{pskWiFi(), eapWiFi(bundle.EAPMethodPEAP)},
+	}}
+	f.b.Secrets = []bundle.Secret{seal(t, f.encPub, netDevice, netPSKID, netPSKValue)}
+	if res := f.apply(t, f.b); res.Status != reconcile.Changed {
+		t.Fatalf("%+v", res)
+	}
+	f.uuid = vpnUUID(t, f.netFixture, netCorpKeyfile)
+	f.sys.TakeCalls()
+	return f
+}
+
+func netplanYAML(uuid string) string { return "/etc/netplan/90-NM-" + uuid + ".yaml" }
+func netplanRun(uuid, name string) string {
+	return "/run/NetworkManager/system-connections/netplan-NM-" + uuid + "-paddock-" + name + ".nmconnection"
+}
+
+// move makes the netplan copy of the connection uuid, as NetworkManager does on Ubuntu when a user edits it (fact 2
+// of plan M22 amendment 2026-12-17 e); with dropKeyfile, Paddock's keyfile is deleted as NetworkManager does.
+func move(f *netFixture, uuid, name, keyfile string, dropKeyfile bool) {
+	f.sys.Files[netplanYAML(uuid)] = &fakesys.File{Data: []byte("network:\n  version: 2\n"), Mode: 0o600}
+	f.sys.Files[netplanRun(uuid, name)] = &fakesys.File{Data: []byte("[connection]\nid=paddock-" + name + "\n"), Mode: 0o600}
+	if dropKeyfile {
+		delete(f.sys.Files, keyfile)
+	}
+}
+
+func (f *netFixture) moved(uuid, name string) bool {
+	_, yaml := f.sys.Files[netplanYAML(uuid)]
+	_, run := f.sys.Files[netplanRun(uuid, name)]
+	return yaml || run
+}
+
+func (f *netFixture) eapIdentity(t *testing.T) map[string]string {
+	t.Helper()
+	var rec struct {
+		EAPIdentity map[string]string `json:"eap_identity"`
+	}
+	if err := json.Unmarshal(f.file(t, netRecord).Data, &rec); err != nil {
+		t.Fatal(err)
+	}
+	return rec.EAPIdentity
+}
+
+func count(calls []string, call string) int {
+	n := 0
+	for _, c := range calls {
+		if c == call {
+			n++
+		}
+	}
+	return n
+}
+
+// TestNetworkTakeBackNotMoved (decision 108, unit test 1): a device without a netplan copy and with its files as
+// wanted calls no command, also no identity query.
+func TestNetworkTakeBackNotMoved(t *testing.T) {
+	f := newTakeBackFixture(t)
+	if res := f.apply(t, f.b); res.Status != reconcile.OK {
+		t.Fatalf("%+v", res)
+	}
+	if calls := f.sys.TakeCalls(); len(calls) != 0 {
+		t.Fatalf("an unchanged pass called %v", calls)
+	}
+}
+
+// TestNetworkTakeBackEAP (decisions 109 and 110, unit tests 2 and 3): a moved wpa_eap connection is taken back with
+// the identity NetworkManager reports, or with the placeholder when it has no such connection; both files of the copy
+// are removed and one reload follows. The next pass calls nothing.
+func TestNetworkTakeBackEAP(t *testing.T) {
+	for name, tc := range map[string]struct {
+		out      string
+		exit     int
+		identity string
+	}{
+		"identity read": {"alice\n", 0, "alice"},
+		"no connection": {"Error: no such connection\n", 10, "username-not-set"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTakeBackFixture(t)
+			move(f.netFixture, f.uuid, "corp", netCorpKeyfile, true)
+			f.id.reply = replies(tc.out, tc.exit)
+			if res := f.apply(t, f.b); res.Status != reconcile.Changed {
+				t.Fatalf("%+v", res)
+			}
+			data := f.file(t, netCorpKeyfile).Data
+			if !bytes.Contains(data, []byte("\nidentity="+tc.identity+"\n")) {
+				t.Fatalf("keyfile %s", data)
+			}
+			if err := checkNMRequired(data); err != nil {
+				t.Fatal(err)
+			}
+			if f.moved(f.uuid, "corp") {
+				t.Fatal("netplan copy left")
+			}
+			calls := f.sys.TakeCalls()
+			if count(calls, "nmcli connection reload") != 1 || count(calls, identityQuery+f.uuid) != 1 {
+				t.Fatalf("calls %v", calls)
+			}
+			write, rmYAML, reload := slices.Index(calls, "write "+netCorpKeyfile), slices.Index(calls, "remove "+netplanYAML(f.uuid)),
+				slices.Index(calls, "nmcli connection reload")
+			if slices.Index(calls, identityQuery+f.uuid) > write || write > rmYAML || rmYAML > reload ||
+				!slices.Contains(calls, "remove "+netplanRun(f.uuid, "corp")) {
+				t.Fatalf("calls %v: want query, write, remove, reload", calls)
+			}
+			if got := f.eapIdentity(t)[netWiFi2ID]; tc.exit == 0 && got != "alice" || tc.exit != 0 && got != "" {
+				t.Fatalf("recorded %q", got)
+			}
+			if res := f.apply(t, f.b); res.Status != reconcile.OK {
+				t.Fatalf("next pass %+v", res)
+			}
+			if calls := f.sys.TakeCalls(); len(calls) != 0 {
+				t.Fatalf("next pass called %v", calls)
+			}
+		})
+	}
+}
+
+// TestNetworkTakeBackIdentityUnread (decision 109 point 4, unit test 4): an identity query that fails skips the
+// profile: no keyfile write, the copy stays, the resource fails, and the PSK profile of the section is still written.
+func TestNetworkTakeBackIdentityUnread(t *testing.T) {
+	f := newTakeBackFixture(t)
+	move(f.netFixture, f.uuid, "corp", netCorpKeyfile, true)
+	f.sys.FailCmd = identityQuery + f.uuid
+	psk := pskWiFi()
+	psk.SSID = "Office 2"
+	f.b.Network.WiFi[0] = psk
+	res := f.apply(t, f.b)
+	if res.Status != reconcile.Error || !strings.Contains(res.Message, "network "+netCorpKeyfile+": "+reconcile.MsgIdentityUnread) {
+		t.Fatalf("%+v", res)
+	}
+	if _, ok := f.sys.Files[netCorpKeyfile]; ok {
+		t.Fatal("keyfile written although the identity was not read")
+	}
+	if _, ok := f.sys.Files[netplanYAML(f.uuid)]; !ok || !f.moved(f.uuid, "corp") {
+		t.Fatal("netplan copy removed")
+	}
+	if _, ok := f.sys.Files[netplanRun(f.uuid, "corp")]; !ok {
+		t.Fatal("netplan copy removed")
+	}
+	if !bytes.Contains(f.file(t, netWiFiKeyfile).Data, []byte("ssid=Office 2\n")) {
+		t.Fatal("the PSK profile was not written")
+	}
+}
+
+// TestNetworkIdentityInPlace (decision 109 points 2 and 4, unit test 5): a keyfile changed in place is rewritten with
+// the identity NetworkManager reports; the placeholder or an empty value keeps the recorded identity.
+func TestNetworkIdentityInPlace(t *testing.T) {
+	f := newTakeBackFixture(t)
+	tamper := func() {
+		f.sys.Files[netCorpKeyfile].Data = append(slices.Clone(f.file(t, netCorpKeyfile).Data), "[proxy]\nmethod=none\n"...)
+	}
+	tamper()
+	f.id.reply = replies("bob\n", 0)
+	if res := f.apply(t, f.b); res.Status != reconcile.Changed || !bytes.Contains(f.file(t, netCorpKeyfile).Data, []byte("\nidentity=bob\n")) {
+		t.Fatalf("%+v %s", res, f.file(t, netCorpKeyfile).Data)
+	}
+	tamper()
+	f.id.reply = replies("alice\n", 0)
+	f.apply(t, f.b)
+	for _, out := range []string{"username-not-set\n", "\n", ""} {
+		tamper()
+		f.id.reply = replies(out, 0)
+		if res := f.apply(t, f.b); res.Status != reconcile.Changed {
+			t.Fatalf("%q: %+v", out, res)
+		}
+		if !bytes.Contains(f.file(t, netCorpKeyfile).Data, []byte("\nidentity=alice\n")) || f.eapIdentity(t)[netWiFi2ID] != "alice" {
+			t.Fatalf("%q: the recorded identity was not kept: %s", out, f.file(t, netCorpKeyfile).Data)
+		}
+	}
+}
+
+// TestNetworkIdentityInvalid (decision 109 point 3, unit test 6): an identity with a control character, U+007F, more
+// than 255 bytes or invalid UTF-8 is never recorded or rendered; a leading space and a backslash are escaped.
+func TestNetworkIdentityInvalid(t *testing.T) {
+	for _, v := range []string{"a\nb", "a\x7fb", "a\tb", strings.Repeat("x", 256), "al\xffice"} {
+		f := newTakeBackFixture(t)
+		move(f.netFixture, f.uuid, "corp", netCorpKeyfile, true)
+		f.id.reply = replies(v+"\n", 0)
+		if res := f.apply(t, f.b); res.Status != reconcile.Changed {
+			t.Fatalf("%q: %+v", v, res)
+		}
+		if data := f.file(t, netCorpKeyfile).Data; !bytes.Contains(data, []byte("\nidentity=username-not-set\n")) {
+			t.Fatalf("%q: %s", v, data)
+		}
+		if len(f.eapIdentity(t)) != 0 {
+			t.Fatalf("%q recorded", v)
+		}
+	}
+	for _, c := range []struct{ v, line string }{{" alice", `identity=\salice`}, {`CORP\alice`, `identity=CORP\\alice`},
+		{strings.Repeat("x", 255), "identity=" + strings.Repeat("x", 255)}} {
+		v, line := c.v, c.line
+		f := newTakeBackFixture(t)
+		move(f.netFixture, f.uuid, "corp", netCorpKeyfile, true)
+		f.id.reply = replies(v+"\n", 0)
+		f.apply(t, f.b)
+		data := f.file(t, netCorpKeyfile).Data
+		if !bytes.Contains(data, []byte("\n"+line+"\n")) || f.eapIdentity(t)[netWiFi2ID] != v {
+			t.Fatalf("%q: %s", v, data)
+		}
+		if err := checkNMRequired(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestNetworkTakeBackYAMLOnly (decision 110 point 1, unit test 7): a copy next to a keyfile that is already as wanted
+// is removed without a write, with one reload.
+func TestNetworkTakeBackYAMLOnly(t *testing.T) {
+	f := newTakeBackFixture(t)
+	f.sys.Files[netplanYAML(f.uuid)] = &fakesys.File{Data: []byte("network:\n"), Mode: 0o600}
+	if res := f.apply(t, f.b); res.Status != reconcile.Changed {
+		t.Fatalf("%+v", res)
+	}
+	calls := f.sys.TakeCalls()
+	if hasCall(calls, "write /etc/NetworkManager") || count(calls, "nmcli connection reload") != 1 ||
+		!slices.Contains(calls, "remove "+netplanYAML(f.uuid)) {
+		t.Fatalf("calls %v", calls)
+	}
+}
+
+// TestNetworkTakeBackHeld (decision 110 point 2, unit test 8): a held profile that is moved keeps its copy, and its
+// identity is not read.
+func TestNetworkTakeBackHeld(t *testing.T) {
+	f := newTakeBackFixture(t)
+	pskUUID := vpnUUID(t, f.netFixture, netWiFiKeyfile)
+	move(f.netFixture, f.uuid, "corp", netCorpKeyfile, true)
+	move(f.netFixture, pskUUID, "office", netWiFiKeyfile, true)
+	_, otherPub, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.b.Network.CACertificates = nil
+	f.b.Secrets = []bundle.Secret{seal(t, otherPub, netDevice, netPSKID, netPSKValue)}
+	if res := f.apply(t, f.b); res.Status != reconcile.Error {
+		t.Fatalf("%+v", res)
+	}
+	calls := f.sys.TakeCalls()
+	if hasCall(calls, "remove") || hasCall(calls, identityQuery) {
+		t.Fatalf("calls %v", calls)
+	}
+	if !f.moved(f.uuid, "corp") || !f.moved(pskUUID, "office") {
+		t.Fatal("copy of a held profile removed")
+	}
+	if changes, _ := f.n.Plan(context.Background(), f.resource(t, f.b)); hasCall(changes, "network take back") {
+		t.Fatalf("plan %v", changes)
+	}
+}
+
+// TestNetworkTakeBackLeftBundle (decisions 109 point 1 and 110 point 3, unit test 9): a moved profile that left the
+// bundle loses its keyfile, its copy and its recorded identity, also when NetworkManager already deleted the keyfile.
+func TestNetworkTakeBackLeftBundle(t *testing.T) {
+	for _, dropKeyfile := range []bool{false, true} {
+		f := newTakeBackFixture(t)
+		move(f.netFixture, f.uuid, "corp", netCorpKeyfile, dropKeyfile)
+		f.id.reply = replies("alice\n", 0)
+		if f.apply(t, f.b); f.eapIdentity(t)[netWiFi2ID] != "alice" {
+			t.Fatal("identity not recorded")
+		}
+		move(f.netFixture, f.uuid, "corp", netCorpKeyfile, dropKeyfile)
+		if changes, err := f.n.Plan(context.Background(), f.resource(t, &bundle.Bundle{})); err != nil ||
+			!slices.Contains(changes, "network take back paddock-corp") {
+			t.Fatalf("plan %v %v", changes, err)
+		}
+		f.sys.TakeCalls()
+		if res := f.apply(t, &bundle.Bundle{}); res.Status != reconcile.Changed {
+			t.Fatalf("%+v", res)
+		}
+		if _, ok := f.sys.Files[netCorpKeyfile]; ok || f.moved(f.uuid, "corp") || len(f.eapIdentity(t)) != 0 {
+			t.Fatalf("drop %v: keyfile, copy or identity left: %s", dropKeyfile, f.file(t, netRecord).Data)
+		}
+		if hasCall(f.sys.TakeCalls(), identityQuery) {
+			t.Fatal("identity of a profile that left the bundle was read")
+		}
+	}
+}
+
+// TestNetworkTakeBackWireGuard (decision 110 point 4, unit test 10): taking back a moved WireGuard connection that was
+// active brings it up with Paddock's keyfile after the reload; an inactive one is not brought up; while the guard holds
+// the profile, the keyfile taken back has autoconnect=false.
+func TestNetworkTakeBackWireGuard(t *testing.T) {
+	for _, active := range []bool{true, false} {
+		f := newNetFixture(t)
+		f.apply(t, vpnBundle(1))
+		u := vpnUUID(t, f, netVPNKeyfile)
+		want := slices.Clone(f.file(t, netVPNKeyfile).Data)
+		if active {
+			f.sys.ActiveConnections = []string{u}
+		}
+		move(f, u, "vpn", netVPNKeyfile, true)
+		f.sys.TakeCalls()
+		if res := f.apply(t, vpnBundle(1)); res.Status != reconcile.Changed || !bytes.Equal(f.file(t, netVPNKeyfile).Data, want) {
+			t.Fatalf("active %v: %+v", active, res)
+		}
+		calls := f.sys.TakeCalls()
+		up := "nmcli --wait 30 connection up uuid " + u
+		if !active {
+			if hasCall(calls, "nmcli --wait") {
+				t.Fatalf("inactive connection brought up: %v", calls)
+			}
+			continue
+		}
+		order := []string{"nmcli -t -f UUID connection show --active", "write " + netVPNKeyfile, "remove " + netplanYAML(u),
+			"nmcli connection reload", up}
+		last := -1
+		for _, c := range order {
+			i := slices.Index(calls, c)
+			if i <= last {
+				t.Fatalf("calls %v: want the order %v", calls, order)
+			}
+			last = i
+		}
+		if hasCall(calls, "nmcli connection down") || f.moved(u, "vpn") {
+			t.Fatalf("calls %v", calls)
+		}
+	}
+
+	f := newGuardFixture(t, autoconnect)
+	f.trigger(t)
+	f.probe(true)
+	move(f.netFixture, f.uuid, "vpn", netVPNKeyfile, true)
+	f.sys.TakeCalls()
+	if res := f.apply(t, vpnBundle(1, autoconnect)); res.Status != reconcile.Changed {
+		t.Fatalf("%+v", res)
+	}
+	if !strings.Contains(f.keyfile(t), "\nautoconnect=false\n") || f.moved(f.uuid, "vpn") || hasCall(f.sys.TakeCalls(), "nmcli --wait") {
+		t.Fatalf("keyfile taken back during the hold: %s", f.keyfile(t))
+	}
+}
+
+// TestNetworkTakeBackRemoveFails (decision 110 point 1, unit test 11): a copy file that cannot be removed fails the
+// resource and keeps the reload pending; the next pass completes the take-back.
+func TestNetworkTakeBackRemoveFails(t *testing.T) {
+	f := newTakeBackFixture(t)
+	move(f.netFixture, f.uuid, "corp", netCorpKeyfile, true)
+	f.sys.FailRemove = netplanYAML(f.uuid)
+	if res := f.apply(t, f.b); res.Status != reconcile.Error || !strings.Contains(res.Message, netplanYAML(f.uuid)) {
+		t.Fatalf("%+v", res)
+	}
+	if !strings.Contains(string(f.file(t, netRecord).Data), `"pending_connection_reload":true`) {
+		t.Fatalf("record %s", f.file(t, netRecord).Data)
+	}
+	f.sys.FailRemove = ""
+	f.sys.TakeCalls()
+	if res := f.apply(t, f.b); res.Status != reconcile.Changed || f.moved(f.uuid, "corp") {
+		t.Fatalf("retry %+v", res)
+	}
+	if !slices.Contains(f.sys.TakeCalls(), "nmcli connection reload") || strings.Contains(string(f.file(t, netRecord).Data), "pending_connection_reload") {
+		t.Fatalf("record %s", f.file(t, netRecord).Data)
+	}
+	if res := f.apply(t, f.b); res.Status != reconcile.OK || len(f.sys.TakeCalls()) != 0 {
+		t.Fatalf("after the retry %+v", res)
+	}
+}
+
+// TestNetworkTakeBackPlan (decision 110 point 6, unit test 12): Plan names the take-back and calls no command.
+func TestNetworkTakeBackPlan(t *testing.T) {
+	f := newTakeBackFixture(t)
+	move(f.netFixture, f.uuid, "corp", netCorpKeyfile, false)
+	changes, err := f.n.Plan(context.Background(), f.resource(t, f.b))
+	if err != nil || !slices.Equal(changes, []string{"network take back paddock-corp"}) {
+		t.Fatalf("plan %v %v", changes, err)
+	}
+	if calls := f.sys.TakeCalls(); len(calls) != 0 {
+		t.Fatalf("plan called %v", calls)
+	}
+}
+
+// TestNetworkIdentitySanitized (decision 109 point 1, unit test 13): a recorded identity under a key that is not a
+// profile ID, or with an invalid value, is dropped with record_path_refused; the problem never carries the value.
+func TestNetworkIdentitySanitized(t *testing.T) {
+	f := newTakeBackFixture(t)
+	var rec map[string]any
+	if err := json.Unmarshal(f.file(t, netRecord).Data, &rec); err != nil {
+		t.Fatal(err)
+	}
+	rec["eap_identity"] = map[string]string{"../corp": "alice", netWiFi2ID: "ali\nce", netWiFiID: "username-not-set"}
+	data, _ := json.Marshal(rec)
+	f.sys.Files[netRecord].Data = data
+	changes, err := f.n.Plan(context.Background(), f.resource(t, f.b))
+	if err != nil || !slices.Contains(changes, "network drop eap_identity ../corp") || !slices.Contains(changes, "network drop eap_identity "+netWiFi2ID) {
+		t.Fatalf("plan %v %v", changes, err)
+	}
+	res := f.apply(t, f.b)
+	for _, key := range []string{"../corp", netWiFi2ID, netWiFiID} {
+		if !strings.Contains(res.Message, reconcile.MsgRecordPathRefused+": eap_identity "+key) {
+			t.Fatalf("%s: %+v", key, res)
+		}
+	}
+	if strings.Contains(res.Message, "ali") || len(f.eapIdentity(t)) != 0 {
+		t.Fatalf("%+v %s", res, f.file(t, netRecord).Data)
+	}
+}
+
+// TestNetworkTakeBackOtherUUID (decision 110 point 5, unit test 14): netplan files of another connection are never
+// read or removed.
+func TestNetworkTakeBackOtherUUID(t *testing.T) {
+	f := newTakeBackFixture(t)
+	other := "aaaaaaaa-0000-4000-8000-000000000000"
+	foreign := []string{netplanYAML(other), netplanRun(other, "corp"), "/etc/netplan/01-network-manager-all.yaml",
+		"/run/NetworkManager/system-connections/netplan-NM-" + f.uuid + ".nmconnection.bak"}
+	for _, p := range foreign {
+		f.sys.Files[p] = &fakesys.File{Data: []byte("x\n"), Mode: 0o600}
+	}
+	move(f.netFixture, f.uuid, "corp", netCorpKeyfile, true)
+	f.sys.Reads = nil
+	if res := f.apply(t, f.b); res.Status != reconcile.Changed || f.moved(f.uuid, "corp") {
+		t.Fatalf("%+v", res)
+	}
+	for _, p := range foreign {
+		if _, ok := f.sys.Files[p]; !ok || slices.Contains(f.sys.Reads, p) {
+			t.Fatalf("%s read or removed", p)
+		}
+	}
+	if res := f.apply(t, &bundle.Bundle{}); res.Status != reconcile.Changed {
+		t.Fatalf("%+v", res)
+	}
+	for _, p := range foreign {
+		if _, ok := f.sys.Files[p]; !ok {
+			t.Fatalf("%s removed", p)
+		}
+	}
+}
+
+// TestNetworkIdentityNotLogged (decision 109 point 5, unit test 15): the user's identity appears in no log line and no
+// Result message of the take-back, the failed read, the in-place rewrite and an invalid value.
+func TestNetworkIdentityNotLogged(t *testing.T) {
+	const secret = "alice.identity"
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	var messages []string
+	for _, step := range []func(f *takeBackFixture){
+		func(f *takeBackFixture) {
+			move(f.netFixture, f.uuid, "corp", netCorpKeyfile, true)
+			f.id.reply = replies(secret+"\n", 0)
+		},
+		func(f *takeBackFixture) {
+			move(f.netFixture, f.uuid, "corp", netCorpKeyfile, true)
+			f.id.reply = func(string) (string, int) { return "Error: " + secret + "\n", 1 }
+		},
+		func(f *takeBackFixture) {
+			f.sys.Files[netCorpKeyfile].Data = append(f.sys.Files[netCorpKeyfile].Data, '#')
+			f.id.reply = replies(secret+"\n", 0)
+		},
+		func(f *takeBackFixture) {
+			move(f.netFixture, f.uuid, "corp", netCorpKeyfile, true)
+			f.id.reply = replies(secret+"\x7f\n", 0)
+		},
+		func(f *takeBackFixture) {
+			move(f.netFixture, f.uuid, "corp", netCorpKeyfile, true)
+			f.id.reply = replies(secret+"\n", 0)
+			f.sys.FailRemove = netplanYAML(f.uuid)
+		},
+	} {
+		f := newTakeBackFixture(t)
+		step(f)
+		messages = append(messages, f.apply(t, f.b).Message, f.apply(t, &bundle.Bundle{}).Message)
+	}
+	if strings.Contains(logs.String(), secret) || strings.Contains(strings.Join(messages, "\n"), secret) {
+		t.Fatalf("identity disclosed: %q %q", logs.String(), messages)
 	}
 }
