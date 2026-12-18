@@ -12,7 +12,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"flag"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -1259,4 +1261,141 @@ func TestNetworkFirstListFails(t *testing.T) {
 			t.Fatalf("%+v", res)
 		}
 	})
+}
+
+// checkNMRequired is a validator for the properties NetworkManager's libnm requires of a keyfile (plan M22 amendment
+// 2026-12-17 e, rules R1 to R5); it reads the text only and does not look at what the renderer intends.
+func checkNMRequired(keyfile []byte) error {
+	sections := map[string]map[string][]string{}
+	var cur map[string][]string
+	for _, line := range strings.Split(string(keyfile), "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "" || strings.HasPrefix(line, "#"):
+		case strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]"):
+			name := line[1 : len(line)-1]
+			if sections[name] == nil {
+				sections[name] = map[string][]string{}
+			}
+			cur = sections[name]
+		default:
+			k, v, ok := strings.Cut(line, "=")
+			if !ok || cur == nil {
+				return fmt.Errorf("unparsable line %q", line)
+			}
+			cur[k] = append(cur[k], v)
+		}
+	}
+	val := func(section, key string) string {
+		if v := sections[section][key]; len(v) > 0 {
+			return v[0]
+		}
+		return ""
+	}
+	for _, key := range []string{"id", "uuid", "type"} {
+		if val("connection", key) == "" {
+			return fmt.Errorf("R1: [connection] %s is missing or empty", key)
+		}
+	}
+	if val("connection", "type") == "wifi" && val("wifi", "ssid") == "" {
+		return errors.New("R2: [wifi] ssid is missing or empty")
+	}
+	if val("wifi-security", "key-mgmt") != "wpa-eap" {
+		return nil
+	}
+	eap := strings.TrimSuffix(val("802-1x", "eap"), ";")
+	if eap == "" {
+		return errors.New("R3: [802-1x] eap is missing or empty")
+	}
+	if eap == "peap" || eap == "ttls" {
+		if val("802-1x", "identity") == "" {
+			return errors.New("R4: [802-1x] identity is missing or empty")
+		}
+		if len(sections["802-1x"]["phase2-auth"])+len(sections["802-1x"]["phase2-autheap"]) != 1 {
+			return errors.New("R5: [802-1x] needs exactly one of phase2-auth and phase2-autheap")
+		}
+	}
+	return nil
+}
+
+// TestNetworkKeyfileNMRequiredProperties (PDK-1442): every keyfile the reconciler writes satisfies the properties
+// NetworkManager requires, and the validator itself fails on the shapes NetworkManager refused on the test VMs.
+func TestNetworkKeyfileNMRequiredProperties(t *testing.T) {
+	type profile struct {
+		name string
+		wifi bundle.NetworkWiFi
+		path string
+	}
+	var profiles []profile
+	profiles = append(profiles, profile{"psk", pskWiFi(), netWiFiKeyfile})
+	for _, method := range []string{bundle.EAPMethodPEAP, bundle.EAPMethodTTLS} {
+		withAnon := eapWiFi(method)
+		noAnon := eapWiFi(method)
+		noAnon.EAP.AnonymousIdentity = ""
+		profiles = append(profiles, profile{method + " anonymous", withAnon, netCorpKeyfile}, profile{method + " plain", noAnon, netCorpKeyfile})
+	}
+	for _, p := range profiles {
+		t.Run(p.name, func(t *testing.T) {
+			f := newNetFixture(t)
+			b := &bundle.Bundle{Network: &bundle.Network{
+				CACertificates: []bundle.NetworkCA{{ID: netCAID, Name: "corp-ca", PEM: netCA(t)}},
+				WiFi:           []bundle.NetworkWiFi{p.wifi},
+			}}
+			b.Secrets = []bundle.Secret{seal(t, f.encPub, netDevice, netPSKID, netPSKValue)}
+			if res := f.apply(t, b); res.Status != reconcile.Changed {
+				t.Fatalf("%+v", res)
+			}
+			if err := checkNMRequired(f.file(t, p.path).Data); err != nil {
+				t.Fatalf("%v\n%s", err, f.file(t, p.path).Data)
+			}
+		})
+	}
+
+	const head = "[connection]\nid=x\nuuid=u\ntype=wifi\n[wifi]\nssid=Corp\n[wifi-security]\nkey-mgmt=wpa-eap\n"
+	for name, c := range map[string]struct{ body, rule string }{
+		"peap without identity":             {"[802-1x]\neap=peap;\nphase2-auth=mschapv2\n", "R4"},
+		"peap with anonymous identity only": {"[802-1x]\neap=peap;\nphase2-auth=mschapv2\nanonymous-identity=anonymous\n", "R4"},
+		"ttls with anonymous identity only": {"[802-1x]\neap=ttls;\nphase2-auth=pap\nanonymous-identity=anonymous\n", "R4"},
+		"empty identity":                    {"[802-1x]\neap=peap;\nphase2-auth=mschapv2\nidentity=\n", "R4"},
+		"double phase2":                     {"[802-1x]\neap=peap;\nphase2-auth=mschapv2\nphase2-autheap=mschapv2\nidentity=u\n", "R5"},
+		"no phase2":                         {"[802-1x]\neap=ttls;\nidentity=u\n", "R5"},
+		"no 802-1x section":                 {"", "R3"},
+	} {
+		err := checkNMRequired([]byte(head + c.body))
+		if err == nil || !strings.Contains(err.Error(), c.rule) {
+			t.Fatalf("%s: want an error naming %s, got %v", name, c.rule, err)
+		}
+	}
+	if err := checkNMRequired([]byte(head + "[802-1x]\neap=peap;\nphase2-auth=mschapv2\nidentity=u\n")); err != nil {
+		t.Fatalf("a valid keyfile: %v", err)
+	}
+}
+
+// TestNetworkEAPIdentityDrift (decision 34 unchanged, PDK-1442): an identity set by hand in the keyfile is rewritten
+// to the placeholder with one reload; the agent keeps no identity.
+func TestNetworkEAPIdentityDrift(t *testing.T) {
+	f := newNetFixture(t)
+	b := &bundle.Bundle{Network: &bundle.Network{
+		CACertificates: []bundle.NetworkCA{{ID: netCAID, Name: "corp-ca", PEM: netCA(t)}},
+		WiFi:           []bundle.NetworkWiFi{eapWiFi(bundle.EAPMethodPEAP)},
+	}}
+	f.apply(t, b)
+	want := slices.Clone(f.file(t, netCorpKeyfile).Data)
+	if !bytes.Contains(want, []byte("\nidentity=username-not-set\n")) {
+		t.Fatalf("%s", want)
+	}
+	f.sys.TakeCalls()
+	f.sys.Files[netCorpKeyfile].Data = bytes.Replace(want, []byte("identity=username-not-set"), []byte("identity=alice"), 1)
+	if res := f.apply(t, b); res.Status != reconcile.Changed || !bytes.Equal(f.file(t, netCorpKeyfile).Data, want) {
+		t.Fatalf("%+v", res)
+	}
+	reloads := 0
+	for _, c := range f.sys.TakeCalls() {
+		if c == "nmcli connection reload" {
+			reloads++
+		}
+	}
+	if reloads != 1 {
+		t.Fatalf("reloads %d", reloads)
+	}
 }
