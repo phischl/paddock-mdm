@@ -317,7 +317,7 @@ var refusedLoad = regexp.MustCompile(`fail(ure|ed) to load|op="connections-load"
 // another interface (WireGuard, say) cannot relabel an authentication failure.
 func activationIPFailure(states, conn string) bool {
 	for _, line := range strings.Split(states, "\n") {
-		if !strings.Contains(line, "-> failed") || !(strings.Contains(line, "device (wlan") || strings.Contains(line, conn)) {
+		if !strings.Contains(line, "-> failed") || (!strings.Contains(line, "device (wlan") && !strings.Contains(line, conn)) {
 			continue
 		}
 		if strings.Contains(line, "state change: ip-config -> failed") || strings.Contains(line, "state change: ip-check -> failed") ||
