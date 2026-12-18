@@ -119,12 +119,16 @@ const fleetRetrigger = 2 * time.Minute
 
 // fleetDataTimeout bounds the wait for Fleet's vulnerability data. Fleet's first runs on a fresh stack (CI) are minutes
 // after its start and F3 runs about 40 minutes later, so the data is normally in place; the bound covers a slow
-// download, not a rate limit.
+// download, not a rate limit. The files waited for (CPE dictionary, NVD feeds) are not the source of F3's findings,
+// the OSV seed is (ADR 0009 amendment 2026-11-24 (c), decision 6).
 const fleetDataTimeout = 20 * time.Minute
 
 // waitFleetVulnerabilityData seeds Fleet's Ubuntu 24.04 OSV artifact with the given findings and waits until Fleet
-// has the vulnerability data that matches the given CVEs, triggering its vulnerability job again every
-// fleetRetrigger. That data is a precondition of plan M5a AC1, not part of a device's 10 minutes. The development
+// has downloaded the CPE dictionary and the NVD feeds of the given CVEs' years, triggering its vulnerability job again
+// every fleetRetrigger. The findings of F3 come from the OSV seed, not from these files. The wait stays for two
+// reasons (ADR 0009 amendment 2026-11-24 (c), decision 6): Fleet's first download of them, the long part of a first
+// vulnerability run on a fresh stack, stays out of a device's 10 minutes, and a pruned pin is reported with Fleet's
+// download error instead of a bare timeout. It is a precondition of plan M5a AC1. The development
 // stack passes Fleet direct URLs for the CPE dictionary, its translations and the NVD feeds (compose.dev.yaml, ADR
 // 0009 amendment 2026-10-12), so their download makes no anonymous GitHub API call and does not hit GitHub's hourly
 // rate limit on shared CI runners (PDK-053, PDK-054); a failed download is retried by every run.
@@ -283,8 +287,9 @@ func fleetOSVArtifactMissing(artifact []byte, findings []fleetOSVFinding) ([]fle
 	return missing, nil
 }
 
-// fleetVulnerabilityDataMissing lists the files of Fleet's vulnerability data that findings of the CVEs need and Fleet
-// has not downloaded yet: the CPE dictionary and the NVD feeds of the CVEs' years.
+// fleetVulnerabilityDataMissing lists the CPE dictionary and the NVD feeds of the CVEs' years that Fleet has not
+// downloaded yet. They do not provide F3's findings (the OSV seed does); waiting for them keeps Fleet's first download
+// out of a device's 10 minutes and surfaces a pruned pin (ADR 0009 amendment 2026-11-24 (c), decision 6).
 func fleetVulnerabilityDataMissing(t *testing.T, cves []string) []string {
 	t.Helper()
 	files := []string{"cpe.sqlite"}
