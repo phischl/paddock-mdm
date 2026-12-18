@@ -153,7 +153,7 @@ func (g *netGate) profiles(t *testing.T) netWorld {
 	if got := g.MustRoot("nmcli -g 802-1x.identity connection show paddock-" + w.eap); got != eapIdentityUnset {
 		t.Errorf("EAP profile %s: 802-1x.identity %q, want %q", w.eap, got, eapIdentityUnset)
 	}
-	// NetworkManager 1.46 and 1.54 log a refused keyfile as "failure to load" (measured for Amendment 2026-12-17 d), not
+	// NetworkManager 1.46 and 1.54 log a refused keyfile as "failure to load" (measured for Amendment 2026-12-17 e), not
 	// as the plan's "failed to load"; both are matched, and so is the audit line of the refused load. The agent's
 	// `nmcli connection reload` is the positive control: without its audit line the window proves nothing.
 	journal := g.MustRoot("journalctl -u NetworkManager --since @" + strconv.FormatInt(since, 10) + " --no-pager -o cat")
@@ -191,7 +191,7 @@ func (g *netGate) profiles(t *testing.T) netWorld {
 	return w
 }
 
-// eapIdentity is the case "EAP identity is the user's" of Amendment 2026-12-17 d (decision 106): the user sets their
+// eapIdentity is the case "EAP identity is the user's" of Amendment 2026-12-17 e (decision 106): the user sets their
 // identity by editing the connection, connects with the password alone, and two drift passes put Paddock's keyfile
 // back with the placeholder while NetworkManager keeps its netplan copy with the user's identity active.
 //
@@ -260,7 +260,7 @@ echo "$ap"
 	// leaves Paddock's keyfile and the expectations on it untouched.
 	g.MustRoot("nmcli connection modify " + conn + " 802-1x.identity gate-user ipv4.method link-local ipv6.method link-local")
 	if !g.exists(netplanFile) || !strings.HasPrefix(filename(), nmRunDir+"/netplan-NM-"+uuid+"-") {
-		t.Fatalf("stop condition (Amendment 2026-12-17 d, fact 2): the edit did not move %s to NetworkManager's netplan copy "+
+		t.Fatalf("stop condition (Amendment 2026-12-17 e, fact 2): the edit did not move %s to NetworkManager's netplan copy "+
 			"(%s exists: %v, FILENAME %q); report to the architect", conn, netplanFile, g.exists(netplanFile), filename())
 	}
 	// (ii) Connect with the password alone.
@@ -272,7 +272,7 @@ echo "$ap"
 			t.Fatalf("harness failure, not a product stop condition: %s authenticated but its IP configuration failed: %v: %s\n%s",
 				conn, err, out, states)
 		}
-		t.Fatalf("stop condition (Amendment 2026-12-17 d, §11 (2)): %s does not come up with the user's identity and the password alone; "+
+		t.Fatalf("stop condition (Amendment 2026-12-17 e, §11 (2)): %s does not come up with the user's identity and the password alone; "+
 			"report to the architect: %v: %s\n%s", conn, err, out, states)
 	}
 	// (iii) Two drift passes put Paddock's keyfile back; the netplan copy stays in use.
@@ -280,7 +280,7 @@ echo "$ap"
 	g.waitContact(t, time.Now())
 	g.auditBarrier(t)
 	if g.MustRoot("nmcli -t -f NAME connection show --active | grep -cx "+conn+" || true") != "1" {
-		t.Fatalf("stop condition (Amendment 2026-12-17 d, §11 (2)): %s did not stay active through the drift passes "+
+		t.Fatalf("stop condition (Amendment 2026-12-17 e, §11 (2)): %s did not stay active through the drift passes "+
 			"(the agent's reload disturbed the netplan copy); report to the architect", conn)
 	}
 	if got := g.MustRoot("nmcli -g 802-1x.identity connection show " + conn); got != "gate-user" {
@@ -293,7 +293,7 @@ echo "$ap"
 	}
 	switch n := len(g.networkDrift()) - len(drift); {
 	case n > 1:
-		t.Fatalf("stop condition (Amendment 2026-12-17 d, §11 (2)): %d config.drift_corrected for network since the edit, want one; "+
+		t.Fatalf("stop condition (Amendment 2026-12-17 e, §11 (2)): %d config.drift_corrected for network since the edit, want one; "+
 			"report to the architect", n)
 	case n != 1:
 		t.Errorf("no config.drift_corrected for network after the edit removed Paddock's keyfile")
@@ -302,7 +302,7 @@ echo "$ap"
 	// (iv) Clean-up, so that the later cases see a managed connection (fact 3, the runbook's remedy).
 	g.MustRoot(restore)
 	if got, file := g.MustRoot("nmcli -g 802-1x.identity connection show "+conn), filename(); got != eapIdentityUnset || file != keyfile {
-		t.Fatalf("stop condition (Amendment 2026-12-17 d, fact 3): after removing the netplan copy %s has identity %q and FILENAME %q, "+
+		t.Fatalf("stop condition (Amendment 2026-12-17 e, fact 3): after removing the netplan copy %s has identity %q and FILENAME %q, "+
 			"want %q from %s; report to the architect", conn, got, file, eapIdentityUnset, keyfile)
 	}
 }
