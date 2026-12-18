@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,6 +44,8 @@ const (
 	// gwTable is the routing table of the guest's NAT uplink: the gateway's forwarded traffic and SSH replies use it,
 	// so a tunnel whose routes cover 10.0.2.2 neither loops the gateway's own traffic nor cuts the harness off.
 	gwTable = "231"
+	// gwStackAddr is the address the guest reaches the stack's host as (guestHosts).
+	gwStackAddr = "10.0.2.2"
 	// runbookPath holds the reference sync script between gwScriptBegin and gwScriptEnd.
 	runbookPath   = "docs/operations/network-profiles.md"
 	gwScriptBegin = "<!-- paddock-wg-sync begin -->"
@@ -272,6 +275,11 @@ func newNetGate(t *testing.T, d *Device, idx int) *netGate {
 			http.StatusConflict)
 	})
 	d.MustRootIn([]byte(created.Secret), "umask 077 && cat >"+gwStateDir+"/token")
+	rc, err := gwCurlrc(g.adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.MustRootIn([]byte(rc), "umask 077 && cat >"+gwStateDir+"/.curlrc")
 
 	private, _ := wgKeyPair(t)
 	d.MustRootIn([]byte(private), `k=$(cat) && nmcli connection add type wireguard con-name paddock-handmade ifname wg-handmade `+
@@ -382,10 +390,35 @@ func (g *netGate) sync(t *testing.T, p *wgProfile) int64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.MustRootIn(g.script, "ip netns exec "+gwNS+" env PADDOCK_URL="+g.adminURL+" PADDOCK_PROFILE_ID="+p.ID+
-		" PADDOCK_TOKEN_FILE="+gwStateDir+"/token WG_INTERFACE="+p.gwIface+" WG_BASE_CONF="+gwStateDir+"/"+p.gwIface+".conf"+
-		" PADDOCK_STATE_DIR="+gwStateDir+"/state sh -s")
+	g.MustRootIn(g.script, g.syncCommand(p))
 	return before
+}
+
+// syncCommand runs the sync script on stdin in the gateway namespace for the profile p. CURL_HOME points curl at the
+// gateway's .curlrc (gwCurlrc), which the runbook's script leaves curl free to read.
+func (g *netGate) syncCommand(p *wgProfile) string {
+	return "ip netns exec " + gwNS + " env CURL_HOME=" + gwStateDir + " PADDOCK_URL=" + g.adminURL + " PADDOCK_PROFILE_ID=" + p.ID +
+		" PADDOCK_TOKEN_FILE=" + gwStateDir + "/token WG_INTERFACE=" + p.gwIface + " WG_BASE_CONF=" + gwStateDir + "/" + p.gwIface + ".conf" +
+		" PADDOCK_STATE_DIR=" + gwStateDir + "/state sh -s"
+}
+
+// gwCurlrc is the curl configuration of the gateway's sync: it pins the admin API's name to gwStackAddr, the path the
+// guest itself takes. curl resolves every *.localhost name to its own loopback without reading /etc/hosts (RFC 6761),
+// which inside gwNS is the namespace's lo with nothing listening (PDK-1455). The name stays in the URL, so TLS is still
+// verified against the dev CA for admin.paddock.localhost.
+func gwCurlrc(adminURL string) (string, error) {
+	u, err := url.Parse(adminURL)
+	if err != nil {
+		return "", fmt.Errorf("admin URL %q: %w", adminURL, err)
+	}
+	if u.Scheme != "https" || u.Hostname() == "" {
+		return "", fmt.Errorf("admin URL %q: want https with a host name", adminURL)
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	return "resolve = " + u.Hostname() + ":" + port + ":" + gwStackAddr + "\n", nil
 }
 
 // handshake is the gateway's latest handshake (Unix seconds, 0 = none) with the peer public.

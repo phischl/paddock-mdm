@@ -2,6 +2,7 @@ package system
 
 import (
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,6 +29,51 @@ func TestGatewaySyncScriptUnit(t *testing.T) {
 	cmd.Stdin = strings.NewReader(script)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("sh -n: %v: %s", err, out)
+	}
+}
+
+// TestGatewaySyncResolveUnit: the gateway's sync reaches the admin API at the address the guest reaches the stack as,
+// under its own name (TLS verified for it), because curl reads the gateway's .curlrc (PDK-1455).
+func TestGatewaySyncResolveUnit(t *testing.T) {
+	for _, c := range []struct{ url, want string }{
+		{"https://admin.paddock.localhost:8443", "resolve = admin.paddock.localhost:8443:10.0.2.2\n"},
+		{"https://admin.paddock.localhost:9443/", "resolve = admin.paddock.localhost:9443:10.0.2.2\n"},
+		{"https://admin.paddock.localhost", "resolve = admin.paddock.localhost:443:10.0.2.2\n"},
+	} {
+		if got, err := gwCurlrc(c.url); err != nil || got != c.want {
+			t.Errorf("gwCurlrc(%q) = %q, %v; want %q", c.url, got, err, c.want)
+		}
+	}
+	for _, bad := range []string{"http://admin.paddock.localhost:8443", "https://:8443", "::"} {
+		if got, err := gwCurlrc(bad); err == nil {
+			t.Errorf("gwCurlrc(%q) = %q, want an error", bad, got)
+		}
+	}
+
+	g := &netGate{adminURL: "https://admin.paddock.localhost:8443"}
+	cmd := g.syncCommand(&wgProfile{ID: "p1", gwIface: "gw1"})
+	for _, want := range []string{
+		"ip netns exec pdkgw env ", " CURL_HOME=/root/paddock-gate ", " PADDOCK_URL=https://admin.paddock.localhost:8443 ",
+		" PADDOCK_PROFILE_ID=p1 ", " WG_INTERFACE=gw1 ", " WG_BASE_CONF=/root/paddock-gate/gw1.conf ",
+	} {
+		if !strings.Contains(cmd, want) {
+			t.Errorf("sync command %q lacks %q", cmd, want)
+		}
+	}
+
+	root, err := portal.RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := gatewaySyncScript(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// -q / --disable as curl's first argument would skip the .curlrc and with it the pinned address.
+	for _, line := range strings.Split(script, "\n") {
+		if f := strings.Fields(line); slices.Contains(f, "-q") || slices.Contains(f, "--disable") {
+			t.Errorf("the sync script disables curl's config file: %q", line)
+		}
 	}
 }
 
