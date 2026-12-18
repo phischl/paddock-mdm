@@ -80,3 +80,23 @@ func TestEAPActivationFailureUnit(t *testing.T) {
 		}
 	}
 }
+
+// TestNetplanCopyNameUnit: the gate recognises both /run name forms of a netplan copy (plan M22 decision 126) and
+// nothing of another UUID or another form.
+func TestNetplanCopyNameUnit(t *testing.T) {
+	const u = "0f1e2d3c-4b5a-5968-8776-a5b4c3d2e1f0"
+	for name, want := range map[string]bool{
+		"netplan-NM-" + u + ".nmconnection":                            true,
+		"netplan-NM-" + u + "-paddock-gate-x.nmconnection":             true,
+		"netplan-NM-" + u + ".nmconnection.bak":                        false,
+		"netplan-NM-" + u + "x.nmconnection":                           false,
+		"netplan-NM-" + u + "-a.nmconnection~":                         false,
+		"xnetplan-NM-" + u + "-a.nmconnection":                         false,
+		"netplan-NM-9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d.nmconnection": false,
+		"": false,
+	} {
+		if got := netplanCopyName(name, u); got != want {
+			t.Errorf("%q: %v, want %v", name, got, want)
+		}
+	}
+}
