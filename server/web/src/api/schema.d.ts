@@ -9411,7 +9411,7 @@ export interface components {
             /** @description Exactly one PEM certificate of a CA (basic constraints with CA set). */
             pem: string;
         };
-        /** @description WPA-Enterprise settings. Each user enters their own identity and password; the profile stores neither. */
+        /** @description WPA-Enterprise settings. The profile stores no identity and no password: each user sets their own user name once on the device and enters their own password. */
         NetworkEAP: {
             /** @enum {string} */
             method: "peap" | "ttls";

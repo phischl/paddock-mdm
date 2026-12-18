@@ -67,7 +67,8 @@ names off the air.
 **Limit: from the user's edit on, the connection on that device no longer follows the profile** (plan M22 decision
 106, RR-173). On Ubuntu the edit makes NetworkManager delete Paddock's keyfile and keep the connection as its own
 netplan copy (`/etc/netplan/90-NM-<uuid>.yaml`, rendered to
-`/run/NetworkManager/system-connections/netplan-NM-<uuid>-<id>.nmconnection`). The agent's next pass writes its
+`/run/NetworkManager/system-connections/netplan-NM-<uuid>-<id>.nmconnection` for a Wi-Fi connection, with the SSID
+after the UUID; every other connection, WireGuard among them, is expected to get `netplan-NM-<uuid>.nmconnection`). The agent's next pass writes its
 keyfile again and reports one `device.config_drift_corrected` for `network`; NetworkManager keeps using its copy, so
 the user is not asked again and the connection is not broken. But a later change of the profile (SSID, method, domain
 suffix match, anonymous identity, autoconnect), its deletion and the clean-up of a removal in any mode no longer reach
@@ -79,7 +80,8 @@ To give such a connection back to Paddock (as root on the device; `<uuid>` from 
 show paddock-<name>`):
 
 ```sh
-rm -f /etc/netplan/90-NM-<uuid>.yaml /run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection
+rm -f /etc/netplan/90-NM-<uuid>.yaml /run/NetworkManager/system-connections/netplan-NM-<uuid>.nmconnection \
+  /run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection
 nmcli connection reload
 ```
 

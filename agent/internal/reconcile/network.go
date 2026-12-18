@@ -584,6 +584,10 @@ func connectionHeader(b *strings.Builder, deviceID, id, name, typ string, autoco
 	fmt.Fprintf(b, "autoconnect=%t\n", autoconnect)
 }
 
+// eapIdentityUnset is the identity of every wpa_eap keyfile: NetworkManager refuses a PEAP or TTLS connection
+// without 802-1x.identity, and the user replaces the placeholder once (plan M22 decision 105).
+const eapIdentityUnset = "username-not-set"
+
 // renderWiFi renders the keyfile of a Wi-Fi profile (plan M22 §6.5); caCert is the CA file of a wpa_eap profile.
 func renderWiFi(deviceID string, w bundle.NetworkWiFi, psk []byte, caCert string) []byte {
 	var b strings.Builder
@@ -606,6 +610,7 @@ func renderWiFi(deviceID string, w bundle.NetworkWiFi, psk []byte, caCert string
 		}
 		b.WriteString("ca-cert=" + caCert + "\n")
 		b.WriteString("domain-suffix-match=" + w.EAP.DomainSuffixMatch + "\n")
+		b.WriteString("identity=" + eapIdentityUnset + "\n")
 		if w.EAP.AnonymousIdentity != "" {
 			b.WriteString("anonymous-identity=" + kfString(w.EAP.AnonymousIdentity) + "\n")
 		}
