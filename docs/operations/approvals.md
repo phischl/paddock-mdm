@@ -151,8 +151,9 @@ Accepted residues (RR-164 in [residual risks](../compliance/residual-risks.md)):
   a failed recording, also ends `outcome_unknown` although nothing is in effect. The reverse never happens.
 - An approved operation that no longer reaches the four-eyes gate when it runs commits on its own and is ended by the
   approval afterwards; a server stop in the milliseconds between ends it `interrupted` although its change is in effect.
-  The change's own audit event names the request in `change_request_id`, so such a request can be recognized and
-  treated as executed.
+  A success event of the change itself names the request in `change_request_id`, so an `interrupted` request that such
+  an event names can be recognized and treated as executed; failed or denied attempts name the request too and prove
+  nothing.
 - **Create a user group** (`createUserGroup`) commits the group without members first; the members that give users
   administrator rights are added in the same step that ends the request `executed`, so `failed` or `interrupted` never
   hides such a grant. But after a failed recording or a server stop the request ends `failed` (with a problem code) or
