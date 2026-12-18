@@ -235,6 +235,7 @@ func (r *ActionRunner) newRecorder(ctx context.Context, p principal.Principal, s
 		t := *spec.Target
 		rec.target = &t
 	}
+	nameChangeRequest(ctx, rec)
 	if scope == ScopeOrg {
 		rec.org = p.OrganizationID
 	} else {
