@@ -2964,7 +2964,9 @@ PEAP and TTLS). A profile **with** an anonymous identity is refused today too. F
 2. Measured: on both Ubuntu releases an edit of a Paddock connection through NetworkManager (`nmcli connection
    modify <uuid> 802-1x.identity alice`) **deletes** Paddock's keyfile and stores the connection as
    `/etc/netplan/90-NM-<uuid>.yaml`, rendered to
-   `/run/NetworkManager/system-connections/netplan-NM-<uuid>-<id>.nmconnection` (Ubuntu's netplan integration).
+   `/run/NetworkManager/system-connections/netplan-NM-<uuid>-<id>.nmconnection` (Ubuntu's netplan integration;
+   measured for Wi-Fi only, where `<id>` is the SSID — a connection of another type has no such suffix, decision
+   126).
    When the keyfile is then written again under `/etc/NetworkManager/system-connections/` with the same UUID and
    `nmcli connection reload` runs, NetworkManager keeps using the netplan copy (`FILENAME` stays the `/run` path,
    `802-1x.identity` stays `alice`), whatever Paddock's keyfile says.
@@ -3031,8 +3033,10 @@ PEAP and TTLS). A profile **with** an anonymous identity is refused today too. F
         stays managed, because the copy names it by path. The same holds for a WPA-PSK or WireGuard connection that
         a user edits through NetworkManager (for WireGuard the copy keeps the private key it had at the edit, a
         key rotation then stops that tunnel, and VPN access is still ended on the server side, ADR 0066). The
-        operator's remedy today, verified (fact 3): remove `/etc/netplan/90-NM-<uuid>.yaml` and
-        `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection`, then `nmcli connection reload`;
+        operator's remedy today, verified for Wi-Fi (fact 3): remove `/etc/netplan/90-NM-<uuid>.yaml`,
+        `/run/NetworkManager/system-connections/netplan-NM-<uuid>.nmconnection` and
+        `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection` (decision 126), then `nmcli
+        connection reload`;
         for a `wpa_eap` profile the user sets the identity again afterwards.
      4. On a distribution without the netplan integration NetworkManager rewrites Paddock's keyfile in place; the
         agent then restores its own bytes (decision 34) and the user's identity is lost at the next pass. Not
@@ -3053,8 +3057,9 @@ PEAP and TTLS). A profile **with** an anonymous identity is refused today too. F
      profiles; (b) the helper removes the copy for the UUIDs it already knows (chosen; fact 3 shows the removal
      and a reload suffice); (c) wait for decision 107 — it does not cover the helper either (decision 111).
      1. For every UUID of a Paddock-headed keyfile of the type `wireguard` (the helper's existing list), the
-        **netplan copy** is `/etc/netplan/90-NM-<uuid>.yaml` and every file
-        `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection`, both below the helper's root.
+        **netplan copy** is `/etc/netplan/90-NM-<uuid>.yaml` and every `/run` file of decision 126 (the name
+        `netplan-NM-<uuid>.nmconnection`, or a name that starts with `netplan-NM-<uuid>-` and ends with
+        `.nmconnection`, in `/run/NetworkManager/system-connections`), both below the helper's root.
      2. **Before the report (adds to decision 100 point 1a as amended), both modes:** the helper first removes the
         netplan copy of each of these UUIDs (a missing file is not an error), then rewrites `autoconnect` as
         today; `nmcli connection reload` runs when at least one keyfile was written **or one copy file was
@@ -3095,7 +3100,7 @@ PEAP and TTLS). A profile **with** an anonymous identity is refused today too. F
      ```go
      const (
      	netplanDir    = "/etc/netplan"                            // file: 90-NM-<uuid>.yaml
-     	netplanRunDir = "/run/NetworkManager/system-connections" // files: netplan-NM-<uuid>-*.nmconnection
+     	netplanRunDir = "/run/NetworkManager/system-connections" // files: netplan-NM-<uuid>.nmconnection, netplan-NM-<uuid>-*.nmconnection
      )
 
      type paddockNetwork struct {
@@ -3115,8 +3120,9 @@ PEAP and TTLS). A profile **with** an anonymous identity is refused today too. F
         digits in groups of 8, 4, 4, 4 and 12, separated by `-`) and logs it with `slog.WarnContext`; a skipped
         UUID is neither a failure nor a removal. The check is there because the UUID becomes part of a file name.
      2. `removeNetplanCopies` builds the YAML path as `netplanDir + "/90-NM-" + uuid + ".yaml"` and finds the `/run`
-        files with `os.ReadDir(h.path(netplanRunDir))` and the name test "starts with `netplan-NM-<uuid>-` and ends
-        with `.nmconnection`"; it MUST NOT use `filepath.Glob` with the UUID. Files are removed with
+        files with `os.ReadDir(h.path(netplanRunDir))` and the name test of decision 126 "is
+        `netplan-NM-<uuid>.nmconnection`, or starts with `netplan-NM-<uuid>-` and ends with `.nmconnection`"; it
+        MUST NOT use `filepath.Glob` with the UUID. Files are removed with
         `fsutil.Remove`; `fs.ErrNotExist` (file or directory) is neither a failure nor a removal. An error of
         `os.ReadDir` other than `fs.ErrNotExist` is one entry in `errs`; the YAML files are still tried.
      3. Callers: `wireGuardBeforeReport` calls it with `n.wgUUIDs` before the rewrite loop and reloads when
@@ -3209,7 +3215,7 @@ Not touched by that ticket: `pkg/bundle/`, `server/internal/`, `server/web/src/`
   the private key (the "not measured" of decision 106a) and whether the YAML still existed when the removal was
   requested (with PDK-1443 merged the agent takes the copy back in that drift pass, and the case then proves the
   end state, not the helper; the unit tests prove the helper). Decision 106b has no gate case of its own: the unit
-  tests (3) and (5) cover it, and the `reset` run of the case `uninstall` stays as it is. Stop condition: the copy is not at the paths of fact 2,
+  tests (3) and (5) cover it, and the `reset` run of the case `uninstall` stays as it is. Stop condition: the copy is not at the paths of decision 126,
   or NetworkManager keeps the connection after the removal and the reload.
 - **§8 gates (PDK-1192, `TestNetworkGates`, both VMs).**
   1. Case `profiles`: the `wpa_eap` profile is created **without** `anonymous_identity` (as today) and
@@ -3228,7 +3234,8 @@ Not touched by that ticket: `pkg/bundle/`, `server/internal/`, `server/web/src/`
      the line `identity=username-not-set` and without `gate-user`, and the device sent exactly one
      `config.drift_corrected` for `network` since step (i); (iv) clean-up, so that the later cases see a managed
      connection: bring the connection down, remove `/etc/netplan/90-NM-<uuid>.yaml` and
-     `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection`, `nmcli connection reload`, and
+     `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection` (a Wi-Fi connection: the form with
+     the SSID, decision 126), `nmcli connection reload`, and
      require `nmcli -g 802-1x.identity connection show paddock-<eap>` to print `username-not-set` and `nmcli -t -f
      NAME,FILENAME connection show` to name Paddock's keyfile for it.
 - **§8 lab checklist (PDK-1192, `network-profiles.md`, point 2).** It reads: a WPA-Enterprise profile (PEAP and
@@ -3288,8 +3295,8 @@ The statements about the code were checked against `agent/internal/reconcile/net
 
 Terms. The **connection UUID** of a profile is `connectionUUID(device ID, profile ID)` (decision 31). A profile's
 **netplan copy** is the file `/etc/netplan/90-NM-<connection UUID>.yaml` and every file in
-`/run/NetworkManager/system-connections/` whose name starts with `netplan-NM-<connection UUID>-` and ends with
-`.nmconnection`. A profile is **moved** when at least one file of its netplan copy exists. The **user's identity**
+`/run/NetworkManager/system-connections/` whose name is `netplan-NM-<connection UUID>.nmconnection`, or starts with
+`netplan-NM-<connection UUID>-` and ends with `.nmconnection` (decision 126). A profile is **moved** when at least one file of its netplan copy exists. The **user's identity**
 of a `wpa_eap` profile is the value of `802-1x.identity` that a user set on the device.
 
 108. **Detection without a command.** In every pass (`Plan` and `Apply`) the reconciler decides for every Wi-Fi and
@@ -3297,7 +3304,7 @@ of a `wpa_eap` profile is the value of `802-1x.identity` that a user set on the 
      `System.ReadFile` on the YAML path and `System.ReadDir` on `/run/NetworkManager/system-connections`. A missing
      directory or file means "not moved". Options: (a) ask NetworkManager for `FILENAME` in every pass — exact on
      every distribution, but one `nmcli` call per pass on every device, and an unchanged pass calls nothing today
-     (`TestNetworkKeyfileGolden`); (b) the two paths of fact 2 (chosen: no call in an unchanged pass; both
+     (`TestNetworkKeyfileGolden`); (b) the paths of fact 2 as corrected by decision 126 (chosen: no call in an unchanged pass; both
      supported releases use exactly these paths). A pass on a device that is not moved and whose files are as
      wanted MUST still call no command.
 
@@ -3377,14 +3384,16 @@ of a `wpa_eap` profile is the value of `802-1x.identity` that a user set on the 
      the removal starts, plus the time the removal itself takes until it has sent its report (up to 30 minutes
      when the server cannot be reached). For a
      VPN connection the copy holds the device's private key of that moment; VPN access is ended on the server side
-     in every case. To remove it by hand: delete that file and
-     `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection`, then run `nmcli connection reload`."
+     in every case. To remove it by hand: delete that file,
+     `/run/NetworkManager/system-connections/netplan-NM-<uuid>.nmconnection` and
+     `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection` (whichever exist; expected: the
+     first for a VPN connection, the second for a Wi-Fi connection), then run `nmcli connection reload`."
 
 112. **What replaces the limit of decision 106.** With PDK-1443 merged, the runbook section "WPA-Enterprise: the
      user's identity" reads: the user sets their user name once; the agent keeps it, and the connection keeps
      following the profile. The residual-risk entry of decision 106 point 3
      (`docs/compliance/residual-risks.md`) is reduced to decision 111 and to
-     distributions whose NetworkManager stores an edited connection elsewhere than fact 2 (not supported, not
+     distributions whose NetworkManager stores an edited connection elsewhere than decision 126 (not supported, not
      measured). The operator's manual remedy is removed from the runbook.
 
 ### Interfaces (binding)
@@ -3393,7 +3402,7 @@ of a `wpa_eap` profile is the value of `802-1x.identity` that a user set on the 
 // agent/internal/reconcile/network.go
 const (
 	netplanDir          = "/etc/netplan"                            // file: 90-NM-<connection UUID>.yaml
-	netplanRunDir       = "/run/NetworkManager/system-connections" // files: netplan-NM-<connection UUID>-*.nmconnection
+	netplanRunDir       = "/run/NetworkManager/system-connections" // files: netplan-NM-<connection UUID>.nmconnection, netplan-NM-<connection UUID>-*.nmconnection
 	eapIdentityMaxBytes = 255
 )
 
@@ -3481,10 +3490,10 @@ exported definition for both is part of PDK-1446.
   the password again (gate steps iii and iv). (1a) Gate step (ii) does not come up from the netplan copy, or the
   stop and start of the supervisor in steps (i) and (ii) alone changes the count of `config.drift_corrected`. (2) `nmcli --escape no -g 802-1x.identity connection show uuid <u>` prints
   anything but the identity and a newline, or exits other than 10 for an unknown UUID, on a test VM. (3) The
-  netplan copy is not at the paths of fact 2 on a test VM, or comes back after the reload. (4) The take-back needs
+  netplan copy is not at the paths of decision 126 on a test VM, or comes back after the reload. (4) The take-back needs
   a `netplan` command, a new method on `System` or a change in `network_guard.go` beyond reading the moved state.
   In each case: report to the architect, change no expectation.
-- **§12 (risks and open points).** (12) The agent removes two files that NetworkManager's netplan integration
+- **§12 (risks and open points).** (12) The agent removes the files of decision 126, which NetworkManager's netplan integration
   wrote; a later Ubuntu release that changes their names makes the detection miss and the limit of decision 106
   returns silently — the gate case on every supported release is the detector. (13) **Residual risk of 0.1.0-alpha.13
   (decision 111, main §M77):** a netplan copy made by an edit after the agent's last pass and before a removal —
@@ -3498,3 +3507,104 @@ exported definition for both is part of PDK-1446.
   connection: the last one set wins; per-user connections are not part of M22. (15) Not measured: the behaviour of
   an active Wi-Fi connection when its profile returns from the netplan copy to the keyfile on reload; stop
   condition (1). The release of PDK-1443 is decided: 0.1.0-alpha.13 (maintainer, 2026-12-18).
+
+## Amendment 2026-12-18 a (correction: the name of NetworkManager's netplan copy below `/run`)
+
+Author: architect. Source: the adversarial review of PDK-1444 (review 2, blocker 1). Decision 126. It corrects one
+definition that Amendments 2026-12-17 e and f took from a measurement of Wi-Fi connections only (fact 2) and applied
+to WireGuard connections ("not measured for WireGuard", decision 106a). The sentences of both amendments that spell
+the old name were edited in place and point here; nothing else of decisions 105 to 112 changes. Tickets: PDK-1443,
+PDK-1444 and PDK-1192, each with the changes listed below; no new ticket.
+
+What was wrong. Both amendments defined the `/run` file of a netplan copy as
+`netplan-NM-<uuid>-*.nmconnection`. Ubuntu's netplan writes that name only for a Wi-Fi connection, where the part
+after the UUID is the SSID. For every other connection type — WireGuard among them — it writes
+`netplan-NM-<uuid>.nmconnection`, with nothing after the UUID. With the old name test the removal helper and the
+reconciler never match the `/run` file of an edited WireGuard connection: the YAML goes, NetworkManager keeps the
+connection from the `/run` file until the next reboot, the private key stays in it, the step says `done`, and the
+reconciler does not see such a connection as moved once its YAML is gone.
+
+Evidence (2026-12-18, the development host, a Linux installation with netplan; file names only, no file content
+read, no test VM used): `libnetplan.so.1` contains both format strings, `netplan-%s-%s` and `netplan-%s`, the netplan
+ID of a connection made by NetworkManager being `NM-<uuid>`; `/run/NetworkManager/system-connections` of that host
+holds 14 files `netplan-NM-<uuid>-<suffix>.nmconnection` and 13 files `netplan-NM-<uuid>.nmconnection`. The reviewer
+matched them to types: every Wi-Fi connection has the suffix, every `tun`, `vpn`, `ethernet` and `loopback`
+connection has none. **Not measured:** a NetworkManager connection of the type `wireguard` on Ubuntu 24.04 and
+26.04, because the test VMs were not available for this correction.
+
+126. **The `/run` files of a netplan copy have two name forms; every reader and remover accepts both, for every
+     connection type.** For a connection UUID `<uuid>` the **netplan copy** is:
+     1. the file `/etc/netplan/90-NM-<uuid>.yaml`, and
+     2. every entry of `/run/NetworkManager/system-connections` whose name is exactly
+        `netplan-NM-<uuid>.nmconnection`, **or** starts with `netplan-NM-<uuid>-` and ends with `.nmconnection`.
+     As a Go expression, binding for `agent/internal/uninstall/steps.go::removeNetplanCopies` (PDK-1444) and for
+     the name test in `agent/internal/reconcile/network.go` (PDK-1443):
+
+     ```go
+     name == "netplan-NM-"+uuid+".nmconnection" ||
+     	(strings.HasPrefix(name, "netplan-NM-"+uuid+"-") && strings.HasSuffix(name, ".nmconnection"))
+     ```
+
+     Neither package decides by the connection type which form to expect: a UUID has a fixed length, so neither
+     form can match the file of another UUID, and accepting both keeps the code right if a release moves a type
+     from one form to the other. A name such as `netplan-NM-<uuid>.nmconnection.bak` or
+     `netplan-NM-<uuid>x.nmconnection` is not part of the copy and MUST NOT be removed. Everything else stands:
+     no `filepath.Glob` with the UUID, the canonical-UUID check, no other file, no `netplan` command, two
+     unexported copies of the constants (decision 106b, interface point 4).
+     Options: (a) the exact name for WireGuard and the suffixed name for Wi-Fi — rejected: it rests on a type
+     distinction that is not measured on the supported releases; (b) any name that starts with `netplan-NM-<uuid>`
+     — rejected: it would also match `netplan-NM-<uuid>.nmconnection.bak`, a file Paddock did not cause; (c) both
+     exact forms for every type (chosen).
+
+### Is a measurement on the test VMs needed first?
+
+No measurement is a precondition for PDK-1443 and PDK-1444: the name test of decision 126 is right for either
+form, so the code does not depend on the answer. The answer is recorded by the gates the two tickets run anyway
+(`make system-test`, with the maintainer's release of the VMs), and each gate case MUST log, for the result
+document, the names it found in `/etc/netplan` and `/run/NetworkManager/system-connections` for the connection
+UUID after the edit. What they settle, on Ubuntu 24.04 and 26.04, for a Paddock WireGuard connection after `nmcli
+connection modify paddock-<vpn> ipv4.dns 192.0.2.53`: (1) the name of the `/run` file (expected:
+`netplan-NM-<uuid>.nmconnection`); (2) whether the YAML holds the private key (the open "not measured" of decision
+106a); (3) that removing the YAML and the `/run` file and `nmcli connection reload` gives the connection back to
+Paddock's keyfile (fact 3, measured for Wi-Fi only) and, with the keyfile removed too, that `nmcli connection show
+uuid <uuid>` exits 10.
+
+### What each ticket changes
+
+- **PDK-1444 (`agent/internal/uninstall/`, review).** `removeNetplanCopies`: the name test of decision 126; the
+  comment of `netplanRunDir`. `uninstall_test.go`: the fixture gives the WireGuard UUIDs the `/run` file
+  `netplan-NM-<uuid>.nmconnection` and the Wi-Fi UUID `netplan-NM-<uuid>-office.nmconnection`, and the UUID of the
+  foreign connection one file of each form; every existing assertion about "no file of the UUID" then covers both
+  forms. New cases: a WireGuard UUID that has both forms → both removed; `netplan-NM-<uuid>.nmconnection.bak` and
+  `netplan-NM-<uuid>x.nmconnection` of the WireGuard UUID → byte for byte unchanged. Gate (`editVPN` in
+  `test/system/network_test.go`): the check that the edit moved the connection accepts both forms and logs the
+  name found. `docs/operations/uninstall.md`, the section "Removing Paddock from a device" of
+  `docs/operations/network-profiles.md` and RR-173: both names, with the wording of decision 111 as corrected.
+- **PDK-1443 (`agent/internal/reconcile/`, in progress).** The name test in `network.go` (detection of a moved
+  profile and the list of files to remove) and the comment of the constants. `network_test.go`: the WireGuard
+  cases (unit test 10) use `netplan-NM-<uuid>.nmconnection`, the Wi-Fi cases keep the suffixed form; unit test 7
+  gains the form "only the suffix-less `/run` file exists, no YAML" for a WireGuard profile → moved, removed, one
+  reload; unit test 14 keeps `netplan-NM-<uuid>.nmconnection.bak` untouched (already there) and adds
+  `netplan-NM-<uuid>x.nmconnection`. Gate case "a moved VPN connection is taken back": no file of either form is
+  left, and the name found after the edit is logged. Runbook section "WPA-Enterprise: the user's identity": no
+  remedy remains there (decision 112), so nothing to correct.
+- **PDK-1192 (`test/system/network_test.go`, `docs/operations/network-profiles.md`, RR-173; in progress).** The
+  clean-up of `eapIdentity` and its check after the edit concern a Wi-Fi connection and stay as they are. The
+  remedy in `network-profiles.md` (section "WPA-Enterprise: the user's identity") and in RR-173 names both `/run`
+  forms, because it is also the remedy for an edited VPN connection. The sentence there that gives the rendered
+  name as `netplan-NM-<uuid>-<id>.nmconnection` says that this is the form of a Wi-Fi connection.
+
+### Additions to §8, §9, §11 and §12
+
+- **§8 unit.** The cases named under "What each ticket changes"; each is required, none replaces an existing one.
+- **§9.** F-12 (operator): Given a device whose user edited a Paddock VPN connection in the network settings, when
+  Paddock is removed from the device in either mode, then no file of that connection is left below `/etc/netplan`
+  and `/run/NetworkManager/system-connections`, `nmcli connection show` on the device no longer lists it without
+  a reboot, and the removal report the operator sees says `network_profiles: done` only then.
+- **§11 (stop conditions).** On a test VM the `/run` file of an edited Paddock connection has neither form of
+  decision 126; or a connection's copy has a third file elsewhere that keeps the connection alive after the
+  removal and the reload. Report to the architect, change no expectation.
+- **§12 (risks).** (16) Until the gates ran, the `/run` name of a WireGuard connection on the two supported
+  releases is taken from the library and from another Ubuntu host, not measured there; the name test covers both
+  forms, the stop condition above covers a third. (17) The operator's manual remedy names both forms; a shell
+  `rm -f` with a pattern that matches nothing is harmless.
