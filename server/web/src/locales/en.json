@@ -2370,7 +2370,7 @@
   },
   "managedFiles": {
     "encoding": {
-      "label": "Content",
+      "label": "Content type",
       "hint": "Text is edited here; an uploaded file is stored as it is, for example a certificate in DER form or a keyring.",
       "text": "Text",
       "base64": "Uploaded file"

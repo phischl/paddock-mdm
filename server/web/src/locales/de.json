@@ -2370,7 +2370,7 @@
   },
   "managedFiles": {
     "encoding": {
-      "label": "Inhalt",
+      "label": "Inhaltstyp",
       "hint": "Text wird hier bearbeitet; eine hochgeladene Datei wird unverändert gespeichert, zum Beispiel ein Zertifikat im DER-Format oder ein Schlüsselbund.",
       "text": "Text",
       "base64": "Hochgeladene Datei"
