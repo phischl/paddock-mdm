@@ -6,7 +6,7 @@
 //	upgradeprobe seed --state <dir> --ak-shell <cmd> --enrollment-config <file>
 //	upgradeprobe snapshot --state <dir> --label <name> --device-id <id>
 //	upgradeprobe probe --state <dir> --label <name> --since <label> [--touch <text>] [--reveal <device state file>] [--network]
-//	upgradeprobe network-warnings --state <dir>
+//	upgradeprobe network-warnings --state <dir> --agent-version <version>
 //	upgradeprobe backup-key --state <dir> --key-out <file>
 //
 // seed runs against the previous release; it may only use the admin API both releases have. It creates a platform
@@ -97,6 +97,7 @@ func run(args []string) error {
 	touch := fs.String("touch", "", "new content line of the managed file (probe)")
 	reveal := fs.String("reveal", "", "state file of the device whose password is revealed (probe)")
 	network := fs.Bool("network", false, "define a CA certificate, a Wi-Fi and a WireGuard profile for every device (probe)")
+	agentVersion := fs.String("agent-version", "", "version the seeded device must report (network-warnings)")
 	keyOut := fs.String("key-out", "", "file for the backup key (backup-key)")
 	timeout := fs.Duration("timeout", 10*time.Minute, "overall time limit")
 	if err := fs.Parse(args[1:]); err != nil || *dir == "" {
@@ -121,7 +122,10 @@ func run(args []string) error {
 		}
 		return runProbe(ctx, *dir, *label, *since, *touch, *reveal, *network)
 	case "network-warnings":
-		return runNetworkWarnings(ctx, *dir)
+		if *agentVersion == "" {
+			return errors.New(usage)
+		}
+		return runNetworkWarnings(ctx, *dir, *agentVersion)
 	case "backup-key":
 		if *keyOut == "" {
 			return errors.New(usage)
@@ -498,7 +502,7 @@ func ensureNetwork(ctx context.Context, p *env.Portal, s *seed) error {
 // runNetworkWarnings requires, for the seeded device on the previous release's agent, one agent_too_old compile warning
 // for each of the probe's network profiles and no secrets_unsupported for them (plan M22 decision 104). The compile
 // that follows the device's check-in replaces the warnings, so it waits for them.
-func runNetworkWarnings(ctx context.Context, dir string) error {
+func runNetworkWarnings(ctx context.Context, dir, agentVersion string) error {
 	s, err := loadSeed(dir)
 	if err != nil {
 		return err
@@ -508,6 +512,22 @@ func runNetworkWarnings(ctx context.Context, dir string) error {
 	}
 	p, _, err := session(ctx, dir, orgUser, s.Passwords[orgUser])
 	if err != nil {
+		return err
+	}
+	// The warnings exist only for a device the server sees as an older release; a simulator that reports a development
+	// version would fail them without saying why.
+	if err := waitFor(ctx, "the device reports the previous release's agent version", func() (bool, error) {
+		var dev struct {
+			AgentVersion *string `json:"agent_version"`
+		}
+		if err := do(ctx, p, http.MethodGet, "/api/v1/devices/"+s.DeviceID, nil, http.StatusOK, &dev); err != nil {
+			return false, err
+		}
+		if dev.AgentVersion == nil || *dev.AgentVersion != agentVersion {
+			return false, fmt.Errorf("the device reports agent version %v, want %s", dev.AgentVersion, agentVersion)
+		}
+		return true, nil
+	}); err != nil {
 		return err
 	}
 	return waitFor(ctx, "one agent_too_old warning for each network profile", func() (bool, error) {

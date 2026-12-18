@@ -271,7 +271,7 @@ old_agent_warned() {
     echo "old_agent_warned skipped: previous release already ships network profiles"
     return 0
   fi
-  probe_env "$UPGRADEPROBE" network-warnings --state "$W/seed"
+  probe_env "$UPGRADEPROBE" network-warnings --state "$W/seed" --agent-version "$prev_version"
 }
 # prev_lacks_network <version>: succeeds for a previous release before 0.1.0-alpha.13, whose agent gets no network
 # section; from alpha.13 on the agent receives the profiles and no agent_too_old warning is due.
@@ -630,7 +630,9 @@ prev_schema="$(bundle_schema)"
 
 # --- 2 seed ----------------------------------------------------------------------------------------------------------
 step "2 seed"
-CP_OVERLAY="$CP_OVERLAY" "$here/seed.sh" "$W" "$CP_DIR" "$W/bin/upgradesim-prev"
+# The seeded device reports the previous release's version: devicesim's own 0.0.0-devicesim is a development build,
+# which the server never treats as an old agent.
+UPGRADESIM_AGENT_VERSION="$prev_version" CP_OVERLAY="$CP_OVERLAY" "$here/seed.sh" "$W" "$CP_DIR" "$W/bin/upgradesim-prev"
 probe_env "$UPGRADEPROBE" backup-key --state "$W/seed" --key-out "$W/seed/backup.key"
 # The local directory target of backup-key mirrors on the previous release already: its manifest's installation_id
 # is the identity every later step must keep (plan M23 amendment 2026-12-16 c, decision 23).
