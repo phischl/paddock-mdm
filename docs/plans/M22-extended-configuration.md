@@ -3361,7 +3361,10 @@ of a `wpa_eap` profile is the value of `802-1x.identity` that a user set on the 
      (PDK-1444, same release): it removes the copy of a WireGuard connection in both modes and of a Wi-Fi
      connection in mode `reset`, for every UUID a Paddock keyfile names. What remains with both tickets merged: a
      connection edited through NetworkManager after the agent's last pass has no Paddock keyfile at the uninstall
-     (decision 106a point 6) and keeps its netplan copy. The window is one drift interval; it stays in
+     (decision 106a point 6) and keeps its netplan copy. The window is one drift interval in short; exactly, it
+     runs from the agent's last pass until the helper reads the keyfiles after the report, which is at most one
+     drift interval plus the time the removal takes to prepare and to report (the report is retried for up to 30
+     minutes when the server cannot be reached). It stays in
      `docs/compliance/residual-risks.md` in the reduced form of §12 below. The helper keeps finding UUIDs through
      Paddock's keyfiles only in 0.1.0-alpha.13 (main §M77, 2026-12-18); deriving them from the agent's network
      record, which would close the window, is PDK-1446 for 0.1.0-alpha.14 and needs an amendment of its own first.
@@ -3370,7 +3373,9 @@ of a `wpa_eap` profile is the value of `802-1x.identity` that a user set on the 
      it when it reduces RR-173 by decision 112): "A Paddock connection that a user edits through NetworkManager
      after the agent's last pass and before Paddock is removed keeps NetworkManager's netplan copy
      (`/etc/netplan/90-NM-<uuid>.yaml`) on the device, in mode `leave` and in mode `reset`: at that moment no
-     Paddock keyfile names the connection, so the removal does not know it. The window is one drift interval. For a
+     Paddock keyfile names the connection, so the removal does not know it. The window is one drift interval before
+     the removal starts, plus the time the removal itself takes until it has sent its report (up to 30 minutes
+     when the server cannot be reached). For a
      VPN connection the copy holds the device's private key of that moment; VPN access is ended on the server side
      in every case. To remove it by hand: delete that file and
      `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection`, then run `nmcli connection reload`."
@@ -3404,7 +3409,10 @@ func renderWiFi(deviceID string, w bundle.NetworkWiFi, psk []byte, caCert, ident
 const MsgIdentityUnread = "the user's identity could not be read"
 ```
 
-No new method on `System`; `ReadFile`, `ReadDir`, `Remove` and `Nmcli` suffice. No new dependency.
+No new method on `System`; `ReadFile`, `ReadDir`, `Remove` and `Nmcli` suffice. No new dependency. `netplanDir`,
+`netplanRunDir` and the name test of the netplan copy stay unexported; the removal helper keeps its own copy of
+them in 0.1.0-alpha.13 (decision 106b, interface point 4, with the reason), and PDK-1443 MUST NOT export them. One
+exported definition for both is part of PDK-1446.
 
 ### Additions to §8, §9, §11 and §12
 
@@ -3436,20 +3444,30 @@ No new method on `System`; `ReadFile`, `ReadDir`, `Remove` and `Nmcli` suffice. 
   14. A file `90-NM-<other uuid>.yaml` and a `/run` file of another UUID are never removed (decision 110 point 5).
   15. No log line and no `Result` message of tests 2 to 6 contains the identity.
 - **§8 gates (PDK-1443, `TestNetworkGates`, both VMs; replaces case 2 of Amendment 2026-12-17 e).**
-  Case "EAP identity is the user's": (i) `sudo nmcli connection modify paddock-<eap> 802-1x.identity gate-user`,
-  with the two `link-local` settings the gate's command already carries (Amendment 2026-12-17 e, gate case 2 step
-  (i)); they stay, and the keyfile taken back does not contain them;
-  (ii) within two drift passes: `nmcli -t -f NAME,FILENAME connection show` names
-  `/etc/NetworkManager/system-connections/paddock-<eap>.nmconnection` for the connection, that file has the line
-  `identity=gate-user`, `/etc/netplan/90-NM-<uuid>.yaml` does not exist, and the device sent exactly one
-  `config.drift_corrected` for `network` since step (i); (iii) `nmcli --wait 90 connection up paddock-<eap>
-  passwd-file <file>` (only `802-1x.password:`) comes up against the hostapd access point; (iv) with the
-  connection active, `sudo nmcli connection modify paddock-<eap> connection.autoconnect yes` (a second edit) →
-  after two drift passes the connection is still active, the keyfile is Paddock's again with `identity=gate-user`
-  and `autoconnect=false`, and one more `config.drift_corrected` arrived; two further passes send none; (v) the
-  administrator changes the profile's `domain_suffix_match` → the keyfile has the new value and still
-  `identity=gate-user`; (vi) the profile is deleted → `nmcli connection show paddock-<eap>` fails with exit 10
-  and no file of the netplan copy exists. No manual clean-up of a netplan copy remains in the gate.
+  Case "EAP identity is the user's". The order is fixed by one fact: Paddock's Wi-Fi keyfile always says
+  `method=auto` for IPv4 and IPv6 (§6.5), and the test access point serves no DHCP and no router advertisement, so
+  a connection can only be **brought up** from the user's netplan copy with its `link-local` settings, never from
+  the keyfile taken back. The gate therefore connects before the take-back and requires the connection to stay up
+  through it; it MUST NOT run `nmcli connection up` for this connection after step (ii), and the harness gets no
+  DHCP server (a new package on the test VMs for one case; the lab checklist covers a real network).
+  (i) With the agent stopped (`sudo systemctl stop paddock-supervisor && ! pgrep -x paddockd`, so that no pass
+  falls between the edit and the connection): `sudo nmcli connection modify paddock-<eap> 802-1x.identity
+  gate-user ipv4.method link-local ipv6.method link-local` (the command of Amendment 2026-12-17 e, gate case 2
+  step (i), unchanged) → the YAML of the netplan copy exists; (ii) `nmcli --wait 90 connection up paddock-<eap>
+  passwd-file <file>` (only `802-1x.password:`) comes up against the hostapd access point, from the netplan copy;
+  then `sudo systemctl start paddock-supervisor`; (iii) the take-back while connected — within two drift passes
+  after the start: the connection is still active, `nmcli -t -f NAME,FILENAME connection show` names
+  `/etc/NetworkManager/system-connections/paddock-<eap>.nmconnection` for it, that file has the line
+  `identity=gate-user` and `method=auto` in `[ipv4]`, `nmcli -g 802-1x.identity connection show paddock-<eap>`
+  prints `gate-user`, `/etc/netplan/90-NM-<uuid>.yaml` does not exist, the NetworkManager journal since step (ii)
+  has no new password request for the connection, and the device sent exactly one `config.drift_corrected` for
+  `network` since step (i); (iv) with the connection active and the agent running, `sudo nmcli connection modify
+  paddock-<eap> connection.autoconnect yes` (a second edit) → after two drift passes the connection is still
+  active, the keyfile is Paddock's again with `identity=gate-user` and `autoconnect=false`, and one more
+  `config.drift_corrected` arrived; two further passes send none; (v) the administrator changes the profile's
+  `domain_suffix_match` → the keyfile has the new value and still `identity=gate-user`; (vi) the profile is
+  deleted → `nmcli connection show paddock-<eap>` fails with exit 10 and no file of the netplan copy exists. No
+  manual clean-up of a netplan copy remains in the gate.
   Case "a moved VPN connection is taken back" (one VM): with an active WireGuard profile,
   `sudo nmcli connection modify paddock-<vpn> ipv4.dns 192.0.2.53` → within two drift passes `FILENAME` is
   Paddock's keyfile, the YAML is gone, the tunnel is up and `wg show <interface> public-key` is the key the
@@ -3460,7 +3478,8 @@ No new method on `System`; `ReadFile`, `ReadDir`, `Remove` and `Nmcli` suffice. 
   then the connection follows the profile again (one drift entry for `network` on the device's page), and a
   deleted profile leaves no connection of that name on the device.
 - **§11 (stop conditions).** (1) After the take-back an active Wi-Fi connection drops, or NetworkManager asks for
-  the password again (gate step iv). (2) `nmcli --escape no -g 802-1x.identity connection show uuid <u>` prints
+  the password again (gate steps iii and iv). (1a) Gate step (ii) does not come up from the netplan copy, or the
+  stop and start of the supervisor in steps (i) and (ii) alone changes the count of `config.drift_corrected`. (2) `nmcli --escape no -g 802-1x.identity connection show uuid <u>` prints
   anything but the identity and a newline, or exits other than 10 for an unknown UUID, on a test VM. (3) The
   netplan copy is not at the paths of fact 2 on a test VM, or comes back after the reload. (4) The take-back needs
   a `netplan` command, a new method on `System` or a change in `network_guard.go` beyond reading the moved state.
@@ -3469,7 +3488,8 @@ No new method on `System`; `ReadFile`, `ReadDir`, `Remove` and `Nmcli` suffice. 
   wrote; a later Ubuntu release that changes their names makes the detection miss and the limit of decision 106
   returns silently — the gate case on every supported release is the detector. (13) **Residual risk of 0.1.0-alpha.13
   (decision 111, main §M77):** a netplan copy made by an edit after the agent's last pass and before a removal —
-  a window of one drift interval — stays on the device in mode `leave` and in mode `reset`, also with PDK-1443 and
+  a window of one drift interval, plus the removal's own time up to the end of its report (decision 111) — stays
+  on the device in mode `leave` and in mode `reset`, also with PDK-1443 and
   PDK-1444 merged (for WireGuard with the private key of that moment; VPN access is ended on the server side,
   ADR 0066); a `reset` is therefore not complete in that window. Accepted for 0.1.0-alpha.13 with the wording of
   decision 111 in RR-173 and the two runbooks; PDK-1446 (0.1.0-alpha.14) closes it. (13a) With PDK-1443 merged, the
