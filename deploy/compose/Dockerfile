@@ -22,9 +22,11 @@ FROM scratch AS gomodcache
 
 FROM --platform=$BUILDPLATFORM ${GO_BUILD_IMAGE} AS build
 ARG TARGETOS TARGETARCH
+# A module missing in /gomodcache (always, without the named context) falls through to the default proxy list; release
+# builds pass file:///gomodcache alone, so a module missing there fails the build (PDK-1203).
+ARG GOPROXY=file:///gomodcache,https://proxy.golang.org,direct
 WORKDIR /src
-# A module missing in /gomodcache (always, without the named context) falls through to the image's default proxy list.
-ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-trimpath GOPROXY=file:///gomodcache,https://proxy.golang.org,direct
+ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-trimpath GOPROXY=${GOPROXY}
 COPY go.work go.work.sum ./
 COPY agent/go.mod agent/go.sum agent/
 COPY cli/go.mod cli/go.sum cli/

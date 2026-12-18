@@ -105,7 +105,45 @@ check "release-images builds paddock-pg-upgrade from the pinned PostgreSQL with 
     grep -- '--build-arg AUTHENTIK_POSTGRES_IMAGE=postgres:' | grep -- '--build-arg PG_UPGRADE_OLD_PACKAGE=' |
     grep -c -- '--build-arg PG_UPGRADE_FROM_MINOR=[0-9]')" 1
 check "release-images passes the context unquoted" "$(grep -c "'gomodcache" <<<"$cached")" 0
-check "release-images without the module cache has no build context" "$(grep -c -- '--build-context' <<<"$recipe")" 0
+# The words are asserted one by one: a single word "--build-context gomodcache=/x" would pass a substring match.
+server_words="$(grep -- '-t ghcr.io/phischl/paddock-server:' <<<"$cached" | tr ' ' '\n')"
+check "release-images passes --build-context as a word of its own" "$(grep -cx -- '--build-context' <<<"$server_words")" 1
+check "release-images passes gomodcache=/x as a word of its own" "$(grep -cx -- 'gomodcache=/x' <<<"$server_words")" 1
+# PDK-1203: only the cache serves the modules of a release image, no network fallback.
+for image in paddock-server paddock-compiler; do
+  words="$(grep -- "-t ghcr.io/phischl/$image:" <<<"$cached" | tr ' ' '\n')"
+  check "release-images pins the GOPROXY of $image to the cache" \
+    "$(grep -cx -- 'GOPROXY=file:///gomodcache' <<<"$words")" 1
+  check "release-images gives $image no network proxy" "$(grep -c -- 'proxy.golang.org' <<<"$words")" 0
+done
+check "release-images passes no GOPROXY to the images without the cache" \
+  "$(grep -- "-t ghcr.io/phischl/paddock-pgbackrest:" <<<"$cached" | grep -c -- 'GOPROXY')" 0
+check "release-images without the module cache has no build context" \
+  "$(env -u PADDOCK_CI_GOMODCACHE make -s -C "$root" --no-print-directory release-images RELEASE_VERSION=0.1.0-alpha.1 \
+    DRY_RUN=1 RELEASE_DIR="$dry_dir" | grep -c -- '--build-context')" 0
+check "release-images without the module cache has no GOPROXY argument" "$(grep -c -- 'GOPROXY' <<<"$recipe")" 0
+check "the image build takes its GOPROXY from a build argument" \
+  "$(grep -c '^ARG GOPROXY=file:///gomodcache,https://proxy.golang.org,direct$' "$root/deploy/compose/Dockerfile")" 1
+
+# PDK-1203: the module-file guard of the release workflow sees an untracked go.sum and a changed go.mod, and the
+# checkout keeps no credentials.
+check "the release build checkout does not persist credentials" \
+  "$(grep -c 'persist-credentials: false # the' "$root/.github/workflows/release.yml")" 1
+guard="$(grep -F 'git status --porcelain' "$root/.github/workflows/release.yml" | head -1)"
+guard_repo="$(mktemp -d)"
+mkdir -p "$guard_repo/server" "$guard_repo/test/load"
+echo sum >"$guard_repo/go.work.sum"
+echo mod >"$guard_repo/server/go.mod"
+echo mod >"$guard_repo/test/load/go.mod"
+git -C "$guard_repo" init -q
+git -C "$guard_repo" add -A
+git -C "$guard_repo" -c user.name=t -c user.email=t@t commit -q -m init
+if (cd "$guard_repo" && bash -c "$guard" >/dev/null 2>&1); then got=0; else got=1; fi
+check "the module-file guard passes a clean checkout" "$got" 0
+echo sum >"$guard_repo/test/load/go.sum"
+if (cd "$guard_repo" && bash -c "$guard" >/dev/null 2>&1); then got=0; else got=1; fi
+check "the module-file guard fails on an untracked go.sum below test/load" "$got" 1
+rm -rf "$guard_repo"
 
 # The printed cosign commands: every index recursively, one attestation per image and platform, both blobs.
 echo sums >"$dry_dir/SHA256SUMS"
