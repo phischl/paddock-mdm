@@ -577,7 +577,7 @@
       "escrow_destroyed": "The escrowed disk keys of {hostname} were destroyed and its Destroy was issued",
       "escrow_refused_destroyed": "A disk key of {target} was not escrowed: a Destroy of the device is issued",
       "revocation_confirmed": "The device {target} confirmed that its disk keyslots are erased",
-      "revocation_refused": "The device {target} refused a revocation ({reason})",
+      "revocation_refused": "{reason, select, no_self_lock_token {The dead man's switch period ended on {target}, but the device holds no self-lock token; nothing was locked.} other {The device {target} refused a revocation ({reason})}}",
       "presumed_self_locked": "The device {target} has not reached Paddock for longer than the dead man's switch period and presumably locked itself",
       "install_now_requested": "{actor} asked {target} to install {packages} now",
       "diagnostics_requested": "{actor} asked {target} for a diagnostics bundle",

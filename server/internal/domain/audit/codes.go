@@ -1438,7 +1438,7 @@ var registry = map[Code]Definition{
 		Description: "paddock-revoke on a device refused a revocation token; no session and no keyslot was touched (actor: the device).",
 		Params:      deviceEventParams,
 		Outcomes:    []Outcome{OutcomeSuccess},
-		Note:        "reason is disabled, trust_missing, signature, malformed, wrong_device, expired, not_yet_valid, already_executed, rate_limited, period_not_reached, test_target_present, not_encrypted, not_enrolled, not_installed or internal_error.",
+		Note:        "reason is disabled, trust_missing, signature, malformed, wrong_device, expired, not_yet_valid, already_executed, rate_limited, period_not_reached, test_target_present, not_encrypted, not_enrolled, not_installed, no_self_lock_token or internal_error. no_self_lock_token: the dead man's switch period ended but the device holds no self-lock token (disarmed while the applied bundle still enables the switch, or the token was lost); no revocation token existed and nothing was locked.",
 	},
 	CodeSettingsDMSChanged: {
 		Code: CodeSettingsDMSChanged, Emitted: true,
