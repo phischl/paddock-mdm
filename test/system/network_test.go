@@ -470,7 +470,12 @@ echo "$ap"
 		t.Errorf("the deleted profile left its netplan copy: %v", left)
 	}
 	// Decision 109 point 5: the user's identity is never in the agent's log.
-	if n := strings.Count(g.MustRoot("journalctl -u paddock-supervisor --since @"+strconv.FormatInt(caseAt, 10)+" --no-pager -o cat"), "gate-user"); n != 0 {
+	// The journal of a case that stopped and started the supervisor is never empty; empty means it was not read.
+	agentLog := g.MustRoot("journalctl -u paddock-supervisor --since @" + strconv.FormatInt(caseAt, 10) + " --no-pager -o cat")
+	if strings.TrimSpace(agentLog) == "" {
+		t.Errorf("the agent's journal since the case started is empty; the identity check saw nothing")
+	}
+	if n := strings.Count(agentLog, "gate-user"); n != 0 {
 		t.Errorf("the agent's journal names the user's identity %d times since the case started", n)
 	}
 
