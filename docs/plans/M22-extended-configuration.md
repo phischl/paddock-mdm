@@ -3386,14 +3386,14 @@ of a `wpa_eap` profile is the value of `802-1x.identity` that a user set on the 
      VPN connection the copy holds the device's private key of that moment; VPN access is ended on the server side
      in every case. To remove it by hand: delete that file,
      `/run/NetworkManager/system-connections/netplan-NM-<uuid>.nmconnection` and
-     `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection` (a VPN connection has the first
-     form, a Wi-Fi connection the second), then run `nmcli connection reload`."
+     `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection` (whichever exist; expected: the
+     first for a VPN connection, the second for a Wi-Fi connection), then run `nmcli connection reload`."
 
 112. **What replaces the limit of decision 106.** With PDK-1443 merged, the runbook section "WPA-Enterprise: the
      user's identity" reads: the user sets their user name once; the agent keeps it, and the connection keeps
      following the profile. The residual-risk entry of decision 106 point 3
      (`docs/compliance/residual-risks.md`) is reduced to decision 111 and to
-     distributions whose NetworkManager stores an edited connection elsewhere than fact 2 (not supported, not
+     distributions whose NetworkManager stores an edited connection elsewhere than decision 126 (not supported, not
      measured). The operator's manual remedy is removed from the runbook.
 
 ### Interfaces (binding)
@@ -3493,7 +3493,7 @@ exported definition for both is part of PDK-1446.
   netplan copy is not at the paths of decision 126 on a test VM, or comes back after the reload. (4) The take-back needs
   a `netplan` command, a new method on `System` or a change in `network_guard.go` beyond reading the moved state.
   In each case: report to the architect, change no expectation.
-- **§12 (risks and open points).** (12) The agent removes two files that NetworkManager's netplan integration
+- **§12 (risks and open points).** (12) The agent removes the files of decision 126, which NetworkManager's netplan integration
   wrote; a later Ubuntu release that changes their names makes the detection miss and the limit of decision 106
   returns silently — the gate case on every supported release is the detector. (13) **Residual risk of 0.1.0-alpha.13
   (decision 111, main §M77):** a netplan copy made by an edit after the agent's last pass and before a removal —
