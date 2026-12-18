@@ -264,8 +264,10 @@ removed keeps NetworkManager's netplan copy (`/etc/netplan/90-NM-<uuid>.yaml`) o
 mode `reset`: at that moment no Paddock keyfile names the connection, so the removal does not know it. The window is
 one drift interval before the removal starts, plus the time the removal itself takes until it has sent its report (up
 to 30 minutes when the server cannot be reached). For a VPN connection the copy holds the device's private key of that
-moment; VPN access is ended on the server side in every case. To remove it by hand: delete that file and
-`/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection`, then run `nmcli connection reload`.
+moment; VPN access is ended on the server side in every case. To remove it by hand: delete that file,
+`/run/NetworkManager/system-connections/netplan-NM-<uuid>.nmconnection` and
+`/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection` (whichever exist; expected: the first for a
+VPN connection, the second for a Wi-Fi connection), then run `nmcli connection reload`.
 
 ## Wi-Fi lab checklist
 

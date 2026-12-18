@@ -666,9 +666,15 @@ func (g *netGate) editVPN(t *testing.T, p *wgProfile, uuid string) {
 	t.Helper()
 	yaml := netplanDir + "/90-NM-" + uuid + ".yaml"
 	g.MustRoot("nmcli connection modify " + shellQuote(p.connection()) + " ipv4.dns 192.0.2.53")
+	t.Logf("%s: the edit deleted Paddock's keyfile of %s: %v", g.Name, p.connection(), !g.exists(p.keyfile()))
+	t.Logf("%s: files naming %s after the edit:\n%s", g.Name, uuid,
+		g.MustRoot("find "+netplanDir+" "+nmRunDir+" -name '*"+uuid+"*' 2>/dev/null || true"))
 	file := g.MustRoot("nmcli -t -f UUID,FILENAME connection show | sed -n 's/^" + uuid + ":\\(.*\\)$/\\1/p'")
-	if !g.exists(yaml) || !strings.HasPrefix(file, nmRunDir+"/netplan-NM-"+uuid+"-") {
-		t.Fatalf("stop condition (PDK-1444, Amendment 2026-12-17 e, fact 2): the edit did not move %s to NetworkManager's netplan copy "+
+	// Either /run form of plan M22 decision 126; the name found is logged above for the result document.
+	run := nmRunDir + "/netplan-NM-" + uuid
+	moved := file == run+".nmconnection" || (strings.HasPrefix(file, run+"-") && strings.HasSuffix(file, ".nmconnection"))
+	if !g.exists(yaml) || !moved {
+		t.Fatalf("stop condition (PDK-1444, plan M22 decision 126): the edit did not move %s to NetworkManager's netplan copy "+
 			"(%s exists: %v, FILENAME %q); report to the architect", p.connection(), yaml, g.exists(yaml), file)
 	}
 	// The key is compared on the VM, so it never reaches the test log.

@@ -330,11 +330,12 @@ func (h *Helper) managedFiles(ctx context.Context) string {
 }
 
 // Where Ubuntu's netplan integration keeps a connection that a user edited through NetworkManager (plan M22 decision
-// 106a point 1). agent/internal/reconcile has its own unexported copy on purpose (plan M22, interfaces of decisions
-// 106a and 106b, point 4).
+// 106a point 1, decision 126). agent/internal/reconcile has its own unexported copy on purpose (plan M22, interfaces
+// of decisions 106a and 106b, point 4).
 const (
-	netplanDir    = "/etc/netplan"                           // file: 90-NM-<uuid>.yaml
-	netplanRunDir = "/run/NetworkManager/system-connections" // files: netplan-NM-<uuid>-*.nmconnection
+	netplanDir = "/etc/netplan" // file: 90-NM-<uuid>.yaml
+	// files: netplan-NM-<uuid>.nmconnection and netplan-NM-<uuid>-*.nmconnection, whichever exist
+	netplanRunDir = "/run/NetworkManager/system-connections"
 )
 
 // paddockNetwork is what the helper finds of Paddock's network on the device: the keyfiles paddock-*.nmconnection
@@ -439,7 +440,10 @@ func (h *Helper) removeNetplanCopies(ctx context.Context, uuids []string) (remov
 	for _, u := range valid {
 		remove(netplanDir + "/90-NM-" + u + ".yaml")
 		for _, e := range entries {
-			if name := e.Name(); strings.HasPrefix(name, "netplan-NM-"+u+"-") && strings.HasSuffix(name, ".nmconnection") {
+			// Both forms for every type (plan M22 decision 126): which type gets which form is not measured on the
+			// supported releases; a name such as netplan-NM-<uuid>.nmconnection.bak is not part of the copy.
+			if name := e.Name(); name == "netplan-NM-"+u+".nmconnection" ||
+				(strings.HasPrefix(name, "netplan-NM-"+u+"-") && strings.HasSuffix(name, ".nmconnection")) {
 				remove(netplanRunDir + "/" + name)
 			}
 		}

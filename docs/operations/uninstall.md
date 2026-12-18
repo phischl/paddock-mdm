@@ -51,14 +51,15 @@ these steps in order; a failed step never stops the following ones and is report
 | `tpm` | skipped (`tpm: not_requested`) | With `clear_tpm` only (see below). |
 
 Directly before the report the helper removes NetworkManager's own copy of every Paddock VPN connection that a user
-edited through NetworkManager (`/etc/netplan/90-NM-<uuid>.yaml` and
-`/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection`), so that NetworkManager uses Paddock's
-keyfile again, sets every Paddock WireGuard keyfile that connects by itself to `autoconnect=false` and takes Paddock's
-active VPN connections down; Wi-Fi connections are not touched before the report in either mode. Then it sends the
-events left in the agent's spool and `agent.uninstalled` with the outcome of every step (`completed` when every step
-is `done` or `skipped`, else `partial`), retrying for up to 30 minutes. Delivered or not, it then runs the step
-`network_profiles` (plan M22 decision 100), removes `/var/lib/paddock/` and `/etc/paddock/`, logs a summary to the
-journal (`journalctl -u paddock-uninstall`) and writes `/root/paddock-uninstall/result.json` (0600).
+edited through NetworkManager (`/etc/netplan/90-NM-<uuid>.yaml` and the files
+`/run/NetworkManager/system-connections/netplan-NM-<uuid>.nmconnection` and
+`/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection`, whichever exist), so that NetworkManager
+uses Paddock's keyfile again, sets every Paddock WireGuard keyfile that connects by itself to `autoconnect=false` and
+takes Paddock's active VPN connections down; Wi-Fi connections are not touched before the report in either mode. Then
+it sends the events left in the agent's spool and `agent.uninstalled` with the outcome of every step (`completed` when
+every step is `done` or `skipped`, else `partial`), retrying for up to 30 minutes. Delivered or not, it then runs the
+step `network_profiles` (plan M22 decision 100), removes `/var/lib/paddock/` and `/etc/paddock/`, logs a summary to
+the journal (`journalctl -u paddock-uninstall`) and writes `/root/paddock-uninstall/result.json` (0600).
 
 | Step after the report | `leave` | `reset` |
 | --- | --- | --- |
@@ -77,10 +78,11 @@ removed keeps NetworkManager's netplan copy (`/etc/netplan/90-NM-<uuid>.yaml`) o
 mode `reset`: at that moment no Paddock keyfile names the connection, so the removal does not know it. The window is
 one drift interval before the removal starts, plus the time the removal itself takes until it has sent its report (up
 to 30 minutes when the server cannot be reached). For a VPN connection the copy holds the device's private key of that
-moment; VPN access is ended on the server side in every case. To remove it by hand: delete that file and
-`/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection`, then run `nmcli connection reload`. A
-`reset` is therefore not complete in that window; see RR-173 in
-[residual-risks.md](../compliance/residual-risks.md).
+moment; VPN access is ended on the server side in every case. To remove it by hand: delete that file,
+`/run/NetworkManager/system-connections/netplan-NM-<uuid>.nmconnection` and
+`/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection` (whichever exist; expected: the first for a
+VPN connection, the second for a Wi-Fi connection), then run `nmcli connection reload`. A `reset` is therefore not
+complete in that window; see RR-173 in [residual-risks.md](../compliance/residual-risks.md).
 
 What stays in both modes: every local account other than the removed managed administrator, every home directory,
 `/srv`, the disk encryption with its PIN and recovery key, the break-glass accounts' sudo rights, and the escrowed

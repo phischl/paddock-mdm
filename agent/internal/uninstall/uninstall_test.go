@@ -1039,15 +1039,25 @@ func TestNetworkProfilesBeforeReportDetails(t *testing.T) {
 	}
 }
 
-// netplanCopy returns the two files of the netplan copy of the connection u (plan M22 decision 106a point 1).
+// netplanCopy returns the files of the netplan copy of the connection u (plan M22 decisions 106a point 1 and 126): the
+// YAML and the /run file in the form expected for the type — with the SSID after the UUID for the Paddock Wi-Fi
+// connection, nothing after it for the WireGuard ones, and both forms for the foreign connection.
 func netplanCopy(u string) []string {
-	return []string{"/etc/netplan/90-NM-" + u + ".yaml", "/run/NetworkManager/system-connections/netplan-NM-" + u + "-x.nmconnection"}
+	run := "/run/NetworkManager/system-connections/netplan-NM-" + u
+	files := []string{"/etc/netplan/90-NM-" + u + ".yaml"}
+	switch u {
+	case netWiFiUUID:
+		return append(files, run+"-office.nmconnection")
+	case netOtherUUID:
+		return append(files, run+".nmconnection", run+"-home.nmconnection")
+	}
+	return append(files, run+".nmconnection")
 }
 
-// withNetplanCopies gives the world's Paddock VPN, Paddock Wi-Fi and foreign connection the netplan copy a user's edit
-// through NetworkManager leaves (Amendment 2026-12-17 e, fact 2), plus a netplan file of the device's own.
+// withNetplanCopies gives the world's Paddock VPN connections, Paddock Wi-Fi and foreign connection the netplan copy a
+// user's edit through NetworkManager leaves (Amendment 2026-12-17 e, fact 2), plus a netplan file of the device's own.
 func (w *world) withNetplanCopies() {
-	for _, u := range []string{netVPNUUID, netWiFiUUID, netOtherUUID} {
+	for _, u := range []string{netVPNUUID, netIdleUUID, netWiFiUUID, netOtherUUID} {
 		for _, f := range netplanCopy(u) {
 			w.write(f, "copy of "+u+"\n")
 		}
@@ -1086,12 +1096,28 @@ func (w *world) files() []string {
 // TestNetplanCopiesBeforeReport (plan M22 decisions 106a point 2 and 106b, unit tests 1, 2 and 5 of Amendment
 // 2026-12-17 e): in both modes the netplan copy of the Paddock VPN connection is gone when the report is sent, the copy
 // of the Paddock Wi-Fi connection is still there, and the network calls before it are one reload, the active list and
-// the down. A copy alone, without a keyfile to rewrite, still makes the helper reload.
+// the down; at the reload the copy is gone and the keyfile already rewritten. A copy alone, without a keyfile to
+// rewrite, still makes the helper reload.
 func TestNetplanCopiesBeforeReport(t *testing.T) {
 	for _, mode := range []string{"leave", "reset"} {
 		w := newWorld(t)
 		w.withNetwork()
 		w.withNetplanCopies()
+		reloaded := false
+		w.onRun = func(line string) {
+			if line != "nmcli connection reload" || reloaded {
+				return
+			}
+			reloaded = true
+			for _, f := range netplanCopy(netVPNUUID) {
+				if w.exists(f) {
+					t.Errorf("%s: %s still there at the reload", mode, f)
+				}
+			}
+			if !strings.Contains(w.read(netDir+"paddock-vpn.nmconnection"), "\nautoconnect=false\n") {
+				t.Errorf("%s: keyfile not rewritten at the reload", mode)
+			}
+		}
 		h := w.helper()
 		var before []string
 		send := h.Send
@@ -1261,7 +1287,8 @@ func TestNetplanCopiesNonCanonicalUUID(t *testing.T) {
 	setup := func(bad bool) *world {
 		w := newWorld(t)
 		w.withNetplanCopies()
-		for _, f := range []string{"/etc/netplan/x.yaml", "/etc/netplan/90-NM-*.yaml", "/x.yaml", "/run/NetworkManager/system-connections/netplan-NM-*-x.nmconnection"} {
+		for _, f := range []string{"/etc/netplan/x.yaml", "/etc/netplan/90-NM-*.yaml", "/x.yaml", "/run/NetworkManager/system-connections/netplan-NM-*-x.nmconnection",
+			"/run/NetworkManager/system-connections/netplan-NM-*.nmconnection"} {
 			w.write(f, "bait\n")
 		}
 		if bad {
@@ -1281,5 +1308,45 @@ func TestNetplanCopiesNonCanonicalUUID(t *testing.T) {
 	}
 	if s := w.summary(); s.Steps[StepNetwork] != "done" {
 		t.Fatalf("summary %v", s.Steps)
+	}
+}
+
+// TestNetplanCopiesRunNameForms (plan M22 decision 126): a WireGuard connection whose copy has a /run file of each form
+// loses both before the report already, in both modes; a file whose name only looks like the copy's stays byte for
+// byte, and the step is done.
+func TestNetplanCopiesRunNameForms(t *testing.T) {
+	run := "/run/NetworkManager/system-connections/netplan-NM-" + netVPNUUID
+	both := append(netplanCopy(netVPNUUID), run+"-x.nmconnection")
+	lookalikes := []string{run + ".nmconnection.bak", run + "x.nmconnection"}
+	for _, mode := range []string{"leave", "reset"} {
+		w := newWorld(t)
+		w.withNetwork()
+		for _, f := range append(slices.Clone(both), lookalikes...) {
+			w.write(f, "file "+f+"\n")
+		}
+		h := w.helper()
+		send := h.Send
+		h.Send = func(ctx context.Context, events []protocol.Event) error {
+			for _, f := range both {
+				if w.exists(f) {
+					t.Errorf("%s: %s still there at the report", mode, f)
+				}
+			}
+			return send(ctx, events)
+		}
+		h.Execute(context.Background(), Plan{CommandID: "c1", Mode: mode, DeviceID: "d1", EventSeqBase: 5})
+		for _, f := range both {
+			if w.exists(f) {
+				t.Fatalf("%s: %s left", mode, f)
+			}
+		}
+		for _, f := range lookalikes {
+			if !w.exists(f) || w.read(f) != "file "+f+"\n" {
+				t.Fatalf("%s: %s changed", mode, f)
+			}
+		}
+		if s := w.summary(); s.Steps[StepNetwork] != "done" {
+			t.Fatalf("%s: summary %v", mode, s.Steps)
+		}
 	}
 }
