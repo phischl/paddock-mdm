@@ -577,7 +577,7 @@ defineExpose({ reload: load })
         />
       </template>
       <template #no-data>
-        <span v-if="!empty">{{ t('common.empty') }}</span>
+        <span v-if="!empty && !error">{{ t('common.empty') }}</span>
       </template>
       <template
         v-for="name in cellSlots"

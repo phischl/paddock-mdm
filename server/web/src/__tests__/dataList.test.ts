@@ -289,6 +289,14 @@ describe('DataList', () => {
     const fetch = vi.fn(() => Promise.reject(new ListError('forbidden')))
     const { w } = await mountList('/list', fetch)
     expect(w.find('p[role="alert"]').text()).toBe('You are not allowed to do this.')
+    expect(w.text()).not.toContain('Nothing here yet.')
+  })
+
+  it('still shows the plain no-data text when a request succeeds without items', async () => {
+    const fetch = vi.fn((p: ListParams) => Promise.resolve(pageOf(p, 0)))
+    const { w } = await mountList('/list', fetch)
+    expect(w.find('p[role="alert"]').exists()).toBe(false)
+    expect(w.text()).toContain('Nothing here yet.')
   })
 
   it('marks the table busy and names the loading bar while a request runs', async () => {
