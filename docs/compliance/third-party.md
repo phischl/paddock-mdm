@@ -125,6 +125,7 @@ Icons the plan names by their former Lucide name: `building-2` → `building-com
 | Go (`golang` image) | build | BSD-3-Clause |
 | Node.js (`node` image) | portal build and tests | MIT |
 | golangci-lint | lint | GPL-3.0 (tool output only, nothing of it is linked) |
+| ShellCheck (`koalaman/shellcheck` image) | shell script lint | GPL-3.0 (tool output only, nothing of it is linked) |
 | govulncheck | vulnerability check | BSD-3-Clause |
 | go-licenses | license gate | Apache-2.0 |
 | license-checker-rseidelsohn | license gate (npm dev dependency) | BSD-3-Clause |

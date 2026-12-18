@@ -3,34 +3,27 @@ package compiler
 import (
 	"unicode/utf8"
 
-	"github.com/phischl/paddock-mdm/pkg/policy"
 	"github.com/phischl/paddock-mdm/server/internal/domain/managedconfig"
 )
 
-// gateFiles is managedconfig.GateFiles with one agent_too_old warning for each file it leaves out.
-func gateFiles(e managedconfig.Effective, agent string) (managedconfig.Effective, []compileWarning) {
-	e, omitted := managedconfig.GateFiles(e, agent)
-	warnings := make([]compileWarning, 0, len(omitted))
-	for _, f := range omitted {
+// deliverable is managedconfig.Deliverable with its warnings in the order of its steps: one agent_too_old per gated
+// file, one trigger_refused per left-out trigger (plan M22 decision 123) and one unit_refused per left-out unit (plan
+// M22 decision 72).
+func deliverable(e managedconfig.Effective, agent string) (managedconfig.Effective, []compileWarning) {
+	e, o := managedconfig.Deliverable(e, agent)
+	warnings := make([]compileWarning, 0, len(o.TooOld)+len(o.Triggers)+len(o.Units))
+	for _, f := range o.TooOld {
 		warnings = append(warnings, compileWarning{code: WarningAgentTooOld,
 			params: map[string]any{"resource": warningResource("file:" + f.Path), "required_version": managedconfig.TriggerAgent}})
 	}
-	return e, warnings
-}
-
-// refuseUnits leaves out the managed units that fail policy.ValidateManagedUnit, with one unit_refused warning each: a
-// unit stored before the check became stricter never reaches an agent, which would refuse it (plan M22 decision 72).
-func refuseUnits(e managedconfig.Effective) (managedconfig.Effective, []compileWarning) {
-	var warnings []compileWarning
-	kept := make([]managedconfig.Unit, 0, len(e.Units))
-	for _, u := range e.Units {
-		if policy.ValidateManagedUnit(u.Unit) != nil {
-			warnings = append(warnings, compileWarning{code: WarningUnitRefused, params: map[string]any{"unit": warningResource(u.Unit)}})
-			continue
-		}
-		kept = append(kept, u)
+	for _, t := range o.Triggers {
+		warnings = append(warnings, compileWarning{code: WarningTriggerRefused, params: map[string]any{
+			"resource": cutWarningValue("file:"+t.Path, maxWarningTriggerResource),
+			"trigger":  cutWarningValue(t.Trigger, maxWarningTrigger)}})
 	}
-	e.Units = kept
+	for _, u := range o.Units {
+		warnings = append(warnings, compileWarning{code: WarningUnitRefused, params: map[string]any{"unit": warningResource(u.Unit)}})
+	}
 	return e, warnings
 }
 
@@ -38,14 +31,26 @@ func refuseUnits(e managedconfig.Effective) (managedconfig.Effective, []compileW
 // JSON, and JSON may escape a byte of a path as six.
 const maxWarningResource = 150
 
+// maxWarningTriggerResource and maxWarningTrigger bound the two free values of a trigger_refused warning, smaller than
+// maxWarningResource because both share the 1024 bytes of compile_warning.params (plan M22 decision 123).
+const (
+	maxWarningTriggerResource = 100
+	maxWarningTrigger         = 64
+)
+
 // warningResource is id cut to maxWarningResource bytes at a rune boundary, with "..." when cut.
 func warningResource(id string) string {
-	if len(id) <= maxWarningResource {
-		return id
+	return cutWarningValue(id, maxWarningResource)
+}
+
+// cutWarningValue is s cut to max bytes at a rune boundary, with "..." when cut.
+func cutWarningValue(s string, max int) string {
+	if len(s) <= max {
+		return s
 	}
-	cut := maxWarningResource - 3
-	for cut > 0 && !utf8.RuneStart(id[cut]) {
+	cut := max - 3
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return id[:cut] + "..."
+	return s[:cut] + "..."
 }

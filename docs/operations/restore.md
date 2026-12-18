@@ -26,7 +26,10 @@ The backup alerts of `docs/operations/monitoring.md` land here or in `docs/opera
    key's (a set made with another key is refused, naming both); its schema versions are not newer than this bundle's
    (restore with the bundle of the set's version or newer). With `--at` these are the schema versions in force at
    that point, from the manifest's schema history, so a point before an upgrade can be restored with the earlier
-   release's bundle; a point earlier than that history is refused, because its schema is unknown. Both schema checks
+   release's bundle; a point earlier than that history is refused, because its schema is unknown. A set written before
+   0.1.0-alpha.12 has no history: with this bundle it can be restored to a point in time only from its manifest's
+   `generated_at` on; an earlier point needs the bundle of the release that wrote the set, and the newest point
+   (without `--at`) is unaffected. Both schema checks
    apply to every component, including a restore with `--only openbao` or `--only fleet`: the schema version is the
    only record of the release that ran at that point, and the OpenBao snapshot and the Fleet dump belong to that
    release. Both databases, the OpenBao snapshot and the Fleet dump the run needs exist at or before `--at`; `--at`
