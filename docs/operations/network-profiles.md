@@ -254,6 +254,19 @@ the server cannot be reached), so a device whose network is a Paddock Wi-Fi prof
   NetworkManager connections of the device from then on (their passphrases stay readable for root, as before);
 - `reset`: every Paddock keyfile and CA certificate is removed and the trust store rebuilt.
 
+A connection a user edited through NetworkManager lives on in NetworkManager's netplan copy (see "WPA-Enterprise: the
+user's identity"). The removal also removes that copy: of an edited VPN connection in both modes (first directly
+before the report, so the VPN goes down from Paddock's keyfile, then again after it), of an edited Wi-Fi connection
+in `reset` only and only after the report; in `leave` an edited Wi-Fi connection stays like the others.
+
+A Paddock connection that a user edits through NetworkManager after the agent's last pass and before Paddock is
+removed keeps NetworkManager's netplan copy (`/etc/netplan/90-NM-<uuid>.yaml`) on the device, in mode `leave` and in
+mode `reset`: at that moment no Paddock keyfile names the connection, so the removal does not know it. The window is
+one drift interval before the removal starts, plus the time the removal itself takes until it has sent its report (up
+to 30 minutes when the server cannot be reached). For a VPN connection the copy holds the device's private key of that
+moment; VPN access is ended on the server side in every case. To remove it by hand: delete that file and
+`/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection`, then run `nmcli connection reload`.
+
 ## Wi-Fi lab checklist
 
 The system gate associates with a simulated access point (mac80211_hwsim and hostapd); a real access point and RADIUS

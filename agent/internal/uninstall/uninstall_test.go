@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -1035,5 +1036,250 @@ func TestNetworkProfilesBeforeReportDetails(t *testing.T) {
 	}
 	if sum := w.summary(); !strings.HasPrefix(sum.Steps[StepNetwork], "failed:") || sum.Outcome != protocol.UninstallPartial || s.Outcome != protocol.UninstallPartial {
 		t.Fatalf("summary %+v", sum)
+	}
+}
+
+// netplanCopy returns the two files of the netplan copy of the connection u (plan M22 decision 106a point 1).
+func netplanCopy(u string) []string {
+	return []string{"/etc/netplan/90-NM-" + u + ".yaml", "/run/NetworkManager/system-connections/netplan-NM-" + u + "-x.nmconnection"}
+}
+
+// withNetplanCopies gives the world's Paddock VPN, Paddock Wi-Fi and foreign connection the netplan copy a user's edit
+// through NetworkManager leaves (Amendment 2026-12-17 e, fact 2), plus a netplan file of the device's own.
+func (w *world) withNetplanCopies() {
+	for _, u := range []string{netVPNUUID, netWiFiUUID, netOtherUUID} {
+		for _, f := range netplanCopy(u) {
+			w.write(f, "copy of "+u+"\n")
+		}
+	}
+	w.write("/etc/netplan/01-own.yaml", "network: {}\n")
+}
+
+// filesNaming lists the files below the netplan directory, NetworkManager's /run connections and its keyfile directory
+// whose name or content names the UUID u.
+func (w *world) filesNaming(u string) []string {
+	var found []string
+	for _, dir := range []string{"/etc/netplan", "/run/NetworkManager/system-connections", netDir} {
+		entries, _ := os.ReadDir(filepath.Join(w.root, dir))
+		for _, e := range entries {
+			data, _ := os.ReadFile(filepath.Join(w.root, dir, e.Name()))
+			if strings.Contains(e.Name(), u) || strings.Contains(string(data), "uuid="+u) {
+				found = append(found, filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	return found
+}
+
+// files lists every file below the world's root, relative to it.
+func (w *world) files() []string {
+	var all []string
+	_ = filepath.WalkDir(w.root, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			all = append(all, strings.TrimPrefix(p, w.root))
+		}
+		return nil
+	})
+	return all
+}
+
+// TestNetplanCopiesBeforeReport (plan M22 decisions 106a point 2 and 106b, unit tests 1, 2 and 5 of Amendment
+// 2026-12-17 e): in both modes the netplan copy of the Paddock VPN connection is gone when the report is sent, the copy
+// of the Paddock Wi-Fi connection is still there, and the network calls before it are one reload, the active list and
+// the down. A copy alone, without a keyfile to rewrite, still makes the helper reload.
+func TestNetplanCopiesBeforeReport(t *testing.T) {
+	for _, mode := range []string{"leave", "reset"} {
+		w := newWorld(t)
+		w.withNetwork()
+		w.withNetplanCopies()
+		h := w.helper()
+		var before []string
+		send := h.Send
+		h.Send = func(ctx context.Context, events []protocol.Event) error {
+			before = slices.Clone(w.calls)
+			for _, f := range netplanCopy(netVPNUUID) {
+				if w.exists(f) {
+					t.Errorf("%s: %s still there at the report", mode, f)
+				}
+			}
+			for _, f := range netplanCopy(netWiFiUUID) {
+				if !w.exists(f) {
+					t.Errorf("%s: %s gone before the report", mode, f)
+				}
+			}
+			return send(ctx, events)
+		}
+		h.Execute(context.Background(), Plan{CommandID: "c1", Mode: mode, DeviceID: "d1", EventSeqBase: 5})
+		var net []string
+		for _, c := range before {
+			if strings.HasPrefix(c, "nmcli") {
+				net = append(net, c)
+			}
+		}
+		if !slices.Equal(net, []string{"nmcli connection reload", "nmcli -t -f UUID connection show --active", "nmcli connection down uuid " + netVPNUUID}) {
+			t.Fatalf("%s: network calls before the report %v", mode, net)
+		}
+	}
+
+	w := newWorld(t)
+	w.write(netDir+"paddock-vpn.nmconnection", reconcile.ManagedHeader+"[connection]\nid=paddock-vpn\nuuid="+netVPNUUID+"\ntype=wireguard\nautoconnect=false\n")
+	w.write(netplanCopy(netVPNUUID)[0], "copy\n")
+	h := w.helper()
+	send := h.Send
+	var calls []string
+	h.Send = func(ctx context.Context, events []protocol.Event) error {
+		calls = slices.Clone(w.calls)
+		return send(ctx, events)
+	}
+	h.Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1", EventSeqBase: 5})
+	if n := slices.Index(calls, "nmcli connection reload"); n < 0 || slices.Contains(calls[n+1:], "nmcli connection reload") {
+		t.Fatalf("want one reload before the report for a removed copy: %v", calls)
+	}
+}
+
+// TestNetplanCopiesAfterReport (decisions 106a point 3 and 106b, unit test 3): after the helper no file of the Paddock
+// VPN connection is left in either mode; mode leave keeps the copy of the Paddock Wi-Fi connection byte for byte, mode
+// reset removes it; the foreign connection's copy and the device's own netplan file stay byte for byte in both.
+func TestNetplanCopiesAfterReport(t *testing.T) {
+	for _, mode := range []string{"leave", "reset"} {
+		w := newWorld(t)
+		w.withNetwork()
+		w.withNetplanCopies()
+		kept := map[string]string{"/etc/netplan/01-own.yaml": w.read("/etc/netplan/01-own.yaml")}
+		keptUUIDs := []string{netOtherUUID}
+		if mode == "leave" {
+			keptUUIDs = append(keptUUIDs, netWiFiUUID)
+		}
+		for _, u := range keptUUIDs {
+			for _, f := range netplanCopy(u) {
+				kept[f] = w.read(f)
+			}
+		}
+		w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: mode, DeviceID: "d1", EventSeqBase: 5})
+		if left := w.filesNaming(netVPNUUID); len(left) > 0 {
+			t.Fatalf("%s: files of the VPN connection left %v", mode, left)
+		}
+		if left := w.filesNaming(netWiFiUUID); mode == "reset" && len(left) > 0 {
+			t.Fatalf("reset: files of the Wi-Fi connection left %v", left)
+		}
+		for f, data := range kept {
+			if !w.exists(f) || w.read(f) != data {
+				t.Fatalf("%s: %s changed", mode, f)
+			}
+		}
+		if s := w.summary(); s.Steps[StepNetwork] != "done" {
+			t.Fatalf("%s: summary %v", mode, s.Steps)
+		}
+	}
+}
+
+// TestNetplanCopiesFailures (decision 106a point 4, unit test 4): a copy file that cannot be removed does not prevent
+// the down or the report and makes the step failed and the outcome partial; a /run directory that cannot be listed is
+// a failure, and the YAML file is still removed.
+func TestNetplanCopiesFailures(t *testing.T) {
+	w := newWorld(t)
+	w.withNetwork()
+	w.write("/run/NetworkManager/system-connections", "not a directory")
+	w.write(netplanCopy(netVPNUUID)[0], "copy\n")
+	w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1", EventSeqBase: 5})
+	if sum := w.summary(); !strings.HasPrefix(sum.Steps[StepNetwork], "failed:") || sum.Outcome != protocol.UninstallPartial {
+		t.Fatalf("unlistable /run directory: summary %+v", sum)
+	}
+	if w.exists(netplanCopy(netVPNUUID)[0]) {
+		t.Fatal("unlistable /run directory: the YAML file was not removed")
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root removes from a read-only directory; the failing removal needs an unprivileged run")
+	}
+	w = newWorld(t)
+	w.withNetwork()
+	w.withNetplanCopies()
+	dir := filepath.Join(w.root, "/etc/netplan")
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	s := w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1", EventSeqBase: 5})
+	if !w.called("nmcli connection down uuid "+netVPNUUID) || len(w.sent) == 0 {
+		t.Fatalf("no down or no report: %v", w.calls)
+	}
+	if sum := w.summary(); !strings.HasPrefix(sum.Steps[StepNetwork], "failed:") || sum.Outcome != protocol.UninstallPartial || s.Outcome != protocol.UninstallPartial {
+		t.Fatalf("summary %+v", sum)
+	}
+}
+
+// TestNetplanCopiesReportWindow (decision 106a points 3 and 6): a copy that appears during the report while Paddock's
+// keyfile is still there is removed after the report in both modes; an edit during the report window that deletes
+// Paddock's keyfile leaves a connection the helper does not know, and its copy stays (the documented limit, PDK-1446).
+func TestNetplanCopiesReportWindow(t *testing.T) {
+	for _, mode := range []string{"leave", "reset"} {
+		w := newWorld(t)
+		w.withNetwork()
+		w.withNetplanCopies()
+		h := w.helper()
+		send := h.Send
+		h.Send = func(ctx context.Context, events []protocol.Event) error {
+			for _, f := range netplanCopy(netVPNUUID) {
+				w.write(f, "copy again\n")
+			}
+			return send(ctx, events)
+		}
+		h.Execute(context.Background(), Plan{CommandID: "c1", Mode: mode, DeviceID: "d1", EventSeqBase: 5})
+		if left := w.filesNaming(netVPNUUID); len(left) > 0 {
+			t.Fatalf("%s: retry left %v", mode, left)
+		}
+
+		w = newWorld(t)
+		w.withNetwork()
+		h = w.helper()
+		send = h.Send
+		h.Send = func(ctx context.Context, events []protocol.Event) error {
+			if err := os.Remove(filepath.Join(w.root, netDir, "paddock-vpn.nmconnection")); err != nil {
+				t.Error(err)
+			}
+			for _, f := range netplanCopy(netVPNUUID) {
+				w.write(f, "edited\n")
+			}
+			return send(ctx, events)
+		}
+		h.Execute(context.Background(), Plan{CommandID: "c1", Mode: mode, DeviceID: "d1", EventSeqBase: 5})
+		for _, f := range netplanCopy(netVPNUUID) {
+			if !w.exists(f) || w.read(f) != "edited\n" {
+				t.Fatalf("%s: %s of an unknown connection changed", mode, f)
+			}
+		}
+		if s := w.summary(); s.Steps[StepNetwork] != "done" {
+			t.Fatalf("%s: summary %v", mode, s.Steps)
+		}
+	}
+}
+
+// TestNetplanCopiesNonCanonicalUUID (decision 106b, interface point 1, unit test 6): a Paddock Wi-Fi keyfile whose
+// uuid= value is a path or a pattern removes nothing but itself in mode reset, and the step is done.
+func TestNetplanCopiesNonCanonicalUUID(t *testing.T) {
+	setup := func(bad bool) *world {
+		w := newWorld(t)
+		w.withNetplanCopies()
+		for _, f := range []string{"/etc/netplan/x.yaml", "/etc/netplan/90-NM-*.yaml", "/x.yaml", "/run/NetworkManager/system-connections/netplan-NM-*-x.nmconnection"} {
+			w.write(f, "bait\n")
+		}
+		if bad {
+			h := reconcile.ManagedHeader
+			w.write(netDir+"paddock-a.nmconnection", h+"[connection]\nid=paddock-a\nuuid=../../x\ntype=wifi\n")
+			w.write(netDir+"paddock-b.nmconnection", h+"[connection]\nid=paddock-b\nuuid=*\ntype=wifi\n")
+		}
+		w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: "reset", DeviceID: "d1", EventSeqBase: 5})
+		return w
+	}
+	w, base := setup(true), setup(false)
+	if got, want := w.files(), base.files(); !slices.Equal(got, want) {
+		t.Fatalf("files after the helper %v, want %v", got, want)
+	}
+	if w.exists(netDir+"paddock-a.nmconnection") || w.exists(netDir+"paddock-b.nmconnection") {
+		t.Fatal("a Paddock keyfile with a non-canonical UUID was left")
+	}
+	if s := w.summary(); s.Steps[StepNetwork] != "done" {
+		t.Fatalf("summary %v", s.Steps)
 	}
 }

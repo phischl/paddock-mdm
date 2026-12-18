@@ -618,11 +618,18 @@ func (g *netGate) holdEndUserDown(t *testing.T, p *wgProfile) {
 
 // uninstall removes Paddock from the device in mode (leave or reset) with an active VPN, the two Wi-Fi profiles and the
 // CA on it (plan M22 decision 100): the report arrives; the VPN is gone in both modes; leave keeps the Wi-Fi keyfiles
-// and the CA, reset keeps nothing of them; the hand-made connection stays.
+// and the CA, reset keeps nothing of them; the hand-made connection stays. In mode leave the user edits the VPN
+// connection through NetworkManager first and one drift pass follows (plan M22 decision 106a, Amendment 2026-12-17 e):
+// after the removal no file names the connection's UUID, NetworkManager does not know the connection, and no
+// interface of it exists, also after a reboot.
 func (g *netGate) uninstall(t *testing.T, w netWorld, mode string) {
 	p := g.wireguard(t, wgOptions{autoconnect: true})
 	g.bring(t, p)
 	iface := g.iface(p)
+	uuid := g.MustRoot("nmcli -g connection.uuid connection show " + shellQuote(p.connection()))
+	if mode == "leave" {
+		g.editVPN(t, p, uuid)
+	}
 	kept := []string{
 		keyfileDir + "/paddock-" + w.psk + ".nmconnection", keyfileDir + "/paddock-" + w.eap + ".nmconnection",
 		caDir + "/net-" + w.caName + ".crt",
@@ -647,6 +654,61 @@ func (g *netGate) uninstall(t *testing.T, w netWorld, mode string) {
 		}
 	}
 	g.requireHandmade(t, "after the removal")
+	if mode == "leave" {
+		g.editedVPNGone(t, uuid, iface)
+	}
+}
+
+// editVPN edits the VPN connection as a user would through NetworkManager and waits one drift pass, until Paddock's
+// keyfile is back (plan M22 decision 106a, gate of Amendment 2026-12-17 e). It logs, for the result document, whether
+// the netplan copy holds the device's private key and whether it still exists when the removal is requested.
+func (g *netGate) editVPN(t *testing.T, p *wgProfile, uuid string) {
+	t.Helper()
+	yaml := netplanDir + "/90-NM-" + uuid + ".yaml"
+	g.MustRoot("nmcli connection modify " + shellQuote(p.connection()) + " ipv4.dns 192.0.2.53")
+	file := g.MustRoot("nmcli -t -f UUID,FILENAME connection show | sed -n 's/^" + uuid + ":\\(.*\\)$/\\1/p'")
+	if !g.exists(yaml) || !strings.HasPrefix(file, nmRunDir+"/netplan-NM-"+uuid+"-") {
+		t.Fatalf("stop condition (PDK-1444, Amendment 2026-12-17 e, fact 2): the edit did not move %s to NetworkManager's netplan copy "+
+			"(%s exists: %v, FILENAME %q); report to the architect", p.connection(), yaml, g.exists(yaml), file)
+	}
+	// The key is compared on the VM, so it never reaches the test log.
+	t.Logf("%s: the netplan copy of %s holds the device's private key: %s", g.Name, p.connection(),
+		g.MustRoot("k=$(cat "+p.keyPath()+" 2>/dev/null); [ -n \"$k\" ] && grep -qF -- \"$k\" "+yaml+" && echo yes || echo no"))
+	Until(t, g.Name+": Paddock's keyfile of "+p.Name+" back after one drift pass", 3*time.Minute, 5*time.Second, nil, func() bool {
+		return g.exists(p.keyfile())
+	})
+	t.Logf("%s: the netplan copy of %s exists when the removal is requested: %v", g.Name, p.connection(), g.exists(yaml))
+}
+
+// editedVPNGone checks the end state of a removal after the user's edit of the VPN connection (plan M22 decision 106a):
+// no file below the netplan directory and NetworkManager's two connection directories names the UUID, NetworkManager
+// does not know the connection, and no interface of it exists, also after a reboot.
+func (g *netGate) editedVPNGone(t *testing.T, uuid, iface string) {
+	t.Helper()
+	left := func() string {
+		return g.MustRoot("find " + netplanDir + " " + nmRunDir + " " + keyfileDir + " -name '*" + uuid + "*' 2>/dev/null || true")
+	}
+	if files := left(); files != "" {
+		t.Errorf("%s: files naming %s after the removal:\n%s", g.Name, uuid, files)
+	}
+	if exit := g.MustRoot("nmcli connection show uuid " + uuid + " >/dev/null 2>&1; echo $?"); exit != "10" {
+		t.Fatalf("stop condition (PDK-1444, Amendment 2026-12-17 e, fact 3): NetworkManager keeps %s after the removal (exit %s); "+
+			"report to the architect", uuid, exit)
+	}
+	g.RebootWithPassphrase(t)
+	if out, err := g.SSH(t.Context(), nil, "nm-online -s -q --timeout=180"); err != nil {
+		t.Logf("%s: nm-online after the boot: %v %s", g.Name, err, out)
+	}
+	start := time.Now()
+	for time.Since(start) < 90*time.Second {
+		if g.exists("/sys/class/net/" + iface) {
+			t.Fatalf("%s: %s is up after the boot", g.Name, iface)
+		}
+		time.Sleep(5 * time.Second)
+	}
+	if files := left(); files != "" {
+		t.Errorf("%s: files naming %s after the boot:\n%s", g.Name, uuid, files)
+	}
 }
 
 // rebootInReportWindow starts a removal (leave) with an active autoconnect VPN while the stack is unreachable and
