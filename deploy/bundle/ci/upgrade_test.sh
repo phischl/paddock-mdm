@@ -388,7 +388,7 @@ rm "$work/w/init.json"
 # Steps 5 and 9 (PDK-1192): the previous release's device must have one agent_too_old warning per network profile; the
 # helper runs the probe's network-warnings against the seed and fails with the probe's verdict.
 mkdir -p "$work/w/seed"
-if out="$(lib eval 'probe_env() { shift; [[ "$*" == "network-warnings --state $W/seed" ]]; }; UPGRADEPROBE=x; prev_version=0.1.0-alpha.12; old_agent_warned' 2>&1)"; then
+if out="$(lib eval 'probe_env() { shift; [[ "$*" == "network-warnings --state $W/seed --agent-version 0.1.0-alpha.12" ]]; }; UPGRADEPROBE=x; prev_version=0.1.0-alpha.12; old_agent_warned' 2>&1)"; then
   pass "the old agent's warnings are probed in the seed's state"
 else failed "old_agent_warned: $out"; fi
 if out="$(lib eval 'probe_env() { return 1; }; UPGRADEPROBE=x; prev_version=0.1.0-alpha.12; old_agent_warned' 2>&1)"; then failed "a failing probe passes: $out"; else

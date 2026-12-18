@@ -11,9 +11,10 @@
 // newer than the last one it applied, verifies it, requires <text> in it (the managed file's path or content), reports
 // bundle.applied (202) and prints {"device_id", "bundle_version"}.
 //
-// enroll reports the agent version of the environment variable UPGRADESIM_AGENT_VERSION (empty: devicesim's own) and
-// keeps it in the state, so every later check-in reports the same version. The server judges a device by it (a release
-// version older than the candidate gets the compile warnings of an old agent; devicesim's 0.0.0-devicesim never does).
+// enroll takes the agent version from the environment variable UPGRADESIM_AGENT_VERSION (empty: devicesim's own) and
+// keeps it in the state; every check-in reports it (the enrollment request itself carries devicesim's own version).
+// The server judges a device by it (a release version older than the candidate gets the compile warnings of an old
+// agent; devicesim's 0.0.0-devicesim never does).
 //
 // The upgrade job builds this command twice from the same source: in a checkout of the previous release's tag, so the
 // device speaks with that release's devicesim package and protocol types (decisions-alpha9 item 53), and in the tree

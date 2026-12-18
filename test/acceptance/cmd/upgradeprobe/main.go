@@ -523,8 +523,11 @@ func runNetworkWarnings(ctx context.Context, dir, agentVersion string) error {
 		if err := do(ctx, p, http.MethodGet, "/api/v1/devices/"+s.DeviceID, nil, http.StatusOK, &dev); err != nil {
 			return false, err
 		}
-		if dev.AgentVersion == nil || *dev.AgentVersion != agentVersion {
-			return false, fmt.Errorf("the device reports agent version %v, want %s", dev.AgentVersion, agentVersion)
+		if dev.AgentVersion == nil {
+			return false, fmt.Errorf("the device reports no agent version, want %s", agentVersion)
+		}
+		if *dev.AgentVersion != agentVersion {
+			return false, fmt.Errorf("the device reports agent version %s, want %s", *dev.AgentVersion, agentVersion)
 		}
 		return true, nil
 	}); err != nil {
