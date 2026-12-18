@@ -1264,7 +1264,7 @@ func TestNetworkFirstListFails(t *testing.T) {
 }
 
 // checkNMRequired is a validator for the properties NetworkManager's libnm requires of a keyfile (plan M22 amendment
-// 2026-12-17 d, rules R1 to R5); it reads the text only and does not look at what the renderer intends.
+// 2026-12-17 e, rules R1 to R5); it reads the text only and does not look at what the renderer intends.
 func checkNMRequired(keyfile []byte) error {
 	sections := map[string]map[string][]string{}
 	var cur map[string][]string
