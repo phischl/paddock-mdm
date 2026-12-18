@@ -283,9 +283,8 @@ func TestWireGuardPeers(t *testing.T) {
 	if current() {
 		t.Fatal("gateway_current true after a revoke")
 	}
-	res = call(t, gateway, http.MethodGet, profile+"/peers/export", nil)
-	if strings.Contains(string(res.Body), wgDeviceKey(7)) || !current() {
-		t.Fatalf("after the revoke: body %s", res.Body)
+	if body := exportBody(t, gateway, profile); strings.Contains(body, wgDeviceKey(7)) || !current() {
+		t.Fatalf("after the revoke: body %s", body)
 	}
 
 	admin.stepUp(t)
@@ -322,10 +321,12 @@ func TestWireGuardPeers(t *testing.T) {
 	if renewed.KeyEpoch != 3 || renewed.PublicKey != nil {
 		t.Fatalf("after the hand-over: %+v", renewed)
 	}
-	if res := call(t, gateway, http.MethodGet, profile+"/peers/export", nil); strings.Contains(string(res.Body), wgDeviceKey(8)) {
+	if strings.Contains(exportBody(t, gateway, profile), wgDeviceKey(8)) {
 		t.Fatal("the export kept the key the hand-over retired")
 	}
 
+	wgRotationCases(t, admin, gateway, profile)
+	wgCancelledRequest(t, admin, gateway, profile)
 	wgLockCases(t, admin, gateway, profile, d, device.Hostname)
 
 	other := login(t, env.Carol)
@@ -357,7 +358,7 @@ func wgLockCases(t *testing.T, admin stepper, gateway *env.Portal, profile strin
 		}
 		return detail.VPNBlockingRevocationID
 	}
-	if res := call(t, gateway, http.MethodGet, profile+"/peers/export", nil); strings.Contains(string(res.Body), wgDeviceKey(9)) {
+	if strings.Contains(exportBody(t, gateway, profile), wgDeviceKey(9)) {
 		t.Fatal("an expired Lock left the device in the export")
 	}
 	wgPeerOf(t, admin.Portal, profile, d.DeviceID, func(r wgPeer) bool {
@@ -385,16 +386,100 @@ func wgLockCases(t *testing.T, admin stepper, gateway *env.Portal, profile strin
 	reportWireGuardKey(t, admin.Portal, d, profile, wgDeviceKey(10), 4, func(r wgPeer) bool {
 		return r.Status == "active" && *r.PublicKey == wgDeviceKey(10)
 	})
+	// A profile created after the clear admits the device (decision 98): the clear is per device, not per profile.
+	later := newWireGuard(t, admin)
+	reportWireGuardKey(t, admin.Portal, d, later, wgDeviceKey(13), 1, func(r wgPeer) bool {
+		return r.Status == "active" && *r.PublicKey == wgDeviceKey(13)
+	})
 
 	admin.stepUp(t)
 	res = call(t, admin.Portal, http.MethodPost, "/api/v1/devices/"+d.DeviceID+"/lock",
 		map[string]any{"confirm_hostname": hostname, "reason": "wireguard gate"})
 	expectStatus(t, res, http.StatusCreated, "")
-	if res := call(t, gateway, http.MethodGet, profile+"/peers/export", nil); strings.Contains(string(res.Body), wgDeviceKey(10)) {
-		t.Fatal("a Lock requested after reinstate-vpn did not block")
+	for p, key := range map[string]string{profile: wgDeviceKey(10), later: wgDeviceKey(13)} {
+		if strings.Contains(exportBody(t, gateway, p), key) {
+			t.Fatalf("a Lock requested after reinstate-vpn did not block %s", p)
+		}
 	}
 	admin.stepUp(t)
 	expectStatus(t, call(t, admin.Portal, http.MethodPost, reinstate, nil), http.StatusConflict, "invalid_state")
+}
+
+// wgRotationCases is decision 54's rotate-key on a device of its own: without immediate the old key stays in the
+// gateway's list until the new one arrives; with immediate it leaves the list at once. Each raises the epoch, and the
+// new key replaces the old one in the list.
+func wgRotationCases(t *testing.T, admin stepper, gateway *env.Portal, profile string) {
+	t.Helper()
+	d := wgActivePeer(t, admin, profile, 20)
+	export := func() string { return exportBody(t, gateway, profile) }
+	rotate := func(immediate bool) wgPeer {
+		admin.stepUp(t)
+		res := call(t, admin.Portal, http.MethodPost, profile+"/peers/"+d.DeviceID+"/rotate-key", map[string]any{"immediate": immediate})
+		expectStatus(t, res, http.StatusOK, "")
+		var p wgPeer
+		if err := res.JSON(&p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if p := rotate(false); p.KeyEpoch != 2 || !strings.Contains(export(), wgDeviceKey(20)) {
+		t.Fatalf("rotation without immediate: %+v; the old key must stay in the export until the new one arrives", p)
+	}
+	reportWireGuardKey(t, admin.Portal, d, profile, wgDeviceKey(21), 2, func(r wgPeer) bool {
+		return r.Status == "active" && *r.PublicKey == wgDeviceKey(21)
+	})
+	if body := export(); strings.Contains(body, wgDeviceKey(20)) || !strings.Contains(body, wgDeviceKey(21)) {
+		t.Fatalf("after the new key arrived: %s", body)
+	}
+	if p := rotate(true); p.KeyEpoch != 3 || strings.Contains(export(), wgDeviceKey(21)) {
+		t.Fatalf("rotation with immediate: %+v; the old key must leave the export at once", p)
+	}
+	reportWireGuardKey(t, admin.Portal, d, profile, wgDeviceKey(22), 3, func(r wgPeer) bool {
+		return r.Status == "active" && *r.PublicKey == wgDeviceKey(22)
+	})
+}
+
+// wgCancelledRequest is decision 58 for a request that never finishes: a Destroy takes the device out of the list
+// from the moment it is recorded, before any approval or delivery, and the requester's cancellation brings it back
+// with the key it had, without reinstate-vpn. A Destroy waits for a second administrator, so it is never issued here.
+func wgCancelledRequest(t *testing.T, admin stepper, gateway *env.Portal, profile string) {
+	t.Helper()
+	d := wgActivePeer(t, admin, profile, 30)
+	res := call(t, admin.Portal, http.MethodGet, "/api/v1/devices/"+d.DeviceID, nil)
+	expectStatus(t, res, http.StatusOK, "")
+	var device struct {
+		Hostname string `json:"hostname"`
+	}
+	if err := res.JSON(&device); err != nil {
+		t.Fatal(err)
+	}
+	admin.stepUp(t)
+	res = call(t, admin.Portal, http.MethodPost, "/api/v1/devices/"+d.DeviceID+"/destroy",
+		map[string]any{"confirm_hostname": device.Hostname, "reason": "wireguard gate"})
+	expectStatus(t, res, http.StatusCreated, "")
+	request := responseID(t, res).String()
+	if strings.Contains(exportBody(t, gateway, profile), wgDeviceKey(30)) {
+		t.Fatal("a recorded Destroy request left the device in the export")
+	}
+	wgPeerOf(t, admin.Portal, profile, d.DeviceID, func(r wgPeer) bool { return r.Status == "lock_requested" })
+	admin.stepUp(t)
+	expectStatus(t, call(t, admin.Portal, http.MethodPost, "/api/v1/revocation-requests/"+request+"/cancel",
+		map[string]any{"confirm_hostname": device.Hostname}), http.StatusOK, "")
+	if !strings.Contains(exportBody(t, gateway, profile), wgDeviceKey(30)) {
+		t.Fatal("the cancelled request did not bring the device back with its key")
+	}
+	if p, _ := wgPeerRow(t, admin.Portal, profile, d.DeviceID); p.Status != "active" || p.KeyEpoch != 1 {
+		t.Fatalf("peer after the cancellation %+v, want active with its epoch", p)
+	}
+}
+
+// exportBody fetches profile's list for the gateway and requires 200: an error body contains no key, so a check that a
+// key is absent would pass on any failure.
+func exportBody(t *testing.T, gateway *env.Portal, profile string) string {
+	t.Helper()
+	res := call(t, gateway, http.MethodGet, profile+"/peers/export", nil)
+	expectStatus(t, res, http.StatusOK, "")
+	return string(res.Body)
 }
 
 // doWithHeader sends a GET with one extra header.
