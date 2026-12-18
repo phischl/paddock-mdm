@@ -66,7 +66,8 @@ func TestBackupManifestLines(t *testing.T) {
 			t.Errorf("missing line %q in\n%s", want, out.String())
 		}
 	}
-	// A manifest without schema_history (0.1.0-alpha.10) has its schema from the oldest restorable point on.
+	// A manifest without schema_history (0.1.0-alpha.10) has its schema only from its generated_at on (plan M19
+	// amendment 2026-12-15 b).
 	out.Reset()
 	if err := backupManifest([]string{"--at", "2026-11-03T01:59:59Z", dir}, &out); err != nil {
 		t.Fatal(err)

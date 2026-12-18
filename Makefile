@@ -144,22 +144,12 @@ test-selfservice: ## Unit tests of the self-service app (python3 -m unittest, no
 # linted. The shell is taken from the shebang; a file without one (the dracut module-setup.sh, sourced by dracut's
 # bash) is checked as bash. The dracut init script runs in the initrd under whatever /bin/sh dracut installs, so its
 # `#!/bin/sh` shebang makes it POSIX sh. -x -P SCRIPTDIR follows `source` lines relative to the sourcing script.
-# shellcheck comes with the CI runner image; a missing shellcheck fails the target instead of skipping it (plan M8e
-# stop condition S4), and so does a file list that came out empty.
+# shellcheck runs from the pinned SHELLCHECK_IMAGE, locally and in CI, without network and with the tree mounted
+# read-only (ADR 0054 amendment 2026-12-17, PDK-1428); there is no host fallback. A missing docker fails the target
+# instead of skipping it (plan M8e stop condition S4), and so does a file list that came out empty.
 .PHONY: lint-shell
 lint-shell:
-	@set -e; command -v shellcheck >/dev/null || { echo 'lint-shell: shellcheck not found' >&2; exit 1; }; \
-	sh_files=; bash_files=; n=0; \
-	for f in $$(git ls-files '*.sh' 'deploy/bundle/paddock' | grep -v '/testdata/'); do \
-		case $$(head -n 1 "$$f") in \
-			'#!/bin/sh'*|'#!/usr/bin/env sh'*) sh_files="$$sh_files $$f" ;; \
-			*) bash_files="$$bash_files $$f" ;; \
-		esac; n=$$((n + 1)); \
-	done; \
-	[ "$$n" -gt 0 ] || { echo 'lint-shell: no shell scripts found' >&2; exit 1; }; \
-	if [ -n "$$sh_files" ]; then shellcheck -x -P SCRIPTDIR -s sh $$sh_files; fi; \
-	shellcheck -x -P SCRIPTDIR -s bash $$bash_files; \
-	echo "lint-shell: $$n scripts checked"
+	@bash test/lint-shell.sh
 
 # Changelog fragments (PDK-518): every change adds changelog.d/<ticket-id>.<section>.md instead of editing the
 # [Unreleased] section of CHANGELOG.md, so parallel pull requests do not conflict; the release manager assembles them
@@ -324,6 +314,7 @@ test: ## Unit and integration tests (requires Docker)
 	bash deploy/bundle/ci/fetch-previous_test.sh
 	bash test/scan-secrets_test.sh
 	bash test/supervisor-budget_test.sh
+	bash test/lint-shell_test.sh
 	bash test/require-tests_test.sh
 	bash test/system-test-run_test.sh
 	bash test/stack-preflight_test.sh

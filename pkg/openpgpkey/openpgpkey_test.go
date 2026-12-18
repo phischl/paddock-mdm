@@ -285,6 +285,66 @@ func TestExpiryFromPrimaryUserIDSelfCertification(t *testing.T) {
 	}
 }
 
+func TestSigningSubkeyExpiry(t *testing.T) {
+	fp := syntheticFP(t)
+	issuerFP := sub(33, append([]byte{4}, fp...)...)
+	created := int64(0x60000000)
+	subPkt := func(createdAt uint32) []byte {
+		body := append([]byte{4}, u32(createdAt)...)
+		return pkt(14, append(append(body, 27), make([]byte, 32)...))
+	}
+	bind := func(sigCreated, expiry uint32, flags []byte, issuer []byte) []byte {
+		h := cat(sub(2, u32(sigCreated)...), issuer)
+		if expiry != 0 {
+			h = append(h, sub(9, u32(expiry)...)...)
+		}
+		if flags != nil {
+			h = append(h, sub(27, flags...)...)
+		}
+		return sig(4, 0x18, h, nil)
+	}
+	base := cat(ed25519Key(4), uid("a"))
+	t0 := uint32(created)
+	tests := []struct {
+		name        string
+		key         []byte
+		wantSigning int
+		wantNewest  *time.Time
+		wantExpires bool
+	}{
+		{"no subkey", base, 0, nil, false},
+		{"encryption-only subkey is not a signing subkey", cat(base, subPkt(t0), bind(1, 100, []byte{0x0C}, issuerFP)), 0, nil, false},
+		{"signing subkey with expiry", cat(base, subPkt(t0), bind(1, 100, []byte{0x02}, issuerFP)), 1, unix(created + 100), true},
+		{"signing subkey without expiry", cat(base, subPkt(t0), bind(1, 0, []byte{0x02}, issuerFP)), 1, nil, false},
+		{"newest binding signature wins", cat(base, subPkt(t0), bind(1, 100, []byte{0x02}, issuerFP), bind(5, 900, []byte{0x02}, issuerFP)), 1, unix(created + 900), true},
+		{"newest signing subkey is chosen", cat(base, subPkt(t0), bind(1, 100, []byte{0x02}, issuerFP), subPkt(t0+1000), bind(1, 5000, []byte{0x02}, issuerFP)), 2, unix(created + 1000 + 5000), true},
+		{"no key flags falls back to the algorithm", cat(base, subPkt(t0), bind(1, 100, nil, issuerFP)), 1, unix(created + 100), true},
+		{"binding by a third party is ignored", cat(base, subPkt(t0), bind(1, 100, []byte{0x02}, sub(16, 1, 2, 3, 4, 5, 6, 7, 8))), 0, nil, false},
+		{"unbound subkey is not a signing subkey", cat(base, subPkt(t0)), 0, nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			k, err := openpgpkey.Parse(tt.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(k.SigningSubkeys) != tt.wantSigning {
+				t.Fatalf("SigningSubkeys = %d, want %d", len(k.SigningSubkeys), tt.wantSigning)
+			}
+			n := k.NewestSigningSubkey()
+			if (n == nil) != (tt.wantSigning == 0) {
+				t.Fatalf("NewestSigningSubkey = %v", n)
+			}
+			if n == nil {
+				return
+			}
+			if tt.wantExpires != (n.Expires != nil) || (tt.wantExpires && !tt.wantNewest.Equal(*n.Expires)) {
+				t.Errorf("Expires = %v, want %v", n.Expires, tt.wantNewest)
+			}
+		})
+	}
+}
+
 // mpi encodes an MPI of exactly the given bit length.
 func mpi(bits int) []byte {
 	b := make([]byte, (bits+7)/8)
