@@ -12,7 +12,7 @@ needs any organization role; every write needs `org_admin` with a step-up and is
 | Profile | Files | Notes |
 | --- | --- | --- |
 | CA certificate | `/usr/local/share/ca-certificates/paddock/net-<name>.crt` (0644), then `update-ca-certificates` | the certificate becomes trusted system-wide |
-| Wi-Fi | `/etc/NetworkManager/system-connections/paddock-<name>.nmconnection` (0600 root) | WPA-PSK: the passphrase in the keyfile; WPA-Enterprise (PEAP or TTLS): CA, domain suffix match, an optional anonymous identity and the placeholder identity `username-not-set`, never the user's password; the user's identity only in NetworkManager's own copy after the user set it (below) |
+| Wi-Fi | `/etc/NetworkManager/system-connections/paddock-<name>.nmconnection` (0600 root) | WPA-PSK: the passphrase in the keyfile; WPA-Enterprise (PEAP or TTLS): CA, domain suffix match, an optional anonymous identity and the placeholder identity `username-not-set`, never the user's password; once the user set their user name, that user name, which the agent keeps (below) |
 | WireGuard | the keyfile as above, with `interface-name=wg-<8 hex digits>`; the device's private key in `/var/lib/paddock/network/wg-<profile id>.key` (0600 root) | the private key is created on the device and never leaves it |
 
 Every keyfile starts with the line `# Managed by Paddock. Do not edit: local changes are reverted.` A local change of a
@@ -64,29 +64,28 @@ in the clear before the tunnel is up; when the profile has no anonymous identity
 anonymous identity (for example `anonymous@example.com`, with the realm your RADIUS server routes by) to keep user
 names off the air.
 
-**Limit: from the user's edit on, the connection on that device no longer follows the profile** (plan M22 decision
-106, RR-173). On Ubuntu the edit makes NetworkManager delete Paddock's keyfile and keep the connection as its own
-netplan copy (`/etc/netplan/90-NM-<uuid>.yaml`, rendered to
-`/run/NetworkManager/system-connections/netplan-NM-<uuid>-<id>.nmconnection` for a Wi-Fi connection, with the SSID
-after the UUID; every other connection, WireGuard among them, is expected to get `netplan-NM-<uuid>.nmconnection`). The agent's next pass writes its
-keyfile again and reports one `device.config_drift_corrected` for `network`; NetworkManager keeps using its copy, so
-the user is not asked again and the connection is not broken. But a later change of the profile (SSID, method, domain
-suffix match, anonymous identity, autoconnect), its deletion and the clean-up of a removal in any mode no longer reach
-that connection. The CA certificate file stays managed, because the copy names it by path. The same holds for a
-WPA-PSK or WireGuard connection that a user edits through NetworkManager; for WireGuard the copy keeps the private key
-it had at the edit, a key rotation then stops that tunnel, and VPN access is still ended on the server side.
+**The agent keeps the user's identity, and the connection keeps following the profile** (plan M22 decisions 108 to
+112). On Ubuntu the user's edit makes NetworkManager delete Paddock's keyfile and keep the connection as its own netplan
+copy (`/etc/netplan/90-NM-<uuid>.yaml`, rendered to `/run/NetworkManager/system-connections/netplan-NM-<uuid>-<ssid>.nmconnection`
+for a Wi-Fi connection; a WireGuard connection is expected to get `netplan-NM-<uuid>.nmconnection`, not measured yet,
+and the agent accepts both forms for every connection, plan M22 decision 126). At its next drift pass the
+agent reads the user name NetworkManager holds for the connection, keeps it in its own record
+(`/var/lib/paddock/network/state.json`, readable by root only), writes its keyfile again with that user name instead of
+the placeholder, removes the netplan copy and reloads NetworkManager; the device reports one
+`device.config_drift_corrected` for `network`. The connection stays up and the user is not asked again. From then on a
+change of the profile (SSID, method, domain suffix match, anonymous identity, autoconnect) reaches the connection with
+the user name kept, and deleting the profile removes the connection. The user name never appears in the agent's log,
+its events, the check-in or a diagnostics bundle.
 
-To give such a connection back to Paddock (as root on the device; `<uuid>` from `nmcli -g connection.uuid connection
-show paddock-<name>`):
+The same take-back applies to a WPA-PSK or WireGuard connection that a user edits through NetworkManager: the profile's
+settings win again at the next pass, and an active VPN connection is brought up again with Paddock's keyfile (and so
+with the device's current key).
 
-```sh
-rm -f /etc/netplan/90-NM-<uuid>.yaml /run/NetworkManager/system-connections/netplan-NM-<uuid>.nmconnection \
-  /run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection
-nmcli connection reload
-```
-
-NetworkManager then uses Paddock's keyfile again and nothing else is left behind. For a WPA-Enterprise profile the user
-sets their identity again afterwards, which moves the connection out once more.
+When NetworkManager cannot tell the agent the user name, the agent leaves that connection as it is for the pass and
+reports `the user's identity could not be read` for it; the next pass tries again. No manual clean-up of a netplan copy
+is needed. What remains is listed as RR-173: an edit within one drift interval before Paddock is removed (see
+[Removing Paddock from a device](#removing-paddock-from-a-device)), and distributions whose NetworkManager stores an
+edited connection elsewhere (not supported).
 
 ## WireGuard
 
@@ -256,8 +255,8 @@ the server cannot be reached), so a device whose network is a Paddock Wi-Fi prof
   NetworkManager connections of the device from then on (their passphrases stay readable for root, as before);
 - `reset`: every Paddock keyfile and CA certificate is removed and the trust store rebuilt.
 
-A connection a user edited through NetworkManager lives on in NetworkManager's netplan copy (see "WPA-Enterprise: the
-user's identity"). The removal also removes that copy: of an edited VPN connection in both modes (first directly
+A connection a user edited through NetworkManager lives on in NetworkManager's netplan copy until the agent's next
+drift pass takes it back (see "WPA-Enterprise: the user's identity"). The removal also removes that copy: of an edited VPN connection in both modes (first directly
 before the report, so the VPN goes down from Paddock's keyfile, then again after it), of an edited Wi-Fi connection
 in `reset` only and only after the report; in `leave` an edited Wi-Fi connection stays like the others.
 
