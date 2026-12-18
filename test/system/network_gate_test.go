@@ -86,12 +86,12 @@ ip rule add ipproto tcp sport 22 lookup ` + gwTable + ` pref 1232
 install -d -m 0700 ` + gwStateDir + `
 `
 
-// gwAddScript creates gateway interface $1 in the namespace with the [Interface] section on stdin and address $2.
+// gwAddScript creates gateway interface $1 in the namespace with the [Interface] section in gwStateDir/$1.conf and
+// address $2. wg reads the section on a pipe, as the runbook's script does: Ubuntu 26.04's AppArmor profile for wg
+// denies it every path outside /etc/wireguard (PDK-1457).
 const gwAddScript = `set -eu
-umask 077
-cat >` + gwStateDir + `/"$1".conf
 ip -n ` + gwNS + ` link add "$1" type wireguard
-ip netns exec ` + gwNS + ` wg setconf "$1" ` + gwStateDir + `/"$1".conf
+cat ` + gwStateDir + `/"$1".conf | ip netns exec ` + gwNS + ` wg setconf "$1" /dev/stdin
 ip -n ` + gwNS + ` addr add "$2" dev "$1"
 ip -n ` + gwNS + ` link set "$1" up
 `
@@ -372,8 +372,17 @@ func (g *netGate) wireguard(t *testing.T, o wgOptions) *wgProfile {
 
 // startGateway creates the profile's gateway interface in the namespace.
 func (g *netGate) startGateway(p *wgProfile) {
-	g.MustRootIn([]byte(p.gwConf), "bash -s -- "+p.gwIface+" "+p.gwAddr+" <<'EOF'\n"+gwAddScript+"EOF\n")
+	write, add := gwStartCommands(p)
+	g.MustRootIn([]byte(p.gwConf), write)
+	g.MustRootIn([]byte(gwAddScript), add)
 	p.gwRunning = true
+}
+
+// gwStartCommands are startGateway's two commands: write stores the [Interface] section from stdin as the gateway's
+// base configuration, add runs gwAddScript from stdin. They are two commands because one stdin cannot carry both: a
+// here-document for the script replaces the stdin the section was meant to arrive on (PDK-1457).
+func gwStartCommands(p *wgProfile) (write, add string) {
+	return "umask 077 && cat >" + gwStateDir + "/" + p.gwIface + ".conf", "bash -s -- " + p.gwIface + " " + p.gwAddr
 }
 
 // stopGateway deletes the profile's gateway interface: the endpoint is dead again.
