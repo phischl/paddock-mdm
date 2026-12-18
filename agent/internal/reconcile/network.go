@@ -999,7 +999,9 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 			rec.WireGuard[id] = clearReactivation(r)
 		}
 	}
-	gone := stale(s, rec, w)
+	// A skipped profile keeps every file it has, also the old keyfile of a rename: removing it would delete the
+	// connection whose identity was not read (decision 109 point 4).
+	gone := slices.DeleteFunc(stale(s, rec, w), func(path string) bool { return unread[rec.Files[path].ProfileID] })
 	for _, path := range append(slices.Clone(writes), gone...) {
 		if rec.Files[path].Kind == networkKindCA {
 			rec.PendingCAUpdate = true

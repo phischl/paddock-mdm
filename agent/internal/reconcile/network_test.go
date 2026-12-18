@@ -1909,3 +1909,71 @@ func TestNetworkIdentityNotLogged(t *testing.T) {
 		t.Fatalf("identity disclosed: %q %q", logs.String(), messages)
 	}
 }
+
+// TestNetworkIdentityUnreadRename (fix round 1, decision 109 point 4): a renamed wpa_eap profile whose identity cannot
+// be read keeps its old keyfile: no removal, no reload, and the resource fails.
+func TestNetworkIdentityUnreadRename(t *testing.T) {
+	f := newTakeBackFixture(t)
+	f.sys.FailCmd = identityQuery + f.uuid
+	f.b.Network.WiFi[1].Name = "corp2"
+	res := f.apply(t, f.b)
+	if res.Status != reconcile.Error || !strings.Contains(res.Message, reconcile.MsgIdentityUnread) {
+		t.Fatalf("%+v", res)
+	}
+	if _, ok := f.sys.Files[netCorpKeyfile]; !ok {
+		t.Fatal("the old keyfile of a skipped profile was removed")
+	}
+	calls := f.sys.TakeCalls()
+	if hasCall(calls, "remove") || slices.Contains(calls, "nmcli connection reload") || hasCall(calls, "write /etc/NetworkManager") {
+		t.Fatalf("calls %v", calls)
+	}
+	if !strings.Contains(string(f.file(t, netRecord).Data), netCorpKeyfile) {
+		t.Fatalf("record %s", f.file(t, netRecord).Data)
+	}
+}
+
+// TestNetworkTakeBackWireGuardRemoveFails (fix round 1, decision 110 points 1 and 4): an active WireGuard connection
+// whose copy cannot be removed is not brought up; the next pass completes the take-back and brings it up.
+func TestNetworkTakeBackWireGuardRemoveFails(t *testing.T) {
+	f := newNetFixture(t)
+	f.apply(t, vpnBundle(1))
+	u := vpnUUID(t, f, netVPNKeyfile)
+	f.sys.ActiveConnections = []string{u}
+	move(f, u, "vpn", netVPNKeyfile, true)
+	f.sys.FailRemove = netplanYAML(u)
+	f.sys.TakeCalls()
+	if res := f.apply(t, vpnBundle(1)); res.Status != reconcile.Error {
+		t.Fatalf("%+v", res)
+	}
+	if calls := f.sys.TakeCalls(); hasCall(calls, "nmcli --wait") {
+		t.Fatalf("brought up while NetworkManager still runs the copy: %v", calls)
+	}
+	f.sys.FailRemove = ""
+	if res := f.apply(t, vpnBundle(1)); res.Status != reconcile.Changed || f.moved(u, "vpn") {
+		t.Fatalf("retry %+v", res)
+	}
+	if calls := f.sys.TakeCalls(); !slices.Contains(calls, "nmcli --wait 30 connection up uuid "+u) {
+		t.Fatalf("not brought up after the take-back: %v", calls)
+	}
+}
+
+// TestNetworkLeftBundleCopyRemoveFails (fix round 1, decision 110 point 3): a profile that left the bundle keeps its
+// record entry while its copy cannot be removed; the next pass removes the copy and the entry.
+func TestNetworkLeftBundleCopyRemoveFails(t *testing.T) {
+	f := newTakeBackFixture(t)
+	move(f.netFixture, f.uuid, "corp", netCorpKeyfile, false)
+	f.sys.FailRemove = netplanRun(f.uuid, "corp")
+	if res := f.apply(t, &bundle.Bundle{}); res.Status != reconcile.Error {
+		t.Fatalf("%+v", res)
+	}
+	if !strings.Contains(string(f.file(t, netRecord).Data), netCorpKeyfile) {
+		t.Fatalf("record entry dropped: %s", f.file(t, netRecord).Data)
+	}
+	f.sys.FailRemove = ""
+	if res := f.apply(t, &bundle.Bundle{}); res.Status != reconcile.Changed || f.moved(f.uuid, "corp") {
+		t.Fatalf("retry %+v", res)
+	}
+	if f.n.Residue() {
+		t.Fatalf("record %s", f.file(t, netRecord).Data)
+	}
+}
