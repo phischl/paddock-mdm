@@ -625,12 +625,14 @@ hangup the command survives and records, but SIGKILL, the kernel's OOM killer or
 event and without counts, and the objects of the batches already done stay deleted; run the dry run to see what is left
 and repeat `--yes`. What the command does on a signal: Ctrl-C, TERM or HUP stop the loop after the running batch, and the
 run records one event with outcome `failure` and error code `internal` (the closed audit registry has no more specific
-code) and prints `interrupted: deleted <n> of <m> ...; <k> keys not deleted`. Do not press Ctrl-C again while the
-command is recording: the container client of the record call re-enables SIGINT, a second Ctrl-C can abort it, and the
+code) and prints `interrupted: deleted <n> of <m> ...; <k> keys not deleted`. Do not press Ctrl-C while the
+command is recording: the container client of the record call re-enables SIGINT, so a Ctrl-C then can abort it, and the
 command then prints the counts (`the audit event could not be recorded: ...`); keep that output. In the audit event
 `failed` is an upper bound: a delete request the store answered with 503 or an error may have removed some of its keys
-(the development stack once listed 49 924 objects after 49 000 were reported deleted), so `deleted + failed` always
-equals `selected`, but some of the `failed` keys can already be gone. An unstable object store can also end the run
+(the development stack once listed 49 924 objects after 49 000 were reported deleted), so some of the `failed` keys
+can already be gone. After a signal `deleted + failed` equals `selected`; after a store error the run stops at the failed
+batch, and the keys of the batches never sent are counted in neither number: they stay for the next run, which the dry
+run counts. An unstable object store can also end the run
 during the listing, before anything is deleted and before any event is written: repeat `--yes` until the dry run reports
 `would delete 0`.
 

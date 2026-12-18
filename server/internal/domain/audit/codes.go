@@ -1629,7 +1629,7 @@ var registry = map[Code]Definition{
 		Description: "An operator ran ./paddock bundles prune --yes on the control-plane host: superseded bundle versions were deleted from the bundles bucket, keeping the newest keep per device (actor: system, platform pseudo-organization).",
 		Params:      []string{"keep", "listed", "devices", "selected", "deleted", "failed"},
 		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure},
-		Note:        "failed is an upper bound: a failed or partly applied delete request may have removed some of its keys, so deleted + failed always equals selected but some failed keys can already be gone. A run stopped by a signal records failure with error_code internal; keys of batches never sent count as failed. A run killed by SIGKILL, the OOM killer or a host crash records nothing.",
+		Note:        "failed is an upper bound: a failed or partly applied delete request may have removed some of its keys, so some failed keys can already be gone. A run stopped by a signal records failure with error_code internal and counts every key not confirmed deleted as failed (deleted + failed equals selected); a run that stops at a failed batch (store error, 503, transport failure) counts the keys of the batches never sent in neither number, they stay for the next run. A run killed by SIGKILL, the OOM killer or a host crash records nothing.",
 	},
 	CodePlatformCacheRebuilt: {
 		Code: CodePlatformCacheRebuilt, Emitted: true,
