@@ -127,6 +127,21 @@ func WithChangeRequest(ctx context.Context, id uuid.UUID, requestedBy string) co
 	return context.WithValue(ctx, changeRequestKey{}, &changeRequestMarker{id: id, requestedBy: requestedBy})
 }
 
+// nameChangeRequest names the approved request in the event of a change executed for it, also when the change never
+// reaches the gate (nothing needed approval), and remembers the first such event as the request's executed event; the
+// gate, when reached, overrides both with the same values (PDK-1339).
+func nameChangeRequest(ctx context.Context, rec *recorder) {
+	m, ok := ctx.Value(changeRequestKey{}).(*changeRequestMarker)
+	if !ok {
+		return
+	}
+	rec.SetParam("change_request_id", m.id.String())
+	rec.SetParam("requested_by", m.requestedBy)
+	if m.executed == uuid.Nil {
+		m.executed = rec.ActionID()
+	}
+}
+
 // Gate is the four-eyes rule of ADR 0061 decision 2, called after the role and step-up checks of a change that grants
 // root in effect or writes a sensitive path: nil while the organization has four-eyes off, for a system principal, and
 // for the execution of an approved change request (whose request it names in rec); problem.ApprovalRequired otherwise.

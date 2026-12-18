@@ -147,11 +147,12 @@ func (w fourEyesWorld) resolve(name string, pathParams map[string]string, body j
 	}
 	var b struct {
 		Class *privilege.Class `json:"class"`
+		Name  *string          `json:"name"`
 	}
 	if err := json.Unmarshal(body, &b); err != nil {
 		return nil, problem.InvalidRequestUnprocessed
 	}
-	return profileOperation{privileges: w.privileges, id: id, patch: app.ProfilePatch{Class: b.Class}}, nil
+	return profileOperation{privileges: w.privileges, id: id, patch: app.ProfilePatch{Class: b.Class, Name: b.Name}}, nil
 }
 
 func (w fourEyesWorld) fullRequest() app.ChangeRequestInput {
@@ -370,6 +371,33 @@ func TestChangeRequestLifecycle(t *testing.T) {
 	}
 	if _, err := w.requests.Approve(w.ctx(w.bob), r.ID, w.resolve); !errors.Is(err, problem.InvalidState) {
 		t.Fatalf("second approval = %v", err)
+	}
+}
+
+// TestChangeRequestUngatedExecutionIsTraceable: an approved request whose change never reaches the gate (a rename grants
+// nothing) still ends executed with the executed event, and that event names the request (PDK-1339).
+func TestChangeRequestUngatedExecutionIsTraceable(t *testing.T) {
+	w := newFourEyesWorld(t)
+	w.setFourEyes(t, true)
+	in := w.fullRequest()
+	in.Body = json.RawMessage(`{"name":"apt-renamed"}`)
+	r, err := w.requests.Create(w.ctx(w.alice), in, w.resolve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := w.requests.Approve(w.ctx(w.bob), r.ID, w.resolve)
+	if err != nil || done.State != changerequest.StateExecuted || !done.ExecutedEventID.Valid {
+		t.Fatalf("approval = %+v, %v", done, err)
+	}
+	var executed audit.Event
+	for _, ev := range w.events(t, audit.CodePermissionProfileUpdated) {
+		if ev.EventID == done.ExecutedEventID.UUID {
+			executed = ev
+		}
+	}
+	if executed.Outcome != audit.OutcomeSuccess || executed.Params["change_request_id"] != r.ID.String() ||
+		executed.Params["requested_by"] != w.alice.Display || executed.Actor.ID != w.bob.ID.String() {
+		t.Fatalf("executed permission_profile.updated = %+v", executed)
 	}
 }
 
