@@ -72,6 +72,7 @@ github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.4 h1:7ksj/zMap9+831SmNQZkcpm
 github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.4/go.mod h1:zhi8vDrD1dj76ysTWS6Ny1y6/EEW1Jrq2y8lzKeoqfs=
 github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.12 h1:iVrZnlJUz886rp/2yOWxK+AbtR8ZwVNVO2kE3//Bgc8=
 github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.12/go.mod h1:fLzXWXb9TJfRF5BzXeQaX6FInXezaQq8Uz0BRmMGuUE=
+github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.13 h1:LQawd3XRGWaTFOjLa4V49LmrYHD0so0NrFli2hSblT0=
 github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.13/go.mod h1:RIauMxbmTxOCbcecuKdNbiu06+PVnhBBLDEclsYaeIg=
 github.com/aws/aws-sdk-go-v2/service/signin v1.10.1/go.mod h1:xpo/geVldu8payT375WekctUzopG/hBU7miiqItMUlw=
 github.com/aws/aws-sdk-go-v2/service/signin v1.10.4/go.mod h1:3ibVKg5Ng82Zby8++jELTD2nHxiPk2DJRLEeW/LKp8M=
@@ -79,6 +80,7 @@ github.com/aws/aws-sdk-go-v2/service/signin v1.10.5 h1:oFsZ3u5PPFSO1YZDGKFgyDuwg
 github.com/aws/aws-sdk-go-v2/service/signin v1.10.5/go.mod h1:P+IzYJeldxO0mHt8fX4cglzexP3akO94C/UuEA2ojP0=
 github.com/aws/aws-sdk-go-v2/service/signin v1.14.3 h1:iWgA/aDj99JAb3VO5PWw9iF5weoTQm7wxLEMT0Ex/MY=
 github.com/aws/aws-sdk-go-v2/service/signin v1.14.3/go.mod h1:7YfGlRtvWLx6EfPOM89plg0AcIyuFqOHhfK2iMCOI34=
+github.com/aws/aws-sdk-go-v2/service/signin v1.15.0 h1:KLnCFWwJU61kKbyd/iNjVmAGGLrDfgNoaK1M2S7Mrpw=
 github.com/aws/aws-sdk-go-v2/service/signin v1.15.0/go.mod h1:3nsTvOqid4yHSqnhz5ltbyH/bcXUjpLp7r+OIllaZuA=
 github.com/aws/aws-sdk-go-v2/service/sso v1.38.1/go.mod h1:rRD/dnm7q0HYE/I5TMaPgkWyyUGLcwuxHLABsLnQ3e0=
 github.com/aws/aws-sdk-go-v2/service/sso v1.38.4/go.mod h1:+FEO9jrVMpc9oN3CdAxJbtlQEu3z8UddDPSedpeM3PY=
@@ -86,6 +88,7 @@ github.com/aws/aws-sdk-go-v2/service/sso v1.38.5 h1:EYD6E6CsgRQPazaOfZ6suyTgfZjg
 github.com/aws/aws-sdk-go-v2/service/sso v1.38.5/go.mod h1:hHg7OZNN1/U62f3Q5mebJYKO4f97vZC+s0fNAsPLnMk=
 github.com/aws/aws-sdk-go-v2/service/sso v1.39.8 h1:0fKFg9h8VR5qEHNgDn7CRMvYSsZHl0sBsMyeWsF6YXc=
 github.com/aws/aws-sdk-go-v2/service/sso v1.39.8/go.mod h1:0zVH+3FrAkRJ7da4EBDyfEGKTsvXK3sgyjw7FnohF3g=
+github.com/aws/aws-sdk-go-v2/service/sso v1.40.0 h1:7pvc0y5rv+mtnHgeN+hFBOOoHQxFsc+gb/3VNpkUbt4=
 github.com/aws/aws-sdk-go-v2/service/sso v1.40.0/go.mod h1:bxs0n4Y7bAdyvv6sfyqWMXRprtXsFAG7N2y4JOtXiK0=
 github.com/aws/aws-sdk-go-v2/service/ssooidc v1.43.1/go.mod h1:skwM/xsbR/1ReUTesv9BhpJp1VjajR7DWQnuVLwiXsQ=
 github.com/aws/aws-sdk-go-v2/service/ssooidc v1.43.4/go.mod h1:RhghaXUk9q66VtOQUX1FdPddQuHnqQZzbB0fEYXmPRA=
@@ -93,6 +96,7 @@ github.com/aws/aws-sdk-go-v2/service/ssooidc v1.43.5 h1:v6V0AnJ0aDmivAIie/6iT7sG
 github.com/aws/aws-sdk-go-v2/service/ssooidc v1.43.5/go.mod h1:P2Lqn27Kph9z400MFOYIebFnKjZEwyUIAva6fFFMiRY=
 github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.8 h1:SDuU4vlszzKfTlvNejSjcP1bye5vcrgZF6Ru3hybNsU=
 github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.8/go.mod h1:Un05dkqLD6qwNJCHqtXiAWkj+2lKJ4aeXaAy/3fdrEA=
+github.com/aws/aws-sdk-go-v2/service/ssooidc v1.45.0 h1:Vy4f4nhStpwE8FCZnmVCMCm2spx6QIR2foHS6vFxTHU=
 github.com/aws/aws-sdk-go-v2/service/ssooidc v1.45.0/go.mod h1:H7XpUqEFHODiav2t7BDGFtoeuPmJzKR7Ee7DtfRt6+s=
 github.com/aws/aws-sdk-go-v2/service/sts v1.51.1/go.mod h1:26zA0GhDrLo+yiLI2yXWxqB1PdsShfLikoI7GOEgugM=
 github.com/aws/aws-sdk-go-v2/service/sts v1.51.4/go.mod h1:mCd6qGo9b8hTtfjgsmNkFlzwjyce4owd7HDVFnCLXhM=
@@ -100,6 +104,7 @@ github.com/aws/aws-sdk-go-v2/service/sts v1.51.5 h1:OuyNaMncYP4ftrvcnOHJ9j3AxO3z
 github.com/aws/aws-sdk-go-v2/service/sts v1.51.5/go.mod h1:Bhu66tgvf94uunUSiAc0Ew0avhnpSm0J8Hl1MYocRbo=
 github.com/aws/aws-sdk-go-v2/service/sts v1.54.0 h1:DU77JKbCAMbgk/02a25f+TNk+t6PoR3K7bhOXKULeDM=
 github.com/aws/aws-sdk-go-v2/service/sts v1.54.0/go.mod h1:3skcGfglqLhKpz95YNfXrpAZAFZz8OYkj/MH5JxDxkI=
+github.com/aws/aws-sdk-go-v2/service/sts v1.56.1 h1:qPglvwzK4FOvCm8sZGNJboohdZEbTS3lv3mWisny6xA=
 github.com/aws/aws-sdk-go-v2/service/sts v1.56.1/go.mod h1:4ahSZmLh0i3JnZlNIe8n6JyJTul+3aHLvXvi8MHspVQ=
 github.com/aymerick/douceur v0.2.0 h1:Mv+mAeH1Q+n9Fr+oyamOlAkUNPWPlA8PPGR0QAaYuPk=
 github.com/aymerick/douceur v0.2.0/go.mod h1:wlT5vV2O3h55X9m7iVYN0TBM0NH/MmbLnd30/FjWUq4=
