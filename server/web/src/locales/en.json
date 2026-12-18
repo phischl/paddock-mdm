@@ -577,7 +577,7 @@
       "escrow_destroyed": "The escrowed disk keys of {hostname} were destroyed and its Destroy was issued",
       "escrow_refused_destroyed": "A disk key of {target} was not escrowed: a Destroy of the device is issued",
       "revocation_confirmed": "The device {target} confirmed that its disk keyslots are erased",
-      "revocation_refused": "The device {target} refused a revocation ({reason})",
+      "revocation_refused": "{reason, select, no_self_lock_token {The dead man's switch period ended on {target}, but the device holds no self-lock token; nothing was locked} other {The device {target} refused a revocation ({reason})}}",
       "presumed_self_locked": "The device {target} has not reached Paddock for longer than the dead man's switch period and presumably locked itself",
       "install_now_requested": "{actor} asked {target} to install {packages} now",
       "diagnostics_requested": "{actor} asked {target} for a diagnostics bundle",
@@ -2378,7 +2378,7 @@
   },
   "managedFiles": {
     "encoding": {
-      "label": "Content",
+      "label": "Content type",
       "hint": "Text is edited here; an uploaded file is stored as it is, for example a certificate in DER form or a keyring.",
       "text": "Text",
       "base64": "Uploaded file"
@@ -4267,7 +4267,9 @@
         "flatpak_forbidden": "Flatpak forbidden",
         "flatpak_users_truncated": "Too many users targeted",
         "bundle_too_large": "Configuration too large",
-        "unit_refused": "Managed unit refused"
+        "unit_refused": "Managed unit refused",
+        "trigger_refused": "File trigger refused",
+        "watched_unit_refused": "Watched unit refused"
       },
       "text": {
         "agent_too_old": "{resource_kind, select, desktop {The desktop policy} other {{resource}}} is left out on this device: it needs agent {required_version} or later.",
@@ -4284,6 +4286,8 @@
         "flatpak_users_truncated": "{flatpak_ref} targets {users} users on this device; the configuration carries the first {kept} by user name.",
         "bundle_too_large": "The next configuration of this device would be {bytes, number} bytes, more than the {limit, number} bytes the server publishes. It was not published: the device keeps its previous configuration until the managed files of the device are reduced.",
         "unit_refused": "{unit} is left out of the configuration of this device: Paddock does not manage session- or system-critical units such as the message bus, a display manager or the login units, under any of their names. Delete the managed unit.",
+        "trigger_refused": "{resource} reaches this device without its trigger {trigger}: Paddock does not run this trigger, because the unit name is not valid or the unit is session- or system-critical (the message bus, a display manager, the login units). A change to the file no longer reloads or restarts that unit. Remove the trigger from the managed file.",
+        "watched_unit_refused": "{unit} is not watched on this device: it is not a service unit name Paddock accepts. The other watched units are still watched. Remove it from the watched units.",
         "unknown": "The server shortened the configuration of this device ({code})."
       },
       "empty": {

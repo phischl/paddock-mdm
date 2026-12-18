@@ -36,6 +36,18 @@ const (
 	NetworkRecord         = paths.NetworkDir + "/state.json"
 )
 
+// The netplan copy NetworkManager makes of a connection a user edits on Ubuntu (plan M22 amendment 2026-12-17 e, fact
+// 2, and decision 126): netplanDir holds 90-NM-<connection UUID>.yaml, netplanRunDir its rendering
+// netplan-NM-<connection UUID>.nmconnection or netplan-NM-<connection UUID>-*.nmconnection.
+const (
+	netplanDir          = "/etc/netplan"
+	netplanRunDir       = "/run/NetworkManager/system-connections"
+	eapIdentityMaxBytes = 255
+)
+
+// MsgIdentityUnread is the reason a wpa_eap profile is skipped in a pass (plan M22 decision 109 point 4).
+const MsgIdentityUnread = "the user's identity could not be read"
+
 // Messages of a failed network resource; each names the profile it concerns after a colon.
 const (
 	// MsgSecretUnreadable: a secret of the profile does not open with the device's key (plan M22 decision 92).
@@ -118,6 +130,9 @@ type networkRecord struct {
 	PendingReload   bool `json:"pending_connection_reload,omitempty"`
 	// Guard is the state of the WireGuard guard (plan M22 decision 62).
 	Guard networkGuard `json:"guard,omitzero"`
+	// EAPIdentity is the user's identity of a wpa_eap profile, by profile ID (plan M22 decision 109): personal data,
+	// never logged or reported.
+	EAPIdentity map[string]string `json:"eap_identity,omitempty"`
 }
 
 // MsgRecordPathRefused: the record names a file outside the reconciler's directories or a key that is not a profile
@@ -125,7 +140,8 @@ type networkRecord struct {
 const MsgRecordPathRefused = "record_path_refused"
 
 // sanitize drops the entries of rec that the reconciler could not have written and returns one problem per entry: a
-// file outside its directories or with a name of another form, a WireGuard key not named by a canonical profile ID.
+// file outside its directories or with a name of another form, a WireGuard key or a user's identity not named by a
+// canonical profile ID, an identity that is not valid. The problem never carries the identity.
 func sanitize(rec networkRecord) []string {
 	var problems []string
 	for _, path := range slices.Sorted(maps.Keys(rec.Files)) {
@@ -148,6 +164,12 @@ func sanitize(rec networkRecord) []string {
 		if !canonicalUUID(id) {
 			delete(rec.WireGuard, id)
 			problems = append(problems, MsgRecordPathRefused+": wireguard "+id)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(rec.EAPIdentity)) {
+		if !canonicalUUID(id) || !validIdentity(rec.EAPIdentity[id]) {
+			delete(rec.EAPIdentity, id)
+			problems = append(problems, MsgRecordPathRefused+": eap_identity "+id)
 		}
 	}
 	return problems
@@ -191,7 +213,7 @@ var errNetworkRecord = errors.New("network record unreadable")
 func (n *Network) loadRecord() (networkRecord, bool, error) {
 	data, _, err := n.Sys.ReadFile(NetworkRecord)
 	if errors.Is(err, fs.ErrNotExist) {
-		return networkRecord{Files: map[string]networkFile{}, WireGuard: map[string]wireGuardRecord{}}, false, nil
+		return networkRecord{Files: map[string]networkFile{}, WireGuard: map[string]wireGuardRecord{}, EAPIdentity: map[string]string{}}, false, nil
 	}
 	var rec networkRecord
 	if err != nil || data == nil || json.Unmarshal(data, &rec) != nil {
@@ -202,6 +224,9 @@ func (n *Network) loadRecord() (networkRecord, bool, error) {
 	}
 	if rec.WireGuard == nil {
 		rec.WireGuard = map[string]wireGuardRecord{}
+	}
+	if rec.EAPIdentity == nil {
+		rec.EAPIdentity = map[string]string{}
 	}
 	return rec, true, nil
 }
@@ -502,7 +527,7 @@ func (n *Network) desired(s networkSpec, rec networkRecord, missingCA []string, 
 		if wifi.EAP != nil {
 			ca = caPath(cas[wifi.EAP.CACertificateID].Name)
 		}
-		w.files[keyfilePath(wifi.Name)] = wantFile{data: renderWiFi(s.DeviceID, wifi, psks[wifi.ID], ca), mode: 0o600, profileID: wifi.ID,
+		w.files[keyfilePath(wifi.Name)] = wantFile{data: renderWiFi(s.DeviceID, wifi, psks[wifi.ID], ca, rec.EAPIdentity[wifi.ID]), mode: 0o600, profileID: wifi.ID,
 			kind: networkKindWiFi}
 	}
 	for _, g := range s.Network.WireGuard {
@@ -584,8 +609,20 @@ func connectionHeader(b *strings.Builder, deviceID, id, name, typ string, autoco
 	fmt.Fprintf(b, "autoconnect=%t\n", autoconnect)
 }
 
-// renderWiFi renders the keyfile of a Wi-Fi profile (plan M22 §6.5); caCert is the CA file of a wpa_eap profile.
-func renderWiFi(deviceID string, w bundle.NetworkWiFi, psk []byte, caCert string) []byte {
+// eapIdentityUnset is the identity of every wpa_eap keyfile: NetworkManager refuses a PEAP or TTLS connection
+// without 802-1x.identity, and the user replaces the placeholder once (plan M22 decision 105).
+const eapIdentityUnset = "username-not-set"
+
+// validIdentity reports whether v can be a user's identity in a keyfile (plan M22 decision 109 point 3): 1 to 255
+// bytes of UTF-8 without control characters, and not the placeholder.
+func validIdentity(v string) bool {
+	return v != "" && len(v) <= eapIdentityMaxBytes && utf8.ValidString(v) && v != eapIdentityUnset &&
+		!strings.ContainsFunc(v, func(r rune) bool { return r < 0x20 || r == 0x7f })
+}
+
+// renderWiFi renders the keyfile of a Wi-Fi profile (plan M22 §6.5); caCert is the CA file of a wpa_eap profile and
+// identity the user's identity of it, "" for the placeholder (decisions 105 and 109).
+func renderWiFi(deviceID string, w bundle.NetworkWiFi, psk []byte, caCert, identity string) []byte {
 	var b strings.Builder
 	connectionHeader(&b, deviceID, w.ID, w.Name, "wifi", w.Autoconnect)
 	b.WriteString("[wifi]\n")
@@ -606,6 +643,10 @@ func renderWiFi(deviceID string, w bundle.NetworkWiFi, psk []byte, caCert string
 		}
 		b.WriteString("ca-cert=" + caCert + "\n")
 		b.WriteString("domain-suffix-match=" + w.EAP.DomainSuffixMatch + "\n")
+		if identity == "" {
+			identity = eapIdentityUnset
+		}
+		b.WriteString("identity=" + kfString(identity) + "\n")
 		if w.EAP.AnonymousIdentity != "" {
 			b.WriteString("anonymous-identity=" + kfString(w.EAP.AnonymousIdentity) + "\n")
 		}
@@ -681,6 +722,62 @@ func staleKeys(s networkSpec, rec networkRecord) []string {
 	return out
 }
 
+// moved finds, by profile ID, the netplan copies of the Wi-Fi and WireGuard profiles that have a keyfile in w or in
+// rec (plan M22 decision 108). It runs no command: a pass on a device without a copy stays free of calls.
+func (n *Network) moved(deviceID string, rec networkRecord, w networkWant) map[string][]string {
+	ids := map[string]bool{}
+	for _, f := range w.files {
+		if f.kind != networkKindCA {
+			ids[f.profileID] = true
+		}
+	}
+	for _, f := range rec.Files {
+		if f.Kind != networkKindCA {
+			ids[f.ProfileID] = true
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	runNames, _ := n.Sys.ReadDir(netplanRunDir) // a missing directory: nothing moved
+	out := map[string][]string{}
+	for _, id := range slices.Sorted(maps.Keys(ids)) {
+		u := connectionUUID(deviceID, id)
+		var files []string
+		yaml := netplanDir + "/90-NM-" + u + ".yaml"
+		if _, _, err := n.Sys.ReadFile(yaml); !errors.Is(err, fs.ErrNotExist) {
+			files = append(files, yaml)
+		}
+		for _, name := range runNames {
+			// Both name forms, for every type (decision 126): which type gets which form is not measured.
+			if name == "netplan-NM-"+u+".nmconnection" ||
+				(strings.HasPrefix(name, "netplan-NM-"+u+"-") && strings.HasSuffix(name, ".nmconnection")) {
+				files = append(files, netplanRunDir+"/"+name)
+			}
+		}
+		if files != nil {
+			out[id] = files
+		}
+	}
+	return out
+}
+
+// removeCopy removes the files of a netplan copy; a missing file is not an error (plan M22 decision 110).
+func (n *Network) removeCopy(files []string) error {
+	var errs []error
+	for _, path := range files {
+		if err := n.Sys.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("network %s: %w", path, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// connectionName is the connection ID of a keyfile path, paddock-<name>.
+func connectionName(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), ".nmconnection")
+}
+
 func problemsErr(problems []string) error {
 	if len(problems) == 0 {
 		return nil
@@ -716,12 +813,21 @@ func (n *Network) Plan(_ context.Context, r bundle.Resource) ([]string, error) {
 			prior[f.ProfileID] = true
 		}
 	}
+	mv := n.moved(s.DeviceID, rec, w)
 	reactivate := map[string]bool{}
+	var takeBack []string
 	for _, path := range slices.Sorted(maps.Keys(w.files)) {
-		if f := w.files[path]; !n.fileIsWanted(path, f) {
+		f := w.files[path]
+		wanted := n.fileIsWanted(path, f)
+		if !wanted {
 			out = append(out, "network write "+path)
-			// Plan reads no connection state: a rewritten WireGuard keyfile would be reactivated if its connection is
-			// active (decision 99 point 9).
+		}
+		if mv[f.profileID] != nil {
+			takeBack = append(takeBack, "network take back "+connectionName(path))
+		}
+		if !wanted || mv[f.profileID] != nil {
+			// Plan reads no connection state: a rewritten or taken back WireGuard keyfile would be reactivated if its
+			// connection is active (decisions 99 point 9 and 110 point 4).
 			reactivate[f.profileID] = f.kind == networkKindWireGuard && prior[f.profileID] && !rec.guardSuppresses(f.profileID, n.now())
 		}
 	}
@@ -731,9 +837,17 @@ func (n *Network) Plan(_ context.Context, r bundle.Resource) ([]string, error) {
 			reactivate[id] = true
 		}
 	}
+	inWant := map[string]bool{}
+	for _, f := range w.files {
+		inWant[f.profileID] = true
+	}
 	for _, path := range stale(s, rec, w) {
 		out = append(out, "network remove "+path)
+		if f := rec.Files[path]; f.Kind != networkKindCA && !inWant[f.ProfileID] && mv[f.ProfileID] != nil {
+			takeBack = append(takeBack, "network take back "+connectionName(path))
+		}
 	}
+	out = append(out, takeBack...)
 	for _, g := range s.Network.WireGuard {
 		if reactivate[g.ID] {
 			out = append(out, "reactivate connection paddock-"+g.Name)
@@ -789,12 +903,36 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 	// keyfile it keeps from working.
 	w0 := n.desired(s, rec, missing, keys)
 	held := w0.held
+	mv := n.moved(s.DeviceID, rec, w0)
+	// The user's identity is read before anything is written, so that it is never overwritten unread; a profile whose
+	// identity cannot be read is skipped in this pass (decision 109 point 4). Neither the value nor the output of
+	// nmcli enters an error.
+	unread := map[string]bool{}
+	for _, wifi := range s.Network.WiFi {
+		path := keyfilePath(wifi.Name)
+		if wifi.Security != bundle.WiFiSecurityEAP || held[wifi.ID] || (mv[wifi.ID] == nil && n.fileIsWanted(path, w0.files[path])) {
+			continue
+		}
+		out, exit, err := n.Sys.Nmcli(ctx, "--escape", "no", "-g", "802-1x.identity", "connection", "show", "uuid",
+			connectionUUID(s.DeviceID, wifi.ID))
+		switch {
+		case err == nil && exit == 0:
+			if v := strings.TrimSuffix(out, "\n"); validIdentity(v) {
+				rec.EAPIdentity[wifi.ID] = v
+			}
+		case err == nil && exit == 10:
+			// No such connection yet: the first apply of the profile keeps the recorded state.
+		default:
+			unread[wifi.ID] = true
+			errs = append(errs, fmt.Errorf("network %s: %s", path, MsgIdentityUnread))
+		}
+	}
 	needList := false
 	for _, g := range s.Network.WireGuard {
 		needList = needList || (keys[g.ID] == nil && !held[g.ID] && prior[g.ID])
 	}
 	for path, f := range w0.files {
-		needList = needList || (f.kind == networkKindWireGuard && prior[f.profileID] && !n.fileIsWanted(path, f))
+		needList = needList || (f.kind == networkKindWireGuard && prior[f.profileID] && (mv[f.profileID] != nil || !n.fileIsWanted(path, f)))
 	}
 	for _, path := range stale(s, rec, w0) {
 		needList = needList || rec.Files[path].Kind == networkKindWireGuard
@@ -824,16 +962,27 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 	if n.guardApply(s, &rec, w) {
 		w = n.desired(s, rec, missing, keys)
 	}
-	var writes []string
+	var writes, takeBack []string
 	for _, path := range slices.Sorted(maps.Keys(w.files)) {
-		if f := w.files[path]; f.data != nil && !n.fileIsWanted(path, f) {
+		f := w.files[path]
+		if unread[f.profileID] {
+			continue
+		}
+		if f.data != nil && !n.fileIsWanted(path, f) {
 			writes = append(writes, path)
+		}
+		if mv[f.profileID] != nil {
+			takeBack = append(takeBack, path)
 		}
 	}
 	for _, path := range writes {
 		f := w.files[path]
 		sum := sha256.Sum256(f.data)
 		rec.Files[path] = networkFile{ProfileID: f.profileID, Kind: f.kind, SHA256: hex.EncodeToString(sum[:])}
+	}
+	// Removing the netplan copy of a WireGuard profile counts as a rewrite of its keyfile (decision 110 point 4).
+	for _, path := range slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(writes), takeBack...)))) {
+		f := w.files[path]
 		// Without the first list the second one, after the reload, decides alone (activeKnown false).
 		if f.kind == networkKindWireGuard && prior[f.profileID] && !rec.guardSuppresses(f.profileID, now) &&
 			(!activeKnown || slices.Contains(active, connectionUUID(s.DeviceID, f.profileID))) {
@@ -853,7 +1002,9 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 			rec.WireGuard[id] = clearReactivation(r)
 		}
 	}
-	gone := stale(s, rec, w)
+	// A skipped profile keeps every file it has, also the old keyfile of a rename: removing it would delete the
+	// connection whose identity was not read (decision 109 point 4).
+	gone := slices.DeleteFunc(stale(s, rec, w), func(path string) bool { return unread[rec.Files[path].ProfileID] })
 	for _, path := range append(slices.Clone(writes), gone...) {
 		if rec.Files[path].Kind == networkKindCA {
 			rec.PendingCAUpdate = true
@@ -861,6 +1012,7 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 			rec.PendingReload = true
 		}
 	}
+	rec.PendingReload = rec.PendingReload || len(takeBack) > 0
 	// The record lists a file, the command it needs and a due reactivation before the file is written, so that the
 	// file is always known as Paddock's and the commands are completed after a failure or a crash.
 	if err := n.saveRecord(rec, &saved); err != nil {
@@ -886,7 +1038,26 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 	}
 	write(networkKindCA)
 	write(networkKindWiFi)
-	removed, err := n.removeConnections(ctx, s.DeviceID, rec, gone, w, active, activeKnown)
+	// The copy is removed only once Paddock's keyfile is as wanted, so that the connection always has a working form
+	// (decision 110 point 1); a failed take-back keeps the reload pending and leaves a WireGuard connection as it is.
+	takeBackFailed := false
+	for _, path := range takeBack {
+		f := w.files[path]
+		done := false
+		if n.fileIsWanted(path, f) {
+			if err := n.removeCopy(mv[f.profileID]); err != nil {
+				errs = append(errs, err)
+				takeBackFailed = true
+			} else {
+				changed, done = true, true
+			}
+		}
+		// NetworkManager still runs the connection from its copy, so an up would only restart it.
+		if r, ok := rec.WireGuard[f.profileID]; ok && !done && f.kind == networkKindWireGuard {
+			rec.WireGuard[f.profileID] = clearReactivation(r)
+		}
+	}
+	removed, err := n.removeConnections(ctx, s.DeviceID, rec, gone, w, mv, active, activeKnown)
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -898,7 +1069,7 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 			errs = append(errs, fmt.Errorf("nmcli connection reload: exit %d: %s %v", exit, lastLine(out), err))
 			reloadFailed = true
 		} else {
-			rec.PendingReload = false
+			rec.PendingReload = takeBackFailed
 		}
 	}
 	if !reloadFailed {
@@ -935,6 +1106,15 @@ func (n *Network) Apply(ctx context.Context, r bundle.Resource) Result {
 		delete(rec.WireGuard, id)
 		changed = true
 	}
+	// The user's identity of a profile leaves the record with the last keyfile of the profile (decision 109 point 1).
+	keep := map[string]bool{}
+	for _, f := range rec.Files {
+		keep[f.ProfileID] = true
+	}
+	for _, f := range w.files {
+		keep[f.profileID] = true
+	}
+	maps.DeleteFunc(rec.EAPIdentity, func(id, _ string) bool { return !keep[id] })
 	if err := n.saveRecord(rec, &saved); err != nil {
 		errs = append(errs, err)
 	}
@@ -1041,13 +1221,15 @@ func (n *Network) createKey(rec networkRecord, g bundle.NetworkWireGuard) ([]byt
 	return priv, nil
 }
 
-// removeConnections removes the stale keyfiles of gone. An active WireGuard connection is brought down first, by the
-// UUID Paddock gave it, unless its profile only moved to another keyfile (a rename): that connection is reactivated
-// instead (decision 99). A keyfile whose connection could not be brought down stays for the next pass.
-func (n *Network) removeConnections(ctx context.Context, deviceID string, rec networkRecord, gone []string, w networkWant, active []string,
-	activeKnown bool) (removed bool, err error) {
-	renamed := map[string]bool{}
+// removeConnections removes the stale keyfiles of gone and, for a profile that left the desired state, its netplan
+// copy mv (decision 110 point 3). An active WireGuard connection is brought down first, by the UUID Paddock gave it,
+// unless its profile only moved to another keyfile (a rename): that connection is reactivated instead (decision 99).
+// A keyfile whose connection could not be brought down, or whose copy could not be removed, stays for the next pass.
+func (n *Network) removeConnections(ctx context.Context, deviceID string, rec networkRecord, gone []string, w networkWant,
+	mv map[string][]string, active []string, activeKnown bool) (removed bool, err error) {
+	renamed, inWant := map[string]bool{}, map[string]bool{}
 	for _, f := range w.files {
+		inWant[f.profileID] = true
 		if f.kind == networkKindWireGuard {
 			renamed[f.profileID] = true
 		}
@@ -1073,6 +1255,12 @@ func (n *Network) removeConnections(ctx context.Context, deviceID string, rec ne
 		if err := n.Sys.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, fmt.Errorf("network %s: %w", path, err))
 			continue
+		}
+		if !inWant[f.ProfileID] {
+			if err := n.removeCopy(mv[f.ProfileID]); err != nil {
+				errs = append(errs, err)
+				continue
+			}
 		}
 		delete(rec.Files, path)
 		removed = true

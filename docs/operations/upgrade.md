@@ -242,6 +242,22 @@ step `openbao` creates both through `./paddock bootstrap openbao`. Without `BAO_
 openbao` with the root token afterwards; until then storing a configuration secret fails. `BAO_TOKEN=… ./paddock check
 --online` reports the key and both policies.
 
+**Agents of 0.1.0-alpha.12 during the rollout (plan M22).** Network profiles, configuration secrets and managed files
+with triggers, binary content or a CA path reach only agents of 0.1.0-alpha.13 or later. A device on an older agent
+gets no network section, no desktop policy and no such file, and nothing is removed from it. Every network profile
+(CA certificate, Wi-Fi and WireGuard profile) and the desktop policy that a device on an older agent does not get is
+listed as a compile warning on the device (`agent_too_old` with the agent version it needs, or `secrets_unsupported`
+for a profile with a secret), as is every managed file left out (`agent_too_old`). A device
+on 0.1.0-alpha.13 needs one check-in to report its encryption key before a profile with a secret reaches it. Roll the
+agent out before you create network profiles for production devices; the desktop policy likewise reaches only agents
+of 0.1.0-alpha.13 or later.
+
+**Backup sets without a schema history (PDK-1197a).** A manifest without a schema history, as releases before
+0.1.0-alpha.12 wrote it, now proves its schema only from its own `generated_at` on: with this release such a set can be
+restored to a point in time only from that time on, and an earlier point needs the bundle of the release that wrote
+the set; restoring its newest point is unaffected. An invalid `manifest.json` in the repository is replaced on the next
+backup round with a warning, and its schema history starts at that round.
+
 ### 0.1.0-alpha.12, from 0.1.0-alpha.11
 
 The release notes of this release carry these lines (the lines of `CHANGELOG.md` are authoritative):

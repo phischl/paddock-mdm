@@ -215,6 +215,7 @@ func TestValidateUnitRefusesLeadingDash(t *testing.T) {
 func TestValidateManagedUnit(t *testing.T) {
 	for _, u := range []string{
 		"dbus-org.freedesktop.login1.service", "display-manager.service", "lightdm.service", "sddm.service",
+		"greetd.service", "lxdm.service", "xdm.service", "Greetd.service",
 		"dbus.service", "dbus.socket", "user@1000.service", "user-runtime-dir@1000.service", "getty@tty1.service",
 		"autovt@tty2.service", "serial-getty@ttyS0.service", "container-getty@1.service", "console-getty.service",
 		"emergency.service", "rescue.service", "Rescue.service", "DISPLAY-MANAGER.service",
@@ -244,7 +245,8 @@ func TestValidateManagedUnit(t *testing.T) {
 // TestValidateUnitKeepsCriticalUnits: ValidateUnit stays the check of watched units, and watching a critical unit is
 // valid (plan M22 decision 72, architect revision).
 func TestValidateUnitKeepsCriticalUnits(t *testing.T) {
-	for _, u := range []string{"display-manager.service", "dbus.service", "dbus-org.freedesktop.login1.service", "user@1000.service"} {
+	for _, u := range []string{"display-manager.service", "dbus.service", "dbus-org.freedesktop.login1.service", "user@1000.service",
+		"greetd.service", "lxdm.service", "xdm.service"} {
 		if err := ValidateUnit(u); err != nil {
 			t.Errorf("ValidateUnit(%q): %v", u, err)
 		}

@@ -40,6 +40,17 @@ jobs:
             [ "$attempt" -lt 3 ] && sleep $((attempt * 15))
           done
           exit 1
+      # The release build runs the same downloads and fails on any change to the sums (release.yml, PDK-1447): a
+      # dependency bump that leaves a zip hash out of go.work.sum is caught on the PR, not at the tag.
+      - name: Go modules leave the checkout untouched (as in the release build)
+        shell: bash # -o pipefail: a failing git status fails this step instead of leaving an empty drift file
+        env:
+          GOFLAGS: -mod=readonly
+        run: |
+          (cd server && go mod download)
+          (cd agent && go mod download)
+          git status --porcelain -- go.work.sum '*/go.mod' '*/go.sum' | tee /tmp/sum-drift
+          test ! -s /tmp/sum-drift
       - run: PADDOCK_CI_GOMODCACHE="$(go env GOMODCACHE)/cache/download" make lint # includes govulncheck for all modules (lint-vuln)
 
   test:

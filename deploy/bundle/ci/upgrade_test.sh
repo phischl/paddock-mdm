@@ -384,6 +384,27 @@ if out="$(lib_cs 'PASS  postgres: connection budget' 2>&1)"; then failed "a chec
 fi
 rm "$work/w/init.json"
 
+# --- old_agent_warned -----------------------------------------------------------------------------------------------
+# Steps 5 and 9 (PDK-1192): the previous release's device must have one agent_too_old warning per network profile; the
+# helper runs the probe's network-warnings against the seed and fails with the probe's verdict.
+mkdir -p "$work/w/seed"
+if out="$(lib eval 'probe_env() { shift; [[ "$*" == "network-warnings --state $W/seed --agent-version 0.1.0-alpha.12" ]]; }; UPGRADEPROBE=x; prev_version=0.1.0-alpha.12; old_agent_warned' 2>&1)"; then
+  pass "the old agent's warnings are probed in the seed's state"
+else failed "old_agent_warned: $out"; fi
+if out="$(lib eval 'probe_env() { return 1; }; UPGRADEPROBE=x; prev_version=0.1.0-alpha.12; old_agent_warned' 2>&1)"; then failed "a failing probe passes: $out"; else
+  pass "a missing agent_too_old warning fails"
+fi
+if out="$(lib eval 'probe_env() { return 1; }; UPGRADEPROBE=x; prev_version=0.1.0-alpha.13; old_agent_warned' 2>&1)" &&
+  [[ "$out" == *"skipped: previous release already ships network profiles"* ]]; then
+  pass "a previous release from alpha.13 skips the old-agent warnings and says so"
+else failed "alpha.13 not skipped: $out"; fi
+for v in 0.1.0-alpha.9 0.1.0-alpha.12; do
+  if lib prev_lacks_network "$v"; then pass "$v lacks the network section"; else failed "$v: network assumed"; fi
+done
+for v in 0.1.0-alpha.13 0.1.0-alpha.14 0.1.0; do
+  if lib prev_lacks_network "$v"; then failed "$v: lack assumed"; else pass "$v ships network profiles"; fi
+done
+
 # --- compiler_acl_current -------------------------------------------------------------------------------------------
 # lib_acl <reply>: the three probes against a stubbed Valkey that answers <reply> to every command.
 lib_acl() {
@@ -500,7 +521,7 @@ fi
 # --- the backup schema history (PDK-1197) ---------------------------------------------------------------------------
 # run_hist runs in the shell that sourced upgrade.sh: cp_paddock answers `backup manifest` with STUB_MANIFEST (or, with
 # --at, STUB_MANIFEST_AT) and `migrate --version` with STUB_VERSION, and counts the manifest reads in STUB_READS.
-# shellcheck disable=SC2317 # the stubs are called by the helpers
+# shellcheck disable=SC2317,SC2329 # the stubs are called by the helpers
 run_hist() {
   sleep() { :; }
   cp_paddock() {

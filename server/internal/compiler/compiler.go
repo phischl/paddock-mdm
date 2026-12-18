@@ -366,7 +366,7 @@ func (c *Compiler) readInputs(ctx context.Context, org uuid.UUID, events []state
 		if in.keys.Disk, err = loadDisk(ctx, q); err != nil {
 			return err
 		}
-		if in.keys.Watch, err = loadWatchedUnits(ctx, q); err != nil {
+		if in.keys.Watch, in.keys.WatchRefused, err = loadWatchedUnits(ctx, q); err != nil {
 			return err
 		}
 		if in.keys.Software, err = loadSoftware(ctx, q, org, c.cfg.Credentials, renderAt); err != nil {
@@ -716,9 +716,7 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 			keys.Software = overlay.applySoftware(keys.Software)
 		}
 	}
-	effective, fileWarnings := gateFiles(defs.Resolve(groups), t.agent)
-	effective, unitWarnings := refuseUnits(effective)
-	fileWarnings = append(fileWarnings, unitWarnings...)
+	effective, fileWarnings := deliverable(defs.Resolve(groups), t.agent)
 	resources, err := managedconfig.Resources(effective)
 	if err != nil {
 		return rendered{}, false, nil, err
@@ -776,6 +774,7 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 		}
 		rebootSection = keys.Reboot.section(groups, t.agent, windows)
 		desktopSection = keys.Desktop.section(groups, t.agent)
+		warnings = append(warnings, keys.Desktop.tooOld(groups, t.agent)...)
 		var networkWarnings []compileWarning
 		networkSection, shadowedWiFi, networkWarnings, err = keys.Network.section(t.id, groups)
 		switch {
@@ -785,12 +784,17 @@ func (c *Compiler) render(ctx context.Context, org uuid.UUID, t compileTarget, d
 			// device shows why it has none (decisions 23 and 87); the section itself is removed after sealing.
 			if err != nil {
 				networkSection, shadowedWiFi = nil, nil
+			} else {
+				warnings = append(warnings, networkTooOld(networkSection)...)
 			}
 		case err != nil:
 			return rendered{}, false, &renderFailure{device: t.id, reason: err.Error() +
 				"; the device keeps its previous bundle until the network profiles are fixed"}, nil
 		default:
 			warnings = append(warnings, networkWarnings...)
+		}
+		for _, u := range keys.WatchRefused {
+			warnings = append(warnings, compileWarning{code: WarningWatchedUnitRefused, params: map[string]any{"unit": warningResource(u)}})
 		}
 		bundle.SortResources(resources)
 	}
@@ -870,6 +874,8 @@ type v2Trust struct {
 	// Watch is the organization's presence policy (plan M9 decision 39), nil without watched units; not part of the
 	// digest.
 	Watch *bundle.WatchSpec `json:"-"`
+	// WatchRefused are the stored watched units left out of Watch (plan M22 decision 124), not part of the digest.
+	WatchRefused []string `json:"-"`
 	// Software is the organization's software catalog and assignments (plan M13a decision 14), not part of the digest.
 	Software *orgSoftware `json:"-"`
 	// Network are the organization's network profiles and the WireGuard entries of the compiled devices (plan M22

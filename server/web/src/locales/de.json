@@ -577,7 +577,7 @@
       "escrow_destroyed": "Die in der Treuhand-Ablage hinterlegten Festplattenschlüssel von {hostname} wurden vernichtet und die Vernichtung des Geräts wurde ausgestellt",
       "escrow_refused_destroyed": "Ein Festplattenschlüssel von {target} wurde nicht hinterlegt: Die Vernichtung des Geräts ist ausgestellt",
       "revocation_confirmed": "Das Gerät {target} hat bestätigt, dass seine Keyslots gelöscht sind",
-      "revocation_refused": "Das Gerät {target} hat einen Widerruf abgelehnt ({reason})",
+      "revocation_refused": "{reason, select, no_self_lock_token {Die Frist des Totmannschalters ist auf {target} abgelaufen, aber das Gerät besitzt kein Token des Totmannschalters; es wurde nichts gesperrt} other {Das Gerät {target} hat einen Widerruf abgelehnt ({reason})}}",
       "presumed_self_locked": "Das Gerät {target} hat Paddock länger als die Frist des Totmannschalters nicht erreicht und hat sich vermutlich selbst gesperrt",
       "install_now_requested": "{actor} hat {target} beauftragt, {packages} sofort zu installieren",
       "diagnostics_requested": "{actor} hat {target} um ein Diagnosepaket gebeten",
@@ -2378,7 +2378,7 @@
   },
   "managedFiles": {
     "encoding": {
-      "label": "Inhalt",
+      "label": "Inhaltstyp",
       "hint": "Text wird hier bearbeitet; eine hochgeladene Datei wird unverändert gespeichert, zum Beispiel ein Zertifikat im DER-Format oder ein Schlüsselbund.",
       "text": "Text",
       "base64": "Hochgeladene Datei"
@@ -4267,7 +4267,9 @@
         "flatpak_forbidden": "Flatpak verboten",
         "flatpak_users_truncated": "Zu viele Benutzer als Ziel",
         "bundle_too_large": "Konfiguration zu groß",
-        "unit_refused": "Verwaltete Unit abgelehnt"
+        "unit_refused": "Verwaltete Unit abgelehnt",
+        "trigger_refused": "Dateiauslöser abgelehnt",
+        "watched_unit_refused": "Überwachter Dienst abgelehnt"
       },
       "text": {
         "agent_too_old": "{resource_kind, select, desktop {Die Desktop-Richtlinie} other {{resource}}} fehlt auf diesem Gerät: Dafür ist Agent {required_version} oder neuer nötig.",
@@ -4284,6 +4286,8 @@
         "flatpak_users_truncated": "{flatpak_ref} hat auf diesem Gerät {users} Benutzer als Ziel; die Konfiguration enthält die ersten {kept} nach Benutzernamen.",
         "bundle_too_large": "Die nächste Konfiguration dieses Geräts wäre {bytes, number} Byte groß, mehr als die {limit, number} Byte, die der Server veröffentlicht. Sie wurde nicht veröffentlicht: Das Gerät behält seine bisherige Konfiguration, bis die verwalteten Dateien des Geräts verkleinert sind.",
         "unit_refused": "{unit} fehlt in der Konfiguration dieses Geräts: Paddock verwaltet keine sitzungs- oder systemkritischen Units wie den Nachrichtenbus, einen Display-Manager oder die Anmelde-Units, unter keinem ihrer Namen. Löschen Sie die verwaltete Unit.",
+        "trigger_refused": "{resource} erreicht dieses Gerät ohne den Auslöser {trigger}: Paddock führt diesen Auslöser nicht aus, weil der Unit-Name ungültig ist oder die Unit sitzungs- oder systemkritisch ist (der Nachrichtenbus, ein Display-Manager, die Anmelde-Units). Eine Änderung der Datei lädt oder startet diese Unit nicht mehr neu. Entfernen Sie den Auslöser aus der verwalteten Datei.",
+        "watched_unit_refused": "{unit} wird auf diesem Gerät nicht überwacht: Der Name ist kein Service-Unit-Name, den Paddock akzeptiert. Die übrigen überwachten Dienste werden weiter überwacht. Entfernen Sie den Eintrag aus den überwachten Diensten.",
         "unknown": "Der Server hat die Konfiguration dieses Geräts gekürzt ({code})."
       },
       "empty": {

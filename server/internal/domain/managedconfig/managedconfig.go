@@ -172,6 +172,80 @@ func GateFiles(e Effective, agentVersion string) (Effective, []File) {
 	return e, omitted
 }
 
+// RefusedTrigger is a stored file trigger that RefuseTriggers leaves out.
+type RefusedTrigger struct {
+	Path    string
+	Trigger string
+}
+
+// RefuseTriggers leaves out the file triggers that fail policy.ValidateTrigger and keeps the file with its remaining
+// triggers in stored order: a trigger stored before the check became stricter would make the agent refuse the whole
+// file resource, and leaving the file out would make the agent delete a valid deployed file (plan M22 decision 123).
+// It never writes to e.Files or a File.Triggers of its input: both back the definitions that every device of a
+// compile shares.
+func RefuseTriggers(e Effective) (Effective, []RefusedTrigger) {
+	var refused []RefusedTrigger
+	var files []File
+	for i, f := range e.Files {
+		kept := make([]string, 0, len(f.Triggers))
+		for _, t := range f.Triggers {
+			if policy.ValidateTrigger(t) == nil {
+				kept = append(kept, t)
+				continue
+			}
+			refused = append(refused, RefusedTrigger{Path: f.Path, Trigger: t})
+		}
+		if len(kept) == len(f.Triggers) {
+			continue
+		}
+		if files == nil {
+			files = slices.Clone(e.Files)
+		}
+		if len(kept) == 0 {
+			kept = nil
+		}
+		files[i].Triggers = kept
+	}
+	if files != nil {
+		e.Files = files
+	}
+	return e, refused
+}
+
+// RefuseUnits leaves out of e the managed units that fail policy.ValidateManagedUnit and returns them: a unit stored
+// before the check became stricter never reaches an agent, which would refuse it (plan M22 decision 72).
+func RefuseUnits(e Effective) (Effective, []Unit) {
+	var refused []Unit
+	kept := make([]Unit, 0, len(e.Units))
+	for _, u := range e.Units {
+		if policy.ValidateManagedUnit(u.Unit) != nil {
+			refused = append(refused, u)
+			continue
+		}
+		kept = append(kept, u)
+	}
+	e.Units = kept
+	return e, refused
+}
+
+// Omitted is what Deliverable leaves out of an Effective, per step.
+type Omitted struct {
+	TooOld   []File // GateFiles
+	Triggers []RefusedTrigger
+	Units    []Unit
+}
+
+// Deliverable is the part of e that a device with agent version agentVersion receives: GateFiles, RefuseTriggers and
+// RefuseUnits in this order. The compiler renders it and the effective configuration of a device shows it, so the
+// view and the bundle cannot drift apart (PDK-1429).
+func Deliverable(e Effective, agentVersion string) (Effective, Omitted) {
+	var o Omitted
+	e, o.TooOld = GateFiles(e, agentVersion)
+	e, o.Triggers = RefuseTriggers(e)
+	e, o.Units = RefuseUnits(e)
+	return e, o
+}
+
 // Conflict reports definitions of several device groups for the same resource; Winner applies.
 type Conflict struct {
 	Resource string // "file:<path>" or "unit:<name>"

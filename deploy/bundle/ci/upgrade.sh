@@ -16,7 +16,8 @@
 #       nothing else but removing paddock-escrow-read, and a second run of it changes nothing (snapshots of
 #       assert-buckets.sh, checksums only);
 #    5  probes: the hosts, the hardening, every seeded object with its ID, the audit count, the chain verification, the
-#       API token, the escrowed password revealed with a step-up, the old device's check-in and events, a new device;
+#       API token, the escrowed password revealed with a step-up, the old device's check-in and events, its agent_too_old
+#       warnings for a CA certificate, a Wi-Fi and a WireGuard profile without a secret (M22 decision 104), a new device;
 #       5.5 the candidate's backup role recorded its schema as the set's newest (plan M19 amendment 2026-12-15 a);
 #    6  ./paddock rollback --yes on the control plane (the backup key on stdin), then on the audit host (the
 #       candidate's audit writer reads what the previous control plane sends, never the other way round);
@@ -261,6 +262,26 @@ config_secrets_key_present() {
   echo "config-secrets key and policies present"
 }
 
+# old_agent_warned: the device of the previous release, which the probe's CA certificate, Wi-Fi and WireGuard profiles
+# (without a secret) apply to, got its bundle without the network section and one agent_too_old compile warning for
+# each of them (plan M22 decision 104). The previous release's simulator decodes a bundle with its own schema, so the
+# warnings are the evidence that the section was left out.
+old_agent_warned() {
+  if ! prev_lacks_network "$prev_version"; then
+    echo "old_agent_warned skipped: previous release already ships network profiles"
+    return 0
+  fi
+  probe_env "$UPGRADEPROBE" network-warnings --state "$W/seed" --agent-version "$prev_version"
+}
+# prev_lacks_network <version>: succeeds for a previous release before 0.1.0-alpha.13, whose agent gets no network
+# section; from alpha.13 on the agent receives the profiles and no agent_too_old warning is due.
+prev_lacks_network() {
+  case "$1" in
+    0.1.0-alpha.[0-9] | 0.1.0-alpha.1[0-2]) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # compiler_acl_current: the candidate's Valkey enforces its own ACL (PDK-1328a). The entrypoint renders the ACL only at
 # container start, so a container that was not recreated keeps the previous release's rules and the new time-ticket
 # commands fail with NOPERM. The probes touch keys that do not exist: an absent key answers nil, empty or 0, anything
@@ -499,9 +520,12 @@ upgraded_probes() {
     echo "upgrade: the escrow reveal is skipped (UPGRADE_SKIP_REVEAL=1); it must run before a release tag" >&2
     annotate warning "escrow reveal skipped (UPGRADE_SKIP_REVEAL=1)"
   fi
-  seeded "$3" --touch "$4" "${reveal[@]}"
+  network_opt=()
+  if prev_lacks_network "$prev_version"; then network_opt=(--network); fi
+  seeded "$3" --touch "$4" "${network_opt[@]}" "${reveal[@]}"
   step "$1.3 $2: the device of v$prev_version"
   device_checks_in "$W/bin/upgradesim-prev" "$4"
+  old_agent_warned
   step "$1.4 $2: a device of the candidate"
   probe_env "$W/bin/upgradesim" enroll --state "$W/seed/device-candidate.json" --hostname ci-upgrade-candidate \
     <"$W/seed/enroll.json"
@@ -606,7 +630,9 @@ prev_schema="$(bundle_schema)"
 
 # --- 2 seed ----------------------------------------------------------------------------------------------------------
 step "2 seed"
-CP_OVERLAY="$CP_OVERLAY" "$here/seed.sh" "$W" "$CP_DIR" "$W/bin/upgradesim-prev"
+# The seeded device reports the previous release's version: devicesim's own 0.0.0-devicesim is a development build,
+# which the server never treats as an old agent.
+UPGRADESIM_AGENT_VERSION="$prev_version" CP_OVERLAY="$CP_OVERLAY" "$here/seed.sh" "$W" "$CP_DIR" "$W/bin/upgradesim-prev"
 probe_env "$UPGRADEPROBE" backup-key --state "$W/seed" --key-out "$W/seed/backup.key"
 # The local directory target of backup-key mirrors on the previous release already: its manifest's installation_id
 # is the identity every later step must keep (plan M23 amendment 2026-12-16 c, decision 23).

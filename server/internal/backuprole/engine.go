@@ -262,6 +262,8 @@ func (e *Engine) lead(ctx context.Context) error {
 	defer stop()
 	e.metrics.leader.Set(1)
 	defer e.metrics.leader.Set(0)
+	// A former leader's last value must not hide the current leader's 0 under max().
+	defer e.metrics.manifestOK.Reset()
 	defer e.forgetPasses()
 	defer e.waitLanes()
 	tick := time.NewTicker(e.cfg.RoundInterval)
@@ -311,6 +313,7 @@ func (e *Engine) round(ctx context.Context) error {
 		e.metrics.keyConfirmed.Set(0)
 		e.metrics.series.Set(0)
 		e.metrics.walStanzas.Set(0)
+		e.metrics.manifestOK.Reset()
 		return errors.Join(append(errs, e.dropStaleDumps(ctx))...)
 	}
 	raw, err := e.keys.DecryptPlatform(ctx, app.BackupWrapKey, key.Ciphertext)
@@ -400,8 +403,10 @@ func (e *Engine) round(ctx context.Context) error {
 	kinds := e.kindState(idx, key.ID, history, runs)
 	if err := e.writeManifest(ctx, repo, idx, key, kinds, ret.escrow.copied); err != nil {
 		errs = append(errs, err)
+		e.metrics.manifestOK.WithLabelValues().Set(0)
 	} else {
 		ret.manifestOK = true
+		e.metrics.manifestOK.WithLabelValues().Set(1)
 	}
 	if idx, err = indexRepo(repo); err != nil {
 		return errors.Join(append(errs, err)...)
@@ -1063,12 +1068,23 @@ func (e *Engine) writeManifest(ctx context.Context, repo *os.Root, idx repoIndex
 		m.Contents.Escrow[i].At = times[f.Path]
 	}
 	var prev *backupset.Manifest
-	if cur, err := repo.ReadFile(backupset.ManifestPath); err == nil {
-		if old, err := backupset.Parse(cur); err == nil {
-			prev = &old
+	cur, err := repo.ReadFile(backupset.ManifestPath)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		m.SchemaHistory = e.schemaHistory(ctx, nil, m)
+	case err != nil:
+		return fmt.Errorf("manifest: read previous: %w", err)
+	default:
+		old, err := backupset.Parse(cur)
+		if err != nil {
+			// An invalid previous manifest proves no schema before now (plan M19 amendment 2026-12-15 b point 2).
+			slog.WarnContext(ctx, "manifest: the previous manifest is invalid, the schema history starts now", "error", err)
+			m.SchemaHistory = []backupset.SchemaEntry{{Since: m.GeneratedAt, Versions: m.SchemaVersions}}
+			break
 		}
+		prev = &old
+		m.SchemaHistory = e.schemaHistory(ctx, prev, m)
 	}
-	m.SchemaHistory = e.schemaHistory(ctx, repo, repoPath, prev, m)
 	if prev != nil {
 		old := *prev
 		old.GeneratedAt = m.GeneratedAt
@@ -1084,13 +1100,12 @@ func (e *Engine) writeManifest(ctx context.Context, repo *os.Root, idx repoIndex
 }
 
 // schemaHistory is the previous manifest's schema history with m's schema appended when it changed (plan M19 D2). A
-// previous manifest without history (0.1.0-alpha.10) has its schema in force from the set's oldest restorable point.
-func (e *Engine) schemaHistory(ctx context.Context, repo *os.Root, repoPath string, prev *backupset.Manifest,
-	m backupset.Manifest) []backupset.SchemaEntry {
+// previous manifest without history has its schema in force from its own generated_at (amendment 2026-12-15 b).
+func (e *Engine) schemaHistory(ctx context.Context, prev *backupset.Manifest, m backupset.Manifest) []backupset.SchemaEntry {
 	var history []backupset.SchemaEntry
 	fallback := m.GeneratedAt
 	if prev != nil {
-		history = backupset.HistoryOf(*prev, setOldest(repo, repoPath))
+		history = backupset.HistoryOf(*prev)
 		fallback = prev.GeneratedAt
 	}
 	if !backupset.SchemaChanged(history, m.SchemaVersions) {
