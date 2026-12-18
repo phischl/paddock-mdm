@@ -3265,13 +3265,15 @@ Not touched by that ticket: `pkg/bundle/`, `server/internal/`, `server/web/src/`
   compiler supply the identity per device (option c of decision 105)? Default: not planned; it needs a rule for
   which user of a device is meant and an identity format per organization.
 
-## Amendment 2026-12-17 e (decision 107 as a design: the agent takes a moved connection back and keeps the user's identity) — pending user scope decision
+## Amendment 2026-12-17 f (decision 107 as a design: the agent takes a moved connection back and keeps the user's identity)
 
-Author: architect. Status: **proposed; pending the maintainer's scope decision** (open question 1 of Amendment
-2026-12-17 d: 0.1.0-alpha.13 or the release after it). Nothing of it is built before that decision; until then
-decision 105 point 3 and decision 106 hold as written. Decisions 108 to 112. They build on the facts measured for
-Amendment 2026-12-17 d (facts 1 to 4 there) and on PDK-1442 (decision 105) being merged. Ticket: PDK-1443 (agent,
-not below `agent/internal/revoke/`) with its gate case in `test/system/network_test.go` and the runbook sentences.
+Author: architect. Status: **accepted for 0.1.0-alpha.13** (maintainer, 2026-12-18; open question 1 of Amendment
+2026-12-17 e). Until PDK-1443 is merged, decision 105 point 3 and decision 106 hold as written. Decisions 108 to
+112. They build on the facts measured for Amendment 2026-12-17 e (facts 1 to 4 there) and on PDK-1442 (decision
+105) being merged. Ticket: PDK-1443 (agent, not below `agent/internal/revoke/`) with its gate case in
+`test/system/network_test.go` and the runbook sentences. This amendment was written as "Amendment 2026-12-17 e" on
+a documentation branch, citing the WPA-Enterprise amendment as "Amendment 2026-12-17 d"; a text that cites it so
+for decisions 108 to 112 means this amendment.
 The statements about the code were checked against `agent/internal/reconcile/network.go` at `0e24db7a`.
 
 Terms. The **connection UUID** of a profile is `connectionUUID(device ID, profile ID)` (decision 31). A profile's
@@ -3344,13 +3346,18 @@ of a `wpa_eap` profile is the value of `802-1x.identity` that a user set on the 
      NetworkManager while Paddock's keyfile carries the same UUID and takes an active connection down; (b) remove
      the two files and reload (chosen, fact 3).
 
-111. **Uninstall.** The helper's network clean-up (decision 100) is not changed by PDK-1443: a connection edited
-     through NetworkManager after the agent's last pass keeps its netplan copy through an uninstall. The window is
-     one drift interval; it stays in `residual-risks.md` in the reduced form of §12 below.
+111. **Uninstall.** The helper's network clean-up (decision 100) is not changed by PDK-1443; PDK-1443 MUST NOT
+     touch `agent/internal/uninstall/`. The helper's own handling of a netplan copy is decisions 106a and 106b
+     (PDK-1444, same release): it removes the copy of a WireGuard connection in both modes and of a Wi-Fi
+     connection in mode `reset`, for every UUID a Paddock keyfile names. What remains with both tickets merged: a
+     connection edited through NetworkManager after the agent's last pass has no Paddock keyfile at the uninstall
+     (decision 106a point 6) and keeps its netplan copy. The window is one drift interval; it stays in
+     `docs/compliance/residual-risks.md` in the reduced form of §12 below.
 
 112. **What replaces the limit of decision 106.** With PDK-1443 merged, the runbook section "WPA-Enterprise: the
      user's identity" reads: the user sets their user name once; the agent keeps it, and the connection keeps
-     following the profile. The residual-risk entry of decision 106 point 3 is reduced to decision 111 and to
+     following the profile. The residual-risk entry of decision 106 point 3
+     (`docs/compliance/residual-risks.md`) is reduced to decision 111 and to
      distributions whose NetworkManager stores an edited connection elsewhere than fact 2 (not supported, not
      measured). The operator's manual remedy is removed from the runbook.
 
@@ -3407,8 +3414,10 @@ No new method on `System`; `ReadFile`, `ReadDir`, `Remove` and `Nmcli` suffice. 
       problem named in decision 109 point 1.
   14. A file `90-NM-<other uuid>.yaml` and a `/run` file of another UUID are never removed (decision 110 point 5).
   15. No log line and no `Result` message of tests 2 to 6 contains the identity.
-- **§8 gates (PDK-1443, `TestNetworkGates`, both VMs; replaces case 2 of Amendment 2026-12-17 d).**
-  Case "EAP identity is the user's": (i) `sudo nmcli connection modify paddock-<eap> 802-1x.identity gate-user`;
+- **§8 gates (PDK-1443, `TestNetworkGates`, both VMs; replaces case 2 of Amendment 2026-12-17 e).**
+  Case "EAP identity is the user's": (i) `sudo nmcli connection modify paddock-<eap> 802-1x.identity gate-user`,
+  with the two `link-local` settings the gate's command already carries (Amendment 2026-12-17 e, gate case 2 step
+  (i)); they stay, and the keyfile taken back does not contain them;
   (ii) within two drift passes: `nmcli -t -f NAME,FILENAME connection show` names
   `/etc/NetworkManager/system-connections/paddock-<eap>.nmconnection` for the connection, that file has the line
   `identity=gate-user`, `/etc/netplan/90-NM-<uuid>.yaml` does not exist, and the device sent exactly one
@@ -3438,9 +3447,10 @@ No new method on `System`; `ReadFile`, `ReadDir`, `Remove` and `Nmcli` suffice. 
 - **§12 (risks and open points).** (12) The agent removes two files that NetworkManager's netplan integration
   wrote; a later Ubuntu release that changes their names makes the detection miss and the limit of decision 106
   returns silently — the gate case on every supported release is the detector. (13) Decision 111: a netplan copy
-  made within one drift interval before an uninstall stays (for WireGuard with the private key of that moment;
-  VPN access is ended on the server side, ADR 0066). (14) A device with two users has one identity per
+  made within one drift interval before an uninstall stays, also with PDK-1444 merged (for WireGuard with the
+  private key of that moment; VPN access is ended on the server side, ADR 0066). (13a) With PDK-1443 merged, the
+  agent takes a copy back within one drift pass, so the gate case of decision 106a (edit, one drift pass, removal)
+  reaches the helper without a copy; the helper's removal is then proven by its unit tests alone. (14) A device with two users has one identity per
   connection: the last one set wins; per-user connections are not part of M22. (15) Not measured: the behaviour of
   an active Wi-Fi connection when its profile returns from the netplan copy to the keyfile on reload; stop
-  condition (1). **Open question (maintainer), unchanged:** release of PDK-1443 — default the release after
-  0.1.0-alpha.13.
+  condition (1). The release of PDK-1443 is decided: 0.1.0-alpha.13 (maintainer, 2026-12-18).
