@@ -133,7 +133,10 @@ the current list) and `exported_at`. The list never contains a private or presha
 root, for example from a systemd timer. `WG_BASE_CONF` holds the gateway's `[Interface]` section (`PrivateKey`,
 `ListenPort`); the script appends the list and applies it with `wg syncconf`, which adds, changes and removes peers
 without interrupting the others. With a shared preshared key, `WG_PRESHARED_KEY_FILE` names a file with it. The
-system gate `TestNetworkGates` runs exactly this script.
+script hands the configuration to `wg` on a pipe (`/dev/stdin`), not as a file path: on Ubuntu 26.04 an AppArmor
+profile confines `wg` to files under `/etc/wireguard`, so `wg syncconf <interface> <file>` fails there with
+`fopen: Permission denied` for any other directory, including the script's state directory. The system gate
+`TestNetworkGates` runs exactly this script.
 
 <!-- paddock-wg-sync begin -->
 ```sh
@@ -172,7 +175,8 @@ if [ -n "${WG_PRESHARED_KEY_FILE:-}" ]; then
 	mv "$state/peers.psk" "$state/peers.new"
 fi
 cat "$WG_BASE_CONF" "$state/peers.new" >"$state/wg.conf"
-wg syncconf "$WG_INTERFACE" "$state/wg.conf"
+# On a pipe, not a path: Ubuntu's AppArmor profile for wg (26.04) lets it open files only under /etc/wireguard.
+cat "$state/wg.conf" | wg syncconf "$WG_INTERFACE" /dev/stdin
 mv "$state/peers.new" "$state/peers"
 tr -d '\r' <"$state/headers" | sed -n 's/^[Ee][Tt][Aa][Gg]: *//p' >"$state/etag"
 ```

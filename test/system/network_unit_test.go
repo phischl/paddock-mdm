@@ -1,7 +1,9 @@
 package system
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -74,6 +76,95 @@ func TestGatewaySyncResolveUnit(t *testing.T) {
 		if f := strings.Fields(line); slices.Contains(f, "-q") || slices.Contains(f, "--disable") {
 			t.Errorf("the sync script disables curl's config file: %q", line)
 		}
+	}
+}
+
+// wgConfinedStub is a wg that behaves like wg under Ubuntu 26.04's AppArmor profile: it may not open a configuration
+// file outside /etc/wireguard, so only /dev/stdin on a pipe works. It records what it read in $WG_STUB_OUT.
+const wgConfinedStub = `#!/bin/sh
+case "$1" in setconf|syncconf) ;; *) exit 2 ;; esac
+if [ "$3" != /dev/stdin ] || [ ! -p /dev/stdin ]; then echo "fopen: Permission denied" >&2; exit 1; fi
+cat >"$WG_STUB_OUT"
+`
+
+// stubBin writes executable stubs into a new directory and returns a PATH that finds them first.
+func stubBin(t *testing.T, stubs map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range stubs {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir + string(os.PathListSeparator) + os.Getenv("PATH")
+}
+
+// TestGatewayWireGuardStdinUnit: the runbook's sync script and the gate's gateway start hand wg the configuration on
+// a pipe, which Ubuntu 26.04's AppArmor profile for wg allows ("fopen: Permission denied" for a path, PDK-1457), and
+// the gateway's base configuration is the [Interface] section, never the text of gwAddScript (PDK-1457).
+func TestGatewayWireGuardStdinUnit(t *testing.T) {
+	const base = "[Interface]\nPrivateKey = test\nListenPort = 51821\n"
+	const peers = "[Peer]\nPublicKey = peer\nAllowedIPs = 10.231.1.2/32\n"
+
+	root, err := portal.RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := gatewaySyncScript(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, body := range map[string]string{"token": "t\n", "gw1.conf": base} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(dir, "wg.out")
+	curl := `#!/bin/sh
+while [ $# -gt 0 ]; do
+	case "$1" in --output) o=$2; shift ;; --dump-header) h=$2; shift ;; esac
+	shift
+done
+printf 'HTTP/1.1 200 OK\r\nETag: "e1"\r\n\r\n' >"$h"
+printf '%s' "$CURL_STUB_BODY" >"$o"
+printf 200
+`
+	cmd := exec.Command("sh", "-s")
+	cmd.Stdin = strings.NewReader(script)
+	cmd.Env = append(os.Environ(), "PATH="+stubBin(t, map[string]string{"wg": wgConfinedStub, "curl": curl}),
+		"WG_STUB_OUT="+out, "CURL_STUB_BODY="+peers, "PADDOCK_URL=https://admin.example.org", "PADDOCK_PROFILE_ID=p1",
+		"PADDOCK_TOKEN_FILE="+filepath.Join(dir, "token"), "WG_INTERFACE=gw1", "WG_BASE_CONF="+filepath.Join(dir, "gw1.conf"),
+		"PADDOCK_STATE_DIR="+filepath.Join(dir, "state"))
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the sync script under a confined wg: %v: %s", err, b)
+	}
+	if got, err := os.ReadFile(out); err != nil || string(got) != base+peers {
+		t.Fatalf("wg syncconf read %q, %v; want %q", got, err, base+peers)
+	}
+
+	gw := t.TempDir()
+	local := func(s string) string { return strings.ReplaceAll(s, gwStateDir, gw) }
+	write, add := gwStartCommands(&wgProfile{gwIface: "gw1", gwAddr: "10.231.1.1/24"})
+	path := stubBin(t, map[string]string{"wg": wgConfinedStub, "ip": "#!/bin/sh\n" +
+		`[ "$1" = netns ] && [ "$2" = exec ] && { shift 3; exec "$@"; }` + "\nexit 0\n"})
+	out = filepath.Join(gw, "wg.out")
+	for _, step := range []struct{ command, stdin string }{{write, base}, {add, gwAddScript}} {
+		cmd := exec.Command("sh", "-c", local(step.command))
+		cmd.Stdin = strings.NewReader(local(step.stdin))
+		cmd.Env = append(os.Environ(), "PATH="+path, "WG_STUB_OUT="+out)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%q: %v: %s", step.command, err, b)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(gw, "gw1.conf")); err != nil || string(got) != base {
+		t.Fatalf("the gateway's base configuration is %q, %v; want the [Interface] section", got, err)
+	}
+	if fi, err := os.Stat(filepath.Join(gw, "gw1.conf")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the gateway's base configuration: %v, %v; want mode 0600", fi, err)
+	}
+	if got, err := os.ReadFile(out); err != nil || string(got) != base {
+		t.Fatalf("wg setconf read %q, %v; want %q", got, err, base)
 	}
 }
 
