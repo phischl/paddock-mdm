@@ -37,7 +37,8 @@ const (
 )
 
 // The netplan copy NetworkManager makes of a connection a user edits on Ubuntu (plan M22 amendment 2026-12-17 e, fact
-// 2): netplanDir holds 90-NM-<connection UUID>.yaml, netplanRunDir its rendering netplan-NM-<connection UUID>-*.nmconnection.
+// 2, and decision 126): netplanDir holds 90-NM-<connection UUID>.yaml, netplanRunDir its rendering
+// netplan-NM-<connection UUID>.nmconnection or netplan-NM-<connection UUID>-*.nmconnection.
 const (
 	netplanDir          = "/etc/netplan"
 	netplanRunDir       = "/run/NetworkManager/system-connections"
@@ -748,7 +749,9 @@ func (n *Network) moved(deviceID string, rec networkRecord, w networkWant) map[s
 			files = append(files, yaml)
 		}
 		for _, name := range runNames {
-			if strings.HasPrefix(name, "netplan-NM-"+u+"-") && strings.HasSuffix(name, ".nmconnection") {
+			// Both name forms, for every type (decision 126): which type gets which form is not measured.
+			if name == "netplan-NM-"+u+".nmconnection" ||
+				(strings.HasPrefix(name, "netplan-NM-"+u+"-") && strings.HasSuffix(name, ".nmconnection")) {
 				files = append(files, netplanRunDir+"/"+name)
 			}
 		}

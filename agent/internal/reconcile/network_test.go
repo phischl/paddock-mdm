@@ -1458,7 +1458,13 @@ func newTakeBackFixture(t *testing.T) *takeBackFixture {
 }
 
 func netplanYAML(uuid string) string { return "/etc/netplan/90-NM-" + uuid + ".yaml" }
+
+// netplanRun is the /run file of a copy: suffixed by the connection's name for Wi-Fi, without a suffix for WireGuard
+// (decision 126).
 func netplanRun(uuid, name string) string {
+	if name == "vpn" {
+		return "/run/NetworkManager/system-connections/netplan-NM-" + uuid + ".nmconnection"
+	}
 	return "/run/NetworkManager/system-connections/netplan-NM-" + uuid + "-paddock-" + name + ".nmconnection"
 }
 
@@ -1664,6 +1670,22 @@ func TestNetworkTakeBackYAMLOnly(t *testing.T) {
 		!slices.Contains(calls, "remove "+netplanYAML(f.uuid)) {
 		t.Fatalf("calls %v", calls)
 	}
+
+	// WireGuard: only the suffix-less /run file, no YAML (decision 126).
+	g := newNetFixture(t)
+	g.apply(t, vpnBundle(1))
+	u := vpnUUID(t, g, netVPNKeyfile)
+	run := netplanRun(u, "vpn")
+	g.sys.Files[run] = &fakesys.File{Data: []byte("[connection]\n"), Mode: 0o600}
+	g.sys.TakeCalls()
+	if res := g.apply(t, vpnBundle(1)); res.Status != reconcile.Changed {
+		t.Fatalf("%+v", res)
+	}
+	calls = g.sys.TakeCalls()
+	if _, ok := g.sys.Files[run]; ok || !slices.Contains(calls, "remove "+run) || count(calls, "nmcli connection reload") != 1 ||
+		hasCall(calls, "write /etc/NetworkManager") {
+		t.Fatalf("calls %v", calls)
+	}
 }
 
 // TestNetworkTakeBackHeld (decision 110 point 2, unit test 8): a held profile that is moved keeps its copy, and its
@@ -1845,7 +1867,8 @@ func TestNetworkTakeBackOtherUUID(t *testing.T) {
 	f := newTakeBackFixture(t)
 	other := "aaaaaaaa-0000-4000-8000-000000000000"
 	foreign := []string{netplanYAML(other), netplanRun(other, "corp"), "/etc/netplan/01-network-manager-all.yaml",
-		"/run/NetworkManager/system-connections/netplan-NM-" + f.uuid + ".nmconnection.bak"}
+		"/run/NetworkManager/system-connections/netplan-NM-" + f.uuid + ".nmconnection.bak",
+		"/run/NetworkManager/system-connections/netplan-NM-" + f.uuid + "x.nmconnection"}
 	for _, p := range foreign {
 		f.sys.Files[p] = &fakesys.File{Data: []byte("x\n"), Mode: 0o600}
 	}
