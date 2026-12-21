@@ -4036,11 +4036,19 @@ point 1.
      exactly 4 drops are recorded — none for an answered or a successful check-in; after the cycle in which the
      guard takes the connection down and the probe succeeds, exactly 5, and the fifth was recorded before the
      guard's down. Without the call in `Agent.cycle` the test fails with 0 drops.
+     **A failed probe drops too (required, added to PDK-1460).** A case in which the server stays unreachable
+     after the guard's down: `tunnelTransport` fails every request while a flag of the test is set, whether or not
+     the connection is active. In the cycle of the third check-in without a response in a row, the guard takes the
+     connection down, the probe's check-in gets no response either, and the transport records **two** drops for
+     that cycle: the first before the guard's down (as above), the second after it (its record says that
+     `sys.Calls` already held `nmcli connection down uuid <u>`). With the four drops before it, that second one
+     is the sixth of the sequence. The case fails when `Agent.cycle` drops only for a check-in that is not a
+     probe. Whether the case continues the existing sequence or runs it again with an agent of its own is free
+     (§10); the assertions of the existing sequence stay.
 
-  Not asserted by these tests, and accepted: a drop after a probe that fails too (it takes the same branch of
-  `Agent.cycle` as every check-in without a response), and that the probe's request itself uses a new connection
-  inside the agent test (tests 1 (b) and (c) show it for the client; the gate cases "guard: hold end after the
-  user's disconnect" and "server unreachable" show it for the device).
+  Not asserted by these tests, and accepted: that the probe's request itself uses a new connection inside the
+  agent test (tests 1 (b) and (c) show it for the client; the gate cases "guard: hold end after the user's
+  disconnect" and "server unreachable" show it for the device).
 - **§8 gates (PDK-1461, `TestNetworkGates`, both VMs).** The changes listed under "What each ticket changes". The
   cases "rotation while the tunnel is up", "guard: hold end after the user's disconnect", "remove the guarded
   profile", "server unreachable" and "uninstall" are unchanged and are the gate of PDK-1459 and PDK-1460.
