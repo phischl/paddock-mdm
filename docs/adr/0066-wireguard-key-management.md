@@ -269,11 +269,12 @@ Amendment 2026-12-16 c, decision 98.
 
 ## Amendment 2026-12-21 a — what a device reports once is recorded for every check-in
 
-Decision 1 lets a device report its public key when it changes, until one check-in with it succeeded, and once a
-day. The worker writes a device's status at most once per minute and skips the check-ins in between (the
-coalescing). Plan M22 first recorded the reported keys together with that status, so a key carried by a skipped
-check-in was lost: no peer, no address, no VPN connection, until the daily repeat. On a test VM this happened for 5
-of 6 new profiles, because the check-in after a configuration change follows the previous one by exactly the
+By decision 2 a device reports its public keys in the check-in (`health.network.wireguard[]`); plan M22 decision 32
+says when: after a key changed, until one check-in with it succeeded, and once a day. (Decision 1 is the private key,
+which is never reported.) The worker writes a device's status at most once per minute and skips the check-ins in
+between (the coalescing). Plan M22 first recorded the reported keys together with that status, so a key carried by a
+skipped check-in was lost: no peer, no address, no VPN connection, until the daily repeat. On a test VM this happened
+for 5 of 6 new profiles, because the check-in after a configuration change follows the previous one by exactly the
 coalescing interval.
 
 Options: the worker records such a report for every check-in (chosen); the device repeats a key until the server
@@ -287,7 +288,19 @@ key (ADR 0063) and, with this amendment, the WireGuard keys. It does not hold ye
 check-in (plan M13a); that is a known gap with a ticket for 0.1.0-alpha.14, and until then a device's software status
 can be up to a day behind.
 
-Consequences: no change of the device, of the device API or of the data model; recording a key is idempotent, so
-the additional work is one read per check-in that carries keys. Details: plan M22, Amendment 2026-12-21 a,
-decision 128. The same amendment's decision 129 makes the guard of decision 9 probe on a new connection; decision 9
-itself is unchanged.
+Consequences: no change of the device, of the device API or of the data model. Recording a key twice writes nothing
+twice, but it is not free: for each reported key (at most 64 per check-in) the worker runs one transaction that takes
+the profile's advisory lock, which every device of the profile shares, locks the peer row, reads the device's
+WireGuard profiles and, for a device in the profile's audience, checks whether another device of the profile uses the
+key (for a first key it also reads the profile and the addresses in use); a key that changes something repeats this in
+a second transaction with the write and the audit event. Until now that ran at most once per device and minute. Now it
+runs for every check-in that carries keys: per device once per key change, once a day, and once for every check-in the
+device repeats until one succeeded. Details: plan M22, Amendment 2026-12-21 a, decision 128. The same amendment's
+decision 129 makes the guard of decision 9 probe on a new connection; decision 9 itself is unchanged.
+
+Known gap. "Recorded" in the rule above means that the outcome of weighing the report is written. For a WireGuard
+key that is not yet true in one case: the worker decides a key once to learn its audit code and again inside the
+action that records it, and writes nothing when the two decisions differ because the peer row changed in between
+(`recordKey` in `server/internal/app/networkpeers.go`). The comment there says that the device reports the key again
+with its next check-in; it does not, so such a key waits for the daily repeat. The case falls under the rule and is
+closed by PDK-1463, not by this amendment; until then it is risk (23) of plan M22, Amendment 2026-12-21 a.
