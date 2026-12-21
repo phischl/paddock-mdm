@@ -106,6 +106,12 @@ type tunnelTransport struct {
 	uuid   string
 	broken bool
 	next   http.RoundTripper
+	// drops records each DropConnections of the client: whether it came before the guard took the connection down.
+	drops []bool
+}
+
+func (tt *tunnelTransport) CloseIdleConnections() {
+	tt.drops = append(tt.drops, !slices.Contains(tt.sys.Calls, "nmcli connection down uuid "+tt.uuid))
 }
 
 func (tt *tunnelTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -118,6 +124,8 @@ func (tt *tunnelTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // TestCheckinNetworkGuard (plan M22 decisions 59 and 60): answers with 401, 426 and 503 reach the server and do not
 // count; two check-ins without a response followed by one that succeeds do nothing; the third without a response in a
 // row, with the Paddock WireGuard connection up, takes it down once and checks in again at once, which succeeds.
+// Every check-in without a response, and only those, drops the pooled connections before the guard is consulted, so
+// the probe dials anew (PDK-1460).
 func TestCheckinNetworkGuard(t *testing.T) {
 	g := testgw.New(t)
 	g.Checkin.NextCheckinS = 3600
@@ -182,11 +190,17 @@ func TestCheckinNetworkGuard(t *testing.T) {
 	if downs() != 0 {
 		t.Fatalf("the guard acted before three failures in a row: %v", sys.Calls)
 	}
+	if len(tt.drops) != 4 {
+		t.Fatalf("%d connection drops after four check-ins without a response", len(tt.drops))
+	}
 	before := checkins()
 	if d := a.Cycle(context.Background()); d != 3600*time.Second {
 		t.Fatalf("next check-in in %v after the probe", d)
 	}
 	if downs() != 1 || slices.Contains(sys.ActiveConnections, u) || checkins() != before+1 {
 		t.Fatalf("downs %d, check-ins %d after %d: %v", downs(), checkins(), before, sys.Calls)
+	}
+	if len(tt.drops) != 5 || !tt.drops[4] {
+		t.Fatalf("connection drops %v: want a fifth one before the guard's down", tt.drops)
 	}
 }
