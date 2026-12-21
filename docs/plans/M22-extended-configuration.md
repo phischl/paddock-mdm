@@ -187,7 +187,8 @@ its devices from one form.
     last conjunct, with the two device conditions) is the query `ListWireGuardProfilesForDevice(device_id)` that the
     compiler (decision 29) and the worker (decision 50) use.
 50. **Reported keys.** `health.network.wireguard[]` of a check-in goes to the new use case
-    `app.NetworkPeers.RecordKeys(ctx, deviceID, keys)`, called from `DeviceReports.RecordStatus`. Per entry, the
+    `app.NetworkPeers.RecordKeys(ctx, deviceID, keys)`, called from `DeviceReports.RecordStatus` (the caller is
+    replaced by decision 128, Amendment 2026-12-21 a: every heartbeat's keys are recorded, before the coalescing). Per entry, the
     first rule that matches decides:
     1. The profile is not in `ListWireGuardProfilesForDevice`, the row has `admin_revoked_at`, or the device is
        blocked for the row by decision 58 → ignored, no event.
@@ -309,7 +310,8 @@ its devices from one form.
     record of decision 31 lists. A check-in has failed when it ended without an HTTP response (transport error or
     timeout); a response with any status code means the server was reached.
 60. **Trigger and probe.** After the third failed check-in in a row during which at least one watched connection
-    was active, the agent runs `nmcli connection down` for each of them and makes one check-in at once (the probe).
+    was active, the agent runs `nmcli connection down` for each of them and makes one check-in at once (the probe;
+    it dials a new connection, decision 129, Amendment 2026-12-21 a).
 61. **Probe succeeded.** The connections stay down. A series starts for each of them: the agent emits
     `network.profile_disabled{profile_id, reason: "server_unreachable", hold_seconds}` once per series. For a
     profile with `autoconnect: true` the keyfile is written with `autoconnect=false` for the hold: 300 s in the
@@ -3038,6 +3040,10 @@ PEAP and TTLS). A profile **with** an anonymous identity is refused today too. F
         `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection` (decision 126), then `nmcli
         connection reload`;
         for a `wpa_eap` profile the user sets the identity again afterwards.
+        (**Superseded for a WireGuard connection by decision 127, Amendment 2026-12-21 a:** neither `/run` name
+        exists for that type; its copy is `/etc/netplan/90-NM-<uuid>.yaml` and the rendering
+        `netplan-<interface name>.nmconnection`, which NetworkManager drops on the reload after the YAML file is
+        removed. The remedy for either type is the wording of decision 131.)
      4. On a distribution without the netplan integration NetworkManager rewrites Paddock's keyfile in place; the
         agent then restores its own bytes (decision 34) and the user's identity is lost at the next pass. Not
         measured — both supported releases have the integration; decision 107 (Amendment 2026-12-17 f) covers
@@ -3046,9 +3052,10 @@ PEAP and TTLS). A profile **with** an anonymous identity is refused today too. F
 
 106a. **Uninstall removes the netplan copy of Paddock's WireGuard connections (PDK-1444; 0.1.0-alpha.13 by the
      maintainer's decision of 2026-12-18).** By decision 106 point 3 a WireGuard connection
-     that a user edited through NetworkManager has a netplan copy. Read from fact 2 for Wi-Fi, where the copy held
-     every setting of the connection; **not measured for WireGuard**: the copy then holds the device's private
-     key, the preshared key and `autoconnect`. The uninstall helper does not know that copy, so two promises of
+     that a user edited through NetworkManager has a netplan copy. Measured for WireGuard on Ubuntu 24.04 and 26.04 (decision 127,
+     Amendment 2026-12-21 a): the YAML file and its rendering below `/run` each hold the device's private key of
+     that moment and the peer; the copy has no `autoconnect` line, so NetworkManager's default (`yes`) applies. Not
+     measured: a profile with a preshared key (assumed to be in the copy as well). The uninstall helper does not know that copy, so two promises of
      decision 100 fail on such a device: the autoconnect rewrite of point 1a changes Paddock's keyfile, which
      NetworkManager does not use, and after points 3 and 4 the copy stays — a private key on a device that left,
      and, with `autoconnect: true` and a full tunnel, a connection to a gateway that no longer accepts the device,
@@ -3383,11 +3390,16 @@ of a `wpa_eap` profile is the value of `802-1x.identity` that a user set on the 
      Paddock keyfile names the connection, so the removal does not know it. The window is one drift interval before
      the removal starts, plus the time the removal itself takes until it has sent its report (up to 30 minutes
      when the server cannot be reached). For a
-     VPN connection the copy holds the device's private key of that moment; VPN access is ended on the server side
-     in every case. To remove it by hand: delete that file,
-     `/run/NetworkManager/system-connections/netplan-NM-<uuid>.nmconnection` and
-     `/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection` (whichever exist; expected: the
-     first for a VPN connection, the second for a Wi-Fi connection), then run `nmcli connection reload`."
+     VPN connection the copy holds the device's private key of that moment in two files: that file and
+     NetworkManager's rendering of it below `/run/NetworkManager/system-connections` (measured on Ubuntu 24.04 and
+     26.04). VPN access is ended on the server side in every case. To remove it by hand: delete
+     `/etc/netplan/90-NM-<uuid>.yaml`; for a Wi-Fi connection also delete
+     `/run/NetworkManager/system-connections/netplan-NM-<uuid>-<network name>.nmconnection`; then run `nmcli
+     connection reload`. For a VPN connection NetworkManager drops its rendering
+     (`/run/NetworkManager/system-connections/netplan-<interface name>.nmconnection`) with that reload. Before
+     that, `nmcli -t -f NAME,UUID,FILENAME connection show` names the connection's UUID and its rendering;
+     afterwards it no longer lists the connection. The rendering does not survive a restart of the device on its
+     own; the YAML file does." (Wording as replaced by decision 131, Amendment 2026-12-21 a, as revised.)
 
 112. **What replaces the limit of decision 106.** With PDK-1443 merged, the runbook section "WPA-Enterprise: the
      user's identity" reads: the user sets their user name once; the agent keeps it, and the connection keeps
@@ -3463,7 +3475,10 @@ exported definition for both is part of PDK-1446.
   falls between the edit and the connection): `sudo nmcli connection modify paddock-<eap> 802-1x.identity
   gate-user ipv4.method link-local ipv6.method link-local` (the command of Amendment 2026-12-17 e, gate case 2
   step (i), unchanged) → the YAML of the netplan copy exists; (ii) `nmcli --wait 90 connection up paddock-<eap>
-  passwd-file <file>` (only `802-1x.password:`) comes up against the hostapd access point, from the netplan copy;
+  passwd-file <file>` comes up against the hostapd access point, from the netplan copy — `<file>` has exactly the
+  two lines `802-1x.identity:not-the-user` and `802-1x.password:<the password of gate-user>`, and directly after the
+  activation `nmcli -g 802-1x.identity connection show paddock-<eap>` prints `gate-user` (decision 130, Amendment
+  2026-12-21 a; the earlier text "only `802-1x.password:`" could not work with nmcli);
   then `sudo systemctl start paddock-supervisor`; (iii) the take-back while connected — within two drift passes
   after the start: the connection is still active, `nmcli -t -f NAME,FILENAME connection show` names
   `/etc/NetworkManager/system-connections/paddock-<eap>.nmconnection` for it, that file has the line
@@ -3523,6 +3538,12 @@ after the UUID is the SSID. For every other connection type — WireGuard among 
 reconciler never match the `/run` file of an edited WireGuard connection: the YAML goes, NetworkManager keeps the
 connection from the `/run` file until the next reboot, the private key stays in it, the step says `done`, and the
 reconciler does not see such a connection as moved once its YAML is gone.
+(**Superseded for a WireGuard connection by decision 127, Amendment 2026-12-21 a.** Measured on Ubuntu 24.04 and
+26.04, a WireGuard connection gets neither `netplan-NM-<uuid>.nmconnection` nor the suffixed form: its rendering is
+`netplan-<interface name>.nmconnection`, and NetworkManager does not keep it until the next reboot but drops it on the
+`nmcli connection reload` that follows the removal of the YAML file. The paragraph above and the evidence below stay
+as the record of what was known on 2026-12-18; for the types other than Wi-Fi and WireGuard they are still what
+decision 126 rests on.)
 
 Evidence (2026-12-18, the development host, a Linux installation with netplan; file names only, no file content
 read, no test VM used): `libnetplan.so.1` contains both format strings, `netplan-%s-%s` and `netplan-%s`, the netplan
@@ -3533,7 +3554,8 @@ connection has none. **Not measured:** a NetworkManager connection of the type `
 26.04, because the test VMs were not available for this correction.
 
 126. **The `/run` files of a netplan copy have two name forms; every reader and remover accepts both, for every
-     connection type.** For a connection UUID `<uuid>` the **netplan copy** is:
+     connection type.** (For a WireGuard connection neither form exists on the supported releases: decision 127,
+     Amendment 2026-12-21 a, which is what holds for that type.) For a connection UUID `<uuid>` the **netplan copy** is:
      1. the file `/etc/netplan/90-NM-<uuid>.yaml`, and
      2. every entry of `/run/NetworkManager/system-connections` whose name is exactly
         `netplan-NM-<uuid>.nmconnection`, **or** starts with `netplan-NM-<uuid>-` and ends with `.nmconnection`.
@@ -3564,12 +3586,20 @@ form, so the code does not depend on the answer. The answer is recorded by the g
 document, the names it found in `/etc/netplan` and `/run/NetworkManager/system-connections` for the connection
 UUID after the edit. What they settle, on Ubuntu 24.04 and 26.04, for a Paddock WireGuard connection after `nmcli
 connection modify paddock-<vpn> ipv4.dns 192.0.2.53`: (1) the name of the `/run` file (expected:
-`netplan-NM-<uuid>.nmconnection`); (2) whether the YAML holds the private key (the open "not measured" of decision
-106a); (3) that removing the YAML and the `/run` file and `nmcli connection reload` gives the connection back to
-Paddock's keyfile (fact 3, measured for Wi-Fi only) and, with the keyfile removed too, that `nmcli connection show
-uuid <uuid>` exits 10.
+`netplan-NM-<uuid>.nmconnection` — **expectation not met, superseded by decision 127, Amendment 2026-12-21 a:** it is
+`netplan-<interface name>.nmconnection`, fact 5); (2) whether the YAML holds the private key (the open "not measured"
+of decision 106a); (3) that removing the YAML and the `/run` file and `nmcli connection reload` gives the connection
+back to Paddock's keyfile (fact 3, measured for Wi-Fi only) and, with the keyfile removed too, that `nmcli
+connection show uuid <uuid>` exits 10. (All three are settled by facts 5, 6, 8 and 9 of Amendment 2026-12-21 a; for
+(3) the `/run` file needs no removal of its own for a WireGuard connection.)
 
 ### What each ticket changes
+
+(**Superseded in part by decisions 127 and 131, Amendment 2026-12-21 a.** The unit fixtures below that give a
+WireGuard UUID the file `netplan-NM-<uuid>.nmconnection` stay: they test the name test of decision 126, which stays
+in both packages, not what a supported release writes. What the three documents say about the `/run` names of a VPN
+connection, and the gate's expectation for it, are replaced by decision 131 and by the PDK-1461 list of that
+amendment.)
 
 - **PDK-1444 (`agent/internal/uninstall/`, review).** `removeNetplanCopies`: the name test of decision 126; the
   comment of `netplanRunDir`. `uninstall_test.go`: the fixture gives the WireGuard UUIDs the `/run` file
@@ -3608,3 +3638,458 @@ uuid <uuid>` exits 10.
   releases is taken from the library and from another Ubuntu host, not measured there; the name test covers both
   forms, the stop condition above covers a third. (17) The operator's manual remedy names both forms; a shell
   `rm -f` with a pattern that matches nothing is harmless.
+
+## Amendment 2026-12-21 a (the netplan copy of a WireGuard connection as measured; reported keys and the coalescing; the guard's probe on a new connection; gate step (ii))
+
+Author: architect. Status: **accepted for 0.1.0-alpha.13** (maintainer, 2026-12-21: every finding of the network
+gates is fixed in this release). Source: the run of `TestNetworkGates` on both test VMs at `3f61a0d0` and the
+diagnoses and measurements that followed it. Decisions 127 to 131. Tickets: PDK-1459 (server), PDK-1460 (agent),
+PDK-1461 (gate, comments, documents). The sentences of earlier amendments that this one replaces were edited in
+place and point here: decision 50 (the caller), decision 60 (the probe), decision 106a (what the copy holds),
+decision 111 (the binding wording), decision 126 (the note for WireGuard) and gate step (ii) of Amendment
+2026-12-17 f. The statements about the code were checked against `3f61a0d0`.
+
+Revised on 2026-12-21, twice. After the independent review of this amendment: fact 12 (how it was reproduced);
+decision 127 point 2 (when the helper reloads); decision 128 (cost); decision 129 point 3 (the criterion for the
+two-person rule); decision 131 (a Wi-Fi rendering is removed by hand); PDK-1461 item 7; and notes in place in
+Amendments 2026-12-17 e and 2026-12-18 a where they still described the `/run` file of a WireGuard connection by the
+old name. Then, because PDK-1459 and PDK-1460 were built while the review ran: decision 129 points 1 to 3, the
+interface, the file list, the unit tests of §8 and the stop conditions describe PDK-1460 **as built** (a constructor
+of its own in a new file, `client.go` untouched), which the architect read and found to meet the decision; and the
+gap of `recordKey` is closed in this release by PDK-1459, which takes over PDK-1463 (decision 128 point 6, risk
+(23)).
+
+### What was measured
+
+On Ubuntu 26.04.1 (NetworkManager 1.54.3, netplan.io 1.2) on 2026-12-18 and on Ubuntu 24.04.5 (NetworkManager
+1.46.0, netplan.io 1.1.2) on 2026-12-21, each with a Paddock WireGuard profile with a working tunnel, the supervisor
+stopped, after `nmcli connection modify paddock-<vpn> ipv4.dns 192.0.2.53`. Both releases behave identically. The
+facts continue the numbering of Amendment 2026-12-17 e.
+
+5. The connection is stored as `/etc/netplan/90-NM-<uuid>.yaml` (below `network.tunnels.<interface name>`) and
+   rendered to `/run/NetworkManager/system-connections/netplan-<interface name>.nmconnection`, where
+   `<interface name>` is the connection's `interface-name` — for a Paddock profile
+   `bundle.WireGuardInterfaceName(profile ID)`, `wg-` and 8 hexadecimal digits (decision 94). No file
+   `netplan-NM-<uuid>*` exists: neither form of decision 126 matches. `FILENAME` of the connection is the rendering,
+   and the connection stays `activated`.
+6. `nmcli connection reload` renders every `netplan-*` file of `/run/NetworkManager/system-connections` again from
+   `/etc/netplan`. A rendering whose YAML file was removed is gone after the reload. With Paddock's keyfile absent
+   too, `nmcli connection show uuid <uuid>` then exits 10 and the interface no longer exists (measured on 24.04).
+7. The edit deletes Paddock's keyfile (fact 2, now measured for WireGuard).
+8. The YAML file and the rendering each hold the device's private key of that moment (one line each, equal to the
+   device's key file; compared on the VM, no key was printed). Not measured: a profile with a preshared key.
+9. The agent's take-back as built by PDK-1443 works on both releases: the profile is found by the YAML path, the
+   keyfile is written, the YAML file removed, `nmcli connection reload` run, the tunnel reactivated (decision 99);
+   afterwards `FILENAME` is Paddock's keyfile, no file below `/etc/netplan` or
+   `/run/NetworkManager/system-connections` names the UUID or the interface, and the agent logged one drift
+   correction for `network`.
+10. nmcli's own secret agent asks for two entries when it activates a PEAP connection: `802-1x.identity`
+    (prefilled from the connection, not a secret) and `802-1x.password`. With `passwd-file` and without `--ask` it
+    cancels the whole request when one of them is missing from the file (`Warning: password for '802-1x.identity'
+    not given in 'passwd-file'`). With `802-1x.identity:<another value>` and the right password in the file the
+    activation succeeds against an access point that knows only the identity of the connection, and
+    `802-1x.identity` of the connection is unchanged: NetworkManager ignores the file's identity (fact 1, now
+    measured with nmcli). Measured on 26.04 only; **not measured on 24.04** (nmcli 1.46).
+11. The worker lost reported WireGuard keys: in 5 of 6 trials on the 24.04 VM the key of a new profile, carried by
+    a check-in 60 s after the previous one, was never stored. The agent's check-in after an apply is held to the
+    floor `TriggerMinGap` (60 s), which equals `devicecache.HeartbeatInterval`.
+12. With a route to the server through a dead tunnel, the agent's check-ins and the guard's probe reused one
+    pooled HTTP/2 connection that could no longer carry traffic; the probe failed although the server was reachable
+    without the tunnel, and the 60 minutes of decision 62 began with the tunnel up again. **Reproduced as an
+    emulation, not inside a gate case:** on the 26.04 VM, with a working Paddock tunnel, the server's address was
+    added by hand to the peer's allowed IPs and routed into the tunnel, where the gateway drops it. One connection to
+    the server stayed established, with a growing send queue, through three check-ins and the probe that followed
+    the guard's down. In the gate run itself only the outcome was seen: no `network_profile_disabled` and no contact
+    of the device for the rest of the run.
+
+### Decisions
+
+127. **The netplan copy of a WireGuard connection is found and removed through its YAML file (corrects decision 126
+     for the type `wireguard`).**
+     1. A WireGuard profile is **moved** when `/etc/netplan/90-NM-<uuid>.yaml` exists. Its rendering is
+        `/run/NetworkManager/system-connections/netplan-<interface name>.nmconnection` (fact 5).
+     2. Removing the copy of a WireGuard connection is: remove the YAML file, then `nmcli connection reload`; the
+        rendering leaves with the reload (fact 6). Both packages do this today:
+        `agent/internal/reconcile/network.go` sets `PendingReload` before the first removal.
+        `agent/internal/uninstall/steps.go` reloads before the report when a copy file was removed or a keyfile was
+        rewritten (`wireGuardBeforeReport`), and after the report when the list of Paddock's connections that the
+        step `network_profiles` takes at its start holds at least one WireGuard keyfile, or, in mode `reset`, any
+        Paddock keyfile (`networkProfiles`). That second reload is decided by what the step found at its start, not
+        by what exists after the removal; the UUIDs whose copy the step removes come from the same list, so the step
+        removes no YAML file without that reload. Code that removes a netplan YAML file without `nmcli connection
+        reload` in the same pass or step MUST NOT be added.
+     3. **No product logic changes.** The name test of decision 126 stays in both packages, byte for byte, and
+        MUST NOT be extended by the interface-named form; for a WireGuard connection it matches nothing. The
+        product MUST NOT remove or read `netplan-<interface name>.nmconnection` itself.
+     4. Decision 108's "both supported releases use exactly these paths" means, for a WireGuard profile, the YAML
+        path. In decision 110 point 1 and decision 106a point 1, "the `/run` files of the netplan copy" is an
+        empty list for a WireGuard connection.
+     5. PDK-1461 replaces three comments and nothing else in the two packages: in
+        `agent/internal/reconcile/network.go` the comment above `netplanDir`/`netplanRunDir` and the comment at the
+        name test in `moved`; in `agent/internal/uninstall/steps.go` the comment of `netplanRunDir` and the comment
+        at the name test in `removeNetplanCopies`. Each says: the two `netplan-NM-<uuid>` forms are those of a
+        Wi-Fi connection and of other types; a WireGuard connection is rendered as `netplan-<interface
+        name>.nmconnection`, which NetworkManager drops on the reload after its YAML file is removed (plan M22
+        decision 127).
+     Options: (a) a third exact name, removed explicitly — independent of the reload, but a change in two packages
+     for a result the reload already gives on both releases, and the name follows a `connection.interface-name`
+     the user can change; (b) the YAML file and the reload, with the regeneration as a measured fact and a gate
+     check (chosen). What (b) leaves: when `nmcli connection reload` fails, the rendering stays below `/run` until
+     the next reload or restart; the helper reports the failed reload in the step's result (`failed: …`, outcome
+     `partial`), the reconciler retries it (`PendingReload`), and VPN access is ended on the server side.
+
+128. **Reported WireGuard keys are recorded for every heartbeat (replaces the caller named in decision 50; ticket
+     PDK-1459, server only).** `DeviceReports.RecordStatus` runs for one heartbeat per device and
+     `devicecache.HeartbeatInterval`; the agent sends its keys once per change (decision 32), so the keys of a
+     coalesced heartbeat were lost for a day (fact 11).
+     1. `Reports.heartbeat` (`server/internal/worker/reports.go`) calls `DeviceReports.RecordWireGuardKeys(ctx,
+        hb)` after `RecordSecretsKey` and before `ClaimHeartbeat`, with the error handling of `RecordSecretsKey`:
+        `unavailable(ctx, err)` → `ack`; another error → a warning without key material and `retry`.
+     2. `RecordWireGuardKeys` (`server/internal/app/devicereports.go`) returns nil without a call when
+        `hb.CloneSuspected` is set or `healthWireGuardKeys(hb.Health)` is empty; otherwise it returns
+        `d.peers.RecordKeys(ctx, hb.DeviceID, keys)`.
+     3. The call of `peers.RecordKeys` in `RecordStatus` is removed. Rules 1 to 7 of decision 50 are unchanged.
+     4. **Rule for every check-in part.** What the agent sends only until one check-in succeeded MUST be recorded
+        by the worker for every heartbeat, independent of the coalescing (ADR 0066, Amendment 2026-12-21 a). Applied
+        today: the inventory host report, the device encryption key, the WireGuard keys. Not yet applied: the
+        software items of plan M13a decision 27 (PDK-1462, 0.1.0-alpha.14; risk (20)).
+     5. The agent, the device API and the bundle do not change.
+     Options: (a) the worker records before the coalescing (chosen: the pattern of the encryption key, `RecordKeys`
+     is idempotent by rule 4 of decision 50, and keys travel only on a change and once a day); (b) the agent
+     treats keys as delivered only after the server confirmed them — a change of the device API, and the ingest is
+     asynchronous, so a confirmation could only arrive one check-in later; (c) a heartbeat that carries keys is
+     never coalesced — a second pattern next to an existing one. Accepted with (a): a redelivered older heartbeat
+     that carries a retired key records one `device.wireguard_key_rejected` (`retired_key`), as a retried heartbeat
+     can today.
+     Cost of (a), as the code is. "Idempotent" says that nothing is written twice, not that the call is free. For each
+     reported key (at most `MaxReportedWireGuardKeys` = 64 per check-in) `NetworkPeers.RecordKeys` runs one
+     transaction that takes the profile's advisory lock (`LockWireGuardPool`, held until the transaction ends and
+     shared by every device of the profile), locks the peer row (`GetWireGuardPeerForUpdate`), reads the device's
+     WireGuard profiles (`ListWireGuardProfilesForDevice`) and, for a device in the profile's audience, runs
+     `WireGuardKeyInUse` (for a first key also `GetNetworkWireGuardProfile` and `ListWireGuardPeerAddresses`). A key
+     that changes something repeats all of this in a second transaction, with the write and the audit event. Until
+     PDK-1459 this ran at most once per device and `devicecache.HeartbeatInterval`; from PDK-1459 on it runs for every
+     check-in that carries keys: per device once per key change, once a day (decision 32), and once for every check-in
+     the agent repeats until one succeeded. Accepted for 0.1.0-alpha.13 without a cache or a shortcut in front of it.
+     6. **A key whose peer row changes while it is recorded is decided again (PDK-1463, done within PDK-1459 in
+        0.1.0-alpha.13, main §M89 of 2026-12-21; a commit and a regression test of its own).**
+        `NetworkPeers.recordKey` (`server/internal/app/networkpeers.go`) decides a key twice, once to learn the
+        audit code and once inside the action. Until now it wrote nothing when the two decisions differed because
+        the peer row had changed in between, and its comment said the device would report the key again with its
+        next check-in; by decision 32 the device does not, so such a key waited for the daily repeat. From PDK-1459
+        on:
+        - When the two decisions differ, nothing is written in that round and the key is decided anew, at most 3
+          rounds in all.
+        - When the third round differs too, `recordKey` returns an error. `RecordKeys` and `RecordWireGuardKeys`
+          pass it on, and the worker answers `retry` (point 1), so the heartbeat is delivered again. A key is
+          never acknowledged without its outcome being recorded.
+        - The rules of decision 50 and `planKey` are unchanged; every round decides under the profile's pool lock
+          and the row lock as before, and every recorded outcome still goes through `app.ActionRunner` with one
+          audit event.
+        - The comment of `recordKey` is corrected.
+        - Regression tests in `server/internal/app`: the row changes once between the two decisions → the key is
+          recorded and one event for it exists; the row changes before every action → an error after 3 rounds,
+          and the key is not stored. The first test fails on the code before the change. A test seam inside
+          `NetworkPeers` that is nil outside tests is permitted for it; nothing exported.
+        - One fragment `changelog.d/PDK-1463.fixed.md`.
+
+129. **A check-in without a response never reuses its connection (adds to decisions 59, 60 and 62; ticket
+     PDK-1460, agent only).**
+     1. `agent/internal/client` gains a new file `redial.go` with `NewRedialing` and `(*Client).DropConnections`;
+        `agent/internal/client/client.go` is **not changed**.
+        - `NewRedialing(serverURL, proxy, key)` calls `New` and then puts the `*http.Transport` that `New`
+          configured behind an unexported `http.RoundTripper` of the package. That round tripper sends every
+          request through a current transport, which starts as `Clone()` of the configured one; the configured
+          one is never used for a request, so every clone starts from the configuration only (the proxy of
+          `agent.yml` included).
+        - `DropConnections()` on a client made by `NewRedialing` puts a new `Clone()` of the configured transport
+          in the place of the current one and then calls `CloseIdleConnections()` on the old one. Requests in
+          flight finish on the old transport. The next request dials a new connection.
+        - `DropConnections()` on any other client (`New`, `NewWithHTTP`) calls `CloseIdleConnections()` on its
+          `*http.Client`, once, and replaces nothing.
+        - `DropConnections` is safe for concurrent use with every other method of `Client`.
+        - Why a constructor of its own: `New`, `Client.do`, `Client.send` and `CommandResult`, the functions the
+          revocation binary links, stay unchanged in the source, and `paddock-revoke` links none of the new code
+          (point 3).
+     2. `agent.Load` (`agent/internal/agent/agent.go`) builds the agent's client with `client.NewRedialing`
+        instead of `client.New`. `Agent.cycle` calls `a.d.Client.DropConnections()` when the check-in returned an
+        error for which `noResponse(err)` is true, before `a.networkGuard` is called — for the probe's check-in
+        too. The probe of decision 60 and the first check-in after a failed one therefore dial a new connection,
+        on the routes of that moment. No other binary and no other caller of `client.New` changes (enrollment,
+        the self-test, the removal report of `paddockd`, `paddock-revoke`).
+     3. **The revocation path and the two-person rule.** `paddock-revoke` links `agent/internal/client`:
+        `newConfirmer` in `agent/cmd/paddock-revoke/main.go` calls `client.New`, and `Confirm` posts the result
+        with `(*Client).CommandResult`, which sends through `Client.do` and `Client.send`. The package is not listed
+        in `.github/CODEOWNERS`. The precedent for code shared with the revocation path is
+        `/agent/internal/luks/crypttab.go`, which is listed there because it decides what `paddock-revoke` erases:
+        shared code counts as revocation path as far as a change of it can change what `paddock-revoke` does.
+        PDK-1460 is therefore outside the two-person rule (design contract point 10: review by a second person and
+        a passed test on real hardware) **only when all four conditions hold**, and the reviewer proves each of
+        them from the diff of the pull request and records the proof in the review:
+        - (a) No file below `agent/internal/revoke/`, `agent/cmd/paddock-revoke/` or `pkg/revocation/` changes:
+          `git diff --stat <merge base>...<head> -- agent/internal/revoke agent/cmd/paddock-revoke pkg/revocation`
+          prints nothing.
+        - (b) The new behaviour is reached from agent code only. `grep -rn 'DropConnections\|NewRedialing'
+          --include='*.go' agent pkg cli server` lists, outside files ending in `_test.go`, only
+          `agent/internal/client/redial.go` and two calls in `agent/internal/agent/agent.go` (`NewRedialing` in
+          `Load`, `DropConnections` in `Agent.cycle`). And `paddock-revoke` does not contain those callers:
+          `go list -deps ./agent/cmd/paddock-revoke` does not list
+          `github.com/phischl/paddock-mdm/agent/internal/agent`.
+        - (c) The transport configuration and the request path of `client.New` are byte-identical in the source:
+          `git diff --stat <merge base>...<head> -- agent/internal/client/client.go` prints nothing. With that,
+          `New`, `do`, `send`, `CommandResult` and every other method that sends a request are unchanged, the
+          timeouts and the signature included.
+        - (d) `paddock-revoke` links none of the new code: for the binary built from the head (`go build
+          -trimpath -buildvcs=false ./cmd/paddock-revoke` in `agent/`), `go tool nm` lists no symbol whose name
+          contains `redial`, `Redialing` or `DropConnections`, and its symbols of `agent/internal/client` are
+          those of the merge base (`New`, `(*Client).CommandResult`, `(*Client).do`, `(*Client).send` and its
+          closure, `apiError`, `(*APIError).Error`). A byte-identical binary is **not** required and not
+          expected: code added to a linked package moves read-only data, so addresses shift while the
+          instructions of the request path stay the same.
+        When one of the four does not hold, or the reviewer cannot show it, the change stops and is reported to
+        the architect (§11): the two-person rule and the test on real hardware then apply to the ticket, and
+        neither the implementer nor the reviewer decides otherwise. A later change that edits `client.go`, or
+        that makes `paddock-revoke` or code below `agent/internal/revoke/` call `NewRedialing` or
+        `DropConnections`, is a change of the revocation path. `.github/CODEOWNERS` is not changed by PDK-1460.
+        Checked by the architect on the ticket's branch on 2026-12-21: (a), (b) and (c) hold as stated, and for
+        (d) the built `paddock-revoke` holds no symbol of the new code.
+     4. Standard library only. `HTTP2Config.SendPingTimeout` is not set in 0.1.0-alpha.13: it would change the
+        transport of every binary that uses `client.New`.
+     Options: (a) discard the pool after every check-in without a response (chosen: one rule for the probe and for
+     the check-ins after it, and for a route that changes in either direction); (b) a transport of its own for the
+     probe — the check-ins after a successful probe stay on the dead connection; (c) only `CloseIdleConnections`
+     on the one transport — rejected by measurement in PDK-1460: an HTTP/2 connection whose request timed out is
+     not closed as idle and is reused (the third case of unit test 1 fails with it), while a new transport cannot
+     reuse the old connection either way. For the transport that can be replaced: (i) change `New` so that every
+     client can drop its pool — it changes source the revocation binary links; (ii) a constructor of its own in a
+     new file, used by the agent only (chosen).
+
+130. **Gate step (ii) of "EAP identity is the user's" names the identity in the password file (replaces the words
+     "only `802-1x.password:`" of Amendment 2026-12-17 f §8; ticket PDK-1461).** By fact 10 the old step cannot work
+     with nmcli; the product connects. The file of step (ii) has exactly two lines,
+     `802-1x.identity:not-the-user` and `802-1x.password:<the password of gate-user>`. The identity value MUST
+     differ from `gate-user`: hostapd's user file knows only `gate-user`, so the activation succeeds only when
+     NetworkManager authenticates with the identity of the netplan copy. Directly after the activation
+     `nmcli -g 802-1x.identity connection show paddock-<eap>` MUST print `gate-user`. The gate MUST NOT use
+     `--ask`. Stop condition (1a) is unchanged in meaning. Options: (a) the identity line with another value
+     (chosen: deterministic, and it proves where the identity came from); (b) `nmcli --ask` on a pseudo-terminal —
+     prompt parsing over SSH, and Enter on the prefilled prompt proves less.
+
+131. **Wording for a netplan copy that stays (replaces the end of decision 111's binding wording, edited in place
+     there; ticket PDK-1461).** In `docs/operations/uninstall.md` and in the section "Removing Paddock from a
+     device" of `docs/operations/network-profiles.md`, the text from "For a VPN connection the copy holds" up to
+     and including "then run `nmcli connection reload`." is replaced by exactly the following block; the sentence
+     before it and, in `uninstall.md`, the sentence after it ("A `reset` is therefore not complete …") stay:
+
+     > For a VPN connection the copy holds the device's private key of that moment in two files: that file and
+     > NetworkManager's rendering of it below `/run/NetworkManager/system-connections` (measured on Ubuntu 24.04 and
+     > 26.04). VPN access is ended on the server side in every case. To remove it by hand: delete
+     > `/etc/netplan/90-NM-<uuid>.yaml`; for a Wi-Fi connection also delete
+     > `/run/NetworkManager/system-connections/netplan-NM-<uuid>-<network name>.nmconnection`; then run `nmcli
+     > connection reload`. For a VPN connection NetworkManager drops its rendering
+     > (`/run/NetworkManager/system-connections/netplan-<interface name>.nmconnection`) with that reload. Before
+     > that, `nmcli -t -f NAME,UUID,FILENAME connection show` names the connection's UUID and its rendering;
+     > afterwards it no longer lists the connection. The rendering does not survive a restart of the device on its
+     > own; the YAML file does.
+
+     Why the Wi-Fi rendering is deleted by hand: that a reload drops a rendering whose YAML file is gone is
+     measured for a WireGuard connection only (fact 6). For a Wi-Fi connection it is **not measured**; what is
+     measured there is fact 3 of Amendment 2026-12-17 e, the removal of the YAML file and of the rendering followed
+     by the reload. The block therefore keeps the explicit removal for Wi-Fi. The product does the same: the name
+     test of decision 126 stays (decision 127 point 3), so the helper in mode `reset` and the reconciler remove the
+     rendering of a Wi-Fi connection themselves.
+
+     Further:
+     1. RR-173 (`docs/compliance/residual-risks.md`), first column: the sentence "For a VPN connection the copy
+        holds the device's private key of that moment; VPN access is ended on the server side in every case." is
+        replaced by the first two sentences of the block. The sentence about other distributions reads: "On a
+        distribution whose NetworkManager stores an edited connection elsewhere than
+        `/etc/netplan/90-NM-<uuid>.yaml` the agent does not notice the edit (not supported, not measured; decision
+        112)."
+     2. RR-173, second column: the sentence that starts "To remove it by hand:" is replaced by the block's
+        sentences from "To remove it by hand:" to its end.
+     3. `docs/operations/uninstall.md`, the paragraph that starts "Directly before the report": the parenthesis
+        "(`/etc/netplan/90-NM-<uuid>.yaml` and the files … whichever exist)" is replaced by
+        "(`/etc/netplan/90-NM-<uuid>.yaml`; NetworkManager drops its rendering below
+        `/run/NetworkManager/system-connections` with the reload that follows)".
+     4. `docs/operations/network-profiles.md`, section "WPA-Enterprise: the user's identity": the words "a
+        WireGuard connection is expected to get `netplan-NM-<uuid>.nmconnection`, not measured yet, and the agent
+        accepts both forms for every connection, plan M22 decision 126" are replaced by "a WireGuard connection is
+        rendered to `netplan-<interface name>.nmconnection`, which NetworkManager drops when its YAML file is
+        removed and the connections are reloaded, plan M22 decisions 126 and 127".
+     5. No other sentence of the three documents changes.
+
+### Interfaces (binding)
+
+```go
+// server/internal/app/devicereports.go
+
+// RecordWireGuardKeys records the WireGuard keys a heartbeat carries (plan M22 decisions 50 and 128). The worker
+// calls it for every heartbeat, before the coalescing. A heartbeat of a suspected clone and one without keys
+// record nothing.
+func (d *DeviceReports) RecordWireGuardKeys(ctx context.Context, hb ingest.Heartbeat) error
+```
+
+```go
+// agent/internal/client/redial.go
+
+// NewRedialing is New for the agent's check-in cycle: DropConnections replaces its connection pool (plan M22
+// decision 129).
+func NewRedialing(serverURL, proxy string, key identity.Key) (*Client, error)
+
+// DropConnections makes the next request dial a new connection instead of reusing a pooled one. Requests in flight
+// finish on their connection. A client not made by NewRedialing only closes its idle connections.
+func (c *Client) DropConnections()
+```
+
+The unexported round tripper behind `NewRedialing` and how it guards the swap are free (§10), within decision 129
+point 1.
+
+### What each ticket changes
+
+- **PDK-1459.** For decision 128 points 1 to 3: `server/internal/worker/reports.go`,
+  `server/internal/app/devicereports.go`, a test in `server/internal/worker/`,
+  `server/internal/app/networkpeers_integration_test.go` (its helper and its cross-organization check call
+  `RecordWireGuardKeys`, because `RecordStatus` no longer weighs keys; a case for a suspected clone), one fragment
+  `changelog.d/PDK-1459.fixed.md`. For decision 128 point 6, in a commit of its own:
+  `server/internal/app/networkpeers.go`, a test file next to it in `server/internal/app/`, one fragment
+  `changelog.d/PDK-1463.fixed.md`.
+- **PDK-1460.** `agent/internal/client/redial.go` and `agent/internal/client/redial_test.go` (both new),
+  `agent/internal/agent/agent.go`, `agent/internal/agent/network_test.go` (`TestCheckinNetworkGuard` and its
+  `tunnelTransport` are extended), one fragment `changelog.d/PDK-1460.fixed.md`. Not changed:
+  `agent/internal/client/client.go`, `agent/internal/testgw/`.
+- **PDK-1461.** `test/system/network_test.go` (below), the three comments of decision 127 point 5, the documents of
+  decision 131. No fragment: the two runbooks and RR-173 describe behaviour that 0.1.0-alpha.13 introduces.
+  In `test/system/network_test.go`:
+  1. `eapIdentity`: the file `eap.pass` and the check of decision 130; the comment above the file's creation
+     names fact 10 instead of GNOME's dialog.
+  2. A helper `wireGuardCopyName(name, iface string) bool` that is true exactly for
+     `"netplan-" + iface + ".nmconnection"`, with a unit test next to `TestNetplanCopyNameUnit` (true for the
+     exact name; false for `netplan-<iface>.nmconnection.bak`, for `netplan-<iface>x.nmconnection`, for
+     `netplan-NM-<uuid>.nmconnection` and for the name of another interface).
+  3. `vpnTakeBack` and `editVPN`, the check that the edit moved the connection: the YAML file exists and
+     `FILENAME` is `nmRunDir + "/" + name` with `wireGuardCopyName(name, iface)` **or** `netplanCopyName(name,
+     uuid)`. Anything else is the stop condition of §11 below.
+  4. A helper `copyLeft(uuid, iface string) string` that returns, one path per line: the YAML path when it exists;
+     `nmRunDir/netplan-<iface>.nmconnection` when it exists; the output of the existing
+     `find <netplanDir> <nmRunDir> -name '*<uuid>*'`; and the output of `sudo grep -lsF 'uuid=<uuid>'` over the
+     entries of `nmRunDir` (file names only). `vpnTakeBack` waits until `FILENAME` is Paddock's keyfile and
+     `copyLeft` is empty; `editedVPNGone` requires `copyLeft` to be empty and, as today, no file naming the UUID
+     below `keyfileDir`, after the removal and after the restart.
+  5. `vpnTakeBack`, after the take-back and while the device's key file exists: no file below `netplanDir` and
+     `nmRunDir` contains the device's private key. The comparison runs on the VM; the output is a count.
+  6. `vpnTakeBack` and `editVPN` log one line `MEASURED (decision 127): …` with: the VM, `FILENAME` after the
+     edit, the YAML path and whether it exists, whether the YAML file and the rendering hold the device's private
+     key (`yes`/`no` each), whether the edit deleted Paddock's keyfile. `vpnTakeBack` adds whether the rendering
+     was gone after the take-back.
+  7. No change of where the case runs: "a moved VPN connection is taken back" already runs on every VM
+     (`TestNetworkGates` calls `vpnTakeBack` in the per-VM part). It follows that the line of item 6 and the checks
+     of items 3 to 5 are produced for Ubuntu 24.04 and for 26.04 in one gate run; the result document of PDK-1461
+     quotes both `MEASURED` lines.
+
+### Additions to §8, §9, §11 and §12
+
+- **§8 integration (PDK-1459, `server/internal/worker`, the pattern of `secretskey_test.go`).**
+  1. Two heartbeats of one device within `devicecache.HeartbeatInterval`; the second carries the first key of a
+     profile of the device (epoch 1). The test fails when the second heartbeat was not coalesced ("the test
+     proves nothing"). Then: the peer row exists with that key and an address, one `network_profile.peer_added`
+     was recorded, and a state change is queued for the device.
+  2. The same with a peer that has a key and `rotation_requested_at`, the coalesced heartbeat carrying a new key
+     at the row's epoch → the row has the new key and one `device.wireguard_key_changed` with cause `rotation`.
+  3. A coalesced heartbeat with `CloneSuspected` and a key → no row, no event.
+  4. The same heartbeat delivered twice → one row, one event.
+  5. Test 1 fails on the code before the change; the result document shows that run.
+- **§8 unit (PDK-1460).** This list replaces the one of the first version of this amendment, whose test 5 could not
+  be built: the fake gateway (`agent/internal/testgw`) speaks HTTP/1.1, where `net/http` itself closes the
+  connection of a request that timed out, so "a new remote address after a `*url.Error`" held without the change;
+  and "exactly once" and "before the guard is consulted" cannot be seen at a server. The list describes the tests
+  as PDK-1460 built them. Standard library only; no counter and no hook in non-test code.
+
+  In `agent/internal/client/redial_test.go` (package `client`). The server is a TLS `httptest` server behind a test
+  listener that counts the connections it accepted and can **stall** them: from then on every connection accepted
+  so far swallows what it reads and never answers, while a new connection works — the route of fact 12. The client
+  is `NewWithHTTP(srv.URL, srv.Client(), …)` put behind the round tripper of decision 129 point 1 by the unexported
+  step that `NewRedialing` runs after `New` (a client made by `New` cannot trust the test server's certificate); the
+  test fails when the client's transport is not that round tripper.
+  1. `TestDropConnections`, each case over HTTP/1.1 and over HTTP/2, the protocol asserted from `r.Proto` of the
+     answered request:
+     (a) **Control, "without a drop the dead connection is reused":** one answered request, stall, then a request
+     with a deadline of 300 ms ends with `context.DeadlineExceeded` and the listener still counts one connection.
+     (b) "after a drop a new connection answers": one answered request, stall, `DropConnections()`, then a request
+     is answered and the listener counts two connections.
+     (c) "a request without a response, then a drop" (the sequence of the gate): one answered request, stall, a
+     request that gets no response, `DropConnections()`, then a request is answered.
+     With a `DropConnections` that does nothing, (b) and (c) fail. With one that only calls
+     `CloseIdleConnections()`, (c) fails over HTTP/2. Both were tried by the implementer and are in the result
+     document.
+  2. `TestDropConnectionsInFlight` (HTTP/2): a request whose handler is held finishes without an error when
+     `DropConnections()` runs meanwhile, and a request after it is answered. The implementer runs the package with
+     `-race` and quotes it in the result document: neither `make test` nor the CI runs the race detector.
+  3. `TestDropConnectionsPlainClient`: for a client made by `NewWithHTTP` after one answered request,
+     `DropConnections()` closes the idle connection (the server sees it closed).
+
+  In `agent/internal/agent/network_test.go` (package `agent`):
+  4. `TestCheckinNetworkGuard`, extended. Its `tunnelTransport` gains a method `CloseIdleConnections()` that records,
+     for each call, whether `sys.Calls` held no `nmcli connection down uuid <u>` yet. Its client is made by
+     `NewWithHTTP`, so by decision 129 point 1 every `DropConnections()` arrives there once. Asserted: after the
+     answered check-ins (401, 426, 503, 503) and the four check-ins without a response of the existing sequence,
+     exactly 4 drops are recorded — none for an answered or a successful check-in; after the cycle in which the
+     guard takes the connection down and the probe succeeds, exactly 5, and the fifth was recorded before the
+     guard's down. Without the call in `Agent.cycle` the test fails with 0 drops.
+     **A failed probe drops too (required, added to PDK-1460).** A case in which the server stays unreachable
+     after the guard's down: `tunnelTransport` fails every request while a flag of the test is set, whether or not
+     the connection is active. In the cycle of the third check-in without a response in a row, the guard takes the
+     connection down, the probe's check-in gets no response either, and the transport records **two** drops for
+     that cycle: the first before the guard's down (as above), the second after it (its record says that
+     `sys.Calls` already held `nmcli connection down uuid <u>`). With the four drops before it, that second one
+     is the sixth of the sequence. The case fails when `Agent.cycle` drops only for a check-in that is not a
+     probe. Whether the case continues the existing sequence or runs it again with an agent of its own is free
+     (§10); the assertions of the existing sequence stay.
+
+  Not asserted by these tests, and accepted: that the probe's request itself uses a new connection inside the
+  agent test (tests 1 (b) and (c) show it for the client; the gate cases "guard: hold end after the user's
+  disconnect" and "server unreachable" show it for the device).
+- **§8 gates (PDK-1461, `TestNetworkGates`, both VMs).** The changes listed under "What each ticket changes". The
+  cases "rotation while the tunnel is up", "guard: hold end after the user's disconnect", "remove the guarded
+  profile", "server unreachable" and "uninstall" are unchanged and are the gate of PDK-1459 and PDK-1460.
+- **§9.** F-12 (device user): Given a new VPN profile for the device, when the device has checked in twice after
+  the profile was published, then the VPN connection exists on the device and connects — also when the two
+  check-ins are less than a minute apart. F-12 (operator): Given a device whose VPN tunnel covers the route to the
+  Paddock server and whose tunnel endpoint stops answering, when three check-ins in a row got no answer, then the
+  device takes the tunnel down, reaches the server without it, and the operator sees the device in the attention
+  list (kind `network_profile_disabled`) within 20 minutes — not a device that silently stops reporting. F-12 (operator):
+  Given a user edited a Paddock VPN connection in the network settings, when the next drift pass ran or Paddock
+  was removed, then no file below `/etc/netplan` and `/run/NetworkManager/system-connections` holds that
+  connection, on Ubuntu 24.04 and 26.04.
+- **§11 (stop conditions).** Stop condition (3) of Amendment 2026-12-17 f and the stop condition of Amendment
+  2026-12-18 a are replaced by: on a test VM the YAML file of an edited Paddock connection is not
+  `/etc/netplan/90-NM-<uuid>.yaml`; or `FILENAME` of an edited WireGuard connection is neither
+  `netplan-<interface name>.nmconnection` nor a form of decision 126; or a file below
+  `/run/NetworkManager/system-connections` with the line `uuid=<uuid>` is still there after the YAML file was
+  removed and NetworkManager reloaded. New: step (ii) with the file of decision 130 does not come up on a test VM
+  (fact 10 is not measured on 24.04) — stop condition (1a). New (PDK-1460): one of the conditions (a)
+  to (d) of decision 129 point 3 does not hold or cannot be shown (the two-person rule and the test on real hardware
+  then apply); or a later fix round would have to change `agent/internal/client/client.go`; or the control (a) of
+  unit test 1 fails; or an existing test of `agent/internal/agent` or `agent/internal/client` fails with the change
+  and would have to be weakened to pass. New (PDK-1459): recording the keys before the coalescing, or decision 128
+  point 6, needs a change of the agent, of `api/openapi/device.yaml`, of a migration, of `planKey` or of a rule of
+  decision 50. In each
+  case: report to the architect, change no expectation.
+- **§12 (risks and open points).** Risks (16) and (17) of Amendment 2026-12-18 a are closed by the measurements
+  and decision 131. (18) Decision 127 rests on fact 6, a behaviour of Ubuntu's NetworkManager; a release that stops
+  rendering `/run` again on a reload leaves the rendering of an edited VPN connection in place until a restart —
+  the gate's check by content on every supported release is the detector. (19) Fact 1 for GNOME Shell's dialog is
+  still read from the sources; the lab checklist keeps the item. (20) **Residual for 0.1.0-alpha.13:** the software
+  items of a check-in are still recorded only for the heartbeat that is not coalesced, so a device's software status
+  can be up to 24 hours behind after a change; it corrects itself with the daily repeat. PDK-1462 (0.1.0-alpha.14)
+  applies decision 128 point 4 to it. (21) With decision 129 a connection the agent gave up stays open until the
+  operating system ends it; at most one per check-in without a response, bounded by the check-in backoff. (22) A
+  heartbeat lost between the gateway and the worker still delays a key until the daily repeat (decision 32); not
+  observed. (23) **Closed in 0.1.0-alpha.13 by PDK-1459 (decision 128 point 6, taking over
+  PDK-1463):** a reported WireGuard key was dropped without a record when its peer row changed between the two
+  decisions of `NetworkPeers.recordKey` (an administrator's rotation, revocation or reinstatement, a Lock or
+  Destroy, or a second heartbeat of the same device, committed between two transactions that follow each other
+  directly); the device counted the key as delivered and repeated it after 24 hours. Not observed. What stays after
+  the change: a peer row that changes before each of three rounds makes the worker deliver the heartbeat again, so
+  the key is late by the redelivery, not by a day. No entry in `docs/compliance/residual-risks.md` is needed for
+  it.
