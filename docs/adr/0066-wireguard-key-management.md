@@ -298,9 +298,11 @@ runs for every check-in that carries keys: per device once per key change, once 
 device repeats until one succeeded. Details: plan M22, Amendment 2026-12-21 a, decision 128. The same amendment's
 decision 129 makes the guard of decision 9 probe on a new connection; decision 9 itself is unchanged.
 
-Known gap. "Recorded" in the rule above means that the outcome of weighing the report is written. For a WireGuard
-key that is not yet true in one case: the worker decides a key once to learn its audit code and again inside the
-action that records it, and writes nothing when the two decisions differ because the peer row changed in between
-(`recordKey` in `server/internal/app/networkpeers.go`). The comment there says that the device reports the key again
-with its next check-in; it does not, so such a key waits for the daily repeat. The case falls under the rule and is
-closed by PDK-1463, not by this amendment; until then it is risk (23) of plan M22, Amendment 2026-12-21 a.
+What "recorded" means. The outcome of weighing the report is written, or the check-in is delivered to the worker
+again; a report is never acknowledged and dropped. For a WireGuard key that was not true in one case: the worker
+decides a key once to learn its audit code and again inside the action that records it, and it wrote nothing when the
+two decisions differed because the peer row had changed in between (`recordKey` in
+`server/internal/app/networkpeers.go`; its comment claimed that the device reports the key again with its next
+check-in, which it does not). The case falls under the rule and is closed in 0.1.0-alpha.13 together with this
+amendment (PDK-1463, done within PDK-1459): the key is decided anew, at most three times, and after that the worker
+has the check-in delivered again. Details: plan M22, Amendment 2026-12-21 a, decision 128 point 6.

@@ -3649,12 +3649,15 @@ place and point here: decision 50 (the caller), decision 60 (the probe), decisio
 decision 111 (the binding wording), decision 126 (the note for WireGuard) and gate step (ii) of Amendment
 2026-12-17 f. The statements about the code were checked against `3f61a0d0`.
 
-Revised on 2026-12-21 after the independent review of this amendment; the revised parts replace the first version
-and are: fact 12 (how it was reproduced); decision 127 point 2 (when the helper reloads); decision 128 (cost, and the
-known gap of risk (23)); decision 129 points 1 and 3 (what `DropConnections` does per constructor, and the criterion
-for the two-person rule); decision 131 (a Wi-Fi rendering is removed by hand); the unit tests of PDK-1460 in §8;
-PDK-1461 item 7; the stop conditions of PDK-1460; and notes in place in Amendments 2026-12-17 e and 2026-12-18 a
-where they still described the `/run` file of a WireGuard connection by the old name.
+Revised on 2026-12-21, twice. After the independent review of this amendment: fact 12 (how it was reproduced);
+decision 127 point 2 (when the helper reloads); decision 128 (cost); decision 129 point 3 (the criterion for the
+two-person rule); decision 131 (a Wi-Fi rendering is removed by hand); PDK-1461 item 7; and notes in place in
+Amendments 2026-12-17 e and 2026-12-18 a where they still described the `/run` file of a WireGuard connection by the
+old name. Then, because PDK-1459 and PDK-1460 were built while the review ran: decision 129 points 1 to 3, the
+interface, the file list, the unit tests of §8 and the stop conditions describe PDK-1460 **as built** (a constructor
+of its own in a new file, `client.go` untouched), which the architect read and found to meet the decision; and the
+gap of `recordKey` is closed in this release by PDK-1459, which takes over PDK-1463 (decision 128 point 6, risk
+(23)).
 
 ### What was measured
 
@@ -3767,31 +3770,53 @@ facts continue the numbering of Amendment 2026-12-17 e.
      that changes something repeats all of this in a second transaction, with the write and the audit event. Until
      PDK-1459 this ran at most once per device and `devicecache.HeartbeatInterval`; from PDK-1459 on it runs for every
      check-in that carries keys: per device once per key change, once a day (decision 32), and once for every check-in
-     the agent repeats until one succeeded. Accepted for 0.1.0-alpha.13 without a shortcut in front of it: PDK-1459
-     MUST NOT change `server/internal/app/networkpeers.go`.
-     Known gap, not closed by this decision (risk (23), PDK-1463). `NetworkPeers.recordKey` decides a key twice,
-     once to learn the audit code and once inside the action, and writes nothing when the two decisions differ
-     because the peer row changed in between. Its comment says that the device reports the key again with its next
-     check-in; by decision 32 the device does not, so such a key waits for the daily repeat. PDK-1459 leaves the
-     function and its comment as they are.
+     the agent repeats until one succeeded. Accepted for 0.1.0-alpha.13 without a cache or a shortcut in front of it.
+     6. **A key whose peer row changes while it is recorded is decided again (PDK-1463, done within PDK-1459 in
+        0.1.0-alpha.13, main §M89 of 2026-12-21; a commit and a regression test of its own).**
+        `NetworkPeers.recordKey` (`server/internal/app/networkpeers.go`) decides a key twice, once to learn the
+        audit code and once inside the action. Until now it wrote nothing when the two decisions differed because
+        the peer row had changed in between, and its comment said the device would report the key again with its
+        next check-in; by decision 32 the device does not, so such a key waited for the daily repeat. From PDK-1459
+        on:
+        - When the two decisions differ, nothing is written in that round and the key is decided anew, at most 3
+          rounds in all.
+        - When the third round differs too, `recordKey` returns an error. `RecordKeys` and `RecordWireGuardKeys`
+          pass it on, and the worker answers `retry` (point 1), so the heartbeat is delivered again. A key is
+          never acknowledged without its outcome being recorded.
+        - The rules of decision 50 and `planKey` are unchanged; every round decides under the profile's pool lock
+          and the row lock as before, and every recorded outcome still goes through `app.ActionRunner` with one
+          audit event.
+        - The comment of `recordKey` is corrected.
+        - Regression tests in `server/internal/app`: the row changes once between the two decisions → the key is
+          recorded and one event for it exists; the row changes before every action → an error after 3 rounds,
+          and the key is not stored. The first test fails on the code before the change. A test seam inside
+          `NetworkPeers` that is nil outside tests is permitted for it; nothing exported.
+        - One fragment `changelog.d/PDK-1463.fixed.md`.
 
 129. **A check-in without a response never reuses its connection (adds to decisions 59, 60 and 62; ticket
      PDK-1460, agent only).**
-     1. `agent/internal/client.Client` gains `DropConnections()`.
-        - For a client made by `New` it replaces the HTTP transport by `Clone()` of the current `*http.Transport`
-          and then calls `CloseIdleConnections()` on the old one. `(*http.Transport).Clone` copies the whole
-          configuration (the proxy of `agent.yml` included) and gives the copy connection pools of its own for
-          HTTP/1.1 and HTTP/2 (checked with go1.27.5: after the replacement a request dials a new connection while
-          the old transport still holds an open HTTP/2 connection). Requests in flight on the old transport finish
-          undisturbed. A client on which `DropConnections` is never called keeps the transport `New` gave it.
-        - For a client made by `NewWithHTTP` it calls `CloseIdleConnections()` on the given `*http.Client`, exactly
-          once per call of `DropConnections`, and MUST NOT replace or modify that `*http.Client` or its transport.
-        - It is safe for concurrent use with every other method of `Client`.
-        - The statements of `New` that build the transport are unchanged, and no other code sets a field of it.
-     2. `Agent.cycle` (`agent/internal/agent/agent.go`) calls `a.d.Client.DropConnections()` when the check-in
-        returned an error for which `noResponse(err)` is true, before `a.networkGuard` is called — for the probe's
-        check-in too. The probe of decision 60 and the first check-in after a failed one therefore dial a new
-        connection, on the routes of that moment.
+     1. `agent/internal/client` gains a new file `redial.go` with `NewRedialing` and `(*Client).DropConnections`;
+        `agent/internal/client/client.go` is **not changed**.
+        - `NewRedialing(serverURL, proxy, key)` calls `New` and then puts the `*http.Transport` that `New`
+          configured behind an unexported `http.RoundTripper` of the package. That round tripper sends every
+          request through a current transport, which starts as `Clone()` of the configured one; the configured
+          one is never used for a request, so every clone starts from the configuration only (the proxy of
+          `agent.yml` included).
+        - `DropConnections()` on a client made by `NewRedialing` puts a new `Clone()` of the configured transport
+          in the place of the current one and then calls `CloseIdleConnections()` on the old one. Requests in
+          flight finish on the old transport. The next request dials a new connection.
+        - `DropConnections()` on any other client (`New`, `NewWithHTTP`) calls `CloseIdleConnections()` on its
+          `*http.Client`, once, and replaces nothing.
+        - `DropConnections` is safe for concurrent use with every other method of `Client`.
+        - Why a constructor of its own: `New`, `Client.do`, `Client.send` and `CommandResult`, the functions the
+          revocation binary links, stay unchanged in the source, and `paddock-revoke` links none of the new code
+          (point 3).
+     2. `agent.Load` (`agent/internal/agent/agent.go`) builds the agent's client with `client.NewRedialing`
+        instead of `client.New`. `Agent.cycle` calls `a.d.Client.DropConnections()` when the check-in returned an
+        error for which `noResponse(err)` is true, before `a.networkGuard` is called — for the probe's check-in
+        too. The probe of decision 60 and the first check-in after a failed one therefore dial a new connection,
+        on the routes of that moment. No other binary and no other caller of `client.New` changes (enrollment,
+        the self-test, the removal report of `paddockd`, `paddock-revoke`).
      3. **The revocation path and the two-person rule.** `paddock-revoke` links `agent/internal/client`:
         `newConfirmer` in `agent/cmd/paddock-revoke/main.go` calls `client.New`, and `Confirm` posts the result
         with `(*Client).CommandResult`, which sends through `Client.do` and `Client.send`. The package is not listed
@@ -3804,33 +3829,40 @@ facts continue the numbering of Amendment 2026-12-17 e.
         - (a) No file below `agent/internal/revoke/`, `agent/cmd/paddock-revoke/` or `pkg/revocation/` changes:
           `git diff --stat <merge base>...<head> -- agent/internal/revoke agent/cmd/paddock-revoke pkg/revocation`
           prints nothing.
-        - (b) The new behaviour is reached from agent code only. `grep -rn 'DropConnections' --include='*.go' agent
-          pkg cli server` lists, outside files ending in `_test.go`, exactly two places: the method in
-          `agent/internal/client/client.go` and the one call in `Agent.cycle`
-          (`agent/internal/agent/agent.go`). And `paddock-revoke` does not contain that caller:
+        - (b) The new behaviour is reached from agent code only. `grep -rn 'DropConnections\|NewRedialing'
+          --include='*.go' agent pkg cli server` lists, outside files ending in `_test.go`, only
+          `agent/internal/client/redial.go` and two calls in `agent/internal/agent/agent.go` (`NewRedialing` in
+          `Load`, `DropConnections` in `Agent.cycle`). And `paddock-revoke` does not contain those callers:
           `go list -deps ./agent/cmd/paddock-revoke` does not list
-          `github.com/phischl/paddock-mdm/agent/internal/agent` (true at `3f61a0d0`).
-        - (c) The transport configuration of `client.New` is byte-identical: in the diff, the statements of `New`
-          from `tr := http.DefaultTransport.(*http.Transport).Clone()` up to and including the assignments of
-          `tr.Proxy` are unchanged lines. Apart from putting the clone of decision 129 point 1 in the place of
-          the client's transport inside `DropConnections`, the diff sets no field of an `http.Transport` or of an
-          `http.Client` in non-test code (no `HTTP2`, no timeout, no dialer, no TLS setting).
-        - (d) In `Client.do`, `Client.send` and every other method of `Client` that sends a request (today
-          `CatalogIcon`, `Upload`, `Healthz`, `Reachable`, `Download`), the diff changes at most the expression
-          that reads the HTTP client or its transport (today `c.http`). The URL, the method, the headers, the
-          signature (`protocol.Sign`), the body, the timeouts (`requestTimeout`, `downloadTimeout`), the reading
-          of the response and the errors returned are unchanged lines.
-        When one of the four does not hold, or the reviewer cannot show it from the diff, the change stops and is
-        reported to the architect (§11): the two-person rule and the test on real hardware then apply to the
-        ticket, and neither the implementer nor the reviewer decides otherwise. `.github/CODEOWNERS` is not
-        changed by PDK-1460.
+          `github.com/phischl/paddock-mdm/agent/internal/agent`.
+        - (c) The transport configuration and the request path of `client.New` are byte-identical in the source:
+          `git diff --stat <merge base>...<head> -- agent/internal/client/client.go` prints nothing. With that,
+          `New`, `do`, `send`, `CommandResult` and every other method that sends a request are unchanged, the
+          timeouts and the signature included.
+        - (d) `paddock-revoke` links none of the new code: for the binary built from the head (`go build
+          -trimpath -buildvcs=false ./cmd/paddock-revoke` in `agent/`), `go tool nm` lists no symbol whose name
+          contains `redial`, `Redialing` or `DropConnections`, and its symbols of `agent/internal/client` are
+          those of the merge base (`New`, `(*Client).CommandResult`, `(*Client).do`, `(*Client).send` and its
+          closure, `apiError`, `(*APIError).Error`). A byte-identical binary is **not** required and not
+          expected: code added to a linked package moves read-only data, so addresses shift while the
+          instructions of the request path stay the same.
+        When one of the four does not hold, or the reviewer cannot show it, the change stops and is reported to
+        the architect (§11): the two-person rule and the test on real hardware then apply to the ticket, and
+        neither the implementer nor the reviewer decides otherwise. A later change that edits `client.go`, or
+        that makes `paddock-revoke` or code below `agent/internal/revoke/` call `NewRedialing` or
+        `DropConnections`, is a change of the revocation path. `.github/CODEOWNERS` is not changed by PDK-1460.
+        Checked by the architect on the ticket's branch on 2026-12-21: (a), (b) and (c) hold as stated, and for
+        (d) the built `paddock-revoke` holds no symbol of the new code.
      4. Standard library only. `HTTP2Config.SendPingTimeout` is not set in 0.1.0-alpha.13: it would change the
         transport of every binary that uses `client.New`.
      Options: (a) discard the pool after every check-in without a response (chosen: one rule for the probe and for
      the check-ins after it, and for a route that changes in either direction); (b) a transport of its own for the
      probe — the check-ins after a successful probe stay on the dead connection; (c) only `CloseIdleConnections`
-     on the one transport — whether an HTTP/2 connection counts as idle when its cancelled request returns is not
-     established, and a new transport cannot reuse the old connection either way.
+     on the one transport — rejected by measurement in PDK-1460: an HTTP/2 connection whose request timed out is
+     not closed as idle and is reused (the third case of unit test 1 fails with it), while a new transport cannot
+     reuse the old connection either way. For the transport that can be replaced: (i) change `New` so that every
+     client can drop its pool — it changes source the revocation binary links; (ii) a constructor of its own in a
+     new file, used by the agent only (chosen).
 
 130. **Gate step (ii) of "EAP identity is the user's" names the identity in the password file (replaces the words
      "only `802-1x.password:`" of Amendment 2026-12-17 f §8; ticket PDK-1461).** By fact 10 the old step cannot work
@@ -3899,23 +3931,33 @@ func (d *DeviceReports) RecordWireGuardKeys(ctx context.Context, hb ingest.Heart
 ```
 
 ```go
-// agent/internal/client/client.go
+// agent/internal/client/redial.go
 
-// DropConnections makes the next request dial a new connection (plan M22 decision 129). Requests in flight keep
-// theirs.
+// NewRedialing is New for the agent's check-in cycle: DropConnections replaces its connection pool (plan M22
+// decision 129).
+func NewRedialing(serverURL, proxy string, key identity.Key) (*Client, error)
+
+// DropConnections makes the next request dial a new connection instead of reusing a pooled one. Requests in flight
+// finish on their connection. A client not made by NewRedialing only closes its idle connections.
 func (c *Client) DropConnections()
 ```
 
-How `Client` holds the replaceable transport is free (§10), within decision 129 point 1.
+The unexported round tripper behind `NewRedialing` and how it guards the swap are free (§10), within decision 129
+point 1.
 
 ### What each ticket changes
 
-- **PDK-1459.** `server/internal/worker/reports.go`, `server/internal/app/devicereports.go`, a test in
-  `server/internal/worker/`, one fragment `changelog.d/PDK-1459.fixed.md`.
-- **PDK-1460.** `agent/internal/client/client.go`, `agent/internal/client/client_test.go`,
-  `agent/internal/agent/agent.go`, `agent/internal/agent/network_test.go` (the new test of §8 next to
-  `TestCheckinNetworkGuard`; that test and its `tunnelTransport` are not changed), one fragment
-  `changelog.d/PDK-1460.fixed.md`. `agent/internal/testgw/` is not changed.
+- **PDK-1459.** For decision 128 points 1 to 3: `server/internal/worker/reports.go`,
+  `server/internal/app/devicereports.go`, a test in `server/internal/worker/`,
+  `server/internal/app/networkpeers_integration_test.go` (its helper and its cross-organization check call
+  `RecordWireGuardKeys`, because `RecordStatus` no longer weighs keys; a case for a suspected clone), one fragment
+  `changelog.d/PDK-1459.fixed.md`. For decision 128 point 6, in a commit of its own:
+  `server/internal/app/networkpeers.go`, a test file next to it in `server/internal/app/`, one fragment
+  `changelog.d/PDK-1463.fixed.md`.
+- **PDK-1460.** `agent/internal/client/redial.go` and `agent/internal/client/redial_test.go` (both new),
+  `agent/internal/agent/agent.go`, `agent/internal/agent/network_test.go` (`TestCheckinNetworkGuard` and its
+  `tunnelTransport` are extended), one fragment `changelog.d/PDK-1460.fixed.md`. Not changed:
+  `agent/internal/client/client.go`, `agent/internal/testgw/`.
 - **PDK-1461.** `test/system/network_test.go` (below), the three comments of decision 127 point 5, the documents of
   decision 131. No fragment: the two runbooks and RR-173 describe behaviour that 0.1.0-alpha.13 introduces.
   In `test/system/network_test.go`:
@@ -3957,88 +3999,48 @@ How `Client` holds the replaceable transport is free (§10), within decision 129
   3. A coalesced heartbeat with `CloneSuspected` and a key → no row, no event.
   4. The same heartbeat delivered twice → one row, one event.
   5. Test 1 fails on the code before the change; the result document shows that run.
-- **§8 unit (PDK-1460).** This list replaces the one of the first version of this amendment. Its test 5 could not
+- **§8 unit (PDK-1460).** This list replaces the one of the first version of this amendment, whose test 5 could not
   be built: the fake gateway (`agent/internal/testgw`) speaks HTTP/1.1, where `net/http` itself closes the
   connection of a request that timed out, so "a new remote address after a `*url.Error`" held without the change;
-  and "exactly once" and "before the guard is consulted" cannot be seen at a server. Rules for all five tests:
-  standard library only; no counter, hook or exported identifier in non-test code besides `DropConnections`; each
-  test names a **control**, an observation that MUST hold before `DropConnections` is involved. A control that fails
-  makes the test fail with the words `control failed: the test proves nothing`; that is a stop condition (§11), not
-  a reason to change the test. The mechanisms of tests 1, 2, 4 and 5 were tried with go1.27.5 before this text was
-  written (tests 1 and 5 also in the form without the change, where they fail as stated).
+  and "exactly once" and "before the guard is consulted" cannot be seen at a server. The list describes the tests
+  as PDK-1460 built them. Standard library only; no counter and no hook in non-test code.
 
-  In `agent/internal/client/client_test.go` (package `client`, so the test reaches the client's transport). Each
-  server records `r.RemoteAddr` and `r.Proto` of every request it receives, in the order of arrival, and answers a
-  check-in with status 200 and the body `{}`.
-  1. **HTTP/2, a client made by `New` (fact 12).** Server: `httptest.NewUnstartedServer`, `EnableHTTP2 = true`,
-     `StartTLS()`. It does not answer the first request it receives: that handler call blocks on a channel which the
-     test closes at its end, before the server is closed. Client: `New(srv.URL, "", key)`; before the first request
-     the test sets `TLSClientConfig = &tls.Config{RootCAs: pool}` on the client's `*http.Transport`, `pool` holding
-     `srv.Certificate()` (test set-up only; `Clone()` carries it to the replacement). Steps:
-     (i) `Checkin` with a context deadline of 500 ms returns an error `err` with `errors.As(err, new(*url.Error))`.
-     (ii) **Control:** a second `Checkin`, without `DropConnections`, succeeds, and the server saw it from the
-     **same** remote address as (i), both with `r.Proto == "HTTP/2.0"`: the connection of a check-in without a
-     response is reused.
-     (iii) `DropConnections()`; a third `Checkin` succeeds, and the server saw it from a **different** remote
-     address, with `r.Proto == "HTTP/2.0"`.
-     With a `DropConnections` that does nothing, (iii) fails.
-  2. **HTTP/1.1, a client made by `New`.** Server: `httptest.NewServer` (no TLS). Client: `New(srv.URL, "", key)`.
-     **Control:** two `Checkin` calls succeed from the same remote address. Then `DropConnections()`; a third
-     `Checkin` succeeds from a different remote address.
-  3. **A client made by `NewWithHTTP`.** (a) Server `httptest.NewTLSServer`, client `NewWithHTTP(srv.URL,
-     srv.Client(), key, time.Now)`. **Control:** two `Checkin` calls succeed from the same remote address. Then
-     `DropConnections()`; a third `Checkin` succeeds from a different remote address, and `srv.Client().Transport`
-     is the same value as before the call. (b) A `*http.Client` whose `Transport` is a test `http.RoundTripper`
-     that forwards to `srv.Client().Transport` and has no method `CloseIdleConnections`: `DropConnections()` does
-     not panic and the next `Checkin` succeeds. No assertion about the remote address in (b), and none for
-     `NewWithHTTP` against an HTTP/2 server: whether an HTTP/2 connection counts as idle directly after its request
-     was cancelled is not established (option (c) of decision 129).
-  4. **Concurrency.** The server and the client of test 2. 8 goroutines send 50 `Checkin` calls each while one
-     goroutine calls `DropConnections()` 100 times; every `Checkin` succeeds. The ticket's check is `GOTOOLCHAIN=auto
-     go test -race -count=1 ./agent/internal/client/`, run by the implementer and quoted in the result document:
-     neither `make test` nor the CI runs the race detector.
+  In `agent/internal/client/redial_test.go` (package `client`). The server is a TLS `httptest` server behind a test
+  listener that counts the connections it accepted and can **stall** them: from then on every connection accepted
+  so far swallows what it reads and never answers, while a new connection works — the route of fact 12. The client
+  is `NewWithHTTP(srv.URL, srv.Client(), …)` put behind the round tripper of decision 129 point 1 by the unexported
+  step that `NewRedialing` runs after `New` (a client made by `New` cannot trust the test server's certificate); the
+  test fails when the client's transport is not that round tripper.
+  1. `TestDropConnections`, each case over HTTP/1.1 and over HTTP/2, the protocol asserted from `r.Proto` of the
+     answered request:
+     (a) **Control, "without a drop the dead connection is reused":** one answered request, stall, then a request
+     with a deadline of 300 ms ends with `context.DeadlineExceeded` and the listener still counts one connection.
+     (b) "after a drop a new connection answers": one answered request, stall, `DropConnections()`, then a request
+     is answered and the listener counts two connections.
+     (c) "a request without a response, then a drop" (the sequence of the gate): one answered request, stall, a
+     request that gets no response, `DropConnections()`, then a request is answered.
+     With a `DropConnections` that does nothing, (b) and (c) fail. With one that only calls
+     `CloseIdleConnections()`, (c) fails over HTTP/2. Both were tried by the implementer and are in the result
+     document.
+  2. `TestDropConnectionsInFlight` (HTTP/2): a request whose handler is held finishes without an error when
+     `DropConnections()` runs meanwhile, and a request after it is answered. The implementer runs the package with
+     `-race` and quotes it in the result document: neither `make test` nor the CI runs the race detector.
+  3. `TestDropConnectionsPlainClient`: for a client made by `NewWithHTTP` after one answered request,
+     `DropConnections()` closes the idle connection (the server sees it closed).
 
-  In `agent/internal/agent/network_test.go` (package `agent`), one new test `TestCheckinDropsConnections`:
-  5. **The agent drops the pool after a check-in without a response, and only then.** The test uses the fake
-     gateway as it is (`testgw.New`, HTTP/1.1 over TLS) and a test type `poolTransport` in the test file:
-     - Fields: `next http.RoundTripper` (set to `g.Server.Client().Transport`), `fail func() bool`, and three
-       records that the test reads: `log []string`, `conns []string`, `reused []bool`.
-     - `RoundTrip`: a request whose path is not `/v1/checkin` is passed to `next` and nothing is recorded. For
-       `/v1/checkin` it appends `"request"` to `log`; when `fail()` is true it returns `nil` and
-       `errors.New("connect: no route to host")` **without calling `next`** (the pooled connection stays open and
-       idle: the stalled but open connection of fact 12 in HTTP/1.1 terms; `http.Client` wraps the error in a
-       `*url.Error`); otherwise it calls `next` with a request context that carries an `httptrace.ClientTrace`
-       whose `GotConn` appends `info.Conn.LocalAddr().String()` to `conns` and `info.Reused` to `reused`.
-     - `CloseIdleConnections()`: appends `"drop"` to `log` and calls `CloseIdleConnections()` of `next`. By
-       decision 129 point 1 every `DropConnections()` of a client made by `NewWithHTTP` arrives here exactly once.
-     - The client: `client.NewWithHTTP(g.URL, &http.Client{Transport: pt}, a.d.Key, time.Now)`.
+  In `agent/internal/agent/network_test.go` (package `agent`):
+  4. `TestCheckinNetworkGuard`, extended. Its `tunnelTransport` gains a method `CloseIdleConnections()` that records,
+     for each call, whether `sys.Calls` held no `nmcli connection down uuid <u>` yet. Its client is made by
+     `NewWithHTTP`, so by decision 129 point 1 every `DropConnections()` arrives there once. Asserted: after the
+     answered check-ins (401, 426, 503, 503) and the four check-ins without a response of the existing sequence,
+     exactly 4 drops are recorded — none for an answered or a successful check-in; after the cycle in which the
+     guard takes the connection down and the probe succeeds, exactly 5, and the fifth was recorded before the
+     guard's down. Without the call in `Agent.cycle` the test fails with 0 drops.
 
-     Case A, `a.d.Network == nil`, `g.Checkin.NextCheckinS = 3600`, each step one `a.Cycle`:
-     (A1) success: `reused` is `[false]`. (A2) success. **Control:** `reused[1]` is true and `conns[1] ==
-     conns[0]`. (A3) with `g.CheckinFail = http.StatusServiceUnavailable`: an `*APIError`. (A4) with
-     `g.CheckinFail = 0`: success, `reused[3]` is true, `conns[3] == conns[0]`, and `log` holds no `"drop"` so far:
-     an answered check-in and a successful one drop nothing. (A5) with `fail` returning true: the cycle fails, and
-     `log` gained exactly `"request", "drop"`. (A6) with `fail` returning false: success, the new entry of
-     `reused` is false and the new entry of `conns` differs from `conns[0]`; `log` gained exactly `"request"`.
-
-     Case B, the guard, with the set-up of `TestCheckinNetworkGuard` (`fakesys`, one Paddock WireGuard connection
-     with the UUID `u`, active) and `fail` returning true while a flag `broken` is set **and** `u` is in
-     `sys.ActiveConnections`:
-     (B1) success; **control** as in A2 with a second successful cycle. (B2) `broken = true`, two cycles: `log`
-     gained `"request", "drop", "request", "drop"`, and `sys.Calls` holds no `nmcli connection down uuid <u>`.
-     (B3) the third cycle: `sys.Calls` holds `nmcli connection down uuid <u>` once, the gateway recorded one more
-     check-in than before the cycle, `log` gained exactly `"request", "drop", "request"` in this order (the drop
-     lies between the check-in without a response and the probe's check-in), and for the probe's check-in the new
-     entry of `reused` is false and the new entry of `conns` differs from `conns[0]`.
-
-     Case C, a probe that fails too: the set-up of case B with `fail` returning true whenever `broken` is set
-     (the server is not reachable without the tunnel either). After one successful cycle and two failing ones,
-     the third failing cycle makes `log` gain exactly `"request", "drop", "request", "drop"`: the probe's check-in
-     drops the pool as well.
-
-     Without the call in `Agent.cycle`, A5, A6, B2, B3 and C fail: no `"drop"` is logged, and the check-ins of A6
-     and of the probe in B3 reuse `conns[0]`. That `DropConnections` is called before `a.networkGuard` (decision
-     129 point 2) is not asserted beyond the order of `log` in B3 and C.
+  Not asserted by these tests, and accepted: a drop after a probe that fails too (it takes the same branch of
+  `Agent.cycle` as every check-in without a response), and that the probe's request itself uses a new connection
+  inside the agent test (tests 1 (b) and (c) show it for the client; the gate cases "guard: hold end after the
+  user's disconnect" and "server unreachable" show it for the device).
 - **§8 gates (PDK-1461, `TestNetworkGates`, both VMs).** The changes listed under "What each ticket changes". The
   cases "rotation while the tunnel is up", "guard: hold end after the user's disconnect", "remove the guarded
   profile", "server unreachable" and "uninstall" are unchanged and are the gate of PDK-1459 and PDK-1460.
@@ -4058,12 +4060,12 @@ How `Client` holds the replaceable transport is free (§10), within decision 129
   `/run/NetworkManager/system-connections` with the line `uuid=<uuid>` is still there after the YAML file was
   removed and NetworkManager reloaded. New: step (ii) with the file of decision 130 does not come up on a test VM
   (fact 10 is not measured on 24.04) — stop condition (1a). New (PDK-1460): one of the conditions (a)
-  to (d) of decision 129 point 3 does not hold or cannot be shown from the diff (the two-person rule and the test on
-  real hardware then apply); or `DropConnections` cannot be built with the standard library as decision 129 point 1
-  describes it; or a control of the unit tests 1, 2, 3 or 5 of PDK-1460 fails; or an existing test of
-  `agent/internal/agent` or `agent/internal/client` fails with the change and would have to be altered to pass. New
-  (PDK-1459): recording the
-  keys before the coalescing needs a change of the agent, of `api/openapi/device.yaml` or of a migration. In each
+  to (d) of decision 129 point 3 does not hold or cannot be shown (the two-person rule and the test on real hardware
+  then apply); or a later fix round would have to change `agent/internal/client/client.go`; or the control (a) of
+  unit test 1 fails; or an existing test of `agent/internal/agent` or `agent/internal/client` fails with the change
+  and would have to be weakened to pass. New (PDK-1459): recording the keys before the coalescing, or decision 128
+  point 6, needs a change of the agent, of `api/openapi/device.yaml`, of a migration, of `planKey` or of a rule of
+  decision 50. In each
   case: report to the architect, change no expectation.
 - **§12 (risks and open points).** Risks (16) and (17) of Amendment 2026-12-18 a are closed by the measurements
   and decision 131. (18) Decision 127 rests on fact 6, a behaviour of Ubuntu's NetworkManager; a release that stops
@@ -4075,11 +4077,11 @@ How `Client` holds the replaceable transport is free (§10), within decision 129
   applies decision 128 point 4 to it. (21) With decision 129 a connection the agent gave up stays open until the
   operating system ends it; at most one per check-in without a response, bounded by the check-in backoff. (22) A
   heartbeat lost between the gateway and the worker still delays a key until the daily repeat (decision 32); not
-  observed. (23) **Residual for 0.1.0-alpha.13, known gap:** a reported WireGuard key is dropped without a record
-  when its peer row changes between the two decisions of `NetworkPeers.recordKey` (an administrator's rotation,
-  revocation or reinstatement, a Lock or Destroy, or a second heartbeat of the same device, committed between two
-  transactions that follow each other directly). The device counts the key as delivered and repeats it after 24
-  hours; until then the profile has no peer, or the old key, for that device. Not observed. Decision 128 neither
-  causes nor closes it; PDK-1463 does (the comment of `recordKey`, which claims a repeat with the next check-in, is
-  corrected there too). The entry in `docs/compliance/residual-risks.md` is part of PDK-1463, not of the tickets of
-  this amendment.
+  observed. (23) **Closed in 0.1.0-alpha.13 by PDK-1459 (decision 128 point 6, taking over
+  PDK-1463):** a reported WireGuard key was dropped without a record when its peer row changed between the two
+  decisions of `NetworkPeers.recordKey` (an administrator's rotation, revocation or reinstatement, a Lock or
+  Destroy, or a second heartbeat of the same device, committed between two transactions that follow each other
+  directly); the device counted the key as delivered and repeated it after 24 hours. Not observed. What stays after
+  the change: a peer row that changes before each of three rounds makes the worker deliver the heartbeat again, so
+  the key is late by the redelivery, not by a day. No entry in `docs/compliance/residual-risks.md` is needed for
+  it.
