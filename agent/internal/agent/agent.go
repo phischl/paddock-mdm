@@ -236,7 +236,7 @@ func Load(l paths.Layout) (Deps, error) {
 	if err != nil {
 		return Deps{}, err
 	}
-	c, err := client.New(cfg.ServerURL, cfg.Proxy, key)
+	c, err := client.NewRedialing(cfg.ServerURL, cfg.Proxy, key)
 	if err != nil {
 		return Deps{}, err
 	}
@@ -620,6 +620,10 @@ func (a *Agent) cycle(ctx context.Context, probe bool) time.Duration {
 			a.markCheckinFailed()
 		}
 		a.setError(fmt.Sprintf("check-in: %v", err))
+		if noResponse(err) {
+			// Before the guard: its probe must not reuse a connection stuck in a dead route (PDK-1460).
+			a.d.Client.DropConnections()
+		}
 		if a.networkGuard(ctx, probe, !noResponse(err)) {
 			return a.cycle(ctx, true)
 		}
