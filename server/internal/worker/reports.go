@@ -109,6 +109,13 @@ func (r *Reports) heartbeat(ctx context.Context, messageID string, body []byte) 
 		slog.WarnContext(ctx, "recording the device encryption key failed; retrying", "device_id", hb.DeviceID, "error", err)
 		return retry
 	}
+	// Before the coalescing as well: the agent reports a changed WireGuard key once and resends it only after 24 hours.
+	if err := r.reports.RecordWireGuardKeys(ctx, hb); unavailable(ctx, err) {
+		return ack
+	} else if err != nil {
+		slog.WarnContext(ctx, "recording the WireGuard keys failed; retrying", "device_id", hb.DeviceID, "error", err)
+		return retry
+	}
 	fresh, err := r.cache.ClaimHeartbeat(ctx, hb.DeviceID)
 	if err != nil {
 		slog.WarnContext(ctx, "heartbeat coalescing failed; retrying", "device_id", hb.DeviceID, "error", err)

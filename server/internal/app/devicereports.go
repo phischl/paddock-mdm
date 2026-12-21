@@ -124,8 +124,7 @@ func secretsKeyFingerprint(key []byte) string {
 
 // RecordStatus materializes a heartbeat into device_status; an older heartbeat never overwrites a newer one. A heartbeat
 // that shows a restarted event counter is recorded first (plan M8b decision 22); afterwards the clock drift of the
-// device is evaluated (decision 14). The WireGuard keys the check-in reports go to NetworkPeers.RecordKeys (plan M22
-// decision 50); those of a suspected clone's heartbeat are not weighed.
+// device is evaluated (decision 14).
 func (d *DeviceReports) RecordStatus(ctx context.Context, hb ingest.Heartbeat) error {
 	if err := d.detectEventSeqReset(ctx, hb); err != nil {
 		return err
@@ -183,15 +182,25 @@ func (d *DeviceReports) RecordStatus(ctx context.Context, hb ingest.Heartbeat) e
 	if err := d.recordOSRelease(ctx, hb); err != nil {
 		return err
 	}
-	if keys := healthWireGuardKeys(health); len(keys) > 0 && !hb.CloneSuspected {
-		if err := d.peers.RecordKeys(ctx, hb.DeviceID, keys); err != nil {
-			return err
-		}
-	}
 	if !raise && !clear {
 		return nil
 	}
 	return d.recordClockDrift(ctx, hb.DeviceID, raise)
+}
+
+// RecordWireGuardKeys weighs the WireGuard keys a heartbeat reports (health.network.wireguard) with
+// NetworkPeers.RecordKeys (plan M22 decision 50); those of a suspected clone's heartbeat are not weighed. It runs for
+// every heartbeat, coalesced or not (PDK-1459): the agent reports a changed key once and resends it only after 24 hours.
+// A key the device's row already holds at the same epoch changes nothing (rule 4).
+func (d *DeviceReports) RecordWireGuardKeys(ctx context.Context, hb ingest.Heartbeat) error {
+	if hb.CloneSuspected {
+		return nil
+	}
+	keys := healthWireGuardKeys(hb.Health)
+	if len(keys) == 0 {
+		return nil
+	}
+	return d.peers.RecordKeys(ctx, hb.DeviceID, keys)
 }
 
 // healthWireGuardKeys reads health.network.wireguard of a check-in; an unreadable report reads as none.

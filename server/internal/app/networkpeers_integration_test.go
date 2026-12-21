@@ -104,7 +104,7 @@ func (w *peersWorld) profile(pool string, group *uuid.UUID) uuid.UUID {
 	return p.ID
 }
 
-// report sends a check-in of dev whose health carries the keys, through DeviceReports.RecordStatus.
+// report sends a check-in of dev whose health carries the keys, through DeviceReports.RecordWireGuardKeys.
 func (w *peersWorld) report(dev uuid.UUID, keys ...protocol.WireGuardKey) {
 	w.t.Helper()
 	if err := w.reportErr(dev, keys...); err != nil {
@@ -117,7 +117,7 @@ func (w *peersWorld) reportErr(dev uuid.UUID, keys ...protocol.WireGuardKey) err
 	if err != nil {
 		return err
 	}
-	return w.reports.RecordStatus(systemCtx(w.org), ingest.Heartbeat{DeviceID: dev, OrganizationID: w.org, ReceivedAt: time.Now().UTC(),
+	return w.reports.RecordWireGuardKeys(systemCtx(w.org), ingest.Heartbeat{DeviceID: dev, OrganizationID: w.org, ReceivedAt: time.Now().UTC(),
 		AgentVersion: "0.1.0-alpha.13", Health: health})
 }
 
@@ -320,6 +320,38 @@ func TestWireGuardPeerAddresses(t *testing.T) {
 	}
 	if n := w.events("network_profile.peer_added"); n != 4 {
 		t.Fatalf("%d peer_added, want 4", n)
+	}
+}
+
+// TestWireGuardKeysOfCloneIgnored (PDK-1459): RecordWireGuardKeys does not weigh the keys of a suspected clone's
+// heartbeat, and RecordStatus leaves keys to it, so the worker weighs each key once, before the coalescing.
+func TestWireGuardKeysOfCloneIgnored(t *testing.T) {
+	w := newPeersWorld(t)
+	profile := w.profile("10.11.0.0/24", nil)
+	dev := w.device("clone")
+	health, err := json.Marshal(map[string]any{"network": protocol.NetworkHealth{WireGuard: []protocol.WireGuardKey{wg(profile, peerKey(1), 1)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hb := ingest.Heartbeat{DeviceID: dev, OrganizationID: w.org, ReceivedAt: time.Now().UTC(), Health: health, CloneSuspected: true}
+	if err := w.reports.RecordWireGuardKeys(systemCtx(w.org), hb); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := w.row(profile, dev); ok {
+		t.Fatal("the key of a suspected clone's heartbeat was stored")
+	}
+	hb.CloneSuspected = false
+	if err := w.reports.RecordStatus(systemCtx(w.org), hb); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := w.row(profile, dev); ok {
+		t.Fatal("RecordStatus stored a key; the worker would weigh it twice")
+	}
+	if err := w.reports.RecordWireGuardKeys(systemCtx(w.org), hb); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := w.row(profile, dev); !ok || r.key == nil || *r.key != peerKey(1) {
+		t.Fatal("the key of a heartbeat that is not a suspected clone's was not stored")
 	}
 }
 
@@ -644,7 +676,7 @@ func TestWireGuardPeerAccess(t *testing.T) {
 	foreign := uuid.Must(uuid.NewV7())
 	w.exec("INSERT INTO device (id, organization_id, hostname, state) VALUES ($1, $2, 'foreign', 'active')", foreign, other.org)
 	health, _ := json.Marshal(map[string]any{"network": protocol.NetworkHealth{WireGuard: []protocol.WireGuardKey{wg(profile, peerKey(9), 1)}}})
-	if err := w.reports.RecordStatus(systemCtx(other.org), ingest.Heartbeat{DeviceID: foreign, OrganizationID: other.org,
+	if err := w.reports.RecordWireGuardKeys(systemCtx(other.org), ingest.Heartbeat{DeviceID: foreign, OrganizationID: other.org,
 		ReceivedAt: time.Now().UTC(), Health: health}); err != nil {
 		t.Fatal(err)
 	}
