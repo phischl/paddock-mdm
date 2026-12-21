@@ -67,8 +67,8 @@ names off the air.
 **The agent keeps the user's identity, and the connection keeps following the profile** (plan M22 decisions 108 to
 112). On Ubuntu the user's edit makes NetworkManager delete Paddock's keyfile and keep the connection as its own netplan
 copy (`/etc/netplan/90-NM-<uuid>.yaml`, rendered to `/run/NetworkManager/system-connections/netplan-NM-<uuid>-<ssid>.nmconnection`
-for a Wi-Fi connection; a WireGuard connection is expected to get `netplan-NM-<uuid>.nmconnection`, not measured yet,
-and the agent accepts both forms for every connection, plan M22 decision 126). At its next drift pass the
+for a Wi-Fi connection; a WireGuard connection is rendered to `netplan-<interface name>.nmconnection`, which NetworkManager drops when its YAML file is
+removed and the connections are reloaded, plan M22 decisions 126 and 127). At its next drift pass the
 agent reads the user name NetworkManager holds for the connection, keeps it in its own record
 (`/var/lib/paddock/network/state.json`, readable by root only), writes its keyfile again with that user name instead of
 the placeholder, removes the netplan copy and reloads NetworkManager; the device reports one
@@ -268,11 +268,16 @@ A Paddock connection that a user edits through NetworkManager after the agent's 
 removed keeps NetworkManager's netplan copy (`/etc/netplan/90-NM-<uuid>.yaml`) on the device, in mode `leave` and in
 mode `reset`: at that moment no Paddock keyfile names the connection, so the removal does not know it. The window is
 one drift interval before the removal starts, plus the time the removal itself takes until it has sent its report (up
-to 30 minutes when the server cannot be reached). For a VPN connection the copy holds the device's private key of that
-moment; VPN access is ended on the server side in every case. To remove it by hand: delete that file,
-`/run/NetworkManager/system-connections/netplan-NM-<uuid>.nmconnection` and
-`/run/NetworkManager/system-connections/netplan-NM-<uuid>-*.nmconnection` (whichever exist; expected: the first for a
-VPN connection, the second for a Wi-Fi connection), then run `nmcli connection reload`.
+to 30 minutes when the server cannot be reached).
+For a VPN connection the copy holds the device's private key of that moment in two files: that file and
+NetworkManager's rendering of it below `/run/NetworkManager/system-connections` (measured on Ubuntu 24.04 and
+26.04). VPN access is ended on the server side in every case. To remove it by hand: delete
+`/etc/netplan/90-NM-<uuid>.yaml`, then run `nmcli connection reload`; NetworkManager then drops its rendering
+below `/run/NetworkManager/system-connections` as well (`netplan-<interface name>.nmconnection` for a VPN
+connection, `netplan-NM-<uuid>-<network name>.nmconnection` for a Wi-Fi connection). Before that,
+`nmcli -t -f NAME,UUID,FILENAME connection show` names the connection's UUID and its rendering; afterwards it
+no longer lists the connection. The rendering does not survive a restart of the device on its own; the YAML
+file does.
 
 ## Wi-Fi lab checklist
 

@@ -209,61 +209,67 @@ func netplanCopyName(name, uuid string) bool {
 		(strings.HasPrefix(name, "netplan-NM-"+uuid+"-") && strings.HasSuffix(name, ".nmconnection"))
 }
 
-// wgCopyRunName is the /run file of a WireGuard connection's netplan copy, measured on 24.04 and 26.04 (PDK-1461):
-// netplan names a tunnel after its interface, so the rendering is netplan-<interface-name>.nmconnection, neither form
-// of decision 126.
-func wgCopyRunName(iface string) string {
-	return "netplan-" + iface + ".nmconnection"
+// wireGuardCopyName reports whether name, an entry of nmRunDir, is the rendering of the netplan copy of a WireGuard
+// connection with the interface name iface: netplan names a tunnel after its interface (plan M22 decision 127).
+func wireGuardCopyName(name, iface string) bool {
+	return iface != "" && name == "netplan-"+iface+".nmconnection"
 }
 
-// movedFile reports whether file, NetworkManager's FILENAME of the connection uuid, is a /run file of its netplan copy:
-// a form of decision 126 or, with Paddock's interface name iface of a WireGuard profile, the interface-named form.
-func movedFile(file, uuid, iface string) bool {
+// movedTo reports whether file, NetworkManager's FILENAME of the connection uuid, is a rendering of its netplan copy:
+// a form of decision 126 or, for a WireGuard connection with the interface name iface, that of decision 127.
+func movedTo(file, uuid, iface string) bool {
 	name, ok := strings.CutPrefix(file, nmRunDir+"/")
-	if !ok || strings.Contains(name, "/") {
-		return false
-	}
-	return netplanCopyName(name, uuid) || (iface != "" && name == wgCopyRunName(iface))
+	return ok && !strings.Contains(name, "/") && (wireGuardCopyName(name, iface) || netplanCopyName(name, uuid))
 }
 
-// copyFiles merges what the VM listed into the files of the connection's netplan copy, sorted and without duplicates:
-// the YAML if it exists, every entry of nmRunDir in runNames that movedFile accepts, and every line of contentHits
-// (files whose content names the UUID).
-func copyFiles(uuid, iface string, yamlExists bool, runNames []string, contentHits string) []string {
-	seen := map[string]bool{}
-	if yamlExists {
-		seen[netplanDir+"/90-NM-"+uuid+".yaml"] = true
+// copyLeft lists, one path per line, what is left on the VM of the netplan copy of the WireGuard connection uuid with
+// the interface name iface (plan M22 decision 127): the YAML file, the interface-named rendering, every file below the
+// netplan directory and NetworkManager's /run directory that names the UUID, and every entry of the /run directory
+// whose content has the line uuid=<uuid>, so a rendering under a name nobody measured cannot pass as gone.
+func (g *netGate) copyLeft(uuid, iface string) string {
+	var left []string
+	if yaml := netplanDir + "/90-NM-" + uuid + ".yaml"; g.exists(yaml) {
+		left = append(left, yaml)
 	}
-	for _, name := range runNames {
-		if movedFile(nmRunDir+"/"+name, uuid, iface) {
-			seen[nmRunDir+"/"+name] = true
+	if run := nmRunDir + "/netplan-" + iface + ".nmconnection"; g.exists(run) {
+		left = append(left, run)
+	}
+	for _, out := range []string{
+		g.MustRoot("find " + netplanDir + " " + nmRunDir + " -name '*" + uuid + "*' 2>/dev/null || true"),
+		g.MustRoot("grep -lsF " + shellQuote("uuid="+uuid) + " " + nmRunDir + "/* || true"),
+	} {
+		if out != "" {
+			left = append(left, out)
 		}
 	}
-	for _, line := range strings.Split(contentHits, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			seen[line] = true
+	return strings.Join(left, "\n")
+}
+
+// keyCopies counts the files below the netplan directory and NetworkManager's /run directory that hold the device's
+// private key of the profile, compared on the VM so that the key never reaches the test log; "no key" when the device
+// has no key file.
+func (g *netGate) keyCopies(p *wgProfile) string {
+	return g.MustRoot("k=$(cat " + p.keyPath() + " 2>/dev/null); [ -n \"$k\" ] || { echo 'no key'; exit 0; }; " +
+		"grep -rlsF -- \"$k\" " + netplanDir + " " + nmRunDir + " | wc -l")
+}
+
+// holdsKey reports, as yes or no, whether file holds the device's private key of the profile, compared on the VM.
+func (g *netGate) holdsKey(p *wgProfile, file string) string {
+	return g.MustRoot("k=$(cat " + p.keyPath() + " 2>/dev/null); [ -n \"$k\" ] && grep -qsF -- \"$k\" " + file + " && echo yes || echo no")
+}
+
+// netplanCopy lists the files of the connection's netplan copy on the VM (decision 126).
+func (g *netGate) netplanCopy(uuid string) []string {
+	var out []string
+	if yaml := netplanDir + "/90-NM-" + uuid + ".yaml"; g.exists(yaml) {
+		out = append(out, yaml)
+	}
+	for _, name := range strings.Split(g.MustRoot("ls -1 "+nmRunDir+" 2>/dev/null || true"), "\n") {
+		if netplanCopyName(name, uuid) {
+			out = append(out, nmRunDir+"/"+name)
 		}
 	}
-	out := make([]string, 0, len(seen))
-	for f := range seen {
-		out = append(out, f)
-	}
-	slices.Sort(out)
 	return out
-}
-
-// netplanCopy lists the files of the connection's netplan copy on the VM (decision 126; for WireGuard, with Paddock's
-// interface name iface, also the interface-named /run file of PDK-1461). A copy is found by its content as well as by
-// its name: any file below the netplan directory or NetworkManager's /run directory that names the UUID counts, so a
-// rendering under a name nobody measured cannot pass as gone.
-func (g *netGate) netplanCopy(uuid, iface string) []string {
-	return copyFiles(uuid, iface, g.exists(netplanDir+"/90-NM-"+uuid+".yaml"),
-		strings.Split(g.MustRoot("ls -1 "+nmRunDir+" 2>/dev/null || true"), "\n"), g.namingFiles(uuid, netplanDir, nmRunDir))
-}
-
-// namingFiles lists the files below dirs whose content names uuid, one per line.
-func (g *netGate) namingFiles(uuid string, dirs ...string) string {
-	return g.MustRoot("grep -rlF -- " + shellQuote(uuid) + " " + strings.Join(dirs, " ") + " 2>/dev/null || true")
 }
 
 // connFile is NetworkManager's FILENAME of the connection, "" without one.
@@ -330,9 +336,9 @@ func (g *netGate) eapIdentity(t *testing.T, w *netWorld) {
 	g.MustRootIn([]byte(w.ca.ServerKeyPEM), "umask 077 && cat >"+dir+"/server.key")
 	userPass := unique() + unique()
 	g.MustRootIn([]byte("* PEAP\n\"gate-user\" MSCHAPV2 \""+userPass+"\" [2]\n"), "umask 077 && cat >"+dir+"/eap_user")
-	// nmcli's own secret agent cancels the request when the passwd-file lacks the identity it prefills (PDK-1461). The
-	// file's identity is deliberately one hostapd does not know: NetworkManager ignores the non-secret identity of the
-	// file, so the connection authenticates only with the copy's gate-user (fact 1), which step (ii) asserts.
+	// nmcli's own secret agent asks for the prefilled identity as well as the password and cancels the request when the
+	// file lacks either (fact 10, plan M22 decision 130). The file's identity is one hostapd does not know, so the
+	// activation succeeds only when NetworkManager authenticates with the identity of the netplan copy.
 	g.MustRootIn([]byte("802-1x.identity:not-the-user\n802-1x.password:"+userPass+"\n"), "umask 077 && cat >"+dir+"/eap.pass")
 	conf := "driver=nl80211\nssid=" + w.eapSSID + "\nhw_mode=g\nchannel=1\nieee8021x=1\neap_server=1\n" +
 		"eap_user_file=" + dir + "/eap_user\nca_cert=" + dir + "/ca.pem\nserver_cert=" + dir + "/server.pem\n" +
@@ -401,12 +407,12 @@ echo "$ap"
 	g.Must("sudo systemctl stop paddock-supervisor && ! pgrep -x paddockd")
 	g.MustRoot("nmcli connection modify " + conn + " 802-1x.identity gate-user ipv4.method link-local ipv6.method link-local")
 	file := g.connFile(conn)
-	t.Logf("%s: after the user's edit %s runs from %s; netplan copy %v", g.Name, conn, file, g.netplanCopy(uuid, ""))
-	if !g.exists(netplanFile) || !movedFile(file, uuid, "") {
+	t.Logf("%s: after the user's edit %s runs from %s; netplan copy %v", g.Name, conn, file, g.netplanCopy(uuid))
+	if !g.exists(netplanFile) || !strings.HasPrefix(file, nmRunDir+"/") || !netplanCopyName(strings.TrimPrefix(file, nmRunDir+"/"), uuid) {
 		t.Fatalf("stop condition (3): the edit did not move %s to NetworkManager's netplan copy of decision 126 "+
 			"(%s exists: %v, FILENAME %q); report to the architect", conn, netplanFile, g.exists(netplanFile), file)
 	}
-	// (ii) Connect from the netplan copy with the password and a foreign identity in the passwd-file, then start the agent.
+	// (ii) Connect from the netplan copy with another identity and the password in the file, then start the agent.
 	upAt := g.vmNow(t)
 	if out, err := g.SSH(t.Context(), nil, "sudo nmcli --wait 90 connection up "+conn+" passwd-file "+dir+"/eap.pass"); err != nil {
 		states := g.MustRoot("journalctl -u NetworkManager --since @" + strconv.FormatInt(upAt, 10) +
@@ -415,7 +421,7 @@ echo "$ap"
 			t.Fatalf("harness failure, not a product stop condition: %s authenticated but its IP configuration failed: %v: %s\n%s",
 				conn, err, out, states)
 		}
-		t.Fatalf("stop condition (1a): %s does not come up from the netplan copy with the copy's identity and the password; "+
+		t.Fatalf("stop condition (1a): %s does not come up from the netplan copy with not-the-user and the password in the file; "+
 			"report to the architect: %v: %s\n%s", conn, err, out, states)
 	}
 	// Positive control of the password check: the activation with passwd-file goes through need-auth, so a check that
@@ -424,8 +430,8 @@ echo "$ap"
 		t.Fatalf("harness failure: NetworkManager's journal since the activation of %s has no secrets request; the password check "+
 			"would see nothing", conn)
 	}
-	if got := g.MustRoot("nmcli --escape no -g 802-1x.identity connection show uuid " + uuid); got != "gate-user" {
-		t.Fatalf("%s: 802-1x.identity %q after the activation with not-the-user in the passwd-file, want the copy's gate-user", conn, got)
+	if got := g.MustRoot("nmcli -g 802-1x.identity connection show " + conn); got != "gate-user" {
+		t.Fatalf("%s: 802-1x.identity %q after the activation with not-the-user in the file, want the copy's gate-user", conn, got)
 	}
 	startAt := g.vmNow(t)
 	g.Must("sudo systemctl start paddock-supervisor")
@@ -442,7 +448,7 @@ echo "$ap"
 		t.Fatalf("stop condition (1): NetworkManager asked for the password of %s again after the take-back; report to the architect:\n%s",
 			conn, strings.Join(asked, "\n"))
 	}
-	if left := g.netplanCopy(uuid, ""); len(left) != 0 {
+	if left := g.netplanCopy(uuid); len(left) != 0 {
 		t.Fatalf("stop condition (3): the netplan copy of %s is still there or came back after the reload: %v; report to the architect", conn, left)
 	}
 	if got := g.MustRoot("nmcli -g 802-1x.identity connection show " + conn); got != "gate-user" {
@@ -470,7 +476,7 @@ echo "$ap"
 	drift = len(g.networkDrift())
 	editAt := g.vmNow(t)
 	g.MustRoot("nmcli connection modify " + conn + " connection.autoconnect yes")
-	t.Logf("%s: after the second edit %s runs from %s; netplan copy %v", g.Name, conn, g.connFile(conn), g.netplanCopy(uuid, ""))
+	t.Logf("%s: after the second edit %s runs from %s; netplan copy %v", g.Name, conn, g.connFile(conn), g.netplanCopy(uuid))
 	WaitLogged(t, "two drift passes of 30 s after the second edit", 75*time.Second)
 	if up, dropped := stayedUp(editAt); !up {
 		t.Fatalf("stop condition (1): %s dropped with the second take-back (state %q); report to the architect:\n%s", conn,
@@ -480,8 +486,8 @@ echo "$ap"
 		t.Fatalf("stop condition (1): NetworkManager asked for the password of %s again after the second take-back; report to the architect:\n%s",
 			conn, strings.Join(asked, "\n"))
 	}
-	if file := g.connFile(conn); file != keyfile || len(g.netplanCopy(uuid, "")) != 0 {
-		t.Errorf("%s not taken back after the second edit: FILENAME %q, netplan copy %v", conn, file, g.netplanCopy(uuid, ""))
+	if file := g.connFile(conn); file != keyfile || len(g.netplanCopy(uuid)) != 0 {
+		t.Errorf("%s not taken back after the second edit: FILENAME %q, netplan copy %v", conn, file, g.netplanCopy(uuid))
 	}
 	if !keyfileHas("identity=gate-user") || !keyfileHas("autoconnect=false") {
 		t.Errorf("Paddock's keyfile %s after the second edit lacks identity=gate-user or autoconnect=false", keyfile)
@@ -514,7 +520,7 @@ echo "$ap"
 	Until(t, g.Name+": "+conn+" deleted", 6*time.Minute, 5*time.Second, g.checkinTick(), func() bool {
 		return g.MustRoot("nmcli connection show "+conn+" >/dev/null 2>&1; echo $?") == "10"
 	})
-	if left := g.netplanCopy(uuid, ""); len(left) != 0 {
+	if left := g.netplanCopy(uuid); len(left) != 0 {
 		t.Errorf("the deleted profile left its netplan copy: %v", left)
 	}
 	// Decision 109 point 5: the user's identity is never in the agent's log.
@@ -534,9 +540,9 @@ echo "$ap"
 
 // vpnTakeBack is the case "a moved VPN connection is taken back" of Amendment 2026-12-17 f (decision 110), on every
 // VM: an edit of an active WireGuard connection through NetworkManager is taken back within two drift passes, the
-// tunnel is up again with the key the server lists, and no file of the netplan copy is left, by name or by content.
-// The edit is made with the agent stopped, so that no pass takes it back before the copy's names are logged: the /run
-// file of a WireGuard copy is netplan-<interface-name>.nmconnection (measured on 24.04 and 26.04, PDK-1461).
+// tunnel is up again with the key the server lists, no file of the netplan copy is left (by name or by content) and
+// no file below the netplan directory and NetworkManager's /run directory holds the device's private key. The edit is
+// made with the agent stopped, so that no pass takes it back before the copy's names are logged (decision 127).
 func (g *netGate) vpnTakeBack(t *testing.T, p *wgProfile) {
 	if !g.active(p) {
 		t.Fatalf("%s: the tunnel of %s is not up before the edit", g.Name, p.Name)
@@ -545,6 +551,7 @@ func (g *netGate) vpnTakeBack(t *testing.T, p *wgProfile) {
 	uuid := g.MustRoot("nmcli -g connection.uuid connection show " + conn)
 	yaml := netplanDir + "/90-NM-" + uuid + ".yaml"
 	iface := g.iface(p)
+	run := nmRunDir + "/netplan-" + iface + ".nmconnection"
 	t.Cleanup(func() {
 		if out, err := g.SSH(context.Background(), nil, "sudo systemctl start paddock-supervisor"); err != nil {
 			t.Errorf("%s: starting the supervisor again: %v: %s", g.Name, err, out)
@@ -553,16 +560,23 @@ func (g *netGate) vpnTakeBack(t *testing.T, p *wgProfile) {
 	g.Must("sudo systemctl stop paddock-supervisor && ! pgrep -x paddockd")
 	g.MustRoot("nmcli connection modify " + conn + " ipv4.dns 192.0.2.53")
 	file := g.connFile(conn)
-	t.Logf("MEASURED (decision 126): on %s the edit of the WireGuard connection %s left FILENAME %s and the netplan copy %v",
-		g.Name, conn, file, g.netplanCopy(uuid, iface))
-	if !g.exists(yaml) || !movedFile(file, uuid, iface) {
-		t.Fatalf("stop condition (3): the edit did not move %s to NetworkManager's netplan copy (decision 126, PDK-1461) "+
+	measured := fmt.Sprintf("MEASURED (decision 127): on %s the edit of the WireGuard connection %s left FILENAME %s; YAML %s exists: %v; "+
+		"private key in the YAML: %s, in the rendering %s: %s; the edit deleted Paddock's keyfile: %v", g.Name, conn, file, yaml,
+		g.exists(yaml), g.holdsKey(p, yaml), run, g.holdsKey(p, run), !g.exists(p.keyfile()))
+	gone := "not checked"
+	defer func() { t.Logf("%s; the rendering gone after the take-back: %s", measured, gone) }()
+	if !g.exists(yaml) || !movedTo(file, uuid, iface) {
+		t.Fatalf("stop condition (3): the edit did not move %s to NetworkManager's netplan copy of decisions 126 and 127 "+
 			"(%s exists: %v, FILENAME %q); report to the architect", conn, yaml, g.exists(yaml), file)
 	}
 	g.Must("sudo systemctl start paddock-supervisor")
 	Until(t, g.Name+": "+conn+" taken back within two drift passes", 2*time.Minute, 5*time.Second, nil, func() bool {
-		return g.connFile(conn) == p.keyfile() && len(g.netplanCopy(uuid, iface)) == 0
+		return g.connFile(conn) == p.keyfile() && g.copyLeft(uuid, iface) == ""
 	})
+	gone = strconv.FormatBool(!g.exists(run))
+	if n := g.keyCopies(p); n != "0" {
+		t.Errorf("%s: files below %s and %s holding the device's private key after the take-back: %s", g.Name, netplanDir, nmRunDir, n)
+	}
 	Until(t, g.Name+": the tunnel of "+p.Name+" activated after the take-back", time.Minute, 3*time.Second, nil, func() bool {
 		return g.connState(conn) == "activated"
 	})
@@ -932,39 +946,36 @@ func (g *netGate) uninstall(t *testing.T, w netWorld, mode string) {
 func (g *netGate) editVPN(t *testing.T, p *wgProfile, uuid, iface string) {
 	t.Helper()
 	yaml := netplanDir + "/90-NM-" + uuid + ".yaml"
+	run := nmRunDir + "/netplan-" + iface + ".nmconnection"
 	g.MustRoot("nmcli connection modify " + shellQuote(p.connection()) + " ipv4.dns 192.0.2.53")
-	t.Logf("%s: the edit deleted Paddock's keyfile of %s: %v", g.Name, p.connection(), !g.exists(p.keyfile()))
+	deleted := !g.exists(p.keyfile())
 	t.Logf("%s: files naming %s after the edit:\n%s", g.Name, uuid,
 		g.MustRoot("find "+netplanDir+" "+nmRunDir+" -name '*"+uuid+"*' 2>/dev/null || true"))
 	file := g.MustRoot("nmcli -t -f UUID,FILENAME connection show | sed -n 's/^" + uuid + ":\\(.*\\)$/\\1/p'")
-	t.Logf("MEASURED (decision 126, PDK-1461): on %s the edit of the WireGuard connection %s left FILENAME %s and the netplan copy %v",
-		g.Name, p.connection(), file, g.netplanCopy(uuid, iface))
-	if !g.exists(yaml) || !movedFile(file, uuid, iface) {
-		t.Fatalf("stop condition (PDK-1444, plan M22 decision 126): the edit did not move %s to NetworkManager's netplan copy "+
+	t.Logf("MEASURED (decision 127): on %s the edit of the WireGuard connection %s left FILENAME %s; YAML %s exists: %v; "+
+		"private key in the YAML: %s, in the rendering %s: %s; the edit deleted Paddock's keyfile: %v", g.Name, p.connection(), file,
+		yaml, g.exists(yaml), g.holdsKey(p, yaml), run, g.holdsKey(p, run), deleted)
+	if !g.exists(yaml) || !movedTo(file, uuid, iface) {
+		t.Fatalf("stop condition (PDK-1444, plan M22 decisions 126 and 127): the edit did not move %s to NetworkManager's netplan copy "+
 			"(%s exists: %v, FILENAME %q); report to the architect", p.connection(), yaml, g.exists(yaml), file)
 	}
-	// The key is compared on the VM, so it never reaches the test log.
-	t.Logf("%s: the netplan copy of %s holds the device's private key: %s", g.Name, p.connection(),
-		g.MustRoot("k=$(cat "+p.keyPath()+" 2>/dev/null); [ -n \"$k\" ] && grep -qF -- \"$k\" "+yaml+" && echo yes || echo no"))
 	Until(t, g.Name+": Paddock's keyfile of "+p.Name+" back after one drift pass", 3*time.Minute, 5*time.Second, nil, func() bool {
 		return g.exists(p.keyfile())
 	})
 	t.Logf("%s: the netplan copy of %s exists when the removal is requested: %v", g.Name, p.connection(), g.exists(yaml))
 }
 
-// editedVPNGone checks the end state of a removal after the user's edit of the VPN connection (plan M22 decision 106a):
-// no file below the netplan directory and NetworkManager's two connection directories names the UUID, in its name or
-// its content, the interface-named /run file of the copy is gone (PDK-1461), NetworkManager does not know the
-// connection, and no interface of it exists, also after a reboot.
+// editedVPNGone checks the end state of a removal after the user's edit of the VPN connection (plan M22 decisions 106a
+// and 127): nothing of the netplan copy is left (copyLeft), no file below Paddock's keyfile directory names the UUID,
+// NetworkManager does not know the connection, and no interface of it exists, also after a reboot.
 func (g *netGate) editedVPNGone(t *testing.T, uuid, iface string) {
 	t.Helper()
 	left := func() string {
-		named := g.MustRoot("find " + netplanDir + " " + nmRunDir + " " + keyfileDir + " -name '*" + uuid + "*' 2>/dev/null || true")
-		run := nmRunDir + "/" + wgCopyRunName(iface)
-		if g.exists(run) {
-			named += "\n" + run
+		named := g.MustRoot("find " + keyfileDir + " -name '*" + uuid + "*' 2>/dev/null || true")
+		if copied := g.copyLeft(uuid, iface); copied != "" {
+			named = strings.TrimPrefix(named+"\n"+copied, "\n")
 		}
-		return strings.Join(copyFiles(uuid, iface, false, nil, named+"\n"+g.namingFiles(uuid, netplanDir, nmRunDir, keyfileDir)), "\n")
+		return named
 	}
 	if files := left(); files != "" {
 		t.Errorf("%s: files naming %s after the removal:\n%s", g.Name, uuid, files)

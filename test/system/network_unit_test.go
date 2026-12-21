@@ -238,50 +238,38 @@ func TestNetplanCopyNameUnit(t *testing.T) {
 	}
 }
 
-// TestNetplanMovedFileUnit: the gate accepts a FILENAME below NetworkManager's /run directory in either form of plan M22
-// decision 126 and, given Paddock's interface name, the measured WireGuard form netplan-<interface-name>.nmconnection
-// (PDK-1461); nothing of another UUID, interface or directory.
-func TestNetplanMovedFileUnit(t *testing.T) {
+// TestWireGuardCopyNameUnit: the gate recognises the rendering of a WireGuard connection's netplan copy by its interface
+// name (plan M22 decision 127) and nothing else; movedTo accepts it and the forms of decision 126 only below nmRunDir.
+func TestWireGuardCopyNameUnit(t *testing.T) {
 	const u, iface = "0f1e2d3c-4b5a-5968-8776-a5b4c3d2e1f0", "wg-83c97847"
-	for _, c := range []struct {
-		file, iface string
-		want        bool
-	}{
-		{nmRunDir + "/netplan-wg-83c97847.nmconnection", iface, true},
-		{nmRunDir + "/netplan-NM-" + u + ".nmconnection", iface, true},
-		{nmRunDir + "/netplan-NM-" + u + "-paddock-gate-x.nmconnection", "", true},
-		{nmRunDir + "/netplan-wg-83c97847.nmconnection", "", false},
-		{nmRunDir + "/netplan-wg-6875189b.nmconnection", iface, false},
-		{nmRunDir + "/netplan-wg-83c97847.nmconnection~", iface, false},
-		{nmRunDir + "/x/netplan-wg-83c97847.nmconnection", iface, false},
-		{keyfileDir + "/netplan-wg-83c97847.nmconnection", iface, false},
-		{keyfileDir + "/paddock-gate-x-wg1.nmconnection", iface, false},
-		{"", iface, false},
+	for name, want := range map[string]bool{
+		"netplan-" + iface + ".nmconnection":     true,
+		"netplan-" + iface + ".nmconnection.bak": false,
+		"netplan-" + iface + "x.nmconnection":    false,
+		"netplan-NM-" + u + ".nmconnection":      false,
+		"netplan-wg-6875189b.nmconnection":       false,
+		"":                                       false,
 	} {
-		if got := movedFile(c.file, u, c.iface); got != c.want {
-			t.Errorf("movedFile(%q, iface %q) = %v, want %v", c.file, c.iface, got, c.want)
+		if got := wireGuardCopyName(name, iface); got != want {
+			t.Errorf("wireGuardCopyName(%q) = %v, want %v", name, got, want)
 		}
 	}
-	if got := wgCopyRunName(iface); got != "netplan-wg-83c97847.nmconnection" {
-		t.Errorf("wgCopyRunName = %q", got)
+	if wireGuardCopyName("netplan-.nmconnection", "") {
+		t.Error("wireGuardCopyName accepts a name without an interface")
 	}
-}
-
-// TestNetplanCopyFilesUnit: a copy is listed by its YAML, its /run names and every file whose content names the UUID,
-// so a rendering under an unmeasured name still counts as left (PDK-1461); an empty listing means nothing is left.
-func TestNetplanCopyFilesUnit(t *testing.T) {
-	const u, iface = "0f1e2d3c-4b5a-5968-8776-a5b4c3d2e1f0", "wg-83c97847"
-	runNames := []string{"lo.nmconnection", "netplan-enp0s3.nmconnection", "netplan-wg-handmade.nmconnection", "netplan-wg-83c97847.nmconnection"}
-	got := copyFiles(u, iface, true, runNames, nmRunDir+"/netplan-wg-83c97847.nmconnection\n"+nmRunDir+"/netplan-renamed.nmconnection\n\n")
-	want := []string{netplanDir + "/90-NM-" + u + ".yaml", nmRunDir + "/netplan-renamed.nmconnection", nmRunDir + "/netplan-wg-83c97847.nmconnection"}
-	if !slices.Equal(got, want) {
-		t.Errorf("copyFiles = %v, want %v", got, want)
-	}
-	if got := copyFiles(u, iface, false, []string{"lo.nmconnection", "netplan-wg-handmade.nmconnection", ""}, " \n"); len(got) != 0 {
-		t.Errorf("copyFiles without a copy = %v, want none", got)
-	}
-	if got := copyFiles(u, iface, false, nil, nmRunDir+"/lo.nmconnection"); !slices.Equal(got, []string{nmRunDir + "/lo.nmconnection"}) {
-		t.Errorf("copyFiles with a content hit only = %v", got)
+	for file, want := range map[string]bool{
+		nmRunDir + "/netplan-" + iface + ".nmconnection":               true,
+		nmRunDir + "/netplan-NM-" + u + ".nmconnection":                true,
+		nmRunDir + "/netplan-NM-" + u + "-paddock-gate-x.nmconnection": true,
+		nmRunDir + "/netplan-wg-6875189b.nmconnection":                 false,
+		nmRunDir + "/x/netplan-" + iface + ".nmconnection":             false,
+		keyfileDir + "/netplan-" + iface + ".nmconnection":             false,
+		keyfileDir + "/paddock-gate-x-wg1.nmconnection":                false,
+		"": false,
+	} {
+		if got := movedTo(file, u, iface); got != want {
+			t.Errorf("movedTo(%q) = %v, want %v", file, got, want)
+		}
 	}
 }
 
