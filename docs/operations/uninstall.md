@@ -80,12 +80,13 @@ to 30 minutes when the server cannot be reached).
 For a VPN connection the copy holds the device's private key of that moment in two files: that file and
 NetworkManager's rendering of it below `/run/NetworkManager/system-connections` (measured on Ubuntu 24.04 and
 26.04). VPN access is ended on the server side in every case. To remove it by hand: delete
-`/etc/netplan/90-NM-<uuid>.yaml`, then run `nmcli connection reload`; NetworkManager then drops its rendering
-below `/run/NetworkManager/system-connections` as well (`netplan-<interface name>.nmconnection` for a VPN
-connection, `netplan-NM-<uuid>-<network name>.nmconnection` for a Wi-Fi connection). Before that,
-`nmcli -t -f NAME,UUID,FILENAME connection show` names the connection's UUID and its rendering; afterwards it
-no longer lists the connection. The rendering does not survive a restart of the device on its own; the YAML
-file does. A `reset` is therefore not
+`/etc/netplan/90-NM-<uuid>.yaml`; for a Wi-Fi connection also delete
+`/run/NetworkManager/system-connections/netplan-NM-<uuid>-<network name>.nmconnection`; then run
+`nmcli connection reload`. For a VPN connection NetworkManager drops its rendering
+(`/run/NetworkManager/system-connections/netplan-<interface name>.nmconnection`) with that reload. Before that,
+`nmcli -t -f NAME,UUID,FILENAME connection show` names the connection's UUID and its rendering; afterwards it no
+longer lists the connection. The rendering does not survive a restart of the device on its own; the YAML file
+does. A `reset` is therefore not
 complete in that window; see RR-173 in [residual-risks.md](../compliance/residual-risks.md).
 
 What stays in both modes: every local account other than the removed managed administrator, every home directory,
