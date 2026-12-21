@@ -22,12 +22,13 @@ import (
 //     device with the expected properties, the passphrase is the secret's value, the two interfaces have different
 //     names, and the device's key is the key of the peer list and of the running interface;
 //   - EAP identity: with the agent stopped the user sets their identity by editing the connection through
-//     NetworkManager and connects to an EAP access point (mac80211_hwsim and hostapd) with the password alone; the
+//     NetworkManager and connects to an EAP access point (mac80211_hwsim and hostapd) with a password file that names
+//     another identity, so the activation proves the copy's identity is used (decision 130); the
 //     agent then takes the connection back from NetworkManager's netplan copy with the user's identity while it stays
 //     connected, again after a second edit, keeps the identity through a profile change and leaves nothing behind when
 //     the profile is deleted (Amendment 2026-12-17 f, decisions 108 to 110);
 //   - a moved VPN connection (every VM): an edit through NetworkManager is taken back, the tunnel is up again with
-//     the key the server lists, and the netplan copy's names are logged (decision 126);
+//     the key the server lists, and the netplan copy's names are logged (decision 127);
 //   - rotation (keepalive 0, without and with immediate) while the tunnel is up: the running interface takes the new
 //     key by itself with interface name, UUID and autoconnect unchanged; after the gateway's sync a ping from the VM
 //     answers within 90 s and the gateway's handshake is newer than the sync;
@@ -562,7 +563,7 @@ func (g *netGate) vpnTakeBack(t *testing.T, p *wgProfile) {
 	file := g.connFile(conn)
 	measured := fmt.Sprintf("MEASURED (decision 127): on %s the edit of the WireGuard connection %s left FILENAME %s; YAML %s exists: %v; "+
 		"private key in the YAML: %s, in the rendering %s: %s; the edit deleted Paddock's keyfile: %v", g.Name, conn, file, yaml,
-		g.exists(yaml), g.holdsKey(p, yaml), run, g.holdsKey(p, run), !g.exists(p.keyfile()))
+		g.exists(yaml), g.holdsKey(p, yaml), file, g.holdsKey(p, file), !g.exists(p.keyfile()))
 	gone := "not checked"
 	defer func() { t.Logf("%s; the rendering gone after the take-back: %s", measured, gone) }()
 	if !g.exists(yaml) || !movedTo(file, uuid, iface) {
@@ -946,7 +947,6 @@ func (g *netGate) uninstall(t *testing.T, w netWorld, mode string) {
 func (g *netGate) editVPN(t *testing.T, p *wgProfile, uuid, iface string) {
 	t.Helper()
 	yaml := netplanDir + "/90-NM-" + uuid + ".yaml"
-	run := nmRunDir + "/netplan-" + iface + ".nmconnection"
 	g.MustRoot("nmcli connection modify " + shellQuote(p.connection()) + " ipv4.dns 192.0.2.53")
 	deleted := !g.exists(p.keyfile())
 	t.Logf("%s: files naming %s after the edit:\n%s", g.Name, uuid,
@@ -954,7 +954,7 @@ func (g *netGate) editVPN(t *testing.T, p *wgProfile, uuid, iface string) {
 	file := g.MustRoot("nmcli -t -f UUID,FILENAME connection show | sed -n 's/^" + uuid + ":\\(.*\\)$/\\1/p'")
 	t.Logf("MEASURED (decision 127): on %s the edit of the WireGuard connection %s left FILENAME %s; YAML %s exists: %v; "+
 		"private key in the YAML: %s, in the rendering %s: %s; the edit deleted Paddock's keyfile: %v", g.Name, p.connection(), file,
-		yaml, g.exists(yaml), g.holdsKey(p, yaml), run, g.holdsKey(p, run), deleted)
+		yaml, g.exists(yaml), g.holdsKey(p, yaml), file, g.holdsKey(p, file), deleted)
 	if !g.exists(yaml) || !movedTo(file, uuid, iface) {
 		t.Fatalf("stop condition (PDK-1444, plan M22 decisions 126 and 127): the edit did not move %s to NetworkManager's netplan copy "+
 			"(%s exists: %v, FILENAME %q); report to the architect", p.connection(), yaml, g.exists(yaml), file)
