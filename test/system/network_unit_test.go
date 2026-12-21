@@ -238,6 +238,41 @@ func TestNetplanCopyNameUnit(t *testing.T) {
 	}
 }
 
+// TestWireGuardCopyNameUnit: the gate recognises the rendering of a WireGuard connection's netplan copy by its interface
+// name (plan M22 decision 127) and nothing else; movedTo accepts it and the forms of decision 126 only below nmRunDir.
+func TestWireGuardCopyNameUnit(t *testing.T) {
+	const u, iface = "0f1e2d3c-4b5a-5968-8776-a5b4c3d2e1f0", "wg-83c97847"
+	for name, want := range map[string]bool{
+		"netplan-" + iface + ".nmconnection":     true,
+		"netplan-" + iface + ".nmconnection.bak": false,
+		"netplan-" + iface + "x.nmconnection":    false,
+		"netplan-NM-" + u + ".nmconnection":      false,
+		"netplan-wg-6875189b.nmconnection":       false,
+		"":                                       false,
+	} {
+		if got := wireGuardCopyName(name, iface); got != want {
+			t.Errorf("wireGuardCopyName(%q) = %v, want %v", name, got, want)
+		}
+	}
+	if wireGuardCopyName("netplan-.nmconnection", "") {
+		t.Error("wireGuardCopyName accepts a name without an interface")
+	}
+	for file, want := range map[string]bool{
+		nmRunDir + "/netplan-" + iface + ".nmconnection":               true,
+		nmRunDir + "/netplan-NM-" + u + ".nmconnection":                true,
+		nmRunDir + "/netplan-NM-" + u + "-paddock-gate-x.nmconnection": true,
+		nmRunDir + "/netplan-wg-6875189b.nmconnection":                 false,
+		nmRunDir + "/x/netplan-" + iface + ".nmconnection":             false,
+		keyfileDir + "/netplan-" + iface + ".nmconnection":             false,
+		keyfileDir + "/paddock-gate-x-wg1.nmconnection":                false,
+		"": false,
+	} {
+		if got := movedTo(file, u, iface); got != want {
+			t.Errorf("movedTo(%q) = %v, want %v", file, got, want)
+		}
+	}
+}
+
 // TestEAPJournalUnit: the EAP case finds a secrets request and a Wi-Fi device leaving the activated state in
 // NetworkManager's measured journal wording, and only for a Wi-Fi device or the connection.
 func TestEAPJournalUnit(t *testing.T) {

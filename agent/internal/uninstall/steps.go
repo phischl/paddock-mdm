@@ -334,7 +334,10 @@ func (h *Helper) managedFiles(ctx context.Context) string {
 // of decisions 106a and 106b, point 4).
 const (
 	netplanDir = "/etc/netplan" // file: 90-NM-<uuid>.yaml
-	// files: netplan-NM-<uuid>.nmconnection and netplan-NM-<uuid>-*.nmconnection, whichever exist
+	// files: netplan-NM-<uuid>.nmconnection and netplan-NM-<uuid>-*.nmconnection, whichever exist; the two forms are
+	// those of a Wi-Fi connection and of other types. A WireGuard connection is rendered as
+	// netplan-<interface name>.nmconnection, which NetworkManager drops on the reload after its YAML file is removed
+	// (plan M22 decision 127).
 	netplanRunDir = "/run/NetworkManager/system-connections"
 )
 
@@ -440,8 +443,10 @@ func (h *Helper) removeNetplanCopies(ctx context.Context, uuids []string) (remov
 	for _, u := range valid {
 		remove(netplanDir + "/90-NM-" + u + ".yaml")
 		for _, e := range entries {
-			// Both forms for every type (plan M22 decision 126): which type gets which form is not measured on the
-			// supported releases; a name such as netplan-NM-<uuid>.nmconnection.bak is not part of the copy.
+			// The two netplan-NM-<uuid> forms are those of a Wi-Fi connection and of other types; a WireGuard connection
+			// is rendered as netplan-<interface name>.nmconnection, which NetworkManager drops on the reload after its
+			// YAML file is removed (plan M22 decision 127). A name such as netplan-NM-<uuid>.nmconnection.bak is not
+			// part of the copy.
 			if name := e.Name(); name == "netplan-NM-"+u+".nmconnection" ||
 				(strings.HasPrefix(name, "netplan-NM-"+u+"-") && strings.HasSuffix(name, ".nmconnection")) {
 				remove(netplanRunDir + "/" + name)
