@@ -266,3 +266,28 @@ a second writer). Consequences: a new organization table with one row per cleare
 clear timestamp; the compiler's column grant on `revocation_request` exchanges `requested_at` for `id` (still five
 columns, read-only); a new admin operation and audit code; no revocation code changes. Details: plan M22,
 Amendment 2026-12-16 c, decision 98.
+
+## Amendment 2026-12-21 a — what a device reports once is recorded for every check-in
+
+Decision 1 lets a device report its public key when it changes, until one check-in with it succeeded, and once a
+day. The worker writes a device's status at most once per minute and skips the check-ins in between (the
+coalescing). Plan M22 first recorded the reported keys together with that status, so a key carried by a skipped
+check-in was lost: no peer, no address, no VPN connection, until the daily repeat. On a test VM this happened for 5
+of 6 new profiles, because the check-in after a configuration change follows the previous one by exactly the
+coalescing interval.
+
+Options: the worker records such a report for every check-in (chosen); the device repeats a key until the server
+confirms it (a change of the device API, and a confirmation could only arrive one check-in later); a check-in that
+carries a key is never coalesced (a second pattern next to the first).
+
+Decision, for this ADR and for every later design: **what a device sends only until one check-in succeeded is
+recorded by the worker for every check-in, independent of the coalescing.** A ticket that adds such a part of the
+check-in names where it is recorded. It holds today for the inventory host report (ADR 0057), the device encryption
+key (ADR 0063) and, with this amendment, the WireGuard keys. It does not hold yet for the software items of a
+check-in (plan M13a); that is a known gap with a ticket for 0.1.0-alpha.14, and until then a device's software status
+can be up to a day behind.
+
+Consequences: no change of the device, of the device API or of the data model; recording a key is idempotent, so
+the additional work is one read per check-in that carries keys. Details: plan M22, Amendment 2026-12-21 a,
+decision 128. The same amendment's decision 129 makes the guard of decision 9 probe on a new connection; decision 9
+itself is unchanged.
