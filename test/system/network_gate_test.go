@@ -457,12 +457,76 @@ func (g *netGate) waitPing(t *testing.T, p *wgProfile, timeout time.Duration) {
 
 // active reports whether the profile's connection is active.
 func (g *netGate) active(p *wgProfile) bool {
-	return g.MustRoot("nmcli -t -f NAME connection show --active | grep -cx "+shellQuote(p.connection())+" || true") != "0"
+	return activeOf(g.MustRoot, p.connection())
 }
 
-// connFacts are the connection's interface name, UUID and autoconnect value, as NetworkManager reports them.
-func (g *netGate) connFacts(p *wgProfile) string {
-	return g.MustRoot("nmcli -g connection.interface-name,connection.uuid,connection.autoconnect connection show " + shellQuote(p.connection()))
+// activeOf reports whether the connection named conn is active; root runs a command as root on the VM (VM.MustRoot).
+func activeOf(root func(string) string, conn string) bool {
+	return root("nmcli -t -f NAME connection show --active | grep -cx "+shellQuote(conn)+" || true") != "0"
+}
+
+// connFactsOf are the name, interface name, UUID and autoconnect value of the connection with uuid, as NetworkManager
+// reports them; "" when no connection has that UUID (plan M22 decision 132, G2 and G5.1).
+func connFactsOf(root func(string) string, uuid string) string {
+	return root("nmcli -g connection.id,connection.interface-name,connection.uuid,connection.autoconnect connection show uuid " +
+		shellQuote(uuid) + " 2>/dev/null || true")
+}
+
+// immediateReturnLimit is how long the connection may take to return after an immediate rotation, counted from the
+// new key file (plan M22 decision 132, G4: the derivation is in the plan). It is never raised to make the case pass.
+const immediateReturnLimit = 8 * time.Minute
+
+// rotationBefore is what the gate reads of a profile's connection before it requests a new key (plan M22 decision
+// 132, G2).
+type rotationBefore struct {
+	iface      string // the interface name, read from NetworkManager
+	uuid       string // the connection's UUID
+	facts      string // connFactsOf the UUID
+	old        string // the key the interface runs
+	interfaces string // the number of WireGuard interfaces on the VM
+}
+
+// readRotationBefore reads the connection named conn before a rotation; it fails when the interface runs no key.
+func readRotationBefore(root func(string) string, conn string) (rotationBefore, error) {
+	b := rotationBefore{
+		iface: root("nmcli -g connection.interface-name connection show " + shellQuote(conn)),
+		uuid:  root("nmcli -g connection.uuid connection show " + shellQuote(conn)),
+	}
+	b.facts = connFactsOf(root, b.uuid)
+	b.old = runningKeyOf(root, b.iface)
+	b.interfaces = root("ip -o link show type wireguard | wc -l")
+	if b.facts == "" {
+		return b, fmt.Errorf("no connection with UUID %q", b.uuid)
+	}
+	if b.old == "" {
+		return b, fmt.Errorf("%s runs no key", b.iface)
+	}
+	return b, nil
+}
+
+// rotationReturnFailures lists what is wrong with the connection named conn once its interface runs a new key (plan
+// M22 decision 132, G5): it must be the connection of before with the same facts, run fresh, be the only interface of
+// its name, and leave the number of WireGuard interfaces as it was. After an immediate rotation it must also be active
+// again; the form without immediate keeps the checks it had.
+func rotationReturnFailures(root func(string) string, before rotationBefore, conn, fresh string, immediate bool) []string {
+	var failures []string
+	if got := connFactsOf(root, before.uuid); got != before.facts {
+		failures = append(failures, fmt.Sprintf("name, interface name, UUID or autoconnect changed with the rotation: %q by UUID %s, was %q",
+			got, before.uuid, before.facts))
+	}
+	if immediate && !activeOf(root, conn) {
+		failures = append(failures, conn+" is not active after its return")
+	}
+	if got := runningKeyOf(root, before.iface); got != fresh {
+		failures = append(failures, fmt.Sprintf("%s runs %q, not the new key %q", before.iface, got, fresh))
+	}
+	if n := root("ip -o link show type wireguard | grep -c ': " + before.iface + ":' || true"); n != "1" {
+		failures = append(failures, fmt.Sprintf("%s interfaces named %s, want 1", n, before.iface))
+	}
+	if got := root("ip -o link show type wireguard | wc -l"); got != before.interfaces {
+		failures = append(failures, fmt.Sprintf("%s WireGuard interfaces after the rotation, %s before", got, before.interfaces))
+	}
+	return failures
 }
 
 // iface is the connection's interface name, read from NetworkManager and never computed (plan M22 decision 94).
@@ -472,7 +536,13 @@ func (g *netGate) iface(p *wgProfile) string {
 
 // runningKey is the public key the running interface uses.
 func (g *netGate) runningKey(iface string) string {
-	return g.MustRoot("wg show " + iface + " public-key")
+	return runningKeyOf(g.MustRoot, iface)
+}
+
+// runningKeyOf is the public key the interface runs, "" when the interface does not exist: an immediate rotation
+// removes it until the device's second bundle (plan M22 decision 132, G1). An SSH failure still ends the test.
+func runningKeyOf(root func(string) string, iface string) string {
+	return root("wg show " + iface + " public-key 2>/dev/null || true")
 }
 
 // deviceKey is the public half of the device's private key file of the profile ("" without the file).

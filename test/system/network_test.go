@@ -29,9 +29,11 @@ import (
 //     the profile is deleted (Amendment 2026-12-17 f, decisions 108 to 110);
 //   - a moved VPN connection (every VM): an edit through NetworkManager is taken back, the tunnel is up again with
 //     the key the server lists, and the netplan copy's names are logged (decision 127);
-//   - rotation (keepalive 0, without and with immediate) while the tunnel is up: the running interface takes the new
-//     key by itself with interface name, UUID and autoconnect unchanged; after the gateway's sync a ping from the VM
-//     answers within 90 s and the gateway's handshake is newer than the sync;
+//   - rotation (keepalive 0, without and with immediate) while the tunnel is up: without immediate the running
+//     interface takes the new key by itself with name, interface name, UUID and autoconnect unchanged; with immediate
+//     the connection is removed with the first bundle and returns by autoconnect with the same name, UUID and
+//     autoconnect value and the new key (decision 132); after the gateway's sync a ping from the VM answers within
+//     90 s and the gateway's handshake is newer than the sync;
 //   - rotation with keepalive 25 and no traffic: the gateway's handshake is newer than the sync within 60 s;
 //   - probe (first VM only, logged for the result document): whether `nmcli device reapply` takes over a new key;
 //   - a Destroy request (never approved) takes the device out of the export within a minute, its cancellation brings
@@ -610,16 +612,21 @@ func activationIPFailure(states, conn string) bool {
 	return false
 }
 
-// rotateUp requests a new key for the device while the profile's tunnel is up (plan M22 decision 99): the running
-// interface takes it with no action on the VM and keeps its name, UUID and autoconnect. With ping, a ping sent from
-// the VM after the gateway's sync answers within 90 s; without (keepalive 25, no traffic), the keepalive alone
-// handshakes within 60 s. Either way the gateway's handshake with the new key is newer than the sync.
+// rotateUp requests a new key for the device while the profile's tunnel is up (plan M22 decision 99): without
+// immediate the running interface takes it with no action on the VM; with immediate the connection is removed with the
+// first bundle and returns by autoconnect with the second (decision 132). Either way the connection keeps its name,
+// interface name, UUID and autoconnect. With ping, a ping sent from the VM after the gateway's sync answers within 90 s;
+// without (keepalive 25, no traffic), the keepalive alone handshakes within 60 s. Either way the gateway's handshake
+// with the new key is newer than the sync.
 func (g *netGate) rotateUp(t *testing.T, p *wgProfile, immediate, ping bool) {
 	if !g.active(p) || !g.pings(p) {
 		t.Fatalf("%s: the tunnel of %s does not work before the rotation", g.Name, p.Name)
 	}
-	iface, facts, old := g.iface(p), g.connFacts(p), g.runningKey(g.iface(p))
-	interfaces := g.MustRoot("ip -o link show type wireguard | wc -l")
+	before, err := readRotationBefore(g.MustRoot, p.connection())
+	if err != nil {
+		t.Fatalf("%s: %s before the rotation: %v", g.Name, p.Name, err)
+	}
+	iface, old := before.iface, before.old
 	g.s.StepUp(t)
 	g.s.Call(t, http.MethodPost, p.path()+"/peers/"+g.ID+"/rotate-key", map[string]any{"immediate": immediate}, http.StatusOK)
 	var fresh string
@@ -627,17 +634,24 @@ func (g *netGate) rotateUp(t *testing.T, p *wgProfile, immediate, ping bool) {
 		fresh = g.deviceKey(t, p)
 		return fresh != "" && fresh != old
 	})
-	// Stop condition of decision 99: connection up does not take over the new key.
-	Until(t, g.Name+": "+iface+" runs the new key (stop condition of decision 99 when it does not)", time.Minute, 3*time.Second, nil,
-		func() bool { return g.runningKey(iface) == fresh })
-	if got := g.connFacts(p); got != facts {
-		t.Errorf("%s: interface name, UUID or autoconnect changed with the rotation: %q, was %q", p.Name, got, facts)
+	if immediate {
+		// Only check-ins while waiting: an action on the VM would hide a connection that does not return by itself
+		// (decision 132, G4).
+		missing := false
+		Until(t, g.Name+": "+p.connection()+" returns and "+iface+" runs the new key (decision 132)", immediateReturnLimit, 5*time.Second,
+			g.checkinTick(), func() bool {
+				running := g.runningKey(iface)
+				missing = missing || running == ""
+				return running == fresh
+			})
+		t.Logf("%s: %s seen missing while the connection returned: %t", g.Name, iface, missing)
+	} else {
+		// Stop condition of decision 99: connection up does not take over the new key.
+		Until(t, g.Name+": "+iface+" runs the new key (stop condition of decision 99 when it does not)", time.Minute, 3*time.Second, nil,
+			func() bool { return g.runningKey(iface) == fresh })
 	}
-	if n := g.MustRoot("ip -o link show type wireguard | grep -c ': " + iface + ":' || true"); n != "1" {
-		t.Errorf("%s interfaces named %s, want 1", n, iface)
-	}
-	if got := g.MustRoot("ip -o link show type wireguard | wc -l"); got != interfaces {
-		t.Errorf("%s WireGuard interfaces after the rotation, %s before", got, interfaces)
+	for _, failure := range rotationReturnFailures(g.MustRoot, before, p.connection(), fresh, immediate) {
+		t.Errorf("%s: %s: %s", g.Name, p.Name, failure)
 	}
 	g.waitPeerKey(t, p, fresh)
 	synced := g.sync(t, p)
