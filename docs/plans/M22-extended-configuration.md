@@ -2262,7 +2262,10 @@ gap of point 7 by at most one check-in interval and ties the reconciler to the c
   calls one after the other, each with `--wait 30`.
 - **§8 gates (PDK-1192, `TestNetworkGates`, both VMs).** *Rotation while the tunnel is up,* on a profile with
   `persistent_keepalive: 0`: with the tunnel active and a ping **sent from the VM** through it answering, request
-  `rotate-key` (once without and once with `immediate`); after the VM applied the new bundle, `wg show
+  `rotate-key` (once without and once with `immediate`; **for the form with `immediate` the words from "after the
+  VM applied the new bundle" to "exactly one interface of that name" are replaced by decision 132, Amendment
+  2026-12-22 a: the connection is removed with the first bundle and returns with the second**); after the VM
+  applied the new bundle, `wg show
   <interface> public-key` on the VM is the new key without any action on the VM, and the interface name, the
   connection's UUID and its `autoconnect` value are what they were (`nmcli -g
   connection.interface-name,connection.uuid,connection.autoconnect`), with exactly one interface of that name;
@@ -2274,7 +2277,8 @@ gap of point 7 by at most one check-in interval and ties the reconciler to the c
   `nmcli device reapply <interface>` alone takes over the new private key (`wg show <interface> public-key`); the
   answer is input for a later revision and does not change this decision.
 - **§9, F-12-12 (device user, org_admin; decision 99).** Given a device with an active Paddock VPN connection,
-  when an `org_admin` requests a new key for it, then the device's connection uses the new key after its next
+  when an `org_admin` requests a new key for it (without `immediate`; for the form with `immediate` see F-12-17,
+  Amendment 2026-12-22 a), then the device's connection uses the new key after its next
   bundle without the user doing anything, traffic the device sends into the VPN flows again within 90 seconds
   after the gateway fetched the new peer list (an idle device with keepalive 0 is reachable from the other side
   only after it sent something itself), and the `org_admin` sees the device as `active` with the new key time in the peer list. If the
@@ -4051,7 +4055,9 @@ point 1.
   disconnect" and "server unreachable" show it for the device).
 - **§8 gates (PDK-1461, `TestNetworkGates`, both VMs).** The changes listed under "What each ticket changes". The
   cases "rotation while the tunnel is up", "guard: hold end after the user's disconnect", "remove the guarded
-  profile", "server unreachable" and "uninstall" are unchanged and are the gate of PDK-1459 and PDK-1460.
+  profile", "server unreachable" and "uninstall" are unchanged and are the gate of PDK-1459 and PDK-1460. (The
+  form with `immediate` of "rotation while the tunnel is up" is specified anew by decision 132, Amendment
+  2026-12-22 a; ticket PDK-1466.)
 - **§9.** F-12 (device user): Given a new VPN profile for the device, when the device has checked in twice after
   the profile was published, then the VPN connection exists on the device and connects — also when the two
   check-ins are less than a minute apart. F-12 (operator): Given a device whose VPN tunnel covers the route to the
@@ -4093,3 +4099,164 @@ point 1.
   the change: a peer row that changes before each of three rounds makes the worker deliver the heartbeat again, so
   the key is late by the redelivery, not by a day. No entry in `docs/compliance/residual-risks.md` is needed for
   it.
+
+## Amendment 2026-12-22 a (the gate "rotation while the tunnel is up" with `immediate`: the connection is removed and returns)
+
+Author: architect. Status: **accepted for 0.1.0-alpha.13** (main §M92 b, 2026-12-22: no product change). Source: the
+run of `TestNetworkGates` on both test VMs at `8bc5a367`, in which the case "rotation while the tunnel is up" failed
+in its second rotation with `wg show <interface> public-key`: "No such device". Decision 132. Ticket: PDK-1466
+(gate and one runbook paragraph). The agent, the server, the bundle and ADR 0066 do not change. The sentences this
+amendment replaces were marked in place and point here: the §8 gate and F-12-12 of Amendment 2026-12-16 e, and the
+§8 gate line of Amendment 2026-12-21 a. The statements about the code were checked against `8bc5a367`.
+
+### What happens, as the code is
+
+1. `rotate-key` with `immediate: true` raises `key_epoch` and sets `public_key = NULL`
+   (`RotateWireGuardPeerKey`, `server/internal/adapters/postgres/queries/network.sql`).
+2. A peer row without a key compiles to an entry with the new `key_epoch` and `address: ""` (decision 29). This is
+   the **first bundle**.
+3. The agent skips a WireGuard entry with an empty `address` in its desired state
+   (`agent/internal/reconcile/network.go`, `g.Address == ""`), so the profile's keyfile is stale: `removeConnections`
+   runs `nmcli connection down uuid <uuid>` for the active connection and removes the keyfile (decision 31, decision
+   32, decision 99 point 6). In the same pass the agent creates the key of the new epoch and replaces
+   `/var/lib/paddock/network/wg-<profile id>.key`. From here the device has **no** connection and no interface of
+   the profile.
+4. A check-in sends the health report first and applies the bundle afterwards (`Agent.Cycle`), so the new public key
+   travels with the **next** check-in. The worker records it for that heartbeat (decision 128) and the compiler
+   renders the entry with the address again. This is the **second bundle**; the device gets it with the check-in
+   after that.
+5. With the second bundle the keyfile is written as a new file. It is never due (decision 99 point 1), so the agent
+   runs no `up`; NetworkManager's autoconnect activates it. The connection UUID (decision 31), the connection name
+   `paddock-<name>` and the interface name (decision 94) are computed from the profile and the device and are
+   therefore the same as before.
+
+The test never ran this far before: the case stopped earlier at `waitPeerKey` (fixed by PDK-1459). The gate text of
+Amendment 2026-12-16 e asked for "the new key after the VM applied the new bundle" for both forms and did not say
+that the form with `immediate` has two bundles with no connection in between. The gate's `runningKey` ends the test
+on any non-zero exit of `wg show`, so it failed on the missing interface.
+
+### Decision
+
+132. **An immediate rotation removes the VPN connection until the server recorded the new key; the gate follows
+     it (amends the §8 gate of decision 99; nothing in the product changes).**
+     1. **The behaviour stays.** ADR 0066 decision 7 and its Amendment 2026-12-15 a point 2 ("the device gets its
+        tunnel back only with a new key") and decision 99 point 6 ("its `address` becomes empty") describe it. For
+        the time between the first and the second bundle the connection is gone from NetworkManager, also from the
+        user's network settings. In production that is two check-in intervals (about 10 minutes at 300 s).
+        Options: (a) keep it and state the gate for it (chosen: the old key is retired on the server at once, so a
+        connection kept on the device could not carry traffic anyway, and the removal is the existing, tested path
+        of decision 31); (b) keep the keyfile with the old address while the new epoch has no recorded key — the
+        connection would stay visible but dead, and it needs a new state in the agent and in the bundle contract;
+        rejected for 0.1.0-alpha.13.
+     2. **Who brings it back.** NetworkManager's autoconnect, and only for a profile with `autoconnect: true`. A
+        profile with `autoconnect: false` returns as a connection that is not active; the user connects it. The
+        gate's profile of this case has `autoconnect: true` (`w.p0`).
+     3. **The form without `immediate` is unchanged**: one bundle, the tunnel stays up, the checks of Amendment
+        2026-12-16 e as they are, with the limit of 1 minute and without check-ins for "the interface runs the new
+        key".
+     4. **The form with `immediate` is the gate specification below.**
+
+### Gate specification (PDK-1466; `TestNetworkGates`, case "rotation while the tunnel is up", both VMs)
+
+Files: `test/system/network_test.go` (`rotateUp`, the header comment of `TestNetworkGates`),
+`test/system/network_gate_test.go` (`runningKey`, `connFacts`). The case keeps its two calls in this order:
+`rotateUp(p0, false, true)`, then `rotateUp(p0, true, true)`.
+
+**G1. `runningKey`.** It MUST return `""` when the interface does not exist, and the public key otherwise: the
+command is `wg show <interface> public-key 2>/dev/null || true`, still run through `MustRoot` (an SSH failure still
+ends the test). Every caller compares the result with a key, so `""` is "not this key" everywhere.
+
+**G2. Before the request (both forms).** As today: the connection is active and a ping from the VM answers, else
+the case fails. Read and keep: the interface name; `old` = `runningKey(interface)`, which MUST NOT be `""` (fail the
+case otherwise); the connection's UUID; the *facts* = the output of `nmcli -g
+connection.id,connection.interface-name,connection.uuid,connection.autoconnect connection show uuid <UUID>`; the
+number of WireGuard interfaces on the VM (`ip -o link show type wireguard | wc -l`). The facts gain `connection.id`
+and are read by UUID, for both forms.
+
+**G3. The request and the first bundle (both forms, unchanged).** Step-up, `POST …/peers/{device_id}/rotate-key`
+with `{"immediate": <the form's value>}` → 200. Wait, with `checkinTick`, at most 8 minutes, polling every 5 seconds, until the
+public half of the device's key file is not empty and differs from `old`; this value is `fresh`.
+
+**G4. The return (form with `immediate` only; replaces the 1-minute wait of the other form).** Directly after G3
+the gate waits with `Until`, tick `checkinTick`, interval 5 seconds, limit **8 minutes counted from the end of
+G3**, for `runningKey(interface) == fresh`. During this wait:
+- a missing interface and a missing connection are expected and MUST NOT fail the case (G1);
+- the gate MUST NOT require to see the interface missing (no pass criterion; it MAY log whether it saw it);
+- the gate MUST NOT do anything on the VM except the check-in triggers of `checkinTick` — no `nmcli connection
+  up`, no reload, no restart of the agent or of NetworkManager.
+
+The clock starts at the end of G3 and not at the second bundle, because the new key file is what the gate can
+observe; the second bundle is inside the limit. Derivation, from the code: `checkinTick` asks for a check-in when
+the last request is more than 65 s old and is called every 5 s, so one request per 70 s at most; the agent runs a
+requested check-in 0 to 15 s later (`TriggerMaxDelay`) and not earlier than 60 s after its last one
+(`TriggerMinGap`); the worker records the keys of every heartbeat without an interval (decision 128); the compiler
+starts 2 s after the last change, 10 s at most (`Debounce`, `MaxWait`).
+
+| Step, counted from the end of G3 | At the latest |
+|---|---|
+| check-in that carries the new public key (70 s + 15 s) | 85 s |
+| key recorded, second bundle compiled (the next check-in is at least 60 s after this one, `TriggerMinGap`) | about 100 s |
+| check-in that fetches the second bundle (the next request 70 s after the last one, + 15 s) | 170 s |
+| keyfile written, `connection reload`, autoconnect, the gate's next poll | about 190 s |
+
+The limit of 8 minutes (480 s) is these 190 s plus three further check-in rounds of at most 85 s each (a round in
+which the second bundle is not there yet, or a check-in without a response) and 35 s. It is the limit `waitKeyfile`
+already uses for the same path with a first key. The limit MUST NOT be raised to make the case pass.
+
+**G5. Assertions at the return (form with `immediate`; each one fails the case).**
+1. The facts read again by the UUID of G2 are identical to the facts of G2: the same connection name, interface
+   name, UUID and `autoconnect` value. A read that fails because no connection has that UUID is this failure.
+2. The connection is active (`active(p)`).
+3. `runningKey(interface) == fresh` (the condition of G4).
+4. Exactly one interface has the profile's interface name (`ip -o link show type wireguard | grep -c ':
+   <interface>:'` is `1`), and the number of WireGuard interfaces on the VM is the number of G2.
+
+**G6. The rest (both forms, unchanged).** `waitPeerKey(fresh)`; one sync of the test gateway; the export does not
+contain `old`; a ping from the VM answers within 90 seconds; the gateway's handshake for `fresh` is newer than the
+sync within 10 seconds.
+
+**What the case MUST still catch** (each ends red, none is tolerated by G1 or G4):
+
+| Failure | Caught by |
+|---|---|
+| the tunnel never returns (no second bundle, no keyfile, autoconnect does not connect) | G4 runs out |
+| the old key runs, or the interface runs any key other than `fresh` | G4 runs out |
+| the connection returns with another UUID | G5.1 (the read by the old UUID fails) |
+| the connection returns with another name, interface name or `autoconnect` value | G5.1 |
+| a second interface of the profile, or one WireGuard interface more or fewer on the VM | G5.4 |
+| the interface runs `fresh` but the connection is not active in NetworkManager | G5.2 |
+| the server never lists the new key, the old key stays in the export, no traffic | G6 |
+| form without `immediate`: the interface disappears or keeps the old key | the 1-minute wait of that form runs out |
+
+**Header comment.** The line of `TestNetworkGates` about the rotation MUST say for the form with `immediate` that
+the connection is removed with the first bundle and returns by autoconnect with the same name, UUID and
+`autoconnect` value and the new key.
+
+### What else changes in the plan
+
+- **§5 (PDK-1466).** Changed: `test/system/network_test.go`, `test/system/network_gate_test.go`,
+  `docs/operations/network-profiles.md`. MUST NOT be touched: `agent/`, `server/`, `pkg/`, `api/`, `docs/adr/`. No
+  changelog fragment: nothing a device or the server does changes.
+- **Runbook (PDK-1466).** `docs/operations/network-profiles.md`, directly after the paragraph "A key rotation or a
+  profile change on a connected device", gains this paragraph: "**A new key *at once*.** When the stored key is
+  cleared — *New key* with *at once*, a hand-over with *New VPN keys*, a reinstated peer, a resolved quarantine —
+  the device removes the VPN connection with its next bundle: it disappears from the network settings. It returns
+  with the same name and settings with the bundle after the check-in in which the device reported its new key,
+  normally two check-in intervals (about 10 minutes) later. A profile with `autoconnect` connects by itself then;
+  any other is connected by the user."
+- **§9, F-12-17 (device user, org_admin; decision 132).** Given a device with an active Paddock VPN connection
+  whose profile has `autoconnect: true`, when an `org_admin` requests a new key for it with `immediate`, then the
+  device user sees the connection disappear from the network settings after the device's next bundle and sees it
+  again, connected, with the same name, after the second bundle that follows, without doing anything; and the
+  `org_admin` sees the device as `active` with the new key time in the peer list, and never the old key in the
+  export after the request.
+- **§11 (stop conditions, PDK-1466).** The case with `immediate` does not pass with G1 to G6 as written — the
+  connection returns with another UUID, name or `autoconnect` value, does not return within 8 minutes, or a
+  second interface stays; or it could pass only with a change below `agent/`, `server/` or `pkg/`, a higher limit
+  or an action on the VM. In each case: report to the architect, change no expectation.
+- **§12 (risks).** (24) For the time between the two bundles a user sees a managed VPN connection disappear and
+  may report it; the runbook paragraph above says so. Accepted (decision 132 point 1). (25) After an immediate
+  rotation a connection without `autoconnect` that was connected stays disconnected until the user connects it;
+  accepted, the same as after a reinstatement. (26) The case shows the return on the test VMs with requested
+  check-ins; with the regular interval of 300 s the return takes about 10 minutes, which the gate does not
+  measure.
