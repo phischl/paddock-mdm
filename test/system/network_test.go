@@ -329,8 +329,13 @@ func (g *netGate) identityQuery(t *testing.T, uuid string) (int, string) {
 // name. hostapd -B exits 1 without a word on standard error while NetworkManager still holds the radio, and can leave
 // it in type managed (PDK-1465, a13f windows 15 and 17): the script waits until NetworkManager reports the radio
 // unmanaged, keeps hostapd's output in $dir/hostapd.log, and starts hostapd up to three times until the radio is an
-// access point that sends the SSID. When it gives up it prints the log on standard error.
+// access point that sends the SSID. When it gives up it prints the log on standard error. A missing iw or hostapd
+// ends it at once with the tool's name: without iw the AP check fails three times as if hostapd never came up
+// (PDK-1467).
 const eapAPScript = `set -eu
+for tool in iw hostapd; do
+	command -v "$tool" >/dev/null || { echo "$tool is not installed: the AptInstall of the gate lacks it" >&2; exit 1; }
+done
 dir=$1
 modprobe mac80211_hwsim radios=2 2>/dev/null || {
 	DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q "linux-modules-extra-$(uname -r)" >/dev/null
