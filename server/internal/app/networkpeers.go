@@ -45,6 +45,9 @@ const (
 type NetworkPeers struct {
 	runner *ActionRunner
 	org    *db.OrgPool
+	// afterPlan runs between the first decision on a reported key and the action that records it (tests make the peer
+	// row change in between); nil in production.
+	afterPlan func(ctx context.Context) error
 }
 
 // NewNetworkPeers creates the use cases.
@@ -78,17 +81,39 @@ func (n *NetworkPeers) RecordKeys(ctx context.Context, deviceID uuid.UUID, keys 
 	return nil
 }
 
+// maxKeyDecisions bounds how often recordKey decides one key: each further round follows a concurrent change of the
+// peer row, so a few rounds are enough; past them the error makes the worker deliver the check-in again.
+const maxKeyDecisions = 3
+
 // recordKey decides the key once to learn its audit code and again, under the profile's pool lock, inside the action
-// that records it: a concurrent check-in that changed the row in between makes the second decision differ, and then
-// nothing is written; the device reports the key again with its next check-in.
+// that records it. A concurrent check-in or administrator that changed the row in between makes the second decision
+// differ; then nothing is written and the key is decided anew (PDK-1463): a device reports a key once (decision 32),
+// so a key dropped here would wait for the daily repeat.
 func (n *NetworkPeers) recordKey(ctx context.Context, deviceID, profile uuid.UUID, k protocol.WireGuardKey) error {
+	for range maxKeyDecisions {
+		raced, err := n.recordKeyOnce(ctx, deviceID, profile, k)
+		if err != nil || !raced {
+			return err
+		}
+	}
+	return fmt.Errorf("the peer row of device %s changed %d times while its key was recorded", deviceID, maxKeyDecisions)
+}
+
+// recordKeyOnce is one round of recordKey; raced reports that the row changed between the two decisions and nothing
+// was written.
+func (n *NetworkPeers) recordKeyOnce(ctx context.Context, deviceID, profile uuid.UUID, k protocol.WireGuardKey) (raced bool, err error) {
 	var planned keyStep
 	if err := n.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
 		var err error
 		planned, err = planKey(ctx, q, deviceID, profile, k)
 		return err
 	}); err != nil || planned.code == "" {
-		return err
+		return false, err
+	}
+	if n.afterPlan != nil {
+		if err := n.afterPlan(ctx); err != nil {
+			return false, err
+		}
 	}
 	spec := ActionSpec{Code: planned.code, Actor: &audit.Actor{Type: audit.ActorDevice, ID: deviceID.String()}}
 	if planned.code == audit.CodeNetworkProfilePeerAdded {
@@ -96,14 +121,18 @@ func (n *NetworkPeers) recordKey(ctx context.Context, deviceID, profile uuid.UUI
 	} else {
 		spec.Target = &audit.Target{Type: "device", ID: deviceID.String()}
 	}
-	_, err := n.runner.RecordOnceOrChange(ctx, spec, func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error) {
+	_, err = n.runner.RecordOnceOrChange(ctx, spec, func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error) {
 		step, err := planKey(ctx, q, deviceID, profile, k)
-		if err != nil || step.code != planned.code {
+		if err != nil {
 			return false, err
+		}
+		if step.code != planned.code {
+			raced = true
+			return false, nil
 		}
 		return true, step.apply(ctx, q, rec)
 	})
-	return err
+	return raced && err == nil, err
 }
 
 // planKey applies the rules of decision 50 to one reported key. It takes the profile's pool lock and the row lock
