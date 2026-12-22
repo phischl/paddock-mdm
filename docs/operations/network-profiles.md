@@ -201,7 +201,8 @@ for it.
 active VPN connection by itself (`nmcli connection up`; decision 99); interface name and connection stay the same. A VPN
 the user had disconnected is not reconnected. There is no VPN traffic from the moment the device switched to the new
 key until the gateway fetched the list with it: at most one check-in interval (5 minutes) plus the gateway's fetch
-interval. Afterwards the tunnel returns with the device's **first outgoing packet**: WireGuard starts a handshake only
+interval (a new key *at once*: see the next paragraph). Afterwards the tunnel returns with the device's **first
+outgoing packet**: WireGuard starts a handshake only
 when the device sends something. With `persistent_keepalive: 0` (the default) an idle device is therefore not
 reachable from the network behind the gateway until it sends something itself; profiles whose devices must be
 reachable from that side set a keepalive (**25** recommended; the device then handshakes within about 30 seconds after
@@ -210,6 +211,12 @@ the fetch). When the reconnect fails, the device's `network` resource reports `f
 meantime is left alone. When `nmcli` cannot list the active connections, the key is still changed and a running tunnel
 is still reconnected. After a failed reconnect that is followed by a failed keyfile write, the VPN can stay off until
 the user connects it, and the device's configuration status then shows no `reactivate_failed` (RR-172).
+
+**A new key *at once*.** When the stored key is cleared — *New key* with *at once*, a hand-over with *New VPN keys*, a
+reinstated peer, a resolved quarantine — the device removes the VPN connection with its next bundle: it disappears
+from the network settings. It returns with the same name and settings with the bundle after the check-in in which the
+device reported its new key, normally two check-in intervals (about 10 minutes) later. A profile with `autoconnect`
+connects by itself then; any other is connected by the user.
 
 **Reinstate VPN access** on the device page (`POST /api/v1/devices/{id}/reinstate-vpn`, step-up,
 `device.vpn_reinstated`) ends a finished Lock or a rejected, failed or expired Lock or Destroy request for all VPN

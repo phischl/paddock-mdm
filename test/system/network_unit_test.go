@@ -456,3 +456,194 @@ func TestEAPAccessPointScriptUnit(t *testing.T) {
 		})
 	}
 }
+
+// fakeNetVM is a VM for the rotation helpers: the gate's commands run through sh with fake wg, nmcli and ip that
+// answer from files, and a non-zero exit fails the test as VM.MustRoot ends it.
+type fakeNetVM struct {
+	t     *testing.T
+	state string
+	env   []string
+}
+
+const (
+	fakeWG = `#!/bin/sh
+[ "$1 $3" = "show public-key" ] || exit 99
+[ -f "$NETSTATE/key.$2" ] || { echo "Unable to access interface: No such device" >&2; exit 1; }
+cat "$NETSTATE/key.$2"
+`
+	fakeNmcli = `#!/bin/sh
+if [ "$*" = "-t -f NAME connection show --active" ]; then cat "$NETSTATE/active"; exit 0; fi
+[ "$1 $3 $4" = "-g connection show" ] || exit 99
+fields=$2
+shift 4
+f=
+if [ "$1" = uuid ]; then
+	[ -f "$NETSTATE/conn/$2" ] && f="$NETSTATE/conn/$2"
+else
+	for c in "$NETSTATE"/conn/*; do [ "$(head -n1 "$c")" = "$1" ] && f=$c && break; done
+fi
+[ -n "$f" ] || { echo "Error: $* - no such connection profile." >&2; exit 10; }
+case $fields in
+connection.interface-name) sed -n 2p "$f" ;;
+connection.uuid) sed -n 3p "$f" ;;
+connection.id,connection.interface-name,connection.uuid,connection.autoconnect) cat "$f" ;;
+*) exit 99 ;;
+esac
+`
+	fakeIP = `#!/bin/sh
+[ "$*" = "-o link show type wireguard" ] || exit 99
+cat "$NETSTATE/links"
+`
+)
+
+// newFakeNetVM starts with the connection paddock-w0 (UUID u-1, interface wg-a, autoconnect yes) active and running
+// key OLD, next to the active hand-made connection on wg-handmade.
+func newFakeNetVM(t *testing.T) *fakeNetVM {
+	bin, state := t.TempDir(), t.TempDir()
+	for name, script := range map[string]string{"wg": fakeWG, "nmcli": fakeNmcli, "ip": fakeIP} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(state, "conn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	v := &fakeNetVM{t: t, state: state, env: append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "NETSTATE="+state)}
+	v.write("conn/u-1", "paddock-w0\nwg-a\nu-1\nyes\n")
+	v.write("conn/u-h", "paddock-handmade\nwg-handmade\nu-h\nyes\n")
+	v.write("key.wg-a", "OLD\n")
+	v.write("key.wg-handmade", "HANDMADE\n")
+	v.write("active", "paddock-handmade\npaddock-w0\n")
+	v.write("links", "7: wg-handmade: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1420\n9: wg-a: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1420\n")
+	return v
+}
+
+func (v *fakeNetVM) write(name, content string) {
+	if err := os.WriteFile(filepath.Join(v.state, name), []byte(content), 0o644); err != nil {
+		v.t.Fatal(err)
+	}
+}
+
+func (v *fakeNetVM) remove(name string) {
+	if err := os.Remove(filepath.Join(v.state, name)); err != nil {
+		v.t.Fatal(err)
+	}
+}
+
+// root runs command as VM.MustRoot does: the trimmed standard output, the test ends on a non-zero exit.
+func (v *fakeNetVM) root(command string) string {
+	cmd := exec.Command("sh", "-c", command)
+	cmd.Env = v.env
+	out, err := cmd.Output()
+	if err != nil {
+		v.t.Fatalf("%s: %v", command, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// TestImmediateRotationReturnUnit: the checks of the case "rotation while the tunnel is up" (plan M22 decision 132):
+// a missing interface runs no key and does not end the test (G1), the facts are read by UUID before the request (G2),
+// the wait ends only on the new key (G4), and every way the connection can come back wrong is a failure (G5).
+func TestImmediateRotationReturnUnit(t *testing.T) {
+	if immediateReturnLimit != 8*time.Minute {
+		t.Errorf("the return limit is %s, the plan says 8m0s", immediateReturnLimit)
+	}
+
+	t.Run("before", func(t *testing.T) {
+		v := newFakeNetVM(t)
+		b, err := readRotationBefore(v.root, "paddock-w0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := rotationBefore{iface: "wg-a", uuid: "u-1", facts: "paddock-w0\nwg-a\nu-1\nyes", old: "OLD", interfaces: "2"}
+		if b != want {
+			t.Errorf("before = %+v, want %+v", b, want)
+		}
+		v.remove("key.wg-a")
+		if _, err := readRotationBefore(v.root, "paddock-w0"); err == nil {
+			t.Error("an interface that runs no key before the request is accepted")
+		}
+		v = newFakeNetVM(t)
+		v.write("conn/u-1", "paddock-w0\nwg-a\nu-9\nyes\n")
+		if _, err := readRotationBefore(v.root, "paddock-w0"); err == nil {
+			t.Error("a UUID that no connection has before the request is accepted")
+		}
+	})
+
+	returned := func(v *fakeNetVM) {
+		v.write("key.wg-a", "FRESH\n")
+	}
+	for _, c := range []struct {
+		name      string
+		immediate bool
+		after     func(v *fakeNetVM)
+		running   string // what the wait of G4 sees
+		failures  []string
+	}{
+		{name: "returned as before", immediate: true, after: returned, running: "FRESH"},
+		{name: "without immediate", after: returned, running: "FRESH"},
+		{name: "never returns", immediate: true, running: "", after: func(v *fakeNetVM) {
+			v.remove("key.wg-a")
+			v.remove("conn/u-1")
+			v.write("active", "paddock-handmade\n")
+			v.write("links", "7: wg-handmade: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1420\n")
+		}, failures: []string{"UUID or autoconnect changed", "not active", `runs "", not the new key`, "0 interfaces named wg-a", "1 WireGuard interfaces after the rotation, 2 before"}},
+		{name: "old key", immediate: true, running: "OLD", failures: []string{`runs "OLD", not the new key`}},
+		{name: "another key", immediate: true, running: "OTHER", after: func(v *fakeNetVM) { v.write("key.wg-a", "OTHER\n") },
+			failures: []string{`runs "OTHER", not the new key`}},
+		{name: "another UUID", immediate: true, running: "FRESH", after: func(v *fakeNetVM) {
+			returned(v)
+			v.remove("conn/u-1")
+			v.write("conn/u-2", "paddock-w0\nwg-a\nu-2\nyes\n")
+		}, failures: []string{`changed with the rotation: "" by UUID u-1`}},
+		{name: "another name", immediate: true, running: "FRESH", after: func(v *fakeNetVM) {
+			returned(v)
+			v.write("conn/u-1", "paddock-w0-2\nwg-a\nu-1\nyes\n")
+			v.write("active", "paddock-handmade\npaddock-w0-2\n")
+		}, failures: []string{"UUID or autoconnect changed", "paddock-w0 is not active"}},
+		{name: "another interface name", immediate: true, running: "FRESH", after: func(v *fakeNetVM) {
+			returned(v)
+			v.write("conn/u-1", "paddock-w0\nwg-b\nu-1\nyes\n")
+		}, failures: []string{"UUID or autoconnect changed"}},
+		{name: "another autoconnect", immediate: true, running: "FRESH", after: func(v *fakeNetVM) {
+			returned(v)
+			v.write("conn/u-1", "paddock-w0\nwg-a\nu-1\nno\n")
+		}, failures: []string{"UUID or autoconnect changed"}},
+		{name: "not active", immediate: true, running: "FRESH", after: func(v *fakeNetVM) {
+			returned(v)
+			v.write("active", "paddock-handmade\n")
+		}, failures: []string{"paddock-w0 is not active"}},
+		{name: "a second interface of the profile", immediate: true, running: "FRESH", after: func(v *fakeNetVM) {
+			returned(v)
+			v.write("links", "7: wg-handmade: <UP> mtu 1420\n9: wg-a: <UP> mtu 1420\n11: wg-a: <UP> mtu 1420\n")
+		}, failures: []string{"2 interfaces named wg-a", "3 WireGuard interfaces after the rotation, 2 before"}},
+		{name: "one WireGuard interface more", immediate: true, running: "FRESH", after: func(v *fakeNetVM) {
+			returned(v)
+			v.write("links", "7: wg-handmade: <UP> mtu 1420\n9: wg-a: <UP> mtu 1420\n11: wg-c: <UP> mtu 1420\n")
+		}, failures: []string{"3 WireGuard interfaces after the rotation, 2 before"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			v := newFakeNetVM(t)
+			before, err := readRotationBefore(v.root, "paddock-w0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.after != nil {
+				c.after(v)
+			}
+			running := runningKeyOf(v.root, before.iface)
+			if running != c.running {
+				t.Errorf("the wait sees %q, want %q", running, c.running)
+			}
+			got := rotationReturnFailures(v.root, before, "paddock-w0", "FRESH", c.immediate)
+			if len(got) != len(c.failures) {
+				t.Fatalf("failures %q, want %d matching %q", got, len(c.failures), c.failures)
+			}
+			for i, want := range c.failures {
+				if !strings.Contains(got[i], want) {
+					t.Errorf("failure %d is %q, want it to contain %q", i, got[i], want)
+				}
+			}
+		})
+	}
+}
