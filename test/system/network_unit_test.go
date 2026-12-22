@@ -688,8 +688,10 @@ var netGateInstalledTools = map[string]string{"curl": "curl", "hostapd": "hostap
 // shellCommands returns the command names a shell script runs: the first word of every simple command, behind
 // keywords and variable assignments, and the command `ip netns exec` runs. It reads the gate's own scripts, not
 // arbitrary shell: comments, single-quoted text and ${...} expansions are dropped and double quotes are ignored. A
-// command it cannot name (a path, or a redirection before the command) is an error rather than skipped, so that no
-// tool escapes TestNetGateToolsUnit; a redirection behind a closing } or ) belongs to the group and is no command.
+// command it cannot name (a path, or a redirection before the command) is an error rather than skipped; a redirection
+// behind a closing } or ) belongs to the group and is no command. Not detected: a first word starting with a digit or
+// & redirection (2>, &>), one after a case arm's ), a command starting with an uppercase letter, and text after a ' #'
+// or an apostrophe inside double quotes; the gate's scripts use none of these.
 func shellCommands(script string) ([]string, error) {
 	keywords := map[string]bool{"if": true, "then": true, "else": true, "elif": true, "fi": true, "do": true, "done": true,
 		"while": true, "until": true, "esac": true, "!": true}
