@@ -37,8 +37,10 @@ const (
 )
 
 // The netplan copy NetworkManager makes of a connection a user edits on Ubuntu (plan M22 amendment 2026-12-17 e, fact
-// 2, and decision 126): netplanDir holds 90-NM-<connection UUID>.yaml, netplanRunDir its rendering
-// netplan-NM-<connection UUID>.nmconnection or netplan-NM-<connection UUID>-*.nmconnection.
+// 2, and decisions 126 and 127): netplanDir holds 90-NM-<connection UUID>.yaml, netplanRunDir its rendering. The two
+// forms netplan-NM-<connection UUID>.nmconnection and netplan-NM-<connection UUID>-*.nmconnection are those of a Wi-Fi
+// connection and of other types; a WireGuard connection is rendered as netplan-<interface name>.nmconnection, which
+// NetworkManager drops on the reload after its YAML file is removed (plan M22 decision 127).
 const (
 	netplanDir          = "/etc/netplan"
 	netplanRunDir       = "/run/NetworkManager/system-connections"
@@ -749,7 +751,9 @@ func (n *Network) moved(deviceID string, rec networkRecord, w networkWant) map[s
 			files = append(files, yaml)
 		}
 		for _, name := range runNames {
-			// Both name forms, for every type (decision 126): which type gets which form is not measured.
+			// The two netplan-NM-<uuid> forms are those of a Wi-Fi connection and of other types; a WireGuard connection is
+			// rendered as netplan-<interface name>.nmconnection, which NetworkManager drops on the reload after its YAML
+			// file is removed (plan M22 decision 127).
 			if name == "netplan-NM-"+u+".nmconnection" ||
 				(strings.HasPrefix(name, "netplan-NM-"+u+"-") && strings.HasSuffix(name, ".nmconnection")) {
 				files = append(files, netplanRunDir+"/"+name)

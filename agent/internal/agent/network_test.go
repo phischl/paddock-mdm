@@ -105,11 +105,19 @@ type tunnelTransport struct {
 	sys    *fakesys.System
 	uuid   string
 	broken bool
-	next   http.RoundTripper
+	// dead fails every request without a response, whatever the tunnel: the server is unreachable on any route.
+	dead bool
+	next http.RoundTripper
+	// drops records each DropConnections of the client: whether it came before the guard took the connection down.
+	drops []bool
+}
+
+func (tt *tunnelTransport) CloseIdleConnections() {
+	tt.drops = append(tt.drops, !slices.Contains(tt.sys.Calls, "nmcli connection down uuid "+tt.uuid))
 }
 
 func (tt *tunnelTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if tt.broken && slices.Contains(tt.sys.ActiveConnections, tt.uuid) {
+	if tt.dead || tt.broken && slices.Contains(tt.sys.ActiveConnections, tt.uuid) {
 		return nil, errors.New("connect: no route to host")
 	}
 	return tt.next.RoundTrip(r)
@@ -118,7 +126,14 @@ func (tt *tunnelTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // TestCheckinNetworkGuard (plan M22 decisions 59 and 60): answers with 401, 426 and 503 reach the server and do not
 // count; two check-ins without a response followed by one that succeeds do nothing; the third without a response in a
 // row, with the Paddock WireGuard connection up, takes it down once and checks in again at once, which succeeds.
+// Every check-in without a response, and only those, drops the pooled connections before the guard is consulted, so
+// the probe dials anew (PDK-1460); a probe that gets no response drops them again.
 func TestCheckinNetworkGuard(t *testing.T) {
+	t.Run("probe reaches the server", func(t *testing.T) { checkinNetworkGuard(t, false) })
+	t.Run("probe without a response", func(t *testing.T) { checkinNetworkGuard(t, true) })
+}
+
+func checkinNetworkGuard(t *testing.T, probeFails bool) {
 	g := testgw.New(t)
 	g.Checkin.NextCheckinS = 3600
 	a := newAgent(t, g)
@@ -182,11 +197,30 @@ func TestCheckinNetworkGuard(t *testing.T) {
 	if downs() != 0 {
 		t.Fatalf("the guard acted before three failures in a row: %v", sys.Calls)
 	}
+	if len(tt.drops) != 4 {
+		t.Fatalf("%d connection drops after four check-ins without a response", len(tt.drops))
+	}
 	before := checkins()
+	if probeFails {
+		tt.dead = true
+		if d := a.Cycle(context.Background()); d == 3600*time.Second {
+			t.Fatalf("next check-in in %v after a failed probe", d)
+		}
+		if downs() != 1 || checkins() != before {
+			t.Fatalf("downs %d, check-ins %d after %d: %v", downs(), checkins(), before, sys.Calls)
+		}
+		if len(tt.drops) != 6 || !tt.drops[4] || tt.drops[5] {
+			t.Fatalf("connection drops %v: want a fifth before the guard's down and a sixth after the probe", tt.drops)
+		}
+		return
+	}
 	if d := a.Cycle(context.Background()); d != 3600*time.Second {
 		t.Fatalf("next check-in in %v after the probe", d)
 	}
 	if downs() != 1 || slices.Contains(sys.ActiveConnections, u) || checkins() != before+1 {
 		t.Fatalf("downs %d, check-ins %d after %d: %v", downs(), checkins(), before, sys.Calls)
+	}
+	if len(tt.drops) != 5 || !tt.drops[4] {
+		t.Fatalf("connection drops %v: want a fifth one before the guard's down", tt.drops)
 	}
 }
