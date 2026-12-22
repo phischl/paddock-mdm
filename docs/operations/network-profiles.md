@@ -201,7 +201,7 @@ for it.
 active VPN connection by itself (`nmcli connection up`; decision 99); interface name and connection stay the same. A VPN
 the user had disconnected is not reconnected. There is no VPN traffic from the moment the device switched to the new
 key until the gateway fetched the list with it: at most one check-in interval (5 minutes) plus the gateway's fetch
-interval. Afterwards the tunnel returns with the device's **first outgoing packet**: WireGuard starts a handshake only
+interval (a new key *at once*: see the next paragraph). Afterwards the tunnel returns with the device's **first outgoing packet**: WireGuard starts a handshake only
 when the device sends something. With `persistent_keepalive: 0` (the default) an idle device is therefore not
 reachable from the network behind the gateway until it sends something itself; profiles whose devices must be
 reachable from that side set a keepalive (**25** recommended; the device then handshakes within about 30 seconds after
