@@ -325,6 +325,61 @@ func (g *netGate) identityQuery(t *testing.T, uuid string) (int, string) {
 	return exit, string(raw)
 }
 
+// eapAPScript starts the EAP case's simulated access point on the first of two mac80211_hwsim radios and prints its
+// name. hostapd -B exits 1 without a word on standard error while NetworkManager still holds the radio, and can leave
+// it in type managed (PDK-1465, a13f windows 15 and 17): the script waits until NetworkManager reports the radio
+// unmanaged, keeps hostapd's output in $dir/hostapd.log, and starts hostapd up to three times until the radio is an
+// access point that sends the SSID. When it gives up it prints the log on standard error.
+const eapAPScript = `set -eu
+dir=$1
+modprobe mac80211_hwsim radios=2 2>/dev/null || {
+	DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q "linux-modules-extra-$(uname -r)" >/dev/null
+	modprobe mac80211_hwsim radios=2
+}
+for _ in $(seq 30); do
+	[ "$(ls /sys/class/net | grep -c '^wlan')" -ge 2 ] && break
+	sleep 1
+done
+ap=$(ls /sys/class/net | grep '^wlan' | sort | head -n1)
+nmcli device set "$ap" managed no
+state=
+for _ in $(seq 30); do
+	state=$(nmcli -g GENERAL.STATE device show "$ap" 2>/dev/null || true)
+	case $state in *unmanaged*) break ;; esac
+	sleep 1
+done
+case $state in *unmanaged*) ;; *)
+	echo "NetworkManager did not release $ap within 30 s: GENERAL.STATE $state" >&2
+	exit 1 ;;
+esac
+{ echo "interface=$ap"; cat "$dir/hostapd.conf.in"; } >"$dir/hostapd.conf"
+ssid=$(sed -n 's/^ssid=//p' "$dir/hostapd.conf.in")
+log=$dir/hostapd.log
+: >"$log"
+for attempt in 1 2 3; do
+	echo "--- hostapd attempt $attempt" >>"$log"
+	if hostapd -B -P "$dir/hostapd.pid" "$dir/hostapd.conf" >>"$log" 2>&1; then
+		for _ in $(seq 10); do
+			info=$(iw dev "$ap" info 2>&1 || true)
+			if printf '%s\n' "$info" | grep -qx '[[:space:]]*type AP' && printf '%s\n' "$info" | grep -qx "[[:space:]]*ssid $ssid"; then
+				echo "$ap"
+				exit 0
+			fi
+			sleep 1
+		done
+		printf 'iw dev %s info after attempt %s:\n%s\n' "$ap" "$attempt" "$info" >>"$log"
+	fi
+	if [ -f "$dir/hostapd.pid" ]; then
+		kill "$(cat "$dir/hostapd.pid")" 2>/dev/null || true
+		rm -f "$dir/hostapd.pid"
+	fi
+	sleep 2
+done
+echo "hostapd did not bring up $ap as access point $ssid in 3 attempts; $log:" >&2
+cat "$log" >&2
+exit 1
+`
+
 // eapIdentity is the case "EAP identity is the user's" of Amendment 2026-12-17 f (decisions 108 to 110), in the order
 // of 2026-12-18. Paddock's keyfile says method=auto and the simulated access point serves no DHCP and no router
 // advertisement, so the connection can only be brought up from the user's netplan copy with its link-local settings:
@@ -347,22 +402,7 @@ func (g *netGate) eapIdentity(t *testing.T, w *netWorld) {
 		"eap_user_file=" + dir + "/eap_user\nca_cert=" + dir + "/ca.pem\nserver_cert=" + dir + "/server.pem\n" +
 		"private_key=" + dir + "/server.key\nwpa=2\nwpa_key_mgmt=WPA-EAP\nrsn_pairwise=CCMP\n"
 	g.MustRootIn([]byte(conf), "cat >"+dir+"/hostapd.conf.in")
-	ap := g.MustRootIn([]byte(`set -eu
-dir=$1
-modprobe mac80211_hwsim radios=2 2>/dev/null || {
-	DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q "linux-modules-extra-$(uname -r)" >/dev/null
-	modprobe mac80211_hwsim radios=2
-}
-for _ in $(seq 30); do
-	[ "$(ls /sys/class/net | grep -c '^wlan')" -ge 2 ] && break
-	sleep 1
-done
-ap=$(ls /sys/class/net | grep '^wlan' | sort | head -n1)
-nmcli device set "$ap" managed no
-{ echo "interface=$ap"; cat "$dir/hostapd.conf.in"; } >"$dir/hostapd.conf"
-hostapd -B -P "$dir/hostapd.pid" "$dir/hostapd.conf" >/dev/null
-echo "$ap"
-`), "bash -s -- "+dir)
+	ap := g.MustRootIn([]byte(eapAPScript), "bash -s -- "+dir)
 	t.Logf("%s: access point on %s", g.Name, ap)
 	conn := "paddock-" + w.eap
 	keyfile := keyfileDir + "/" + conn + ".nmconnection"
@@ -374,6 +414,10 @@ echo "$ap"
 		"if [ -f " + dir + "/hostapd.pid ]; then kill \"$(cat " + dir + "/hostapd.pid)\" 2>/dev/null; rm -f " + dir + "/hostapd.pid; fi; " +
 		"systemctl start paddock-supervisor"
 	t.Cleanup(func() {
+		if t.Failed() {
+			out, _ := g.SSH(context.Background(), nil, "sudo sh -c "+shellQuote("iw dev "+ap+" info; cat "+dir+"/hostapd.log"))
+			t.Logf("%s: access point %s and hostapd's log at the failure:\n%s", g.Name, ap, out)
+		}
 		if out, err := g.SSH(context.Background(), nil, "sudo sh -c "+shellQuote(restore)); err != nil {
 			t.Errorf("%s: clean-up of the EAP case: %v: %s", g.Name, err, out)
 		}

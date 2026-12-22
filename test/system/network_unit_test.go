@@ -299,6 +299,164 @@ func TestEAPJournalUnit(t *testing.T) {
 	}
 }
 
+// eapAPStubs returns the commands eapAPScript runs, driven by files in $STUB: nmcli reports the radio unmanaged from its
+// $NM_UNMANAGED_AT-th state query on, hostapd exits 1 on the attempts listed in $HOSTAPD_EXIT1 and otherwise leaves a
+// real process whose PID it records, and iw reports type AP with the SSID from attempt $AP_AT on ($IW_TYPE and $IW_SSID
+// override the type and the SSID it reports). Every call is appended to $STUB/trace.
+func eapAPStubs() map[string]string {
+	return map[string]string{
+		"modprobe": "#!/bin/sh\nexit 0\n",
+		"sleep":    "#!/bin/sh\nexit 0\n",
+		"ls":       "#!/bin/sh\nprintf 'eth0\\nlo\\nwlan1\\nwlan0\\n'\n",
+		"nmcli": `#!/bin/sh
+case "$*" in
+"device set wlan0 managed no") echo "set unmanaged" >>"$STUB/trace" ;;
+"-g GENERAL.STATE device show wlan0")
+	n=$(($(cat "$STUB/nm" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB/nm"
+	if [ "$n" -ge "$NM_UNMANAGED_AT" ]; then echo "state unmanaged" >>"$STUB/trace"; echo "10 (unmanaged)"
+	else echo "state connected" >>"$STUB/trace"; echo "100 (connected)"; fi ;;
+*) echo "nmcli: unexpected $*" >&2; exit 2 ;;
+esac
+`,
+		"hostapd": `#!/bin/sh
+n=$(($(cat "$STUB/attempts" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB/attempts"
+echo "hostapd $n" >>"$STUB/trace"
+[ "$1 $2 $4" = "-B -P $DIR/hostapd.conf" ] && grep -qx 'interface=wlan0' "$4" || { echo "hostapd: bad arguments $*"; exit 2; }
+case " $HOSTAPD_EXIT1 " in *" $n "*) echo "stub hostapd attempt $n: nl80211: Could not configure driver mode"; exit 1 ;; esac
+echo "stub hostapd attempt $n: started"
+"$REAL_SLEEP" 60 >/dev/null 2>&1 &
+echo $! >"$3"
+echo $! >>"$STUB/pids"
+`,
+		"iw": `#!/bin/sh
+n=$(cat "$STUB/attempts" 2>/dev/null || echo 0)
+echo "iw $n" >>"$STUB/trace"
+if [ "$n" -ge "$AP_AT" ]; then printf 'Interface wlan0\n\tifindex 5\n\ttype %s\n\tssid %s\n' "${IW_TYPE:-AP}" "${IW_SSID:-paddock-gate-unit}"
+else printf 'Interface wlan0\n\tifindex 5\n\ttype managed\n'; fi
+`,
+	}
+}
+
+// TestEAPAccessPointScriptUnit: the EAP case's access point (PDK-1465) waits until NetworkManager has released the
+// radio before hostapd runs, accepts the radio only as type AP with the case's SSID, stops hostapd and starts it again
+// up to three times, and prints hostapd's log when it gives up.
+func TestEAPAccessPointScriptUnit(t *testing.T) {
+	realSleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := stubBin(t, eapAPStubs())
+	alive := func(pid string) bool {
+		stat, err := os.ReadFile("/proc/" + pid + "/stat")
+		if err != nil {
+			return false
+		}
+		_, rest, _ := strings.Cut(string(stat), ") ")
+		return !strings.HasPrefix(rest, "Z")
+	}
+	run := func(t *testing.T, env ...string) (stdout, stderr string, trace, pids []string, err error) {
+		t.Helper()
+		dir, stub := t.TempDir(), t.TempDir()
+		conf := "driver=nl80211\nssid=paddock-gate-unit\nhw_mode=g\n"
+		if err := os.WriteFile(filepath.Join(dir, "hostapd.conf.in"), []byte(conf), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", "-s", "--", dir)
+		cmd.Stdin = strings.NewReader(eapAPScript)
+		cmd.Env = append(os.Environ(), "PATH="+path, "STUB="+stub, "DIR="+dir, "REAL_SLEEP="+realSleep)
+		cmd.Env = append(cmd.Env, env...)
+		var out, errb strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		err = cmd.Run()
+		tr, _ := os.ReadFile(filepath.Join(stub, "trace"))
+		p, _ := os.ReadFile(filepath.Join(stub, "pids"))
+		pids = strings.Fields(string(p))
+		t.Cleanup(func() {
+			for _, pid := range pids {
+				_ = exec.Command("kill", pid).Run()
+			}
+		})
+		return out.String(), errb.String(), strings.Split(strings.TrimSpace(string(tr)), "\n"), pids, err
+	}
+	gone := func(pid string) bool {
+		for range 40 {
+			if !alive(pid) {
+				return true
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		return false
+	}
+	count := func(trace []string, prefix string) int {
+		n := 0
+		for _, l := range trace {
+			if strings.HasPrefix(l, prefix) {
+				n++
+			}
+		}
+		return n
+	}
+
+	t.Run("waits for unmanaged", func(t *testing.T) {
+		out, errOut, trace, _, err := run(t, "NM_UNMANAGED_AT=4", "AP_AT=1")
+		if err != nil || out != "wlan0\n" {
+			t.Fatalf("exit %v, stdout %q, stderr %q", err, out, errOut)
+		}
+		want := []string{"set unmanaged", "state connected", "state connected", "state connected", "state unmanaged", "hostapd 1", "iw 1"}
+		if !slices.Equal(trace, want) {
+			t.Errorf("trace %q, want %q", trace, want)
+		}
+	})
+	t.Run("never unmanaged", func(t *testing.T) {
+		out, errOut, trace, _, err := run(t, "NM_UNMANAGED_AT=99", "AP_AT=1")
+		if err == nil || out != "" || !strings.Contains(errOut, "did not release wlan0") {
+			t.Fatalf("exit %v, stdout %q, stderr %q; want a failure that names the radio", err, out, errOut)
+		}
+		if count(trace, "state ") != 30 || count(trace, "hostapd") != 0 {
+			t.Errorf("trace %q: want 30 state queries and no hostapd", trace)
+		}
+	})
+	t.Run("type AP on the third attempt", func(t *testing.T) {
+		out, errOut, trace, pids, err := run(t, "NM_UNMANAGED_AT=1", "HOSTAPD_EXIT1=1", "AP_AT=3")
+		if err != nil || out != "wlan0\n" {
+			t.Fatalf("exit %v, stdout %q, stderr %q", err, out, errOut)
+		}
+		if count(trace, "hostapd") != 3 || len(pids) != 2 {
+			t.Fatalf("trace %q, pids %q: want three attempts, two of them started", trace, pids)
+		}
+		if !gone(pids[0]) || !alive(pids[1]) {
+			t.Errorf("the not-AP hostapd %s alive %v, the AP hostapd %s alive %v; want only the latter running",
+				pids[0], alive(pids[0]), pids[1], alive(pids[1]))
+		}
+	})
+	for name, env := range map[string][]string{
+		"never type AP":         {"NM_UNMANAGED_AT=1", "HOSTAPD_EXIT1=2", "AP_AT=99"},
+		"another SSID up":       {"NM_UNMANAGED_AT=1", "AP_AT=1", "IW_SSID=paddock-gate-other"},
+		"managed with the SSID": {"NM_UNMANAGED_AT=1", "AP_AT=1", "IW_TYPE=managed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, errOut, trace, pids, err := run(t, env...)
+			if err == nil || out != "" {
+				t.Fatalf("exit %v, stdout %q: want a failure", err, out)
+			}
+			if count(trace, "hostapd") != 3 {
+				t.Errorf("trace %q: want exactly three hostapd attempts", trace)
+			}
+			for _, want := range []string{"in 3 attempts", "--- hostapd attempt 3", "stub hostapd attempt 1:", "stub hostapd attempt 3: started",
+				"iw dev wlan0 info after attempt 3:"} {
+				if !strings.Contains(errOut, want) {
+					t.Errorf("stderr lacks %q (hostapd's log):\n%s", want, errOut)
+				}
+			}
+			for _, pid := range pids {
+				if !gone(pid) {
+					t.Errorf("hostapd %s still runs after the script gave up", pid)
+				}
+			}
+		})
+	}
+}
+
 // fakeNetVM is a VM for the rotation helpers: the gate's commands run through sh with fake wg, nmcli and ip that
 // answer from files, and a non-zero exit fails the test as VM.MustRoot ends it.
 type fakeNetVM struct {
