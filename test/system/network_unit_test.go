@@ -354,7 +354,7 @@ func TestEAPAccessPointScriptUnit(t *testing.T) {
 		_, rest, _ := strings.Cut(string(stat), ") ")
 		return !strings.HasPrefix(rest, "Z")
 	}
-	run := func(t *testing.T, env ...string) (stdout, stderr string, err error, trace []string, pids []string) {
+	run := func(t *testing.T, env ...string) (stdout, stderr string, trace, pids []string, err error) {
 		t.Helper()
 		dir, stub := t.TempDir(), t.TempDir()
 		conf := "driver=nl80211\nssid=paddock-gate-unit\nhw_mode=g\n"
@@ -376,7 +376,7 @@ func TestEAPAccessPointScriptUnit(t *testing.T) {
 				_ = exec.Command("kill", pid).Run()
 			}
 		})
-		return out.String(), errb.String(), err, strings.Split(strings.TrimSpace(string(tr)), "\n"), pids
+		return out.String(), errb.String(), strings.Split(strings.TrimSpace(string(tr)), "\n"), pids, err
 	}
 	gone := func(pid string) bool {
 		for range 40 {
@@ -398,7 +398,7 @@ func TestEAPAccessPointScriptUnit(t *testing.T) {
 	}
 
 	t.Run("waits for unmanaged", func(t *testing.T) {
-		out, errOut, err, trace, _ := run(t, "NM_UNMANAGED_AT=4", "AP_AT=1")
+		out, errOut, trace, _, err := run(t, "NM_UNMANAGED_AT=4", "AP_AT=1")
 		if err != nil || out != "wlan0\n" {
 			t.Fatalf("exit %v, stdout %q, stderr %q", err, out, errOut)
 		}
@@ -408,7 +408,7 @@ func TestEAPAccessPointScriptUnit(t *testing.T) {
 		}
 	})
 	t.Run("never unmanaged", func(t *testing.T) {
-		out, errOut, err, trace, _ := run(t, "NM_UNMANAGED_AT=99", "AP_AT=1")
+		out, errOut, trace, _, err := run(t, "NM_UNMANAGED_AT=99", "AP_AT=1")
 		if err == nil || out != "" || !strings.Contains(errOut, "did not release wlan0") {
 			t.Fatalf("exit %v, stdout %q, stderr %q; want a failure that names the radio", err, out, errOut)
 		}
@@ -417,7 +417,7 @@ func TestEAPAccessPointScriptUnit(t *testing.T) {
 		}
 	})
 	t.Run("type AP on the third attempt", func(t *testing.T) {
-		out, errOut, err, trace, pids := run(t, "NM_UNMANAGED_AT=1", "HOSTAPD_EXIT1=1", "AP_AT=3")
+		out, errOut, trace, pids, err := run(t, "NM_UNMANAGED_AT=1", "HOSTAPD_EXIT1=1", "AP_AT=3")
 		if err != nil || out != "wlan0\n" {
 			t.Fatalf("exit %v, stdout %q, stderr %q", err, out, errOut)
 		}
@@ -435,7 +435,7 @@ func TestEAPAccessPointScriptUnit(t *testing.T) {
 		"managed with the SSID": {"NM_UNMANAGED_AT=1", "AP_AT=1", "IW_TYPE=managed"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			out, errOut, err, trace, pids := run(t, env...)
+			out, errOut, trace, pids, err := run(t, env...)
 			if err == nil || out != "" {
 				t.Fatalf("exit %v, stdout %q: want a failure", err, out)
 			}
