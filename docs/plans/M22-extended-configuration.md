@@ -2211,7 +2211,10 @@ gap of point 7 by at most one check-in interval and ties the reconciler to the c
        the pass that receives the new epoch; the gateway knows the new key only after the device's next check-in
        reported it (decision 50) and the gateway fetched the list (decision 51). In between no handshake
        succeeds. The gap is at most one check-in interval plus the gateway's fetch interval, for both rotation
-       forms of decision 54 (with `immediate` the gateway drops the old key at its next fetch anyway).
+       forms of decision 54 (with `immediate` the gateway drops the old key at its next fetch anyway). (**For
+       the form with `immediate` this bound does not hold — see decision 132, Amendment 2026-12-22 a:** the
+       device has no connection from its next bundle until the bundle after the check-in that reported the new
+       key, two check-in intervals, and the gateway's fetch interval comes on top.)
        WireGuard does **not** keep trying on its own: the device repeats a handshake every 5 seconds for about
        90 seconds after a packet was queued for the peer and then stops until the next outgoing packet. Only the
        device can start the handshake, because after the fetch the gateway holds the new key without an endpoint
@@ -2265,9 +2268,8 @@ gap of point 7 by at most one check-in interval and ties the reconciler to the c
   `rotate-key` (once without and once with `immediate`; **for the form with `immediate` the words from "after the
   VM applied the new bundle" to "exactly one interface of that name" are replaced by decision 132, Amendment
   2026-12-22 a: the connection is removed with the first bundle and returns with the second**); after the VM
-  applied the new bundle, `wg show
-  <interface> public-key` on the VM is the new key without any action on the VM, and the interface name, the
-  connection's UUID and its `autoconnect` value are what they were (`nmcli -g
+  applied the new bundle, `wg show <interface> public-key` on the VM is the new key without any action on the
+  VM, and the interface name, the connection's UUID and its `autoconnect` value are what they were (`nmcli -g
   connection.interface-name,connection.uuid,connection.autoconnect`), with exactly one interface of that name;
   after the VM's check-in and one sync of the test gateway from the export, a ping **from the VM** through the
   tunnel answers within **90 seconds** and the gateway's `latest-handshakes` for the new key is newer than the
@@ -2278,8 +2280,8 @@ gap of point 7 by at most one check-in interval and ties the reconciler to the c
   answer is input for a later revision and does not change this decision.
 - **§9, F-12-12 (device user, org_admin; decision 99).** Given a device with an active Paddock VPN connection,
   when an `org_admin` requests a new key for it (without `immediate`; for the form with `immediate` see F-12-17,
-  Amendment 2026-12-22 a), then the device's connection uses the new key after its next
-  bundle without the user doing anything, traffic the device sends into the VPN flows again within 90 seconds
+  Amendment 2026-12-22 a), then the device's connection uses the new key after its next bundle without the user
+  doing anything, traffic the device sends into the VPN flows again within 90 seconds
   after the gateway fetched the new peer list (an idle device with keepalive 0 is reachable from the other side
   only after it sent something itself), and the `org_admin` sees the device as `active` with the new key time in the peer list. If the
   reactivation fails, the `org_admin` sees the device's `network` resource as failed with `reactivate_failed` in
@@ -4100,7 +4102,7 @@ point 1.
   the key is late by the redelivery, not by a day. No entry in `docs/compliance/residual-risks.md` is needed for
   it.
 
-## Amendment 2026-12-22 a (the gate "rotation while the tunnel is up" with `immediate`: the connection is removed and returns)
+## Amendment 2026-12-22 a (gate "rotation while the tunnel is up" with `immediate`: the connection goes and returns)
 
 Author: architect. Status: **accepted for 0.1.0-alpha.13** (main §M92 b, 2026-12-22: no product change). Source: the
 run of `TestNetworkGates` on both test VMs at `8bc5a367`, in which the case "rotation while the tunnel is up" failed
@@ -4174,8 +4176,8 @@ number of WireGuard interfaces on the VM (`ip -o link show type wireguard | wc -
 and are read by UUID, for both forms.
 
 **G3. The request and the first bundle (both forms, unchanged).** Step-up, `POST …/peers/{device_id}/rotate-key`
-with `{"immediate": <the form's value>}` → 200. Wait, with `checkinTick`, at most 8 minutes, polling every 5 seconds, until the
-public half of the device's key file is not empty and differs from `old`; this value is `fresh`.
+with `{"immediate": <the form's value>}` → 200. Wait, with `checkinTick`, at most 8 minutes, polling every 5
+seconds, until the public half of the device's key file is not empty and differs from `old`; this value is `fresh`.
 
 **G4. The return (form with `immediate` only; replaces the 1-minute wait of the other form).** Directly after G3
 the gate waits with `Until`, tick `checkinTick`, interval 5 seconds, limit **8 minutes counted from the end of
@@ -4195,7 +4197,7 @@ starts 2 s after the last change, 10 s at most (`Debounce`, `MaxWait`).
 | Step, counted from the end of G3 | At the latest |
 |---|---|
 | check-in that carries the new public key (70 s + 15 s) | 85 s |
-| key recorded, second bundle compiled (the next check-in is at least 60 s after this one, `TriggerMinGap`) | about 100 s |
+| key recorded, second bundle compiled (the next check-in is at least 60 s later, `TriggerMinGap`) | about 100 s |
 | check-in that fetches the second bundle (the next request 70 s after the last one, + 15 s) | 170 s |
 | keyfile written, `connection reload`, autoconnect, the gate's next poll | about 190 s |
 
@@ -4209,7 +4211,7 @@ already uses for the same path with a first key. The limit MUST NOT be raised to
 2. The connection is active (`active(p)`).
 3. `runningKey(interface) == fresh` (the condition of G4).
 4. Exactly one interface has the profile's interface name (`ip -o link show type wireguard | grep -c ':
-   <interface>:'` is `1`), and the number of WireGuard interfaces on the VM is the number of G2.
+   <interface>:' || true` is `1`), and the number of WireGuard interfaces on the VM is the number of G2.
 
 **G6. The rest (both forms, unchanged).** `waitPeerKey(fresh)`; one sync of the test gateway; the export does not
 contain `old`; a ping from the VM answers within 90 seconds; the gateway's handshake for `fresh` is newer than the
@@ -4226,7 +4228,7 @@ sync within 10 seconds.
 | a second interface of the profile, or one WireGuard interface more or fewer on the VM | G5.4 |
 | the interface runs `fresh` but the connection is not active in NetworkManager | G5.2 |
 | the server never lists the new key, the old key stays in the export, no traffic | G6 |
-| form without `immediate`: the interface disappears or keeps the old key | the 1-minute wait of that form runs out |
+| form without `immediate`: the interface does not run `fresh` within 1 minute | the 1-minute wait of that form |
 
 **Header comment.** The line of `TestNetworkGates` about the rotation MUST say for the form with `immediate` that
 the connection is removed with the first bundle and returns by autoconnect with the same name, UUID and
@@ -4243,7 +4245,10 @@ the connection is removed with the first bundle and returns by autoconnect with 
   the device removes the VPN connection with its next bundle: it disappears from the network settings. It returns
   with the same name and settings with the bundle after the check-in in which the device reported its new key,
   normally two check-in intervals (about 10 minutes) later. A profile with `autoconnect` connects by itself then;
-  any other is connected by the user."
+  any other is connected by the user." In the paragraph before it, the sentence "There is no VPN traffic from
+  the moment the device switched to the new key until the gateway fetched the list with it: at most one check-in
+  interval (5 minutes) plus the gateway's fetch interval." gains, after "the gateway's fetch interval", the words
+  " (a new key *at once*: see the next paragraph)".
 - **§9, F-12-17 (device user, org_admin; decision 132).** Given a device with an active Paddock VPN connection
   whose profile has `autoconnect: true`, when an `org_admin` requests a new key for it with `immediate`, then the
   device user sees the connection disappear from the network settings after the device's next bundle and sees it
