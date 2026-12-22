@@ -405,6 +405,11 @@ func TestImmediateRotationReturnUnit(t *testing.T) {
 		if _, err := readRotationBefore(v.root, "paddock-w0"); err == nil {
 			t.Error("an interface that runs no key before the request is accepted")
 		}
+		v = newFakeNetVM(t)
+		v.write("conn/u-1", "paddock-w0\nwg-a\nu-9\nyes\n")
+		if _, err := readRotationBefore(v.root, "paddock-w0"); err == nil {
+			t.Error("a UUID that no connection has before the request is accepted")
+		}
 	})
 
 	returned := func(v *fakeNetVM) {
