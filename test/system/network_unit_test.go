@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -645,5 +646,101 @@ func TestImmediateRotationReturnUnit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// netGateBaseTools are the commands of the gate's scripts that the desktop-minimal installs of Ubuntu 24.04 and 26.04
+// ship, with their package (audit of PDK-1467; shell builtins under "bash").
+var netGateBaseTools = map[string]string{
+	"apt-get": "apt", "break": "bash", "cat": "coreutils", "echo": "bash", "exit": "bash", "grep": "grep",
+	"head": "coreutils", "install": "coreutils", "ip": "iproute2", "iptables": "iptables", "kill": "bash",
+	"ls": "coreutils", "mkdir": "coreutils", "modprobe": "kmod", "mv": "coreutils", "nmcli": "network-manager",
+	"printf": "bash", "rm": "coreutils", "sed": "sed", "seq": "coreutils", "set": "bash", "sleep": "coreutils",
+	"sort": "coreutils", "sysctl": "procps", "tr": "coreutils", "true": "bash", "umask": "bash", "uname": "coreutils",
+}
+
+// netGateInstalledTools are the commands of the gate's scripts that only netGatePackages provides.
+var netGateInstalledTools = map[string]string{"curl": "curl", "hostapd": "hostapd", "iw": "iw", "wg": "wireguard-tools"}
+
+// shellCommands returns the command names a shell script runs: the first word of every simple command, behind
+// keywords and variable assignments, and the command `ip netns exec` runs. It reads the gate's own scripts, not
+// arbitrary shell: single-quoted text and ${...} expansions are dropped and double quotes are ignored.
+func shellCommands(script string) []string {
+	keywords := map[string]bool{"if": true, "then": true, "else": true, "elif": true, "fi": true, "do": true, "done": true,
+		"while": true, "until": true, "esac": true, "!": true}
+	name := regexp.MustCompile(`^[a-z][a-z0-9._-]*$`)
+	var lines []string
+	for line := range strings.Lines(script) {
+		if !strings.HasPrefix(strings.TrimSpace(line), "#") {
+			lines = append(lines, line)
+		}
+	}
+	text := regexp.MustCompile(`'[^']*'|\$\{[^}]*\}`).ReplaceAllString(strings.Join(lines, ""), "''")
+	text = strings.ReplaceAll(text, `"`, " ")
+	fragments := regexp.MustCompile("\\$\\(|&&|\\|\\||[|;{}()`\n]").Split(text, -1)
+	var cmds []string
+	for _, f := range fragments {
+		words := strings.Fields(f)
+		for len(words) > 0 && (keywords[words[0]] || strings.Contains(words[0], "=")) {
+			words = words[1:]
+		}
+		if len(words) == 0 || words[0] == "for" || words[0] == "case" || !name.MatchString(words[0]) {
+			continue
+		}
+		cmds = append(cmds, words[0])
+		if words[0] == "ip" && len(words) > 4 && words[1] == "netns" && words[2] == "exec" {
+			cmds = append(cmds, words[4])
+		}
+	}
+	return cmds
+}
+
+// TestNetGateToolsUnit: every command of the scripts TestNetworkGates runs on the VM (namespace setup, gateway
+// interface, the runbook's sync script, the EAP access point) is shipped by the base install or installed by the gate
+// (PDK-1467: iw was missing on Ubuntu 24.04, and the access point's check failed with "command not found").
+func TestNetGateToolsUnit(t *testing.T) {
+	root, err := portal.RepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sync, err := gatewaySyncScript(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed := strings.Fields(netGatePackages)
+	seen := map[string]bool{}
+	for name, script := range map[string]string{"gwSetupScript": gwSetupScript, "gwAddScript": gwAddScript,
+		"eapAPScript": eapAPScript, "the sync script": sync} {
+		for _, cmd := range shellCommands(script) {
+			seen[cmd] = true
+			if _, ok := netGateBaseTools[cmd]; ok {
+				continue
+			}
+			pkg, ok := netGateInstalledTools[cmd]
+			switch {
+			case !ok:
+				t.Errorf("%s runs %q, which is neither a base tool nor installed by the gate: classify it in netGateBaseTools "+
+					"or add its package to netGatePackages and netGateInstalledTools", name, cmd)
+			case !slices.Contains(installed, pkg):
+				t.Errorf("%s runs %q from package %s, which netGatePackages (%q) lacks", name, cmd, pkg, netGatePackages)
+			}
+		}
+	}
+	for _, want := range []string{"iw", "hostapd", "wg", "curl", "nmcli", "iptables", "modprobe", "sysctl"} {
+		if !seen[want] {
+			t.Errorf("the scripts' commands lack %q: shellCommands misses commands (%v)", want, seen)
+		}
+	}
+}
+
+// TestShellCommandsUnit: shellCommands finds commands behind keywords, assignments, pipes and command substitutions,
+// and ignores comments, quoted text and parameter expansions.
+func TestShellCommandsUnit(t *testing.T) {
+	got := shellCommands("set -eu\n# curl in a comment\nx=$(ip -o route get 1 | sed -n 's/a|b/c/p')\n" +
+		"y=\"${Y:?Y is not set (a file)}\"\nif hostapd -B \"$(cat \"$f\")\"; then echo \"a b\"; fi\nfor _ in $(seq 3); do :; done\n" +
+		"ip netns exec ns wg show && DEBIAN_FRONTEND=x apt-get install y\n")
+	want := []string{"set", "ip", "sed", "hostapd", "cat", "echo", "seq", "ip", "wg", "apt-get"}
+	if !slices.Equal(got, want) {
+		t.Errorf("shellCommands = %v, want %v", got, want)
 	}
 }

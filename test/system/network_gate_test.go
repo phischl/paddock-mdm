@@ -62,6 +62,12 @@ const (
 	eapIdentityUnset = "username-not-set"
 )
 
+// netGatePackages are the packages TestNetworkGates installs: wireguard-tools for `wg` (device and gateway), curl for
+// the sync script, hostapd and iw for the EAP access point. The desktop-minimal installs of Ubuntu 24.04 ship no iw
+// (PDK-1467); TestNetGateToolsUnit fails for a command of the gate's scripts that neither the base install nor this
+// list provides.
+const netGatePackages = "wireguard-tools curl hostapd iw"
+
 // gwSetupScript creates the gateway namespace, its veth pair, NAT in both directions and the routing rules of gwTable.
 const gwSetupScript = `set -eu
 uplink=$(ip -o route get 10.0.2.2 | sed -n 's/.* dev \([^ ]*\).*/\1/p')
@@ -253,8 +259,7 @@ func newNetGate(t *testing.T, d *Device, idx int) *netGate {
 	}
 	g := &netGate{Device: d, idx: idx, script: []byte(script), adminURL: "https://admin.paddock.localhost:" + portal.HTTPSPort()}
 	t.Cleanup(func() { g.deleteCreated(t) })
-	// wireguard-tools for `wg show` and the gateway, curl for the sync script, hostapd for the EAP access point.
-	d.AptInstall(600, "wireguard-tools curl hostapd")
+	d.AptInstall(600, netGatePackages)
 	d.MustRootIn([]byte(gwSetupScript), "bash -s")
 
 	d.s.StepUp(t)
