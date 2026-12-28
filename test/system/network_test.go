@@ -328,10 +328,12 @@ func (g *netGate) identityQuery(t *testing.T, uuid string) (int, string) {
 // eapAPScript starts the EAP case's simulated access point on the first of two mac80211_hwsim radios and prints its
 // name. hostapd -B exits 1 without a word on standard error while NetworkManager still holds the radio, and can leave
 // it in type managed (PDK-1465, a13f windows 15 and 17): the script waits until NetworkManager reports the radio
-// unmanaged, keeps hostapd's output in $dir/hostapd.log, and starts hostapd up to three times until the radio is an
-// access point that sends the SSID. When it gives up it prints the log on standard error. A missing iw or hostapd
-// ends it at once with the tool's name: without iw the AP check fails three times as if hostapd never came up
-// (PDK-1467).
+// unmanaged. It repeats the request after 10 and 20 s because on Ubuntu 26.04 a single request stayed without effect
+// for 30 s while the radio sat in disconnected (PDK-1469), and when the radio stays managed it prints NetworkManager's
+// device list and its journal lines for the radio. It keeps hostapd's output in $dir/hostapd.log and starts hostapd up
+// to three times until the radio is an access point that sends the SSID. When it gives up it prints the log on
+// standard error. A missing iw or hostapd ends it at once with the tool's name: without iw the AP check fails three
+// times as if hostapd never came up (PDK-1467).
 const eapAPScript = `set -eu
 for tool in iw hostapd; do
 	command -v "$tool" >/dev/null || { echo "$tool is not installed: the AptInstall of the gate lacks it" >&2; exit 1; }
@@ -346,15 +348,17 @@ for _ in $(seq 30); do
 	sleep 1
 done
 ap=$(ls /sys/class/net | grep '^wlan' | sort | head -n1)
-nmcli device set "$ap" managed no
 state=
-for _ in $(seq 30); do
+for i in $(seq 30); do
+	case $i in 1 | 11 | 21) nmcli device set "$ap" managed no ;; esac
 	state=$(nmcli -g GENERAL.STATE device show "$ap" 2>/dev/null || true)
 	case $state in *unmanaged*) break ;; esac
 	sleep 1
 done
 case $state in *unmanaged*) ;; *)
-	echo "NetworkManager did not release $ap within 30 s: GENERAL.STATE $state" >&2
+	echo "NetworkManager did not release $ap within 30 s after three requests: GENERAL.STATE $state" >&2
+	nmcli device status >&2 || true
+	journalctl -u NetworkManager -n 300 --no-pager -o cat 2>/dev/null | grep -F "($ap)" >&2 || true
 	exit 1 ;;
 esac
 { echo "interface=$ap"; cat "$dir/hostapd.conf.in"; } >"$dir/hostapd.conf"
@@ -384,6 +388,17 @@ echo "hostapd did not bring up $ap as access point $ssid in 3 attempts; $log:" >
 cat "$log" >&2
 exit 1
 `
+
+// eapRadioDiag is the command that shows, for a failure of the EAP case, the regulatory domain, both radios, the
+// client's scan list, the kernel's scan results with the age of each entry (NetworkManager's list keeps an access
+// point for a while after its last beacon) and the Wi-Fi settings of the connection conn that decide which access point it may join (SSID,
+// band, channel, BSSID, MAC address, hidden, key management, PMF; PDK-1469). It shows no secret: nmcli prints neither
+// the 802-1x setting nor, without --show-secrets, a secret of the security setting.
+func eapRadioDiag(conn string) string {
+	return "iw reg get; iw dev; nmcli -f DEVICE,TYPE,STATE device status; nmcli -f SSID,BSSID,CHAN,SECURITY device wifi list; " +
+		"for d in $(ls /sys/class/net | grep '^wlan'); do echo \"scan results of $d:\"; iw dev \"$d\" scan dump; done; " +
+		"nmcli -f 802-11-wireless,802-11-wireless-security connection show " + shellQuote(conn)
+}
 
 // eapIdentity is the case "EAP identity is the user's" of Amendment 2026-12-17 f (decisions 108 to 110), in the order
 // of 2026-12-18. Paddock's keyfile says method=auto and the simulated access point serves no DHCP and no router
@@ -420,16 +435,18 @@ func (g *netGate) eapIdentity(t *testing.T, w *netWorld) {
 		"systemctl start paddock-supervisor"
 	t.Cleanup(func() {
 		if t.Failed() {
-			out, _ := g.SSH(context.Background(), nil, "sudo sh -c "+shellQuote("iw dev "+ap+" info; cat "+dir+"/hostapd.log"))
+			out, _ := g.SSH(context.Background(), nil, "sudo sh -c "+shellQuote("iw dev "+ap+" info; cat "+dir+"/hostapd.log; "+
+				eapRadioDiag(conn)))
 			t.Logf("%s: access point %s and hostapd's log at the failure:\n%s", g.Name, ap, out)
 		}
 		if out, err := g.SSH(context.Background(), nil, "sudo sh -c "+shellQuote(restore)); err != nil {
 			t.Errorf("%s: clean-up of the EAP case: %v: %s", g.Name, err, out)
 		}
 	})
-	Until(t, g.Name+": SSID "+w.eapSSID+" visible", 2*time.Minute, 5*time.Second, nil, func() bool {
+	ssidVisible := func() bool {
 		return strings.Contains(g.MustRoot("nmcli device wifi rescan >/dev/null 2>&1; nmcli -t -f SSID device wifi list 2>/dev/null || true"), w.eapSSID)
-	})
+	}
+	Until(t, g.Name+": SSID "+w.eapSSID+" visible", 2*time.Minute, 5*time.Second, nil, ssidVisible)
 
 	// Still connected: activated now, and no Wi-Fi device left the activated state since the given time (a drop
 	// followed by a new activation would otherwise pass).
@@ -465,6 +482,12 @@ func (g *netGate) eapIdentity(t *testing.T, w *netWorld) {
 			"(%s exists: %v, FILENAME %q); report to the architect", conn, netplanFile, g.exists(netplanFile), file)
 	}
 	// (ii) Connect from the netplan copy with another identity and the password in the file, then start the agent.
+	// The SSID check above holds for the scan minutes earlier; on Ubuntu 26.04 the activation then failed with
+	// ssid-not-found (PDK-1469). Seeing the SSID again right before the activation tells an access point the client no
+	// longer receives (a harness failure) from a connection that does not match the access point it sees; the failure
+	// diagnostics of eapRadioDiag show the age of the scan entry, which NetworkManager's list does not.
+	Until(t, g.Name+": harness, not a product stop condition: SSID "+w.eapSSID+" still visible before the activation",
+		time.Minute, 5*time.Second, nil, ssidVisible)
 	upAt := g.vmNow(t)
 	if out, err := g.SSH(t.Context(), nil, "sudo nmcli --wait 90 connection up "+conn+" passwd-file "+dir+"/eap.pass"); err != nil {
 		states := g.MustRoot("journalctl -u NetworkManager --since @" + strconv.FormatInt(upAt, 10) +

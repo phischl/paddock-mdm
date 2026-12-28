@@ -303,7 +303,8 @@ func TestEAPJournalUnit(t *testing.T) {
 }
 
 // eapAPStubs returns the commands eapAPScript runs, driven by files in $STUB: nmcli reports the radio unmanaged from its
-// $NM_UNMANAGED_AT-th state query on, hostapd exits 1 on the attempts listed in $HOSTAPD_EXIT1 and otherwise leaves a
+// $NM_UNMANAGED_AT-th state query on once it has had $NM_SETS requests (default 1) to release it, and lists the
+// devices and journal lines of both radios for diagnostics; hostapd exits 1 on the attempts listed in $HOSTAPD_EXIT1 and otherwise leaves a
 // real process whose PID it records, and iw reports type AP with the SSID from attempt $AP_AT on ($IW_TYPE and $IW_SSID
 // override the type and the SSID it reports). Every call is appended to $STUB/trace.
 func eapAPStubs() map[string]string {
@@ -313,13 +314,20 @@ func eapAPStubs() map[string]string {
 		"ls":       "#!/bin/sh\nprintf 'eth0\\nlo\\nwlan1\\nwlan0\\n'\n",
 		"nmcli": `#!/bin/sh
 case "$*" in
-"device set wlan0 managed no") echo "set unmanaged" >>"$STUB/trace" ;;
+"device set wlan0 managed no")
+	echo "set unmanaged" >>"$STUB/trace"
+	echo $(($(cat "$STUB/sets" 2>/dev/null || echo 0) + 1)) >"$STUB/sets" ;;
 "-g GENERAL.STATE device show wlan0")
 	n=$(($(cat "$STUB/nm" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB/nm"
-	if [ "$n" -ge "$NM_UNMANAGED_AT" ]; then echo "state unmanaged" >>"$STUB/trace"; echo "10 (unmanaged)"
+	if [ "$n" -ge "$NM_UNMANAGED_AT" ] && [ "$(cat "$STUB/sets")" -ge "${NM_SETS:-1}" ]; then echo "state unmanaged" >>"$STUB/trace"; echo "10 (unmanaged)"
 	else echo "state connected" >>"$STUB/trace"; echo "100 (connected)"; fi ;;
+"device status") echo "device status" >>"$STUB/trace"; printf 'wlan0  wifi  disconnected\nwlan1  wifi  disconnected\n' ;;
 *) echo "nmcli: unexpected $*" >&2; exit 2 ;;
 esac
+`,
+		"journalctl": `#!/bin/sh
+echo "journal" >>"$STUB/trace"
+printf '<info> device (wlan0): state change: unavailable -> disconnected\n<info> device (wlan1): stub other radio\n'
 `,
 		"hostapd": `#!/bin/sh
 n=$(($(cat "$STUB/attempts" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB/attempts"
@@ -412,11 +420,28 @@ func TestEAPAccessPointScriptUnit(t *testing.T) {
 	})
 	t.Run("never unmanaged", func(t *testing.T) {
 		out, errOut, trace, _, err := run(t, "NM_UNMANAGED_AT=99", "AP_AT=1")
-		if err == nil || out != "" || !strings.Contains(errOut, "did not release wlan0") {
+		if err == nil || out != "" || !strings.Contains(errOut, "did not release wlan0 within 30 s after three requests") {
 			t.Fatalf("exit %v, stdout %q, stderr %q; want a failure that names the radio", err, out, errOut)
 		}
-		if count(trace, "state ") != 30 || count(trace, "hostapd") != 0 {
-			t.Errorf("trace %q: want 30 state queries and no hostapd", trace)
+		if count(trace, "state ") != 30 || count(trace, "set unmanaged") != 3 || count(trace, "hostapd") != 0 {
+			t.Errorf("trace %q: want 30 state queries, three requests and no hostapd", trace)
+		}
+		for _, want := range []string{"wlan0  wifi  disconnected", "device (wlan0): state change: unavailable -> disconnected"} {
+			if !strings.Contains(errOut, want) {
+				t.Errorf("stderr lacks %q (NetworkManager's view of the radio):\n%s", want, errOut)
+			}
+		}
+		if strings.Contains(errOut, "stub other radio") {
+			t.Errorf("stderr holds the journal lines of the other radio:\n%s", errOut)
+		}
+	})
+	t.Run("a lost request is repeated", func(t *testing.T) {
+		out, errOut, trace, _, err := run(t, "NM_UNMANAGED_AT=1", "NM_SETS=2", "AP_AT=1")
+		if err != nil || out != "wlan0\n" {
+			t.Fatalf("exit %v, stdout %q, stderr %q", err, out, errOut)
+		}
+		if count(trace, "set unmanaged") != 2 || count(trace, "state connected") != 10 || count(trace, "hostapd") != 1 {
+			t.Errorf("trace %q: want the second request after 10 state queries, then hostapd", trace)
 		}
 	})
 	t.Run("type AP on the third attempt", func(t *testing.T) {
@@ -676,7 +701,7 @@ func TestImmediateRotationReturnUnit(t *testing.T) {
 // ship, with their package (audit of PDK-1467; shell builtins under "bash").
 var netGateBaseTools = map[string]string{
 	"apt-get": "apt", "break": "bash", "cat": "coreutils", "command": "bash", "echo": "bash", "exit": "bash", "grep": "grep",
-	"head": "coreutils", "install": "coreutils", "ip": "iproute2", "iptables": "iptables", "kill": "bash",
+	"head": "coreutils", "install": "coreutils", "ip": "iproute2", "journalctl": "systemd", "iptables": "iptables", "kill": "bash",
 	"ls": "coreutils", "mkdir": "coreutils", "modprobe": "kmod", "mv": "coreutils", "nmcli": "network-manager",
 	"printf": "bash", "rm": "coreutils", "sed": "sed", "seq": "coreutils", "set": "bash", "sleep": "coreutils",
 	"sort": "coreutils", "sysctl": "procps", "tr": "coreutils", "true": "bash", "umask": "bash", "uname": "coreutils",
@@ -745,7 +770,7 @@ func TestNetGateToolsUnit(t *testing.T) {
 	installed := strings.Fields(netGatePackages)
 	seen := map[string]bool{}
 	for name, script := range map[string]string{"gwSetupScript": gwSetupScript, "gwAddScript": gwAddScript,
-		"eapAPScript": eapAPScript, "the sync script": sync} {
+		"eapAPScript": eapAPScript, "eapRadioDiag": eapRadioDiag("paddock-gate-unit-eap"), "the sync script": sync} {
 		cmds, err := shellCommands(script)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -768,6 +793,26 @@ func TestNetGateToolsUnit(t *testing.T) {
 	for _, want := range []string{"iw", "hostapd", "wg", "curl", "nmcli", "iptables", "modprobe", "sysctl"} {
 		if !seen[want] {
 			t.Errorf("the scripts' commands lack %q: shellCommands misses commands (%v)", want, seen)
+		}
+	}
+}
+
+// TestEAPRadioDiagUnit: the EAP case's failure diagnostics (PDK-1469) are valid sh, quote the connection's name, show
+// the settings that decide which access point the connection may join and never ask nmcli for secrets.
+func TestEAPRadioDiagUnit(t *testing.T) {
+	cmd := eapRadioDiag("paddock-gate-unit eap")
+	if out, err := exec.Command("sh", "-n", "-c", cmd).CombinedOutput(); err != nil {
+		t.Fatalf("not valid sh: %v: %s\n%s", err, out, cmd)
+	}
+	for _, want := range []string{"iw reg get", "device wifi list", `iw dev "$d" scan dump`, "802-11-wireless,802-11-wireless-security",
+		"connection show 'paddock-gate-unit eap'"} {
+		if !strings.Contains(cmd, want) {
+			t.Errorf("command lacks %q: %s", want, cmd)
+		}
+	}
+	for _, secret := range []string{"--show-secrets", "-s ", "802-1x"} {
+		if strings.Contains(cmd, secret) {
+			t.Errorf("command holds %q, which would print secrets: %s", secret, cmd)
 		}
 	}
 }
