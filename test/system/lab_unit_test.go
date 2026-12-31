@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestDescribePoll(t *testing.T) {
+func TestDescribePollUnit(t *testing.T) {
 	got := describePoll("ak shell", "Traceback\nGroup.DoesNotExist: password hunter2 here\n", errors.New("exit status 1"), "hunter2", "")
 	for _, want := range []string{"ak shell", "exit status 1", "Group.DoesNotExist", "<redacted>"} {
 		if !strings.Contains(got, want) {
