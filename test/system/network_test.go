@@ -1118,7 +1118,8 @@ func (g *netGate) editVPN(t *testing.T, p *wgProfile, uuid, iface string) {
 		if restarted {
 			return
 		}
-		// After the removal the unit is gone; there is then nothing to start.
+		// The cleanup runs when the subtest ends, after a removal that may have taken the unit away; then there is nothing
+		// to start.
 		if out, err := g.SSH(context.Background(), nil,
 			"! systemctl cat paddock-supervisor >/dev/null 2>&1 || sudo systemctl start paddock-supervisor"); err != nil {
 			t.Errorf("%s: starting the supervisor again: %v: %s", g.Name, err, out)
