@@ -350,7 +350,7 @@ done
 ap=$(ls /sys/class/net | grep '^wlan' | sort | head -n1)
 state=
 for _ in $(seq 30); do
-	nmcli device set "$ap" managed no
+	nmcli device set "$ap" managed no || true
 	state=$(nmcli -g GENERAL.STATE device show "$ap" 2>/dev/null || true)
 	case $state in *unmanaged*) break ;; esac
 	sleep 1
@@ -516,8 +516,10 @@ func (g *netGate) eapIdentity(t *testing.T, w *netWorld) {
 			"(%s exists: %v, FILENAME %q); report to the architect", conn, netplanFile, g.exists(netplanFile), file)
 	}
 	// (ii) Connect from the netplan copy with another identity and the password in the file, then start the agent.
-	// eapConnectScript waits for the SSID in the client's scan list right before the one activation (PDK-1469).
 	client := g.MustRoot("ls /sys/class/net | grep '^wlan' | grep -vxF " + shellQuote(ap) + " | sort | head -n1")
+	if client == "" {
+		t.Fatalf("harness failure, not a product stop condition: no client radio next to the access point %s", ap)
+	}
 	upAt := g.vmNow(t)
 	if out, err := g.SSH(t.Context(), []byte(eapConnectScript), "sudo bash -s -- "+shellQuote(client)+" "+shellQuote(w.eapSSID)+" "+
 		shellQuote(conn)+" "+shellQuote(dir+"/eap.pass")); err != nil {
