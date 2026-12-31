@@ -394,8 +394,10 @@ exit 1
 // running when the activation starts makes wpa_supplicant postpone the connect scan, and NetworkManager's 25 s
 // association timer then ran out with ssid-not-found on Ubuntu 26.04 (PDK-1469 round 2). So the script reads the
 // client's LastScan, asks for a scan for the SSID, waits up to 60 s until LastScan changes (the scan finished),
-// requires the SSID in the client's scan list and activates at once. Without a finished scan or without the SSID it
-// prints eapNoScan or eapSSIDMissing and exits 97 without activating; otherwise nmcli's activation runs once, with its
+// requires the SSID in the client's scan list, and, because a changed LastScan proves only that a scan finished and a
+// queued rescan may start right after it, waits within the same 60 s until wpa_supplicant's interface reports
+// Scanning false; then it activates at once. Without a finished scan, without the SSID or without an idle radio it
+// prints eapNoScan, eapSSIDMissing or eapScanBusy and exits 97 without activating; otherwise nmcli's activation runs once, with its
 // own exit code. The activation is never repeated: a second attempt would hide a failure (flake rule).
 const eapConnectScript = `set -u
 client=$1 ssid=$2 conn=$3 pass=$4
@@ -407,13 +409,15 @@ if [ -z "$path" ] || [ -z "$before" ]; then
 	exit 97
 fi
 nmcli device wifi rescan ifname "$client" ssid "$ssid" >/dev/null 2>&1 || true
+left=60
 scanned=
-for _ in $(seq 60); do
+while [ "$left" -gt 0 ]; do
 	now=$(busctl get-property org.freedesktop.NetworkManager "$path" "$iface" LastScan 2>/dev/null)
 	if [ -n "$now" ] && [ "$now" != "$before" ]; then
 		scanned=1
 		break
 	fi
+	left=$(expr "$left" - 1)
 	sleep 1
 done
 if [ -z "$scanned" ]; then
@@ -424,8 +428,29 @@ if ! nmcli -t -f SSID device wifi list ifname "$client" --rescan no 2>/dev/null 
 	echo "` + eapSSIDMissing + ` $ssid on $client after a finished scan"
 	exit 97
 fi
+wpath=$(busctl call fi.w1.wpa_supplicant1 /fi/w1/wpa_supplicant1 fi.w1.wpa_supplicant1 GetInterface s "$client" 2>/dev/null |
+	sed -n 's/^o "\(.*\)"$/\1/p')
+idle=
+while true; do
+	scanning=
+	[ -n "$wpath" ] && scanning=$(busctl get-property fi.w1.wpa_supplicant1 "$wpath" fi.w1.wpa_supplicant1.Interface Scanning 2>/dev/null)
+	if [ "$scanning" = "b false" ]; then
+		idle=1
+		break
+	fi
+	[ "$left" -gt 0 ] || break
+	left=$(expr "$left" - 1)
+	sleep 1
+done
+if [ -z "$idle" ]; then
+	echo "` + eapScanBusy + ` $client within 60 s of the scan request: wpa_supplicant interface ${wpath:-unknown}, Scanning ${scanning:-unreadable}"
+	exit 97
+fi
 exec nmcli --wait 90 connection up "$conn" passwd-file "$pass"
 `
+
+// eapScanBusy starts eapConnectScript's line for a client radio that wpa_supplicant still reports scanning.
+const eapScanBusy = "paddock-gate: still scanning on"
 
 // eapNoScan starts eapConnectScript's line for a client radio whose scan did not finish.
 const eapNoScan = "paddock-gate: no finished scan on"
@@ -558,6 +583,10 @@ func (g *netGate) eapIdentity(t *testing.T, w *netWorld) {
 		if strings.Contains(out, eapNoScan) {
 			t.Fatalf("harness failure, not a product stop condition: no scan of client radio %s finished before the activation; "+
 				"the activation was not attempted: %v: %s\n%s", client, err, out, diag())
+		}
+		if strings.Contains(out, eapScanBusy) {
+			t.Fatalf("harness failure, not a product stop condition: wpa_supplicant still scans on client radio %s 60 s after the "+
+				"scan request; the activation was not attempted: %v: %s\n%s", client, err, out, diag())
 		}
 		if strings.Contains(out, eapSSIDMissing) {
 			t.Fatalf("harness failure, not a product stop condition: client radio %s does not see %s after a finished scan before "+

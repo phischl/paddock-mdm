@@ -732,7 +732,7 @@ func TestImmediateRotationReturnUnit(t *testing.T) {
 // netGateBaseTools are the commands of the gate's scripts that the desktop-minimal installs of Ubuntu 24.04 and 26.04
 // ship, with their package (audit of PDK-1467; shell builtins under "bash").
 var netGateBaseTools = map[string]string{
-	"apt-get": "apt", "break": "bash", "busctl": "systemd", "cat": "coreutils", "command": "bash", "echo": "bash", "exec": "bash", "exit": "bash", "grep": "grep",
+	"apt-get": "apt", "break": "bash", "busctl": "systemd", "cat": "coreutils", "command": "bash", "echo": "bash", "exec": "bash", "exit": "bash", "expr": "coreutils", "grep": "grep",
 	"head": "coreutils", "install": "coreutils", "ip": "iproute2", "iptables": "iptables", "journalctl": "systemd", "kill": "bash",
 	"ls": "coreutils", "mkdir": "coreutils", "modprobe": "kmod", "mv": "coreutils", "nmcli": "network-manager",
 	"pgrep": "procps", "printf": "bash", "rm": "coreutils", "sed": "sed", "seq": "coreutils", "set": "bash", "sleep": "coreutils",
@@ -875,8 +875,9 @@ func TestEAPFailureDiagUnit(t *testing.T) {
 }
 
 // TestEAPConnectScriptUnit: the EAP case's activation (PDK-1469 rounds 1 and 2) reads the client's LastScan, asks for
-// a scan for the SSID, waits up to 60 s until LastScan changes, requires the SSID in the client's scan list and then
-// activates once with nmcli's exit code; without a finished scan or without the SSID it says so and never activates.
+// a scan for the SSID, waits until LastScan changes, requires the SSID in the client's scan list, waits until
+// wpa_supplicant reports Scanning false (both waits share 60 s) and then activates once with nmcli's exit code; without
+// a finished scan, the SSID or an idle radio it says so and never activates.
 func TestEAPConnectScriptUnit(t *testing.T) {
 	path := stubBin(t, map[string]string{
 		"sleep": "#!/bin/sh\nexit 0\n",
@@ -894,6 +895,17 @@ esac
 exit 0
 `,
 		"busctl": `#!/bin/sh
+case "$*" in
+"call fi.w1.wpa_supplicant1 /fi/w1/wpa_supplicant1 fi.w1.wpa_supplicant1 GetInterface s wlan1")
+	echo "wpaiface" >>"$STUB/trace"
+	[ -n "$WPA_PATH" ] || exit 1
+	echo "o \"$WPA_PATH\""; exit 0 ;;
+"get-property fi.w1.wpa_supplicant1 /fi/w1/wpa_supplicant1/Interfaces/3 fi.w1.wpa_supplicant1.Interface Scanning")
+	n=$(($(cat "$STUB/scans" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB/scans"
+	echo "scanning" >>"$STUB/trace"
+	if [ "$n" -gt "$SCANNING_READS" ]; then echo "b false"; else echo "b true"; fi
+	exit 0 ;;
+esac
 [ "$*" = "get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager/Devices/7 org.freedesktop.NetworkManager.Device.Wireless LastScan" ] || {
 	echo "busctl: unexpected $*" >&2; exit 2; }
 echo "lastscan" >>"$STUB/trace"
@@ -911,7 +923,8 @@ echo "x 1000"
 		cmd := exec.Command("bash", "-s", "--", "wlan1", "paddock-gate-unit", "paddock-x-eap", "/root/eap.pass")
 		cmd.Stdin = strings.NewReader(eapConnectScript)
 		cmd.Env = append(os.Environ(), "PATH="+path, "STUB="+stub, "DBUS_PATH=/org/freedesktop/NetworkManager/Devices/7",
-			"LASTSCAN_UNREADABLE=", "SCAN_DONE_AT=1", "SSID_SEEN=1", "UP_EXIT=0")
+			"LASTSCAN_UNREADABLE=", "SCAN_DONE_AT=1", "SSID_SEEN=1", "UP_EXIT=0", "WPA_PATH=/fi/w1/wpa_supplicant1/Interfaces/3",
+			"SCANNING_READS=0")
 		cmd.Env = append(cmd.Env, env...)
 		out, err := cmd.CombinedOutput()
 		tr, _ := os.ReadFile(filepath.Join(stub, "trace"))
@@ -929,7 +942,7 @@ echo "x 1000"
 		if err != nil {
 			t.Fatalf("exit %v: %s", err, out)
 		}
-		want := []string{"path", "lastscan", "rescan", "lastscan", "lastscan", "lastscan", "list", "up"}
+		want := []string{"path", "lastscan", "rescan", "lastscan", "lastscan", "lastscan", "list", "wpaiface", "scanning", "up"}
 		if !slices.Equal(trace, want) {
 			t.Errorf("trace %q, want %q", trace, want)
 		}
@@ -940,7 +953,7 @@ echo "x 1000"
 		if !errors.As(err, &exit) || exit.ExitCode() != 4 || strings.Contains(out, "paddock-gate:") {
 			t.Fatalf("exit %v, output %q; want nmcli's exit code 4 and no line of the script", err, out)
 		}
-		if want := []string{"path", "lastscan", "rescan", "lastscan", "list", "up"}; !slices.Equal(trace, want) {
+		if want := []string{"path", "lastscan", "rescan", "lastscan", "list", "wpaiface", "scanning", "up"}; !slices.Equal(trace, want) {
 			t.Errorf("trace %q, want %q: one activation, never repeated", trace, want)
 		}
 	})
@@ -949,6 +962,39 @@ echo "x 1000"
 		refused(t, out, err, eapNoScan+" wlan1 within 60 s")
 		if n := strings.Count(strings.Join(trace, "\n"), "lastscan"); n != 61 || slices.Contains(trace, "list") || slices.Contains(trace, "up") {
 			t.Errorf("trace %q: want the first read and 60 polls of LastScan, no scan list and no activation", trace)
+		}
+	})
+	t.Run("waits until wpa_supplicant stops scanning", func(t *testing.T) {
+		out, trace, err := run(t, "SCANNING_READS=2")
+		if err != nil {
+			t.Fatalf("exit %v: %s", err, out)
+		}
+		want := []string{"path", "lastscan", "rescan", "lastscan", "list", "wpaiface", "scanning", "scanning", "scanning", "up"}
+		if !slices.Equal(trace, want) {
+			t.Errorf("trace %q, want %q", trace, want)
+		}
+	})
+	scanningReads := func(trace []string) int { return strings.Count(strings.Join(trace, "\n"), "scanning") }
+	t.Run("still scanning", func(t *testing.T) {
+		out, trace, err := run(t, "SCANNING_READS=999")
+		refused(t, out, err, eapScanBusy+" wlan1 within 60 s of the scan request: wpa_supplicant interface "+
+			"/fi/w1/wpa_supplicant1/Interfaces/3, Scanning b true")
+		if n := scanningReads(trace); n != 61 || slices.Contains(trace, "up") {
+			t.Errorf("trace %q: want 61 reads of Scanning and no activation", trace)
+		}
+	})
+	t.Run("one 60 s budget for both waits", func(t *testing.T) {
+		out, trace, err := run(t, "SCAN_DONE_AT=41", "SCANNING_READS=999")
+		refused(t, out, err, eapScanBusy+" wlan1")
+		if n := scanningReads(trace); n != 21 || slices.Contains(trace, "up") {
+			t.Errorf("trace %q: want 21 reads of Scanning after 40 s waiting for LastScan, and no activation", trace)
+		}
+	})
+	t.Run("no wpa_supplicant interface", func(t *testing.T) {
+		out, trace, err := run(t, "WPA_PATH=")
+		refused(t, out, err, eapScanBusy+" wlan1 within 60 s of the scan request: wpa_supplicant interface unknown, Scanning unreadable")
+		if slices.Contains(trace, "scanning") || slices.Contains(trace, "up") {
+			t.Errorf("trace %q: want no read of Scanning and no activation", trace)
 		}
 	})
 	t.Run("SSID missing after the scan", func(t *testing.T) {
