@@ -959,9 +959,9 @@ func TestHoldsKeyUnit(t *testing.T) {
 		}
 		return f
 	}
-	key := write("private.key", "c2VjcmV0LWtleQ==\n")
-	with := write("with key.yaml", "wireguard:\n  private-key: c2VjcmV0LWtleQ==\n")
-	without := write("without.yaml", "wireguard:\n  private-key: b3RoZXI=\n")
+	key := write("private.key", "device-key-marker-1\n")
+	with := write("with key.yaml", "wireguard:\n  private-key: device-key-marker-1\n")
+	without := write("without.yaml", "wireguard:\n  private-key: other-key-marker\n")
 	for name, c := range map[string]struct{ key, file, want string }{
 		"key in the file":    {key, with, "yes"},
 		"other key":          {key, without, "no"},
