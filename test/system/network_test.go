@@ -541,12 +541,13 @@ func (g *netGate) eapIdentity(t *testing.T, w *netWorld) {
 	// Debug output only feeds the failure dump, so a refusal must not fail the case.
 	if out, err := g.SSH(t.Context(), nil, "sudo sh -c "+shellQuote(wpaDebugLevel("debug"))); err != nil {
 		t.Logf("%s: wpa_supplicant's debug level stays unchanged: %v: %s", g.Name, err, out)
+	} else {
+		t.Cleanup(func() {
+			if out, err := g.SSH(context.Background(), nil, "sudo sh -c "+shellQuote(wpaDebugLevel("info"))); err != nil {
+				t.Errorf("%s: wpa_supplicant's debug level back to info: %v: %s", g.Name, err, out)
+			}
+		})
 	}
-	t.Cleanup(func() {
-		if out, err := g.SSH(context.Background(), nil, "sudo sh -c "+shellQuote(wpaDebugLevel("info"))); err != nil {
-			t.Errorf("%s: wpa_supplicant's debug level back to info: %v: %s", g.Name, err, out)
-		}
-	})
 	upAt := g.vmNow(t)
 	if out, err := g.SSH(t.Context(), []byte(eapConnectScript), "sudo bash -s -- "+shellQuote(client)+" "+shellQuote(w.eapSSID)+" "+
 		shellQuote(conn)+" "+shellQuote(dir+"/eap.pass")); err != nil {
@@ -554,7 +555,11 @@ func (g *netGate) eapIdentity(t *testing.T, w *netWorld) {
 			d, _ := g.SSH(context.Background(), nil, "sudo sh -c "+shellQuote(eapFailureDiag(client, file, upAt)))
 			return d
 		}
-		if strings.Contains(out, eapSSIDMissing) || strings.Contains(out, eapNoScan) {
+		if strings.Contains(out, eapNoScan) {
+			t.Fatalf("harness failure, not a product stop condition: no scan of client radio %s finished before the activation; "+
+				"the activation was not attempted: %v: %s\n%s", client, err, out, diag())
+		}
+		if strings.Contains(out, eapSSIDMissing) {
 			t.Fatalf("harness failure, not a product stop condition: client radio %s does not see %s after a finished scan before "+
 				"the activation; the activation was not attempted: %v: %s\n%s", client, w.eapSSID, err, out, diag())
 		}
@@ -562,7 +567,7 @@ func (g *netGate) eapIdentity(t *testing.T, w *netWorld) {
 			" --no-pager -o cat | grep -E 'state change: .* -> failed|supplicant|ip-config' | tail -n 40 || true")
 		if activationSSIDNotFound(states, conn) {
 			label := "client radio found no BSS for the SSID"
-			if scanDumpHasSSID(g.MustRoot("iw dev "+shellQuote(client)+" scan dump 2>&1 || true"), w.eapSSID) {
+			if dump, derr := g.SSH(context.Background(), nil, "sudo iw dev "+shellQuote(client)+" scan dump"); derr == nil && scanDumpHasSSID(dump, w.eapSSID) {
 				label = "association did not start within NM's timeout (BSS visible)"
 			}
 			t.Fatalf("harness failure, not a product stop condition: %s; authentication never attempted: %s: %v: %s\n%s\n%s",
