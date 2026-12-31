@@ -414,17 +414,23 @@ func (l *Lab) addUser(t *testing.T, name, group string) *labUser {
 		t.Fatal(err)
 	}
 	u := &labUser{name: name, password: randomToken(t), key: key}
-	script := fmt.Sprintf(`from authentik.core.models import Group, User
+	script := addUserScript(name, u.password, group, key.CredentialID(), key.PublicKey())
+	l.akShell(t, script, "systest identity ok", u.password)
+	return u
+}
+
+// addUserScript is the ak-shell script of addUser. The password goes through PasswordDevice: User.set_password raises
+// since Authentik 2026.11 (PDK-1475).
+func addUserScript(name, password, group, credentialID, publicKey string) string {
+	return fmt.Sprintf(`from authentik.core.models import Group, User
 from authentik.stages.authenticator_webauthn.models import WebAuthnDevice
+from authentik.stages.password.models import PasswordDevice
 u, _ = User.objects.update_or_create(username=%q, defaults={"name": %q, "email": %q, "type": "internal", "is_active": True})
-u.set_password(%q)
-u.save()
+PasswordDevice.set_password(u, %q, signal=False)
 u.groups.add(Group.objects.get(name=%q))
 WebAuthnDevice.objects.update_or_create(credential_id=%q, defaults={"user": u, "name": "paddock-systest", "public_key": %q, "rp_id": %q, "confirmed": True})
 print("systest identity ok")
-`, name, name, name, u.password, group, key.CredentialID(), key.PublicKey(), labRPID)
-	l.akShell(t, script, "systest identity ok", u.password)
-	return u
+`, name, name, name, password, group, credentialID, publicKey, labRPID)
 }
 
 // randomToken is a random password of 32 letters and digits (no comma or whitespace: an SMB password travels in the
