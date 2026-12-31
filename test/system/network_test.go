@@ -328,10 +328,12 @@ func (g *netGate) identityQuery(t *testing.T, uuid string) (int, string) {
 // eapAPScript starts the EAP case's simulated access point on the first of two mac80211_hwsim radios and prints its
 // name. hostapd -B exits 1 without a word on standard error while NetworkManager still holds the radio, and can leave
 // it in type managed (PDK-1465, a13f windows 15 and 17): the script waits until NetworkManager reports the radio
-// unmanaged, keeps hostapd's output in $dir/hostapd.log, and starts hostapd up to three times until the radio is an
-// access point that sends the SSID. When it gives up it prints the log on standard error. A missing iw or hostapd
-// ends it at once with the tool's name: without iw the AP check fails three times as if hostapd never came up
-// (PDK-1467).
+// unmanaged. It repeats the request every second because on Ubuntu 26.04 a single request stayed without effect for
+// 30 s while the radio sat in disconnected (PDK-1469), and when the radio stays managed it prints NetworkManager's
+// GENERAL view of the radio and its journal lines for it. It keeps hostapd's output in $dir/hostapd.log and starts hostapd up
+// to three times until the radio is an access point that sends the SSID. When it gives up it prints the log on
+// standard error. A missing iw or hostapd ends it at once with the tool's name: without iw the AP check fails three
+// times as if hostapd never came up (PDK-1467).
 const eapAPScript = `set -eu
 for tool in iw hostapd; do
 	command -v "$tool" >/dev/null || { echo "$tool is not installed: the AptInstall of the gate lacks it" >&2; exit 1; }
@@ -346,15 +348,17 @@ for _ in $(seq 30); do
 	sleep 1
 done
 ap=$(ls /sys/class/net | grep '^wlan' | sort | head -n1)
-nmcli device set "$ap" managed no
 state=
 for _ in $(seq 30); do
+	nmcli device set "$ap" managed no || true
 	state=$(nmcli -g GENERAL.STATE device show "$ap" 2>/dev/null || true)
 	case $state in *unmanaged*) break ;; esac
 	sleep 1
 done
 case $state in *unmanaged*) ;; *)
-	echo "NetworkManager did not release $ap within 30 s: GENERAL.STATE $state" >&2
+	echo "NetworkManager did not release $ap within 30 s of requests every second: GENERAL.STATE $state" >&2
+	nmcli -f GENERAL device show "$ap" >&2 || true
+	journalctl -u NetworkManager -n 300 --no-pager -o cat 2>/dev/null | grep -F "($ap)" >&2 || true
 	exit 1 ;;
 esac
 { echo "interface=$ap"; cat "$dir/hostapd.conf.in"; } >"$dir/hostapd.conf"
@@ -384,6 +388,53 @@ echo "hostapd did not bring up $ap as access point $ssid in 3 attempts; $log:" >
 cat "$log" >&2
 exit 1
 `
+
+// eapConnectScript activates the EAP case's connection on the client radio ($1 client radio, $2 SSID, $3 connection,
+// $4 password file). The SSID check of the case's setup lies minutes before the activation, and NetworkManager's own
+// scan for the activation gave up after 15 s with ssid-not-found on Ubuntu 26.04 (PDK-1469): the script first asks
+// for a scan for the SSID on the client radio and waits up to 60 s until the client's scan list holds it. Without the
+// SSID it prints eapSSIDMissing and exits 97 without activating; otherwise nmcli's activation runs once, with its own
+// exit code. The activation is never repeated: a second attempt would hide a failure (flake rule).
+const eapConnectScript = `set -u
+client=$1 ssid=$2 conn=$3 pass=$4
+nmcli device wifi rescan ifname "$client" ssid "$ssid" >/dev/null 2>&1 || true
+seen=
+for _ in $(seq 60); do
+	if nmcli -t -f SSID device wifi list ifname "$client" --rescan no 2>/dev/null | grep -qxF "$ssid"; then
+		seen=1
+		break
+	fi
+	sleep 1
+done
+if [ -z "$seen" ]; then
+	echo "` + eapSSIDMissing + ` $ssid on $client within 60 s of a scan for it"
+	exit 97
+fi
+exec nmcli --wait 90 connection up "$conn" passwd-file "$pass"
+`
+
+// eapSSIDMissing starts eapConnectScript's line for an SSID the client radio does not see.
+const eapSSIDMissing = "paddock-gate: no scan entry for"
+
+// renderingSecretLines matches the lines of a NetworkManager keyfile that carry a secret (the 802-1x passwords, a PSK,
+// WEP keys, a PIN), which the EAP case's failure dump leaves out.
+const renderingSecretLines = `^[a-z0-9-]*(password|psk|wep-key[0-9]|pin)[a-z0-9-]*=`
+
+// eapFailureDiag is the command that shows, for an EAP activation that found no access point, why (PDK-1469): the
+// regulatory domain, the radios, whether hostapd runs, the client's scan entries with frequency and age, the client's
+// scan list, NetworkManager's journal lines of the Wi-Fi devices and wpa_supplicant's journal since the VM time since,
+// and the connection's rendering file without its secret lines.
+func eapFailureDiag(client, rendering string, since int64) string {
+	at := strconv.FormatInt(since, 10)
+	c := shellQuote(client)
+	return "iw reg get; iw dev; echo \"hostapd: $(pgrep -x hostapd || echo not running)\"; " +
+		"echo " + shellQuote("scan entries of "+client+":") + "; iw dev " + c + " scan dump | grep -E '^BSS |freq:|SSID:|last seen'; " +
+		"nmcli -f SSID,BSSID,CHAN,SECURITY device wifi list ifname " + c + " --rescan no; " +
+		"echo 'NetworkManager, Wi-Fi devices:'; journalctl -u NetworkManager --since @" + at + " --no-pager -o cat | grep -F 'wlan'; " +
+		"echo 'wpa_supplicant:'; journalctl -u wpa_supplicant --since @" + at + " --no-pager -o cat; " +
+		"echo " + shellQuote("rendering "+rendering+" without secret lines:") + "; grep -vE " + shellQuote(renderingSecretLines) + " " +
+		shellQuote(rendering)
+}
 
 // eapIdentity is the case "EAP identity is the user's" of Amendment 2026-12-17 f (decisions 108 to 110), in the order
 // of 2026-12-18. Paddock's keyfile says method=auto and the simulated access point serves no DHCP and no router
@@ -465,10 +516,27 @@ func (g *netGate) eapIdentity(t *testing.T, w *netWorld) {
 			"(%s exists: %v, FILENAME %q); report to the architect", conn, netplanFile, g.exists(netplanFile), file)
 	}
 	// (ii) Connect from the netplan copy with another identity and the password in the file, then start the agent.
+	client := g.MustRoot("ls /sys/class/net | grep '^wlan' | grep -vxF " + shellQuote(ap) + " | sort | head -n1")
+	if client == "" {
+		t.Fatalf("harness failure, not a product stop condition: no client radio next to the access point %s", ap)
+	}
 	upAt := g.vmNow(t)
-	if out, err := g.SSH(t.Context(), nil, "sudo nmcli --wait 90 connection up "+conn+" passwd-file "+dir+"/eap.pass"); err != nil {
+	if out, err := g.SSH(t.Context(), []byte(eapConnectScript), "sudo bash -s -- "+shellQuote(client)+" "+shellQuote(w.eapSSID)+" "+
+		shellQuote(conn)+" "+shellQuote(dir+"/eap.pass")); err != nil {
+		diag := func() string {
+			d, _ := g.SSH(context.Background(), nil, "sudo sh -c "+shellQuote(eapFailureDiag(client, file, upAt)))
+			return d
+		}
+		if strings.Contains(out, eapSSIDMissing) {
+			t.Fatalf("harness failure, not a product stop condition: client radio %s does not see %s before the activation; "+
+				"the activation was not attempted: %v: %s\n%s", client, w.eapSSID, err, out, diag())
+		}
 		states := g.MustRoot("journalctl -u NetworkManager --since @" + strconv.FormatInt(upAt, 10) +
 			" --no-pager -o cat | grep -E 'state change: .* -> failed|supplicant|ip-config' | tail -n 40 || true")
+		if activationSSIDNotFound(states, conn) {
+			t.Fatalf("harness failure, not a product stop condition: client radio found no BSS for the SSID; authentication never "+
+				"attempted: %s: %v: %s\n%s\n%s", conn, err, out, states, diag())
+		}
 		if activationIPFailure(states, conn) {
 			t.Fatalf("harness failure, not a product stop condition: %s authenticated but its IP configuration failed: %v: %s\n%s",
 				conn, err, out, states)
@@ -659,6 +727,30 @@ func activationIPFailure(states, conn string) bool {
 		}
 	}
 	return false
+}
+
+// activationSSIDNotFound reports whether NetworkManager's device state lines show an activation that failed because
+// the client radio found no access point for the SSID before any authentication (PDK-1469): a Wi-Fi device or the
+// connection failed with reason ssid-not-found, and no supplicant line of a Wi-Fi device reached authenticating,
+// associating or a later state. Like activationIPFailure it reads only lines of a Wi-Fi device or naming the connection.
+func activationSSIDNotFound(states, conn string) bool {
+	notFound := false
+	for _, line := range strings.Split(states, "\n") {
+		if !strings.Contains(line, "device (wlan") && !strings.Contains(line, conn) {
+			continue
+		}
+		if strings.Contains(line, "-> failed") && strings.Contains(line, "reason 'ssid-not-found'") {
+			notFound = true
+		}
+		if _, to, ok := strings.Cut(line, "supplicant interface state: "); ok {
+			_, next, _ := strings.Cut(to, " -> ")
+			switch strings.TrimSpace(next) {
+			case "authenticating", "associating", "associated", "4way_handshake", "group_handshake", "completed":
+				return false
+			}
+		}
+	}
+	return notFound
 }
 
 // rotateUp requests a new key for the device while the profile's tunnel is up (plan M22 decision 99): without
