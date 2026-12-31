@@ -585,8 +585,8 @@ func (g *netGate) eapIdentity(t *testing.T, w *netWorld) {
 				"the activation was not attempted: %v: %s\n%s", client, err, out, diag())
 		}
 		if strings.Contains(out, eapScanBusy) {
-			t.Fatalf("harness failure, not a product stop condition: wpa_supplicant still scans on client radio %s 60 s after the "+
-				"scan request; the activation was not attempted: %v: %s\n%s", client, err, out, diag())
+			t.Fatalf("harness failure, not a product stop condition: wpa_supplicant does not report client radio %s idle 60 s after "+
+				"the scan request (still scanning or interface unknown); the activation was not attempted: %v: %s\n%s", client, err, out, diag())
 		}
 		if strings.Contains(out, eapSSIDMissing) {
 			t.Fatalf("harness failure, not a product stop condition: client radio %s does not see %s after a finished scan before "+
