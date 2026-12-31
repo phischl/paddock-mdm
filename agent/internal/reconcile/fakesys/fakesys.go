@@ -38,6 +38,20 @@ type Unit struct {
 	Failed bool
 	// Restarting is a crash loop: systemd waits to restart the unit (ActiveState activating, SubState auto-restart).
 	Restarting bool
+	// Invocation, NRestarts, InactiveEnter and ActiveEnter are the run systemctl show reports; an empty Invocation
+	// reports none. With an Invocation, a start or restart gives the unit a new one.
+	Invocation                 string
+	NRestarts                  int
+	InactiveEnter, ActiveEnter time.Time
+	// MainPID and ExecStart (a binary path) are the process systemctl show reports with a run.
+	MainPID   int
+	ExecStart string
+}
+
+// Cycle stops and starts u as systemd would: a new invocation that entered inactive at stopped and active at started.
+func (u *Unit) Cycle(stopped, started time.Time) {
+	u.Invocation += "+"
+	u.InactiveEnter, u.ActiveEnter, u.Active = stopped, started, true
 }
 
 // System is the fake. Fields may be changed between calls (not concurrently).
@@ -120,7 +134,27 @@ type System struct {
 	FailWrite string
 	// FailWriteErr replaces the errno of the FailWrite failure (default EROFS).
 	FailWriteErr syscall.Errno
-	failWrites   int
+	// FailRemove is a path whose Remove fails with EBUSY.
+	FailRemove string
+	failWrites int
+
+	// Reads records the path of every ReadFile call.
+	Reads []string
+	// PrivateDirs are the directories WritePrivateFile created, with their mode (0700).
+	PrivateDirs map[string]fs.FileMode
+	// ActiveConnections are the UUIDs of the NetworkManager connections that are active; `nmcli connection down uuid
+	// <uuid>` removes one, `nmcli --wait 30 connection up uuid <uuid>` adds one. FailCmd "nmcli connection reload"
+	// fails that call.
+	ActiveConnections []string
+	// Connections names the connections by UUID as `-t -f NAME,UUID,TYPE connection show --active` prints them
+	// ("<name>:<type>"); an active connection without an entry is printed as "other:<uuid>:ethernet".
+	Connections map[string]string
+	// Timestamps answers `nmcli -g connection.timestamp connection show uuid <uuid>` by UUID; "fail" exits 10, a
+	// missing entry prints nothing.
+	Timestamps map[string]string
+	// NmcliHook, when set, is called by Nmcli with the command line after the call, with the lock held: it may change
+	// ActiveConnections but must not call methods of System.
+	NmcliHook func(cmd string)
 }
 
 // OutputReply is a scripted Output answer: Data with Exit (non-zero: a *reconcile.ExitError), or Err.
@@ -184,6 +218,7 @@ func (i info) Sys() any           { return i.f }
 func (s *System) ReadFile(path string) ([]byte, fs.FileInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.Reads = append(s.Reads, path)
 	f, ok := s.Files[path]
 	if !ok {
 		return nil, nil, fs.ErrNotExist
@@ -222,6 +257,9 @@ func (s *System) Remove(path string) error {
 	defer s.mu.Unlock()
 	if _, ok := s.Files[path]; !ok {
 		return fs.ErrNotExist
+	}
+	if path == s.FailRemove {
+		return &fs.PathError{Op: "remove", Path: path, Err: syscall.EBUSY}
 	}
 	s.Calls = append(s.Calls, "remove "+path)
 	delete(s.Files, path)
@@ -263,7 +301,7 @@ func (s *System) Owner(fi fs.FileInfo) (int, int) {
 	return f.UID, f.GID
 }
 
-// unitShow is the answer of `systemctl show -p LoadState -p ActiveState -p SubState` for u; nil is an unknown unit.
+// unitShow is the answer of `systemctl show` for u (the run only with an Invocation); nil is an unknown unit.
 func unitShow(u *Unit) string {
 	load, active, sub := "loaded", "inactive", "dead"
 	switch {
@@ -279,10 +317,28 @@ func unitShow(u *Unit) string {
 	if u != nil && u.State == "masked" {
 		load = "masked"
 	}
-	return "LoadState=" + load + "\nActiveState=" + active + "\nSubState=" + sub + "\n"
+	out := "LoadState=" + load + "\nActiveState=" + active + "\nSubState=" + sub + "\n"
+	if u != nil && u.Invocation != "" {
+		out += fmt.Sprintf("InvocationID=%s\nNRestarts=%d\nInactiveEnterTimestamp=%s\nActiveEnterTimestamp=%s\n",
+			u.Invocation, u.NRestarts, showTime(u.InactiveEnter), showTime(u.ActiveEnter))
+		out += fmt.Sprintf("MainPID=%d\n", u.MainPID)
+		if u.ExecStart != "" {
+			out += "ExecStart={ path=" + u.ExecStart + " ; argv[]=" + u.ExecStart + " ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n"
+		}
+	}
+	return out
 }
 
-// Systemctl implements reconcile.System for is-enabled, is-active, enable, disable, start and stop.
+// showTime is a timestamp of `systemctl show --timestamp=unix`; zero is empty.
+func showTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return fmt.Sprintf("@%d", t.Unix())
+}
+
+// Systemctl implements reconcile.System for is-enabled, is-active, enable, disable, start, stop, reload and
+// try-restart.
 func (s *System) Systemctl(_ context.Context, args ...string) (string, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -343,10 +399,27 @@ func (s *System) Systemctl(_ context.Context, args ...string) (string, int, erro
 	case "disable":
 		u.State = "disabled"
 	case "start", "restart":
+		if u.Invocation != "" && (verb == "restart" || !u.Active) {
+			now := time.Now()
+			if u.Active {
+				u.InactiveEnter = now
+			}
+			u.Invocation += "+"
+			u.ActiveEnter = now
+		}
 		u.Active = true
 	case "stop":
+		if u.Invocation != "" && u.Active {
+			u.InactiveEnter = time.Now()
+		}
 		u.Active = false
-	case "reset-failed":
+	case "try-restart":
+		if u.Invocation != "" && u.Active {
+			now := time.Now()
+			u.Invocation += "+"
+			u.InactiveEnter, u.ActiveEnter = now, now
+		}
+	case "reset-failed", "reload":
 	default:
 		return "", 1, fmt.Errorf("fake systemctl: unsupported %v", args)
 	}
@@ -748,7 +821,86 @@ func (s *System) Dconf(_ context.Context, args ...string) (string, int, error) {
 	if cmd == s.FailCmd {
 		return "error\n", 1, nil
 	}
+	if cmd == "dconf update" {
+		for _, db := range []string{"/etc/dconf/db/local", "/etc/dconf/db/gdm"} {
+			s.Files[db] = &File{Data: []byte("compiled"), Mode: 0o644, ModTime: time.Now()}
+		}
+	}
 	return "", 0, nil
+}
+
+// UpdateCACertificates implements reconcile.System: the call is logged; FailCmd "update-ca-certificates" makes it
+// fail.
+func (s *System) UpdateCACertificates(context.Context) (string, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Calls = append(s.Calls, "update-ca-certificates")
+	if s.FailCmd == "update-ca-certificates" {
+		return "error\n", 1, nil
+	}
+	return "", 0, nil
+}
+
+// Nmcli implements reconcile.System: every call is logged ("nmcli <args>"); `-t -f UUID connection show --active`
+// lists ActiveConnections, `connection down uuid <uuid>` removes one, `--wait 30 connection up uuid <uuid>` adds one;
+// FailCmd makes a call fail.
+func (s *System) Nmcli(_ context.Context, args ...string) (string, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cmd := "nmcli " + strings.Join(args, " ")
+	s.Calls = append(s.Calls, cmd)
+	if s.NmcliHook != nil {
+		defer s.NmcliHook(cmd)
+	}
+	if cmd == s.FailCmd {
+		return "Error: failed\n", 1, nil
+	}
+	switch {
+	case cmd == "nmcli -t -f UUID connection show --active":
+		var out strings.Builder
+		for _, u := range s.ActiveConnections {
+			out.WriteString(u + "\n")
+		}
+		return out.String(), 0, nil
+	case len(args) == 6 && args[0] == "-g" && args[1] == "connection.timestamp" && args[4] == "uuid":
+		if s.Timestamps[args[5]] == "fail" {
+			return "Error: no such connection\n", 10, nil
+		}
+		if v, ok := s.Timestamps[args[5]]; ok {
+			return v + "\n", 0, nil
+		}
+		return "", 0, nil
+	case cmd == "nmcli -t -f NAME,UUID,TYPE connection show --active":
+		var out strings.Builder
+		for _, u := range s.ActiveConnections {
+			name, typ, ok := strings.Cut(s.Connections[u], ":")
+			if !ok {
+				name, typ = "other", "ethernet"
+			}
+			out.WriteString(name + ":" + u + ":" + typ + "\n")
+		}
+		return out.String(), 0, nil
+	case len(args) == 4 && args[0] == "connection" && args[1] == "down" && args[2] == "uuid":
+		s.ActiveConnections = slices.DeleteFunc(s.ActiveConnections, func(u string) bool { return u == args[3] })
+	case len(args) == 6 && args[2] == "connection" && args[3] == "up" && args[4] == "uuid" && !slices.Contains(s.ActiveConnections, args[5]):
+		s.ActiveConnections = append(s.ActiveConnections, args[5])
+	}
+	return "", 0, nil
+}
+
+// WritePrivateFile implements reconcile.System: a WriteFileAtomic with mode 0600 and owner root; the missing parent
+// directory is recorded in PrivateDirs with mode 0700.
+func (s *System) WritePrivateFile(path string, data []byte) error {
+	s.mu.Lock()
+	dir := filepath.Dir(path)
+	if s.PrivateDirs == nil {
+		s.PrivateDirs = map[string]fs.FileMode{}
+	}
+	if _, ok := s.PrivateDirs[dir]; !ok {
+		s.PrivateDirs[dir] = 0o700
+	}
+	s.mu.Unlock()
+	return s.WriteFileAtomic(path, data, 0o600, 0, 0)
 }
 
 // Gpasswd implements reconcile.System for -d <user> <group> (Members); FailCmd makes it fail.

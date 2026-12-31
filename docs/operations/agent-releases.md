@@ -28,8 +28,16 @@ as the offline backup copy (see `openbao.md` for the custodian procedure; it ser
 fleetd), and publish only the public key:
 
 ```sh
-minisign -G -p paddock-release.pub -s paddock-release.key   # offline; choose a strong passphrase
+minisign -G -E -p paddock-release.pub -s paddock-release.key   # offline; strong passphrase; -E = Ed25519 (Go tool)
 ```
+
+The key must be an Ed25519 key: the agent accepts signature files of at most 4 KiB (ADR 0043 decision 5). The Go
+minisign command from version 0.4.0 creates post-quantum SLH-DSA keys by default, whose signatures are about 8 KB,
+so the command above passes `-E`. The reference (C) minisign creates Ed25519 keys and needs no `-E`.
+
+Troubleshooting: an import or upload refused with "only Ed25519 minisign keys are supported" means the `.minisig` is
+larger than 4 KiB or was made with an SLH-DSA key. Create a new Ed25519 key (`minisign -G -E`), sign again and replace
+the key in the release workflow.
 
 Then give the key to the release workflow (once, and again after a rotation):
 
@@ -216,7 +224,7 @@ A tag `v<version>` runs the release workflow (`.github/workflows/release.yml`, p
 decision 23). Its build job calls, in this order:
 
 1. `make release-images RELEASE_VERSION=<version> PUSH=1`: builds `ghcr.io/phischl/paddock-server`,
-   `paddock-compiler` and `paddock-pgbackrest` with `docker buildx` for `linux/amd64` and `linux/arm64` as one
+   `paddock-compiler`, `paddock-pgbackrest` and `paddock-pg-upgrade` with `docker buildx` for `linux/amd64` and `linux/arm64` as one
    multi-platform index each, with the OCI labels of the release (source, URL, documentation, title, description,
    version, revision, created, license, vendor, `io.paddock.channel`), pushes them and records the index and platform
    digests in `images.txt`.
@@ -224,7 +232,7 @@ decision 23). Its build job calls, in this order:
    Debian packages and the agent binaries for amd64 and arm64 with the production public key compiled into
    `paddock-supervisor`. It refuses the development keys, `TAGS` and `REVOKE_TAGS`.
 3. `make release-sbom`: one SPDX SBOM per image and platform with `syft`, read from the registry.
-4. `make release-bundle`: the operator bundle `paddock-deploy-<version>.tar.gz`, which references the three images
+4. `make release-bundle`: the operator bundle `paddock-deploy-<version>.tar.gz`, which references the four images
    by tag and index digest (`docs/operations/install.md`).
 5. `make release-sums`: `SHA256SUMS` over every release file.
 6. `make release-sign`: signs each image index recursively (index and platform manifests) with `cosign` keyless (the
@@ -300,7 +308,7 @@ cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json … (same identi
 
 ### Edge channel
 
-Every green commit on `main` publishes the three images with the tags `edge` and `edge-<yyyymmdd>-<sha7>` (never
+Every green commit on `main` publishes the four images with the tags `edge` and `edge-<yyyymmdd>-<sha7>` (never
 `latest` or a version tag; edge job of `.github/workflows/ci.yml`), signed and attested the same way, and a bundle
 `paddock-deploy-edge-<yyyymmdd>-<sha7>.tar.gz` as the workflow artifact `paddock-deploy-edge` (30 days). Edge builds
 are unsupported and never for production. Verify them with the identity

@@ -21,7 +21,7 @@
 #             installation into a kept repository); run once by the operator (docs/operations/upgrade.md)
 #
 # One container per database (stanza): pgBackRest requires the data directory at the path the server reports
-# (/var/lib/postgresql/18/docker). PostgreSQL runs in its own image without pgBackRest, so its archive_command copies each
+# (/var/lib/postgresql/<major>/docker). PostgreSQL runs in its own image without pgBackRest, so its archive_command copies each
 # WAL file into the spool volume (/pgbackrest-spool/<stanza>) and this container pushes it.
 #
 # The repository is the local posix directory PADDOCK_BACKUP_REPO_DIR (default /backup-repo, the volume backup-repo);
@@ -33,10 +33,19 @@
 # `last-full-start`, `last-error` and `verify-ok` (Unix seconds, read by the backup role) and `repo-path`.
 #
 # Settings: PADDOCK_BACKUP_STANZA (paddock or authentik), PADDOCK_BACKUP_PG_USER (the superuser that connects over
-# the socket, default postgres), PADDOCK_BACKUP_REPO_DIR, PADDOCK_BACKUP_RUNTIME_DIR.
+# the socket, default postgres), PADDOCK_BACKUP_REPO_DIR, PADDOCK_BACKUP_RUNTIME_DIR; the major of the stanza's
+# cluster: AUTHENTIK_PG_MAJOR for authentik, PADDOCK_PG_MAJOR for every other stanza (compose.backup.yaml passes both).
 set -euo pipefail
 
 STANZA="${PADDOCK_BACKUP_STANZA:?PADDOCK_BACKUP_STANZA is not set}"
+# The two clusters may run different majors (ADR 0064 amendment 2026-12-10 point 5), so the data directory is derived
+# per stanza (plan M23 decision 3); a wrong guess would back up or restore into a path no server uses.
+if [[ "$STANZA" == authentik ]]; then
+  PG_MAJOR="${AUTHENTIK_PG_MAJOR:?AUTHENTIK_PG_MAJOR is not set}"
+else
+  PG_MAJOR="${PADDOCK_PG_MAJOR:?PADDOCK_PG_MAJOR is not set}"
+fi
+[[ "$PG_MAJOR" =~ ^[0-9]+$ ]] || { echo "pgbackrest: the PostgreSQL major of stanza $STANZA is '$PG_MAJOR', not a number" >&2; exit 2; }
 SPOOL="/pgbackrest-spool/$STANZA"
 STATE=/var/lib/pgbackrest
 REPO="${PADDOCK_BACKUP_REPO_DIR:-/backup-repo}"
@@ -50,9 +59,9 @@ VERIFY_S="${PADDOCK_BACKUP_VERIFY_S:-900}"
 # Options as environment variables: no configuration file with the key on disk.
 export PGBACKREST_REPO1_TYPE=posix
 export PGBACKREST_REPO1_CIPHER_TYPE=aes-256-cbc
-# The 18 image keeps the cluster below the volume mount (/var/lib/postgresql/<major>/docker); pgBackRest needs the
-# path the server reports (plan M6d decision 4).
-export PGBACKREST_PG1_PATH=/var/lib/postgresql/18/docker
+# The image keeps the cluster below the volume mount (/var/lib/postgresql/<major>/docker); pgBackRest needs the path
+# the server reports (plan M6d decision 4).
+export PGBACKREST_PG1_PATH="/var/lib/postgresql/$PG_MAJOR/docker"
 export PGBACKREST_PG1_SOCKET_PATH=/var/run/postgresql
 export PGBACKREST_PG1_USER="${PADDOCK_BACKUP_PG_USER:-postgres}"
 export PGBACKREST_LOG_LEVEL_CONSOLE=info
@@ -100,12 +109,16 @@ require_runtime() {
 
 pgb() { pgbackrest --stanza="$STANZA" "$@"; }
 
+# Set by the pusher's TERM trap: push_spool ends after the file it is pushing.
+STOPPING=false
+
 # push_spool pushes the WAL files in name order; a failed push keeps the file for the next round.
 push_spool() {
   local f
   [[ -f "$STATE/stanza" && "$(cat "$STATE/repo-path" 2>/dev/null)" == "$REPO_PATH" ]] || return 0
   # shellcheck disable=SC2010 # WAL segment names are plain hex; a missing spool must list as empty, not fail
   for f in $(ls -1 "$SPOOL" 2>/dev/null | grep -v '^restore$' | sort); do
+    ! $STOPPING || return 0
     [[ -f "$SPOOL/$f" ]] || continue
     if pgb archive-push "$SPOOL/$f" >/dev/null; then
       rm -f "$SPOOL/$f"
@@ -119,15 +132,25 @@ push_spool() {
 # ensure_stanza creates the stanza once. A repository that holds the stanza for another cluster (other system
 # identifier or major) is refused, never upgraded here: on a rebuilt host the service would otherwise start backing up
 # the empty new cluster, and its newest set would be what a disaster restore brings back (plan M6d, amendment
-# 2026-10-30). The operator runs `stanza-upgrade` once when the bucket is kept on purpose.
+# 2026-10-30). The operator runs `stanza-upgrade` once when the bucket is kept on purpose. A stanza whose current
+# database is the previous major is this cluster before its major upgrade (pg_upgrade gives the cluster a new system
+# identifier): no refusal, but no backups either until the upgrade runs `stanza-upgrade` (plan M23 decision 3).
 ensure_stanza() {
   [[ -f "$STATE/stanza" ]] && return 0
-  local rc=0
+  local rc=0 repo_major
   pgb stanza-create || rc=$?
   if ((rc == 28)); then
-    echo "pgbackrest: the repository holds stanza $STANZA for another cluster; no backups. Restoring this host?" \
-      "Restore first (docs/operations/restore.md), never run stanza-upgrade. Only a fresh installation into a" \
-      "deliberately kept bucket runs stanza-upgrade once (docs/operations/upgrade.md)" >&2
+    repo_major="$(pgb info --output=json 2>/dev/null | grep -o '"version":"[0-9]*"' | tail -1 | cut -d'"' -f4 || true)"
+    if [[ "$repo_major" =~ ^[0-9]+$ ]] && ((repo_major + 1 == PG_MAJOR)); then
+      echo "pgbackrest: the repository holds stanza $STANZA for PostgreSQL $repo_major, the major before this" \
+        "cluster's $PG_MAJOR; no backups until stanza-upgrade runs, which the major upgrade does after the cluster's" \
+        "pg_upgrade (docs/operations/upgrade.md). Restoring a rebuilt host? Restore first" \
+        "(docs/operations/restore.md), never run stanza-upgrade" >&2
+    else
+      echo "pgbackrest: the repository holds stanza $STANZA for another cluster; no backups. Restoring this host?" \
+        "Restore first (docs/operations/restore.md), never run stanza-upgrade. Only a fresh installation into a" \
+        "deliberately kept bucket runs stanza-upgrade once (docs/operations/upgrade.md)" >&2
+    fi
   fi
   ((rc == 0)) && : >"$STATE/stanza"
 }
@@ -194,16 +217,21 @@ full_due() {
   if ((failed > last && now - failed < RETRY_S && req <= failed)); then
     return 1
   fi
+  REQUESTED=false
+  if ((req > start)); then REQUESTED=true; fi
   ((now - last >= FULL_INTERVAL_S || req > start))
 }
 
 # pusher keeps pushing the spool in the background: a backup waits for WAL segments that only the spool delivers.
 # A file pushed twice (by the service and a one-off backup) is accepted by pgBackRest with the same checksum.
+# On TERM it ends after the file it is pushing: bash runs the trap only once that archive-push returned, and a file
+# leaves the spool only after pgBackRest accepted it, so a stop never drops WAL (a file it kept is pushed again later).
 # shellcheck disable=SC2120 # $1 is optional and not passed by the callers
 pusher() {
-  while true; do
+  trap 'STOPPING=true' TERM
+  while ! $STOPPING; do
     if load_runtime "${1:-}" 2>/dev/null; then push_spool || true; fi
-    sleep 2
+    $STOPPING || { sleep 2 & wait $! || true; }
   done
 }
 
@@ -211,6 +239,15 @@ case "${1:-serve}" in
   serve)
     # shellcheck disable=SC2119 # pusher reads an optional $1; none is passed on purpose
     pusher &
+    pusher_pid=$!
+    # serve runs as PID 1, for which the kernel drops a signal without a handler: without this trap every stop waited
+    # out Docker's grace period and ended in SIGKILL (PDK-1414). Bash runs the trap only after the foreground command
+    # returned: the sleeps below run in the background, so a stop between rounds ends at once, while an in-flight
+    # backup or verify keeps running, the pusher still delivering the WAL it waits for, until that pgBackRest command
+    # ends or the grace period kills it. Both are safe: the kernel releases a killed pgBackRest's lock, and last-full is
+    # written only after the verify, so the next start takes a full again. The pusher stops after the file it is
+    # pushing; the spool keeps the rest.
+    trap 'kill -TERM "$pusher_pid" 2>/dev/null || true; wait "$pusher_pid" 2>/dev/null || true; exit 143' TERM INT
     waiting=false
     while true; do
       if ! load_runtime; then
@@ -218,7 +255,8 @@ case "${1:-serve}" in
           echo "$(date -u '+%F %T') INFO: waiting for the backup key; no backup of $STANZA until a key is confirmed"
           waiting=true
         fi
-        sleep 10
+        sleep 10 &
+        wait $!
         continue
       fi
       waiting=false
@@ -226,11 +264,12 @@ case "${1:-serve}" in
       if ensure_stanza; then
         if full_due; then
           # The operator's verify holds the lock for as long as it runs: the full waits for it instead of failing.
-          # The first full in a new path (a key rotation, switch_repo_path drops last-full) forces the checkpoint:
-          # the rotation must not wait up to checkpoint_timeout. Scheduled fulls keep the default (decisions-alpha9
-          # item 87).
+          # The first full in a new path (a key rotation, switch_repo_path drops last-full) and a full somebody
+          # requested (`backup now`, the pre-upgrade backup) force the checkpoint: an operator waiting for the result
+          # must not wait up to checkpoint_timeout. Scheduled fulls keep the default (decisions-alpha9 item 87,
+          # extended to requests by decisions-alpha13 M25).
           fast=()
-          [[ -e "$STATE/last-full" ]] || fast=(--start-fast)
+          if [[ ! -e "$STATE/last-full" ]] || $REQUESTED; then fast=(--start-fast); fi
           if [[ -e "$STANZA_LOCK" ]] && ! flock -n "$STANZA_LOCK" true; then
             :
           elif ! full_backup "${fast[@]}"; then
@@ -241,7 +280,8 @@ case "${1:-serve}" in
       else
         echo "pgbackrest: stanza $STANZA not ready; retrying" >&2
       fi
-      sleep 10
+      sleep 10 &
+      wait $!
     done
     ;;
   backup)
@@ -342,6 +382,9 @@ case "${1:-serve}" in
     if [[ -n "$at" ]]; then
       target=(--type=time "--target=$at" --target-action=promote)
     fi
+    # The image creates no major's directory (plan M23 decision 3): a fresh volume gets the one of this stanza's major
+    # here, owned by the postgres uid as the server's own initdb would leave it.
+    [[ -d "$PGBACKREST_PG1_PATH" ]] || install -d -m 700 "$PGBACKREST_PG1_PATH"
     # The restored cluster reads its WAL from the staged directory: PostgreSQL's image has no pgBackRest.
     out="$(pgb restore "${target[@]}" --recovery-option="restore_command=cp $restore_dir/%f %p" 2>&1)" || {
       echo "$out" >&2
@@ -373,8 +416,13 @@ case "${1:-serve}" in
     log=$((16#${start:8:8}))
     seg=$((16#${start:16:8}))
     n=0
-    # The newest segment the repository holds: staging must reach it, else recovery would end early without an error.
-    max="$(pgb info --output=json | grep -o '"max":"[0-9A-F]\{24\}"' | tail -1 | cut -d'"' -f4)"
+    # The newest segment the repository holds for the restored backup's cluster: staging must reach it, else recovery
+    # would end early without an error. Across a PostgreSQL major upgrade the stanza holds one archive per cluster
+    # (archive id <major>-<database id>, plan M23 decision 13) whose segment names overlap, so the backup's own one counts.
+    db="$(pgb info --set="$label" --output=json | sed 's/.*"backup":\[//' | grep -o '"database":{"id":[0-9]*' | head -1 |
+      grep -o '[0-9]*$' || true)"
+    [[ -n "$db" ]] || { echo "pgbackrest: cannot read the database of backup $label" >&2; exit 1; }
+    max="$(pgb info --output=json | grep -o "\"id\":\"[0-9]*-$db\",\"max\":\"[0-9A-F]\{24\}\"" | tail -1 | cut -d'"' -f8)"
     last=""
     while true; do
       name="$(printf '%s%08X%08X' "$tli" "$log" "$seg")"

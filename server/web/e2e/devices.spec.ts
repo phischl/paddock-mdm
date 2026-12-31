@@ -115,7 +115,7 @@ test('organization admin enrolls, configures and retires a device', async ({ pag
   await fileDialog.getByRole('combobox', { name: 'Applies to' }).fill(groupName)
   await page.getByRole('option', { name: groupName }).click()
   await fileDialog.getByLabel('Path').fill(path)
-  await fileDialog.getByLabel('Content').fill('managed by the e2e test\n')
+  await fileDialog.getByLabel('Content', { exact: true }).fill('managed by the e2e test\n')
   await expectAccessible(page)
   await fileDialog.getByRole('button', { name: 'Create' }).click()
   await expect(fileDialog).toBeHidden()

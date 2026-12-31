@@ -200,7 +200,7 @@ mapfile -t order <"$work/order"
 for s in "${sections[@]}"; do
   name="$(title "$s")"
   [[ -n "${has_fragments[$name]-}" ]] || continue
-  printf '%s\n' "${order[@]}" | grep -qx -- "$name" && continue
+  grep -qx -- "$name" < <(printf '%s\n' "${order[@]}") && continue
   r="$(rank "$name")"
   placed=()
   inserted=""

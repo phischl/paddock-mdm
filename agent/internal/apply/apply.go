@@ -1,9 +1,11 @@
 // Package apply applies a verified bundle to the device (plan M2b decisions 9 and 10, M3b decision 6): resources in
-// the order hostname (the bundle's hostname section, plan M8h decision 14) → time → file → systemd_unit → updates
+// the order hostname (the bundle's hostname section, plan M8h decision 14) → time → file → network (the bundle's
+// network section, plan M22 decision 31) → systemd_unit → updates
 // (the bundle's updates section, plan M5b decision 5) → software (the bundle's software section, plan M13a decision
 // 26) → login → sudo,
 // then the inventory section (plan M5a decision 5) and the watch section (plan M9 decision 40), each independently (an
-// error does not stop the others), then the removal of files that left the bundle.
+// error does not stop the others). Right after the file resources, files that left the bundle are removed and the
+// triggers of the changed and removed files run (plan M22 decision 10).
 package apply
 
 import (
@@ -13,6 +15,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile"
 	"github.com/phischl/paddock-mdm/pkg/bundle"
@@ -26,7 +29,7 @@ var SchemaVersions = []int{bundle.SchemaVersion, bundle.SchemaVersion2}
 // order is the apply order of resource types: units may depend on files; sudo rights follow the login component
 // that resolves their users. The updates, software and hostname sections take the places of their types
 // (bundle.TypeUpdates, …); the hostname comes first so that everything after it runs under the device's name.
-var order = []string{bundle.TypeHostname, bundle.TypeTime, bundle.TypeFile, bundle.TypeSystemdUnit, bundle.TypeUpdates, bundle.TypeSoftware,
+var order = []string{bundle.TypeHostname, bundle.TypeTime, bundle.TypeFile, reconcile.NetworkID, bundle.TypeSystemdUnit, bundle.TypeUpdates, bundle.TypeSoftware, bundle.TypeDesktop,
 	bundle.TypeLogin, bundle.TypeSudo}
 
 // ResourceError is one entry of Report.Errors.
@@ -68,11 +71,15 @@ type Applier struct {
 	recs      map[string]reconcile.Reconciler
 	updates   *reconcile.Updates
 	software  *reconcile.Software
+	desktop   *reconcile.Desktop
+	network   *reconcile.Network
 	file      *reconcile.File
 	login     *reconcile.Login
 	inventory *reconcile.Inventory
 	watch     *reconcile.Watch
 	hostname  reconcile.HostnameState
+	actions   *reconcile.UnitActions
+	now       func() time.Time
 }
 
 // WithInventory adds the reconciler of the bundle's inventory section; without it the section is ignored.
@@ -88,6 +95,13 @@ func (a *Applier) WithSoftware(s *reconcile.Software) *Applier {
 	return a
 }
 
+// WithNetwork sets the reconciler of the bundle's network section; without it the applier uses one without the
+// device's encryption key, which holds every profile that needs a secret.
+func (a *Applier) WithNetwork(n *reconcile.Network) *Applier {
+	a.network = n
+	return a
+}
+
 // WithWatch adds the reconciler of the bundle's watch section; without it the section is ignored.
 func (a *Applier) WithWatch(w *reconcile.Watch) *Applier {
 	a.watch = w
@@ -98,6 +112,20 @@ func (a *Applier) WithWatch(w *reconcile.Watch) *Applier {
 // stop by someone else.
 func (a *Applier) WithNSSShield(s *reconcile.NSSShield) *Applier {
 	a.login.Shield = s
+	return a
+}
+
+// WithUnitActions records the applier's own unit restarts (restart_unit triggers) and the login reconciler's in u, and
+// lets the login reconciler tell them from a stop/start cycle of himmelblaud (PDK-1400).
+func (a *Applier) WithUnitActions(u *reconcile.UnitActions) *Applier {
+	a.actions = u
+	a.login.Actions = u
+	return a
+}
+
+// WithLoginRuns keeps the login reconciler's reference run of himmelblaud in r across agent restarts (PDK-1400).
+func (a *Applier) WithLoginRuns(r *reconcile.UnitRuns) *Applier {
+	a.login.Runs = r
 	return a
 }
 
@@ -132,11 +160,14 @@ func New(sys reconcile.System, managed *reconcile.Managed, events *reconcile.Eve
 	file := &reconcile.File{Sys: sys, Managed: managed}
 	login := &reconcile.Login{Sys: sys, Events: events}
 	return &Applier{
+		now:      time.Now,
 		sys:      sys,
 		file:     file,
 		login:    login,
 		updates:  &reconcile.Updates{Sys: sys, Events: events},
 		software: &reconcile.Software{Sys: sys, Events: events},
+		desktop:  &reconcile.Desktop{Sys: sys},
+		network:  &reconcile.Network{Sys: sys},
 		recs: map[string]reconcile.Reconciler{
 			bundle.TypeFile: file, bundle.TypeSystemdUnit: &reconcile.Unit{Sys: sys}, bundle.TypeTime: &reconcile.Time{Sys: sys},
 			bundle.TypeLogin: login, bundle.TypeSudo: &reconcile.Sudo{Sys: sys, Events: events},
@@ -158,6 +189,18 @@ func (a *Applier) sorted(b *bundle.Bundle, keep func(bundle.Resource) bool) []bu
 		}
 		if typ == bundle.TypeSoftware {
 			if r, ok := a.softwareResource(b); ok && keep(r) {
+				out = append(out, r)
+			}
+			continue
+		}
+		if typ == reconcile.NetworkID {
+			if r, ok := a.networkResource(b); ok && keep(r) {
+				out = append(out, r)
+			}
+			continue
+		}
+		if typ == bundle.TypeDesktop {
+			if r, ok := a.desktopResource(b); ok && keep(r) {
 				out = append(out, r)
 			}
 			continue
@@ -209,6 +252,30 @@ func (a *Applier) softwareResource(b *bundle.Bundle) (bundle.Resource, bool) {
 	return r, err == nil
 }
 
+// desktopResource is the desktop section as a resource; without the section, an empty one while Paddock's dconf files
+// are still on the device, so that the reconciler removes them (plan M22 decision 40).
+func (a *Applier) desktopResource(b *bundle.Bundle) (bundle.Resource, bool) {
+	spec := b.Desktop
+	if spec == nil {
+		if !a.desktop.Residue() {
+			return bundle.Resource{}, false
+		}
+		spec = &bundle.Desktop{}
+	}
+	r, err := bundle.DesktopResource(*spec)
+	return r, err == nil
+}
+
+// networkResource is the network section as a resource; without the section, an empty one while the reconciler's
+// files or keys are still on the device, so that it removes them (plan M22 decision 31).
+func (a *Applier) networkResource(b *bundle.Bundle) (bundle.Resource, bool) {
+	if b.Network == nil && !a.network.Residue() {
+		return bundle.Resource{}, false
+	}
+	r, err := reconcile.NetworkResource(b)
+	return r, err == nil
+}
+
 // reconciler returns the reconciler of a resource type of bundle b.
 func (a *Applier) reconciler(b *bundle.Bundle, typ string) (reconcile.Reconciler, bool) {
 	if typ == bundle.TypeHostname {
@@ -225,6 +292,12 @@ func (a *Applier) reconciler(b *bundle.Bundle, typ string) (reconcile.Reconciler
 	}
 	if typ == bundle.TypeSoftware {
 		return a.software, true
+	}
+	if typ == bundle.TypeDesktop {
+		return a.desktop, true
+	}
+	if typ == reconcile.NetworkID {
+		return a.network, true
 	}
 	rec, ok := a.recs[typ]
 	return rec, ok
@@ -252,11 +325,10 @@ func (a *Applier) Apply(ctx context.Context, b *bundle.Bundle) Report {
 	if b.Mode == bundle.ModeReportOnly {
 		return a.reportOnly(ctx, b)
 	}
-	r := a.apply(ctx, b, all)
+	r := a.apply(ctx, b, all, true)
 	if a.watch != nil && b.Watch == nil {
 		a.watch.Forget()
 	}
-	a.removeStale(b, &r)
 	return r
 }
 
@@ -280,15 +352,38 @@ func (a *Applier) reportOnly(ctx context.Context, b *bundle.Bundle) Report {
 			// wave's failure rate (plan M11 amendment R6.6).
 			rep.Resources = append(rep.Resources, protocol.BundleAppliedResource{ID: p.ID, Status: protocol.ResourceFailed, Message: p.Error})
 		case len(p.Changes) > 0:
-			rep.Resources = append(rep.Resources, protocol.BundleAppliedResource{ID: p.ID, Status: protocol.ResourcePending, Changes: cutChanges(p.Changes)})
+			changes := p.Changes
+			if r, ok := fileResource(b, p.ID); ok {
+				changes = append(slices.Clone(changes), triggerLines(a.file.Triggers(r))...)
+			}
+			rep.Resources = append(rep.Resources, protocol.BundleAppliedResource{ID: p.ID, Status: protocol.ResourcePending, Changes: cutChanges(changes)})
 		default:
 			rep.Resources = append(rep.Resources, protocol.BundleAppliedResource{ID: p.ID, Status: protocol.ResourceApplied})
 		}
 	}
 	for _, path := range a.stale(b) {
-		rep.Resources = append(rep.Resources, protocol.BundleAppliedResource{ID: "file:" + path, Status: protocol.ResourcePending, Changes: []string{"remove"}})
+		changes := append([]string{"remove"}, triggerLines(a.file.RemovalTriggers(path))...)
+		rep.Resources = append(rep.Resources, protocol.BundleAppliedResource{ID: "file:" + path, Status: protocol.ResourcePending, Changes: changes})
 	}
 	return rep
+}
+
+// triggerLines are the report-only change lines of triggers (plan M22 decision 13).
+func triggerLines(triggers []string) []string {
+	out := make([]string, 0, len(triggers))
+	for _, t := range triggers {
+		out = append(out, "trigger "+t)
+	}
+	return out
+}
+
+// fileResource returns the file resource of b with the given ID.
+func fileResource(b *bundle.Bundle, id string) (bundle.Resource, bool) {
+	i := slices.IndexFunc(b.Resources, func(r bundle.Resource) bool { return r.Type == bundle.TypeFile && r.ID == id })
+	if i < 0 {
+		return bundle.Resource{}, false
+	}
+	return b.Resources[i], true
 }
 
 // cutChanges bounds plan lines to maxChangeLines lines of at most maxChangeBytes bytes each; the bundle.applied event
@@ -308,9 +403,10 @@ func cutChanges(changes []string) []string {
 	return out
 }
 
-// ApplyResources applies only the resources with the given IDs (drift correction).
+// ApplyResources applies only the resources with the given IDs (drift correction) and runs the pending triggers that
+// are due.
 func (a *Applier) ApplyResources(ctx context.Context, b *bundle.Bundle, ids []string) Report {
-	return a.apply(ctx, b, func(r bundle.Resource) bool { return slices.Contains(ids, r.ID) })
+	return a.apply(ctx, b, func(r bundle.Resource) bool { return slices.Contains(ids, r.ID) }, false)
 }
 
 // newReport is the empty report of b.
@@ -322,14 +418,30 @@ func newReport(b *bundle.Bundle) Report {
 	return rep
 }
 
-func (a *Applier) apply(ctx context.Context, b *bundle.Bundle, keep func(bundle.Resource) bool) Report {
+// apply applies the resources of b that keep selects; with removeStale it removes the managed files that left b.
+func (a *Applier) apply(ctx context.Context, b *bundle.Bundle, keep func(bundle.Resource) bool, removeStale bool) Report {
 	rep := newReport(b)
 	if b.Mode == bundle.ModeReportOnly {
 		// Defence in depth: the agent's drift loop skips a report-only bundle, and a caller that does not must still
 		// leave the device unchanged (CLAUDE.md agent contract 8).
 		return rep
 	}
+	before := a.snapshot()
+	filesDone := false
+	afterFiles := func() {
+		if filesDone {
+			return
+		}
+		filesDone = true
+		if removeStale {
+			a.removeStale(b, &rep)
+		}
+		a.runTriggers(ctx, b, &rep, before, removeStale)
+	}
 	for _, res := range a.sorted(b, keep) {
+		if !slices.Contains(order[:slices.Index(order, bundle.TypeFile)+1], res.Type) {
+			afterFiles()
+		}
 		rec, ok := a.reconciler(b, res.Type)
 		if !ok {
 			rep.fail(res.ID, "unsupported resource type "+res.Type)
@@ -347,6 +459,7 @@ func (a *Applier) apply(ctx context.Context, b *bundle.Bundle, keep func(bundle.
 		// The message of an applied resource is a note, e.g. software's superseded package holds.
 		rep.Resources = append(rep.Resources, protocol.BundleAppliedResource{ID: res.ID, Status: protocol.ResourceApplied, Message: out.Message})
 	}
+	afterFiles()
 	if !hasLogin(b) && keep(bundle.Resource{ID: reconcile.DenyListID}) && a.login.DenyListManaged() {
 		switch written, err := a.login.EnsureDenyList(); {
 		case err != nil:
@@ -376,7 +489,8 @@ func hasLogin(b *bundle.Bundle) bool {
 }
 
 // removeStale deletes files Paddock wrote that left the bundle, unless they were changed locally (plan M2b
-// decision 10). A removed unit resource leaves the unit as it is.
+// decision 10). A removed unit resource leaves the unit as it is. The removal triggers of a removed file are
+// recorded by reconcile.File.Remove (plan M22 decision 74).
 func (a *Applier) removeStale(b *bundle.Bundle, rep *Report) {
 	for _, path := range a.stale(b) {
 		id := "file:" + path

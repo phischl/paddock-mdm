@@ -339,6 +339,8 @@ func serveWorker(ctx context.Context, l *config.Loader, common config.Common) er
 		offboard := worker.NewOffboarding(s.offboarding.WithDeps(app.OffboardingDeps{Runner: runner, Worker: pool,
 			Platform: platformPool, Identity: ak, Inventory: fleetClient, Cache: cache, Sessions: sessions.NewStore(vk),
 			Signer: signer}), platformPool)
+		provisioning := worker.NewProvisioningSweep(app.NewOrganizations(runner, platformPool, nil, nil, false),
+			worker.ProvisioningSweepInterval)
 		return []func(context.Context) error{
 			named("ops-probe", worker.NewOpsProbe(signer, worker.DialCertExpiry(s.tlsAddr, nil), s.tlsHosts).Run),
 			named("time-ticket-probe", worker.NewTimeTicketProbe(app.NewDMS(runner, pool, cache, false, false), pool, cache,
@@ -367,6 +369,7 @@ func serveWorker(ctx context.Context, l *config.Loader, common config.Common) er
 			named("inventory-sync", inventory.RunSync),
 			named("osv-sync", osvSync.Run),
 			named("offboarding", offboard.Run),
+			named("provisioning-sweep", provisioning.Run),
 		}
 	}
 	slog.InfoContext(ctx, "worker starting", "mode", mode)

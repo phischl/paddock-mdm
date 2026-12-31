@@ -37,8 +37,14 @@ export const approvalFilters: ListFilter[] = [
   },
 ]
 
-/** The chip of a state: an open request waits for someone, a failed one needs a look. */
-export function changeRequestStatus(state: ChangeRequestState): StatusView {
+/**
+ * The chip of a state: an open request waits for someone, a failed one needs a look. A failed request whose outcome was
+ * not recorded may be in effect (result code outcome_unknown) and gets a chip of its own.
+ */
+export function changeRequestStatus(state: ChangeRequestState, resultCode?: string | null): StatusView {
+  if (state === 'failed' && resultCode === 'outcome_unknown') {
+    return { status: 'warn', label: 'approvals.result.outcomeUnknownChip' }
+  }
   const label = 'approvals.states.' + state
   switch (state) {
     case 'requested':

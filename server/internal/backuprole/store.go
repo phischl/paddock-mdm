@@ -106,7 +106,14 @@ type Store interface {
 	// EscrowEvidence returns, by "<org>/<device>", the time of every device's newest successful Destroy
 	// (device.escrow_destroyed): the only audited evidence that lets an escrowed header copy leave the set.
 	EscrowEvidence(ctx context.Context) (map[string]time.Time, error)
-	InstallationID(ctx context.Context) (string, error)
+	// InstallationID returns the recorded installation identity of the backup set (backup_installation); found is false
+	// while none is recorded. RecordInstallationID records one once and returns the recorded value, which is the first
+	// writer's when another process was first (plan M23 amendment 2026-12-16 c).
+	InstallationID(ctx context.Context) (id string, found bool, err error)
+	RecordInstallationID(ctx context.Context, id, source string) (string, error)
+	// SystemIdentifier returns PostgreSQL's system identifier, the source of an installation without a recorded
+	// identity and without a local manifest.json.
+	SystemIdentifier(ctx context.Context) (int64, error)
 	SchemaVersion(ctx context.Context) (int, error)
 	// SchemaSince returns the apply time of the earliest applied migration newer than previousVersion, the zero time
 	// when there is none (plan M19 D2, amendment 2026-12-08 point 2).
@@ -488,16 +495,21 @@ func (s *pgStore) Fence(ctx context.Context) (context.Context, context.CancelFun
 	return s.pool.TakeLeaderEpoch(ctx, fmt.Sprintf("%s pid %d", host, os.Getpid()))
 }
 
-func (s *pgStore) InstallationID(ctx context.Context) (string, error) {
-	id, err := s.pool.SystemIdentifier(ctx)
-	if err != nil {
-		return "", err
-	}
-	return InstallationID(id), nil
+func (s *pgStore) InstallationID(ctx context.Context) (string, bool, error) {
+	return s.pool.InstallationID(ctx)
+}
+
+func (s *pgStore) RecordInstallationID(ctx context.Context, id, source string) (string, error) {
+	return s.pool.RecordInstallationID(ctx, id, source)
+}
+
+func (s *pgStore) SystemIdentifier(ctx context.Context) (int64, error) {
+	return s.pool.SystemIdentifier(ctx)
 }
 
 // InstallationID derives a backup set's installation_id from PostgreSQL's system identifier: stable for the cluster,
-// kept by a pgBackRest restore, new for a fresh installation.
+// kept by a pgBackRest restore, new for a fresh installation and for pg_upgrade. It seeds the recorded identity only
+// when neither a row nor a local manifest.json exists (Engine.installationID).
 func InstallationID(systemIdentifier int64) string {
 	return uuid.NewSHA1(uuid.NameSpaceURL, []byte("urn:paddock:postgres-system-identifier:"+
 		strconv.FormatInt(systemIdentifier, 10))).String()

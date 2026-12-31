@@ -26,7 +26,7 @@ vi.mock('../lib/users', async (original) => ({
 
 const record: DeviceHandover = {
   id: 'h1', device_id: 'd1', previous_owners: [{ id: 'u0', username: 'old@acme.test' }], new_owners: [{ id: 'u1', username: 'alice@acme.test' }],
-  reason: 'moved', moved_login_assignments: true, rotated_local_admin: true, boot_pin_changed: false, previous_user_data_handled: false,
+  reason: 'moved', moved_login_assignments: true, rotated_local_admin: true, rotated_vpn_keys: true, boot_pin_changed: false, previous_user_data_handled: false,
   created_by_name: 'Op', created_at: '2026-12-08T10:00:00Z',
 }
 let wrapper: VueWrapper | null = null
@@ -81,6 +81,7 @@ describe('device hand-overs section (PDK-1171)', () => {
     expect(accept().disabled).toBe(true)
     expect((document.querySelector('[data-testid="handover-move-logins"] input') as HTMLInputElement).checked).toBe(true)
     expect((document.querySelector('[data-testid="handover-rotate-admin"] input') as HTMLInputElement).checked).toBe(true)
+    expect((document.querySelector('[data-testid="handover-rotate-vpn"] input') as HTMLInputElement).checked).toBe(true)
     const reason = document.querySelector('[data-testid="confirm-reason"] textarea') as HTMLTextAreaElement
     reason.value = 'laptop moves to a colleague'
     reason.dispatchEvent(new Event('input'))
@@ -93,8 +94,28 @@ describe('device hand-overs section (PDK-1171)', () => {
     await flushPromises()
     expect(handOver).toHaveBeenCalledWith('d1', {
       newOwnerIDs: [], reason: 'laptop moves to a colleague', confirmHostname: 'lap-1', moveLoginAssignments: true, rotateLocalAdmin: true,
+      rotateVpnKeys: true,
     })
     expect(wrapper?.findComponent(DeviceHandovers).emitted('changed')).toHaveLength(1)
+  })
+
+  it('sends rotate_vpn_keys false only when New VPN keys is switched off (plan M22 decision 55)', async () => {
+    handOver.mockResolvedValue(null)
+    await render({ active: true, canWrite: true })
+    ;(document.querySelector('[data-testid="hand-over-device"]') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(document.querySelector('[data-testid="handover-rotate-vpn"]')?.textContent).toContain('New VPN keys')
+    ;(document.querySelector('[data-testid="handover-rotate-vpn"] input') as HTMLInputElement).click()
+    const reason = document.querySelector('[data-testid="confirm-reason"] textarea') as HTMLTextAreaElement
+    reason.value = 'laptop moves to a colleague'
+    reason.dispatchEvent(new Event('input'))
+    const typed = document.querySelector('[data-testid="confirm-typed"] input') as HTMLInputElement
+    typed.value = 'lap-1'
+    typed.dispatchEvent(new Event('input'))
+    await flushPromises()
+    ;(document.querySelector('[data-testid="confirm-accept"]') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(handOver).toHaveBeenCalledWith('d1', expect.objectContaining({ rotateVpnKeys: false, rotateLocalAdmin: true }))
   })
 
   it('records a ticked checklist item with the other one unchanged', async () => {

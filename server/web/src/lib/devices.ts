@@ -78,6 +78,8 @@ export async function listDevices(p: ListParams): Promise<Page<Device>> {
           component_outdated: ((p.component_outdated as string[] | undefined) ?? [])[0] === 'true' ? true : undefined,
           enrollment_method: p.enrollment_method as EnrollmentMethod[], config_mode: p.config_mode as ConfigMode[],
           reboot_pending: ((p.reboot_pending as string[] | undefined) ?? [])[0] === 'true' ? true : undefined,
+          config_secret_id: ((p.config_secret_id as string[] | undefined) ?? [])[0],
+          ca_certificate_id: ((p.ca_certificate_id as string[] | undefined) ?? [])[0],
         },
       },
     }),

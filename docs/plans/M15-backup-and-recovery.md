@@ -1818,3 +1818,11 @@ contradicts that one, it wins; everything else there stands, point 9 (leadership
 The heading "Still binding, not in `f8fbb732`" above is thereby settled: nothing of this amendment is open in
 PDK-989. AC-4 reads: every finished run has exactly one `platform.backup_completed` or `platform.backup_failed`,
 recorded when the lanes that carried it ended, also across a restart or a change of leadership.
+
+## Amendment 2026-12-16 a — requested fulls force the checkpoint (PDK-1380; `decisions-alpha13.md` §M25)
+
+Extends `decisions-alpha9.md` item 87. The serve loop of `deploy/compose/pgbackrest/run.sh` passes `--start-fast` to
+a full backup that is the first one in a new repository path (as before) and now also to a full that was requested
+(a request newer than the start of the last full: `backup now`, the pre-upgrade backup of the upgrade). An operator
+who waits for such a backup must not wait up to `checkpoint_timeout` (5 minutes, observed p50 about 270 s); the
+checkpoint spike of an occasional operator-triggered backup is accepted. Scheduled fulls keep the default checkpoint.

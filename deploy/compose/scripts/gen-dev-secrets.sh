@@ -49,6 +49,7 @@ instance_env() {
   set_env PADDOCK_IMAGE "paddock-server:dev-$n"
   set_env PADDOCK_COMPILER_IMAGE "paddock-compiler:dev-$n"
   set_env PADDOCK_PGBACKREST_IMAGE "paddock-pgbackrest:dev-$n"
+  set_env PADDOCK_PG_UPGRADE_IMAGE "paddock-pg-upgrade:dev-$n"
   set_env PADDOCK_HTTPS_PORT $((8443 + off))
   set_env PADDOCK_HTTPS_UNTRUSTED_PORT $((8444 + off))
   set_env PADDOCK_PUBLIC_ADMIN_URL "https://admin.${domain:-paddock.localhost}:$((8443 + off))"

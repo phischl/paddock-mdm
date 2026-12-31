@@ -286,3 +286,18 @@ func TestBackupRunCodes(t *testing.T) {
 		}
 	}
 }
+
+// TestOrganizationProvisioningAbandonedCode (PDK-1340): the worker's sweep of an abandoned provisioning is a registered,
+// emitted code with the params slug and age_seconds, outcome success only, and a MSGID that fits RFC 5424.
+func TestOrganizationProvisioningAbandonedCode(t *testing.T) {
+	d, ok := Lookup(CodeOrganizationProvisioningAbandoned)
+	if !ok || !d.Emitted || d.Description == "" || d.Note == "" {
+		t.Fatalf("%s is not registered as emitted with a description and a note", CodeOrganizationProvisioningAbandoned)
+	}
+	if !slices.Equal(d.Params, []string{"slug", "age_seconds"}) || !slices.Equal(d.Outcomes, []Outcome{OutcomeSuccess}) {
+		t.Errorf("params %v outcomes %v", d.Params, d.Outcomes)
+	}
+	if got := CodeOrganizationProvisioningAbandoned.MsgID(); got != "organization.provision_abandoned" || len(got) > MaxMsgIDLen {
+		t.Errorf("MsgID() = %q", got)
+	}
+}

@@ -59,7 +59,7 @@ check() {
     steps=$((steps + 1))
     grep -qE 'docs/operations/[A-Za-z0-9_.-]+\.md#[a-z0-9_-]+' <<<"$item" ||
       fail "workflow step without a runbook anchor: ${item:0:80}"
-    grep -oE '`[^`]+`' <<<"$item" | tr -d '`' | grep -qE "$tool_re" ||
+    grep -qE "$tool_re" < <(grep -oE '`[^`]+`' <<<"$item" | tr -d '`') ||
       fail "workflow step without a tool: ${item:0:80}"
   done < <(awk '
     /^## / { in_wf = ($0 == "## Workflows"); next }
@@ -99,7 +99,7 @@ check() {
       [[ -z "${seen_anchor[$base#$anchor]:-}" ]] || continue
       seen_anchor[$base#$anchor]=1
       anchors=$((anchors + 1))
-      slugs "$path" | grep -qxF -- "$anchor" || fail "no heading for anchor: $base#$anchor"
+      grep -qxF -- "$anchor" < <(slugs "$path") || fail "no heading for anchor: $base#$anchor"
     fi
   done <<<"$refs"
 
@@ -152,8 +152,8 @@ failures=0
 copy() {
   local t="$work/$1"
   mkdir -p "$t/docs" "$t/pkg/mcpcatalog" "$t/skills"
-  cp -r "$root/docs/operations" "$t/docs/"
-  cp -r "$root/$skill_rel" "$t/skills/"
+  cp -R "$root/docs/operations" "$t/docs/"
+  cp -R "$root/$skill_rel" "$t/skills/"
   cp "$root/pkg/mcpcatalog/catalog.gen.go" "$t/pkg/mcpcatalog/"
   echo "$t"
 }

@@ -94,6 +94,40 @@ func TestInspectSetPicksAtOrBefore(t *testing.T) {
 	}
 }
 
+// TestInspectSetWithoutHistoryExactFromGeneratedAt: a manifest without schema_history proves its schema only from its
+// generated_at on: --at before it is not exact although the set holds older backups, at or after it is exact, and
+// without --at the newest schema is exact (plan M19 amendment 2026-12-15 b point 1).
+func TestInspectSetWithoutHistoryExactFromGeneratedAt(t *testing.T) {
+	repo := backupset.RepoPath(testKeyID)
+	dir := writeSet(t, map[string]string{
+		"manifest.json": string(testManifest(t, restoreInstallation, func(m *backupset.Manifest) {
+			m.SchemaVersions = map[string]int{"paddock": 164}
+		})),
+		repo + "/backup/paddock/backup.info":                      "i",
+		repo + "/backup/paddock/20261101-010000F/backup.manifest": "m",
+	})
+	generated := time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name  string
+		at    time.Time
+		exact bool
+	}{
+		{"before generated_at", generated.Add(-time.Second), false},
+		{"after the oldest backup, before generated_at", time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC), false},
+		{"at generated_at", generated, true},
+		{"after generated_at", generated.Add(time.Hour), true},
+		{"without --at", time.Time{}, true},
+	} {
+		info, err := InspectSet(openRoot(t, dir), c.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.SchemaExact != c.exact || info.Schema["paddock"] != 164 {
+			t.Errorf("%s: schema %v exact %t, want 164 exact %t", c.name, info.Schema, info.SchemaExact, c.exact)
+		}
+	}
+}
+
 // TestInspectSetRefusesBadManifest: a missing or invalid manifest fails; a manifest planted as a symlink is not read.
 func TestInspectSetRefusesBadManifest(t *testing.T) {
 	if _, err := InspectSet(openRoot(t, writeSet(t, nil)), time.Time{}); err == nil {

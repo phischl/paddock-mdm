@@ -163,6 +163,14 @@ describe('release source panel (PDK-428)', () => {
     expect(text('release-source-result')).toBe('No newer release; the newest published release is 1.1.0')
   })
 
+  it('names the supported key type when the import is refused as invalid', async () => {
+    mocks.importAgentRelease.mockResolvedValue('invalid_request')
+    await checkAndOpenImport('1.1.0')
+    await click('confirm-accept')
+    expect(text('release-source-problem')).toContain('only Ed25519 minisign keys are supported')
+    expect(text('release-source-problem')).toContain('minisign -G -E')
+  })
+
   it('sends the browser through the step-up when the import needs one', async () => {
     mocks.importAgentRelease.mockResolvedValue('step_up_required')
     await checkAndOpenImport('1.1.0')

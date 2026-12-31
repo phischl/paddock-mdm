@@ -75,7 +75,7 @@ func newLab(t *testing.T, root string) *Lab {
 		tarball = filepath.Join(root, "dist", "bundle", "paddock-deploy-0.0.0-local.tar.gz")
 	}
 	if _, err := os.Stat(tarball); err != nil {
-		t.Fatalf("no bundle %s (make build web image image-compiler image-pgbackrest bundle): %v", tarball, err)
+		t.Fatalf("no bundle %s (make build web image image-compiler image-pgbackrest image-pg-upgrade bundle): %v", tarball, err)
 	}
 	if out, err := exec.Command("sudo", "-n", "true").CombinedOutput(); err != nil {
 		t.Fatalf("the backup gates need passwordless sudo on the host (local backup root, ./paddock restore): %v %s", err, out)
@@ -308,8 +308,15 @@ func (l *Lab) unseal(t *testing.T) {
 		l.paddockIn(t, []byte(share), "bao", "write", "sys/unseal", "key=-")
 	}
 	sealed := regexp.MustCompile(`(?m)^Sealed +false`)
+	var out string
+	var err error
+	defer func() {
+		if t.Failed() {
+			t.Log(describePoll("bao status", out, err))
+		}
+	}()
 	Until(t, "OpenBao unsealed", time.Minute, 2*time.Second, nil, func() bool {
-		out, _ := l.tryPaddock([]byte{}, "bao", "status")
+		out, err = l.tryPaddock([]byte{}, "bao", "status")
 		return sealed.MatchString(out)
 	})
 }
@@ -365,13 +372,37 @@ func (l *Lab) startProxy(t *testing.T) {
 
 // akShell runs a Python script in Authentik's shell (the script on stdin) and fails t unless it prints ok within five
 // minutes: Authentik applies the blueprints that create the groups only after its start.
-func (l *Lab) akShell(t *testing.T, script, ok string) {
+//
+// A timeout logs the last shell output (stdout and stderr) with the secrets blanked: the poll used to discard it, and
+// a regression run that timed out (PDK-1472) left no trace of why the marker never came. The script itself is never
+// logged.
+func (l *Lab) akShell(t *testing.T, script, ok string, secrets ...string) {
 	t.Helper()
 	var out string
+	var err error
+	defer func() {
+		if t.Failed() {
+			t.Log(describePoll("ak shell", out, err, secrets...))
+		}
+	}()
 	Until(t, "Authentik shell: "+ok, 5*time.Minute, 10*time.Second, nil, func() bool {
-		out, _ = l.tryPaddock([]byte(script), "compose", "exec", "-T", "authentik-worker", "ak", "shell")
+		out, err = l.tryPaddock([]byte(script), "compose", "exec", "-T", "authentik-worker", "ak", "shell")
 		return strings.Contains(out, ok)
 	})
+}
+
+// describePoll renders the last attempt of a poll that timed out: the error and the tail of the output, every secret
+// replaced by a placeholder.
+func describePoll(what, out string, err error, secrets ...string) string {
+	for _, s := range secrets {
+		if s != "" {
+			out = strings.ReplaceAll(out, s, "<redacted>")
+		}
+	}
+	if out == "" {
+		out = "(no output)"
+	}
+	return fmt.Sprintf("last %s attempt: error: %v; output:\n%s", what, err, tail([]byte(out)))
 }
 
 // addUser creates (or updates) an internal Authentik user in group with a WebAuthn device of a new software
@@ -383,17 +414,23 @@ func (l *Lab) addUser(t *testing.T, name, group string) *labUser {
 		t.Fatal(err)
 	}
 	u := &labUser{name: name, password: randomToken(t), key: key}
-	script := fmt.Sprintf(`from authentik.core.models import Group, User
+	script := addUserScript(name, u.password, group, key.CredentialID(), key.PublicKey())
+	l.akShell(t, script, "systest identity ok", u.password)
+	return u
+}
+
+// addUserScript is the ak-shell script of addUser. The password goes through PasswordDevice: User.set_password raises
+// since Authentik 2026.11 (PDK-1475).
+func addUserScript(name, password, group, credentialID, publicKey string) string {
+	return fmt.Sprintf(`from authentik.core.models import Group, User
 from authentik.stages.authenticator_webauthn.models import WebAuthnDevice
+from authentik.stages.password.models import PasswordDevice
 u, _ = User.objects.update_or_create(username=%q, defaults={"name": %q, "email": %q, "type": "internal", "is_active": True})
-u.set_password(%q)
-u.save()
+PasswordDevice.set_password(u, %q, signal=False)
 u.groups.add(Group.objects.get(name=%q))
 WebAuthnDevice.objects.update_or_create(credential_id=%q, defaults={"user": u, "name": "paddock-systest", "public_key": %q, "rp_id": %q, "confirmed": True})
 print("systest identity ok")
-`, name, name, name, u.password, group, key.CredentialID(), key.PublicKey(), labRPID)
-	l.akShell(t, script, "systest identity ok")
-	return u
+`, name, name, name, password, group, credentialID, publicKey, labRPID)
 }
 
 // randomToken is a random password of 32 letters and digits (no comma or whitespace: an SMB password travels in the

@@ -1246,14 +1246,18 @@ const listVulnerabilities = `-- name: ListVulnerabilities :many
 SELECT cve, cvss_score, label AS severity, device_count, fixed_version, cvss_vector FROM (
   SELECT DISTINCT ON (f.cve) f.cve, f.cvss_score, coalesce(f.severity, 'unknown')::text AS label,
          CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 END AS severity,
-         (SELECT count(DISTINCT g.device_id) FROM vulnerability_finding g
-            JOIN device gd ON gd.id = g.device_id AND gd.state IN ('active','quarantined') WHERE g.cve = f.cve)::int AS device_count,
          f.fixed_version, f.cvss_vector
   FROM vulnerability_finding f JOIN device d ON d.id = f.device_id AND d.state IN ('active','quarantined')
   WHERE $1::text IS NULL OR f.cve ILIKE $1::text ESCAPE '\'
   ORDER BY f.cve, CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 END DESC NULLS LAST, f.cvss_score DESC NULLS LAST,
     f.fixed_version NULLS LAST
 ) vulnerabilities
+JOIN (
+  SELECT g.cve AS counted_cve, count(DISTINCT g.device_id)::int AS device_count
+  FROM vulnerability_finding g JOIN device gd ON gd.id = g.device_id AND gd.state IN ('active','quarantined')
+  WHERE $1::text IS NULL OR g.cve ILIKE $1::text ESCAPE '\'
+  GROUP BY g.cve
+) counts ON counts.counted_cve = vulnerabilities.cve
 WHERE $2::text[] IS NULL OR label = ANY($2::text[])
 ORDER BY
   CASE WHEN $3::text = 'cvss_score' THEN cvss_score END ASC,
@@ -1288,6 +1292,8 @@ type ListVulnerabilitiesRow struct {
 // Vulnerabilities of the organization per CVE: the finding with the highest severity, then score (its fixed version
 // and CVSS vector, if known) and the number of affected devices; CountVulnerabilities picks the same finding. In ORDER
 // BY, severity is the rank (see ListDeviceVulnerabilities).
+// The device count is one grouped pass joined per CVE (PDK-1409): as a correlated subquery in the DISTINCT ON list it
+// ran once per finding, not per CVE, which took longer than the API client's timeout at 230 000 findings.
 func (q *Queries) ListVulnerabilities(ctx context.Context, arg ListVulnerabilitiesParams) ([]ListVulnerabilitiesRow, error) {
 	rows, err := q.db.Query(ctx, listVulnerabilities,
 		arg.QPattern,
@@ -1548,7 +1554,7 @@ const recordReplacedInventoryHost = `-- name: RecordReplacedInventoryHost :exec
 
 INSERT INTO device_inventory_left_host (device_id, organization_id, host_id, reason, left_at)
 SELECT r.device_id, r.organization_id, r.external_id, 'replaced', now() FROM device_inventory_ref r
-WHERE r.device_id = $1 AND r.external_id <> '' AND r.external_id <> $2::text
+WHERE r.device_id = $1 AND r.external_id ~ '^[0-9]{1,19}$' AND r.external_id <> $2::text
 ON CONFLICT (device_id, host_id) DO NOTHING
 `
 
@@ -1558,6 +1564,7 @@ type RecordReplacedInventoryHostParams struct {
 }
 
 // Hosts a device left (review round 2).
+// A reference outside the left-host table's CHECK names no host, so there is nothing to reserve (PDK-1386b).
 func (q *Queries) RecordReplacedInventoryHost(ctx context.Context, arg RecordReplacedInventoryHostParams) error {
 	_, err := q.db.Exec(ctx, recordReplacedInventoryHost, arg.DeviceID, arg.ExternalID)
 	return err
@@ -1566,10 +1573,11 @@ func (q *Queries) RecordReplacedInventoryHost(ctx context.Context, arg RecordRep
 const recordRetiredInventoryHost = `-- name: RecordRetiredInventoryHost :exec
 INSERT INTO device_inventory_left_host (device_id, organization_id, host_id, reason, left_at)
 SELECT r.device_id, r.organization_id, r.external_id, 'retired', now() FROM device_inventory_ref r
-WHERE r.device_id = $1 AND r.external_id <> ''
+WHERE r.device_id = $1 AND r.external_id ~ '^[0-9]{1,19}$'
 ON CONFLICT (device_id, host_id) DO NOTHING
 `
 
+// A reference outside the left-host table's CHECK names no host, so there is nothing to reserve (PDK-1386b).
 func (q *Queries) RecordRetiredInventoryHost(ctx context.Context, deviceID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, recordRetiredInventoryHost, deviceID)
 	return err

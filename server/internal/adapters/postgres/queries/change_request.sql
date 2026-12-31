@@ -77,6 +77,20 @@ UPDATE change_request SET state = @state, result_code = sqlc.narg(result_code), 
 WHERE id = @id AND state = 'requested' AND decided_by IS NOT NULL
 RETURNING *;
 
+-- name: MarkChangeRequestAttempt :execrows
+-- The first transaction of an approved operation with an identity provider step marks its claimed request with the
+-- executing action, so the mark commits exactly when the change does (plan M21 amendment 2026-12-15 a, P1).
+UPDATE change_request SET attempt_action_id = @attempt_action_id
+WHERE id = @id AND state = 'requested' AND decided_by IS NOT NULL;
+
+-- name: EndChangeRequestOutcomeUnknown :one
+-- A marked request whose second transaction did not commit ends failed with result_code outcome_unknown: its change
+-- may be in effect. claimed_before is NULL on the approval's path and bounds the claim's age in the round (P3, P4).
+UPDATE change_request SET state = 'failed', result_code = @result_code
+WHERE id = @id AND state = 'requested' AND decided_by IS NOT NULL AND attempt_action_id IS NOT NULL
+  AND (sqlc.narg(claimed_before)::timestamptz IS NULL OR decided_at < sqlc.narg(claimed_before)::timestamptz)
+RETURNING *;
+
 -- name: CloseChangeRequest :one
 -- Reject or cancel of an open request nobody approved yet.
 UPDATE change_request SET state = @state, decided_by = @decided_by, decided_by_name = @decided_by_name,
@@ -94,16 +108,17 @@ ORDER BY expires_at, id
 LIMIT @max_rows;
 
 -- name: ExpireChangeRequest :one
--- An unclaimed request expires. A claimed one was interrupted; it fails with result_code interrupted and keeps the
--- approver's decided_at. A gated change ends its request in the executing transaction, so its change did not commit,
--- except for an operation with an identity provider step (RunExternal): its first transaction commits before the
--- request ends, so its change may be in effect (PDK-1180 review 1 finding L2, open for an architect decision).
+-- An unclaimed request expires. A claimed one without a marker was interrupted; it fails with result_code interrupted
+-- and keeps the approver's decided_at: a gated change ends its request in the executing transaction, and an operation
+-- with an identity provider step marks it in the transaction that commits its change, so no change committed. A
+-- claimed request with a marker is left to EndChangeRequestOutcomeUnknown (plan M21 amendment 2026-12-15 a, P4).
 UPDATE change_request SET
   state = CASE WHEN decided_by IS NULL THEN 'expired' ELSE 'failed' END,
   result_code = CASE WHEN decided_by IS NULL THEN result_code ELSE @interrupted::text END,
   decided_at = CASE WHEN decided_by IS NULL THEN @now::timestamptz ELSE decided_at END
 WHERE id = @id AND state = 'requested'
-  AND ((decided_by IS NULL AND expires_at <= @now::timestamptz) OR (decided_by IS NOT NULL AND decided_at < @claimed_before::timestamptz))
+  AND ((decided_by IS NULL AND expires_at <= @now::timestamptz)
+       OR (decided_by IS NOT NULL AND attempt_action_id IS NULL AND decided_at < @claimed_before::timestamptz))
 RETURNING *;
 
 -- name: HasExpiredChangeRequests :one

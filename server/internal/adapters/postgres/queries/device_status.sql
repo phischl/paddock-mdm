@@ -29,6 +29,10 @@ SET last_contact_at = EXCLUDED.last_contact_at, applied_bundle_version = EXCLUDE
     reboot_due_at = EXCLUDED.reboot_due_at, reboot_deferrals_used = EXCLUDED.reboot_deferrals_used
 WHERE device_status.last_contact_at IS NULL OR device_status.last_contact_at <= EXCLUDED.last_contact_at;
 
+-- The agent version the device reported last; '' before its first check-in.
+-- name: GetDeviceAgentVersion :one
+SELECT coalesce((SELECT agent_version FROM device_status WHERE device_id = @device_id), '')::text AS agent_version;
+
 -- The clock state of a device (plan M8b decision 14): the offset of its newest materialized check-in and since when
 -- its clock drifts.
 -- name: GetDeviceClockState :one
@@ -68,3 +72,20 @@ ON CONFLICT (device_id) DO UPDATE
 SET login_state = device_status.login_state || jsonb_build_object(@area::text, @state::jsonb)
 WHERE (device_status.login_state -> @area::text) IS NULL
    OR (device_status.login_state -> @area::text ->> 'occurred_at')::timestamptz <= (@state::jsonb ->> 'occurred_at')::timestamptz;
+
+-- The newest network.* event of each WireGuard profile of a device (plan M22 decision 101 point 5, the pattern of
+-- SetDeviceLoginState per area): one key per profile ID; an older event never replaces the newer one of its profile and
+-- never touches another profile's value. A device whose heartbeat was not materialized yet gets its status row here.
+-- name: SetDeviceNetworkState :exec
+INSERT INTO device_status (device_id, organization_id, network_state)
+VALUES (@device_id, @organization_id, jsonb_build_object(@profile_id::text, @state::jsonb))
+ON CONFLICT (device_id) DO UPDATE
+SET network_state = jsonb_set(coalesce(device_status.network_state, '{}'::jsonb), ARRAY[@profile_id::text], @state::jsonb)
+WHERE device_status.network_state -> @profile_id::text IS NULL
+   OR (device_status.network_state -> @profile_id::text ->> 'occurred_at')::timestamptz
+      <= (@state::jsonb ->> 'occurred_at')::timestamptz;
+
+-- Whether the device's network_state holds a value for the profile (decision 101 point 5: a network.profile_enabled is
+-- stored only for a profile that has one).
+-- name: DeviceNetworkStateHas :one
+SELECT coalesce((SELECT network_state -> @profile_id::text IS NOT NULL FROM device_status WHERE device_id = @device_id), false)::boolean;

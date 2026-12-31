@@ -236,17 +236,20 @@ fingerprint="$(base64 -d <"$work/key" | sha256sum | cut -c1-16)"
 key_id=bk-20261104-7f3a9c1e
 set_repo_path="pgbackrest/$key_id"
 # make_set <dir> [paddock schema version|none] [backup label|none]: a set whose stanzas each hold one backup (the
-# full backup of 2026-11-02 01:00 UTC by default).
+# full backup of 2026-11-02 01:00 UTC by default). Its schema history starts at 2026-11-01 00:00 UTC, before every file
+# of the set: a manifest without history proves its schema only from its generated_at on (plan M19 amendment
+# 2026-12-15 b), which would refuse every --at before 2026-11-04 12:00 UTC.
 make_set() {
-  local d="$1" schema='{"paddock":'"${2:-100}"'}' stanza
+  local d="$1" schema='{"paddock":'"${2:-100}"'}' stanza history
   [[ "${2:-}" != none ]] || schema='{}'
+  history=',"schema_history":[{"since":"2026-11-01T00:00:00Z","versions":'"$schema"'}]'
   mkdir -p "$d/openbao" "$d/fleet"
   for stanza in paddock authentik; do
     mkdir -p "$d/$set_repo_path/backup/$stanza"
     [[ "${3:-}" == none ]] || mkdir -p "$d/$set_repo_path/backup/$stanza/${3:-20261102-010000F}"
   done
-  printf '{"schema":"paddock.backup-set.v1","installation_id":"6f1c2b0a-4d1e-5a7b-9c3d-2e4f6a8b0c1d","server_version":"0.1.0-test","generated_at":"2026-11-04T12:00:00Z","key_id":"%s","key_fingerprint":"%s","schema_versions":%s,"contents":{"pgbackrest":{"path":"%s","stanzas":[]},"openbao":[],"fleet":[],"escrow":[]}}\n' \
-    "$key_id" "$fingerprint" "$schema" "$set_repo_path" >"$d/manifest.json"
+  printf '{"schema":"paddock.backup-set.v1","installation_id":"6f1c2b0a-4d1e-5a7b-9c3d-2e4f6a8b0c1d","server_version":"0.1.0-test","generated_at":"2026-11-04T12:00:00Z","key_id":"%s","key_fingerprint":"%s","schema_versions":%s%s,"contents":{"pgbackrest":{"path":"%s","stanzas":[]},"openbao":[],"fleet":[],"escrow":[]}}\n' \
+    "$key_id" "$fingerprint" "$schema" "$history" "$set_repo_path" >"$d/manifest.json"
   for f in openbao/20261102T000000Z.snap.enc openbao/20261103T060000Z.snap.enc openbao/20261104T060000Z.snap.enc \
     fleet/20261102T030000Z.sql.gz.enc fleet/20261103T030000Z.sql.gz.enc fleet/20261104T030000Z.sql.gz.enc; do
     echo sealed >"$d/$f"
@@ -361,7 +364,7 @@ if ((rc == 0)); then ok "the paddock schema version is not needed without postgr
 # 99999 from 2026-11-03 00:00 UTC.
 make_history_set() {
   make_set "$1" 99999
-  sed -i 's/"schema_versions":{"paddock":99999}/&,"schema_history":[{"since":"'"$2"'","versions":{"paddock":100}},{"since":"2026-11-03T00:00:00Z","versions":{"paddock":99999}}]/' \
+  sed -i 's/,"schema_history":\[[^]]*\]//; s/"schema_versions":{"paddock":99999}/&,"schema_history":[{"since":"'"$2"'","versions":{"paddock":100}},{"since":"2026-11-03T00:00:00Z","versions":{"paddock":99999}}]/' \
     "$1/manifest.json"
 }
 make_history_set "$work/set-history" 2026-11-02T00:00:00Z
@@ -379,11 +382,29 @@ else
 fi
 make_history_set "$work/set-history-late" 2026-11-02T06:00:00Z
 run_restore restore fresh "$work/set-history-late" --at 2026-11-02T03:00:00Z --only postgres
-if ((rc != 0)) && [[ "$out" == *"precedes the set's schema history"* ]] && ! called " stop" &&
-  ! called "docker volume rm"; then
+if ((rc != 0)) && [[ "$out" == *"precedes the set's schema history"* ]] &&
+  [[ "$out" == *"restore with the bundle of the release"* ]] && ! called " stop" && ! called "docker volume rm"; then
   ok "a point before the schema history is refused before anything stops"
 else
   bad "point before the schema history: rc $rc, out: $out"
+fi
+# Plan M19 amendment 2026-12-15 b, decisions-alpha13 §M4: a manifest without schema_history (written before
+# 0.1.0-alpha.12) proves its schema only from its generated_at (2026-11-04 12:00 UTC) on. A point before it is refused
+# with the reason and the way out; the newest point is restored as before.
+make_set "$work/set-no-history"
+sed -i 's/,"schema_history":\[[^]]*\]//' "$work/set-no-history/manifest.json"
+run_restore restore fresh "$work/set-no-history" --at 2026-11-03T11:00:00Z --only postgres
+if ((rc != 0)) && [[ "$out" == *"precedes the set's schema history"* ]] &&
+  [[ "$out" == *"restore with the bundle of the release"* ]] && ! called " stop" && ! called "docker volume rm"; then
+  ok "a point before the generated_at of a manifest without history is refused with the reason and the way out"
+else
+  bad "point before a history-less manifest: rc $rc, out: $out"
+fi
+run_restore restore fresh "$work/set-no-history" --only postgres
+if ((rc == 0)); then
+  ok "the newest point of a set without history is restored"
+else
+  bad "newest point without history: rc $rc, out: $out"
 fi
 
 # --- A whole restore ---------------------------------------------------------------------------------------------------
@@ -427,7 +448,7 @@ else
   bad "escrow call: $escrow_call"
 fi
 if [[ "$out" == *"escrow: skipped device d3 (organization o1, escrow destroyed 2026-11-03T00:00:00Z): org/o1/devices/d3/luks-header/h1, org/o1/devices/d3/luks-header/h2"* ]] &&
-  called "backup restore-report --outcome completed" && grep -F -- "--outcome completed" "$calls" | grep -qF -- "--escrow-skipped-destroyed 2"; then
+  called "backup restore-report --outcome completed" && grep -qF -- "--escrow-skipped-destroyed 2" < <(grep -F -- "--outcome completed" "$calls"); then
   ok "the skipped headers reach the terminal, their count the completed report"
 else
   bad "escrow skips: out: $out, report: $(grep restore-report "$calls")"
@@ -615,7 +636,7 @@ fi
 recovery_state=paused
 sleeps="$work/sleeps.log"
 : >"$sleeps"
-# shellcheck disable=SC2317 # replaces sleep for the restore code under test
+# shellcheck disable=SC2317,SC2329 # replaces sleep for the restore code under test
 sleep() { echo "$1" >>"$sleeps"; }
 RESTORE_RECOVERY_TIMEOUT=60 run_restore restore fresh "$set_dir" --only postgres
 unset -f sleep
@@ -636,7 +657,7 @@ recovery_state=f
 echo 3 >"$starting_polls.postgres"
 echo 2 >"$starting_polls.authentik-postgres"
 : >"$sleeps"
-# shellcheck disable=SC2317 # replaces sleep for the restore code under test
+# shellcheck disable=SC2317,SC2329 # replaces sleep for the restore code under test
 sleep() { echo "$1" >>"$sleeps"; }
 RESTORE_RECOVERY_TIMEOUT=60 run_restore restore fresh "$set_dir" --only postgres
 unset -f sleep

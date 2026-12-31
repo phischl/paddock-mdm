@@ -25,7 +25,12 @@ In one audited action (`device.handed_over`) Paddock:
    for any login assignment;
 3. with *Request a new local administrator password* (on by default) issues `rotate_admin_password` to the device
    (7 days; an offline device rotates at its next check-in);
-4. stores a hand-over record with the previous and new owners (user names), the reason, the two flags and a checklist.
+4. with *New VPN keys* (`rotate_vpn_keys`, on by default) asks the device for a new key in every WireGuard profile
+   and drops its old keys from the gateways' peer lists at once (plan M22 decision 55): the previous user may have
+   copied a key as root. The device's VPN connections work again with the new keys after its next check-in and the
+   gateways' next fetch ([network-profiles.md](network-profiles.md)); a device without a VPN profile is not affected;
+5. stores a hand-over record with the previous and new owners (user names), the reason, the three flags
+   (`rotated_vpn_keys` among them) and a checklist.
 
 A hand-over issues no other command and does not lock, retire or uninstall the device. It changes owners and login
 assignments only, which the root-grant guards do not evaluate (like `PUT /api/v1/devices/{id}/owners`): it needs no
@@ -34,7 +39,7 @@ step-up, is open to `org_operator` and behaves the same with four-eyes approval 
 ## Run
 
 *Devices* → the device → *Hand over* (`POST /api/v1/devices/{id}/hand-over`; `org_admin`, `org_operator`). Choose the new
-owners, the two switches, a reason (2 to 500 characters) and type the hostname. The request is refused with
+owners, the three switches, a reason (2 to 500 characters) and type the hostname. The request is refused with
 
 - 409 `invalid_state` unless the device is `active`, has no open request to remove Paddock and no pending Lock or
   Destroy;

@@ -5,7 +5,7 @@ the server side only; no scheduled rotation; no notification for a gateway that 
 only through the managed tunnel is not supported, documented and shown when a profile is created). It replaces the
 WireGuard parts of ADR 0063 (option D2 as far as WireGuard goes, option E2, decision 5's table
 `network_wireguard_peer`, decision 6). Implemented in 0.1.0-alpha.13, plan
-`docs/plans/M22-extended-configuration.md`.
+`docs/plans/M22-extended-configuration.md`. Who gave which answer is corrected in the amendment of 2026-12-15 a.
 
 ## Context
 
@@ -209,3 +209,100 @@ Follow-ups: plan M22 (tickets PDK-1187, PDK-1188, PDK-1345, PDK-1346, PDK-1191, 
    the time of the last fetch. A notification kind is a follow-up ticket.
 4. **Supported topology (decision 11).** A Paddock server reachable only through the managed tunnel is not
    supported. The runbook says so and the portal says so in the form that creates a WireGuard profile.
+
+## Amendment 2026-12-15 a — who answered which question; the immediate rotation of plan M22
+
+Wording and one missing reference; no decision changes.
+
+1. **Attribution of the answers.** The status line and the section "Maintainer answers" present all four answers as
+   the maintainer's. The record (decisions-alpha13 §2) says:
+   - answer 1 (a Lock or Destroy ends the device's VPN peer; record question 2), answer 2 (no scheduled rotation;
+     question 3) and answer 4 (a server reachable only through the managed tunnel is not supported; question 5) are
+     the maintainer's;
+   - answer 3 (no notification for a gateway that does not fetch in 0.1.0-alpha.13; the profile page shows it; a
+     follow-up ticket; question 4) was decided by the orchestrator within the maintainer's scope decision for
+     0.1.0-alpha.13, not by the maintainer;
+   - in answer 1 the restriction "on the server side only" (the read-time rule of decision 12; nothing changes in
+     `agent/internal/revoke` and `agent/cmd/paddock-revoke`) is the orchestrator's condition on the maintainer's
+     answer, and the rule of decision 12 was accepted by the orchestrator as the architect designed it
+     (decisions-alpha13 §3).
+   Question 1 of that record (the image `paddock-pg-upgrade`) belongs to ADR 0064 and is corrected there.
+2. **Rotation on request (decision 7).** Decision 7 describes the hygiene rotation, which keeps the old key in the
+   export until the device reported the new one. Plan `docs/plans/M22-extended-configuration.md` decision 54 gives
+   the per-peer action a second form: `POST …/peers/{device_id}/rotate-key` takes the body field `immediate`
+   (boolean, default false). With `immediate: true` the stored key is retired and cleared at once: the old key
+   leaves the export immediately and the device gets its tunnel back only with a new key. It is the administrator's
+   way to drop a key that is in doubt without revoking the peer. The audit event
+   `network_profile.key_rotation_requested` carries `immediate`. `POST /wireguard-profiles/{id}/rotate-keys` has no
+   such field: a profile-wide rotation is always the hygiene form. The three cases of decision 7 reach the same
+   effect in two ways: plan M22 decision 55 applies the immediate form to every peer row of the device that is not
+   revoked, after a resolved quarantine and after a hand-over, there only when `rotate_vpn_keys` is true (the
+   default); a reinstatement does not use `immediate`, the reinstate action of decision 54 itself retires and clears
+   the stored key and raises the epoch.
+
+## Amendment 2026-12-16 a — decision 12 is evaluated by request identity, and cleared per device
+
+Decision 12 blocks a peer while the device has a Lock or Destroy request "that was requested after the peer's last
+reinstatement". Plan M22 first built this as a comparison of two timestamps, the request's (clock of the API host)
+and the reinstatement's (clock of the database), stored per peer. The reviews of PDK-1345 showed two defects: clock
+skew and a concurrent request can let a new Lock count as already cleared; and a device without a peer row in a
+profile (no key reported yet, or a profile created later) could never be reinstated there.
+
+The decision is unchanged in what blocks a device and in who may end it (the maintainer's table of 2026-12-10). It
+is now defined without a clock and per device:
+
+- An administrator clears the finished Lock and Destroy requests of a **device** in one audited action (device
+  action *Reinstate VPN access*). The action records the IDs of the requests it clears, under the device lock that
+  recording a request takes, and gives every peer of the device a new key (decision 7).
+- **Every Lock or Destroy request that is not cancelled and not in that record blocks the device in every
+  WireGuard profile** — including any request recorded later, and whether or not the device has a peer row.
+- A request that is still open cannot be cleared, and a confirmed Destroy never.
+- The peer action *Reinstate* (decision 7) only ends an administrator's revocation of that peer.
+
+Options for the clock: one clock for both timestamps (smaller change, still wrong with several API hosts or a
+stepped clock); request identity (chosen on 2026-12-16). Options for the scope: a record per device (chosen on
+2026-12-16); peer rows without a key for every profile, plus a rule for later profiles (each takes a pool address;
+a second writer). Consequences: a new organization table with one row per cleared device; the peer row loses its
+clear timestamp; the compiler's column grant on `revocation_request` exchanges `requested_at` for `id` (still five
+columns, read-only); a new admin operation and audit code; no revocation code changes. Details: plan M22,
+Amendment 2026-12-16 c, decision 98.
+
+## Amendment 2026-12-21 a — what a device reports once is recorded for every check-in
+
+By decision 2 a device reports its public keys in the check-in (`health.network.wireguard[]`); plan M22 decision 32
+says when: after a key changed, until one check-in with it succeeded, and once a day. (Decision 1 is the private key,
+which is never reported.) The worker writes a device's status at most once per minute and skips the check-ins in
+between (the coalescing). Plan M22 first recorded the reported keys together with that status, so a key carried by a
+skipped check-in was lost: no peer, no address, no VPN connection, until the daily repeat. On a test VM this happened
+for 5 of 6 new profiles, because the check-in after a configuration change follows the previous one by exactly the
+coalescing interval.
+
+Options: the worker records such a report for every check-in (chosen); the device repeats a key until the server
+confirms it (a change of the device API, and a confirmation could only arrive one check-in later); a check-in that
+carries a key is never coalesced (a second pattern next to the first).
+
+Decision, for this ADR and for every later design: **what a device sends only until one check-in succeeded is
+recorded by the worker for every check-in, independent of the coalescing.** A ticket that adds such a part of the
+check-in names where it is recorded. It holds today for the inventory host report (ADR 0057), the device encryption
+key (ADR 0063) and, with this amendment, the WireGuard keys. It does not hold yet for the software items of a
+check-in (plan M13a); that is a known gap with a ticket for 0.1.0-alpha.14, and until then a device's software status
+can be up to a day behind.
+
+Consequences: no change of the device, of the device API or of the data model. Recording a key twice writes nothing
+twice, but it is not free: for each reported key (at most 64 per check-in) the worker runs one transaction that takes
+the profile's advisory lock, which every device of the profile shares, locks the peer row, reads the device's
+WireGuard profiles and, for a device in the profile's audience, checks whether another device of the profile uses the
+key (for a first key it also reads the profile and the addresses in use); a key that changes something repeats this in
+a second transaction with the write and the audit event. Until now that ran at most once per device and minute. Now it
+runs for every check-in that carries keys: per device once per key change, once a day, and once for every check-in the
+device repeats until one succeeded. Details: plan M22, Amendment 2026-12-21 a, decision 128. The same amendment's
+decision 129 makes the guard of decision 9 probe on a new connection; decision 9 itself is unchanged.
+
+What "recorded" means. The outcome of weighing the report is written, or the check-in is delivered to the worker
+again; a report is never acknowledged and dropped. For a WireGuard key that was not true in one case: the worker
+decides a key once to learn its audit code and again inside the action that records it, and it wrote nothing when the
+two decisions differed because the peer row had changed in between (`recordKey` in
+`server/internal/app/networkpeers.go`; its comment claimed that the device reports the key again with its next
+check-in, which it does not). The case falls under the rule and is closed in 0.1.0-alpha.13 together with this
+amendment (PDK-1463, done within PDK-1459): the key is decided anew, at most three times, and after that the worker
+has the check-in delivered again. Details: plan M22, Amendment 2026-12-21 a, decision 128 point 6.

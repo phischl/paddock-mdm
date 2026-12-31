@@ -81,8 +81,9 @@ func TestCompileWarningsIsolation(t *testing.T) {
 	}
 }
 
-// TestCompileWarningGrants (PDK-918): the compiler writes the warnings and the API only reads them; no other role
-// reaches the table.
+// TestCompileWarningGrants (PDK-918): the compiler writes the warnings and the API only reads them. The worker reads
+// them for the attention finding bundle_too_large, and the compiler may update only params, to keep the created_at of
+// a bundle_too_large row (plan M22 decisions 67 and 68); no other role reaches the table.
 func TestCompileWarningGrants(t *testing.T) {
 	conn := newSoftwareTargetsWorld(t).h.super
 	for _, c := range []struct {
@@ -93,7 +94,8 @@ func TestCompileWarningGrants(t *testing.T) {
 		{"paddock_api", "DELETE", false},
 		{"paddock_compiler", "SELECT", true}, {"paddock_compiler", "INSERT", true}, {"paddock_compiler", "DELETE", true},
 		{"paddock_compiler", "UPDATE", false},
-		{"paddock_worker", "SELECT", false}, {"paddock_worker", "INSERT", false},
+		{"paddock_worker", "SELECT", true}, {"paddock_worker", "INSERT", false}, {"paddock_worker", "UPDATE", false},
+		{"paddock_worker", "DELETE", false},
 	} {
 		var got bool
 		if err := conn.QueryRow(context.Background(), "SELECT has_table_privilege($1, 'compile_warning', $2)", c.role, c.privilege).Scan(&got); err != nil {
@@ -101,6 +103,19 @@ func TestCompileWarningGrants(t *testing.T) {
 		}
 		if got != c.want {
 			t.Errorf("%s %s on compile_warning: %v, want %v", c.role, c.privilege, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		column string
+		want   bool
+	}{{"params", true}, {"created_at", false}, {"code", false}, {"device_id", false}} {
+		var got bool
+		if err := conn.QueryRow(context.Background(), "SELECT has_column_privilege('paddock_compiler', 'compile_warning', $1, 'UPDATE')",
+			c.column).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != c.want {
+			t.Errorf("paddock_compiler UPDATE of compile_warning.%s: %v, want %v", c.column, got, c.want)
 		}
 	}
 }

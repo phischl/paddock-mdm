@@ -4,6 +4,7 @@ import { computed, inject } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import DataList from '../components/DataList.vue'
+import NetworkHealthMessage from '../components/NetworkHealthMessage.vue'
 import StatusChip from '../components/StatusChip.vue'
 import TimeCell from '../components/TimeCell.vue'
 import type { DeviceBundle, DeviceResourceStatus } from '../api/client'
@@ -95,7 +96,13 @@ function outcomeView(b: DeviceBundle): { status: 'ok' | 'critical' | 'neutral'; 
         />
       </template>
       <template #[`item.message`]="{ item }: { item: DeviceResourceStatus }">
-        {{ item.message }}
+        <NetworkHealthMessage
+          v-if="item.type === 'network' && item.message"
+          :message="item.message"
+        />
+        <template v-else>
+          {{ item.message }}
+        </template>
       </template>
       <template #[`item.occurred_at`]="{ item }: { item: DeviceResourceStatus }">
         <TimeCell :iso="item.occurred_at" />
@@ -109,9 +116,15 @@ function outcomeView(b: DeviceBundle): { status: 'ok' | 'critical' | 'neutral'; 
             class="command"
           >{{ c }}</code>
         </template>
-        <p v-else-if="item.message">
-          {{ item.message }}
-        </p>
+        <template v-else-if="item.message">
+          <NetworkHealthMessage
+            v-if="item.type === 'network'"
+            :message="item.message"
+          />
+          <p v-else>
+            {{ item.message }}
+          </p>
+        </template>
         <p v-else>
           {{ t('configStatus.noDetails') }}
         </p>

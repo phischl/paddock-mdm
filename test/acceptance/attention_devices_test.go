@@ -1,6 +1,7 @@
 package acceptance
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -256,6 +257,67 @@ func TestAttentionFleetdSilent(t *testing.T) {
 	}
 	if n := listCount(t, alice, "/api/v1/attention", q); n != 0 {
 		t.Fatalf("fleetd_silent rows for %s after the silence was cleared: %d", hostname, n)
+	}
+}
+
+// TestAttentionBundleTooLarge (PDK-1183b, plan M22 decision 68): a device whose next bundle the compiler refused as
+// too large (its bundle_too_large compile warning) is listed as bundle_too_large for the organization's administrator,
+// auditor and operator (an API token); another organization never sees it, and the row is gone once a
+// compile replaced the warning.
+func TestAttentionBundleTooLarge(t *testing.T) {
+	alice := login(t, env.Alice)
+	d := activeDevice(t, alice, namedGroup(t, alice, "bundle too large"), "att-btl-"+uniqueSuffix())
+	ctx := testContext(t, 3*time.Minute)
+	if _, _, err := d.Checkin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hostname := getDevice(t, alice, d.DeviceID).Hostname
+	db := ownerDB(t)
+	t.Cleanup(func() {
+		_, _ = db.Exec(context.Background(), "DELETE FROM compile_warning WHERE device_id = $1 AND code = 'bundle_too_large'", d.DeviceID)
+	})
+	q := url.Values{"q": {hostname}, "kind": {"bundle_too_large"}, "page_size": {"10"}}
+	// The device's first compile replaces every warning row of the device when it records its warnings, which can
+	// happen after its bundle is visible; the row is written until no compile removes it any more.
+	waitBundleVersion(t, alice, d.DeviceID)
+	eventually(t, "the bundle_too_large row stays", 30*time.Second, func() bool {
+		if _, err := db.Exec(ctx, `INSERT INTO compile_warning (organization_id, device_id, code, params)
+			SELECT organization_id, id, 'bundle_too_large', '{"bytes": 13000000, "limit": 12582912}' FROM device d WHERE id = $1
+			AND NOT EXISTS (SELECT 1 FROM compile_warning w WHERE w.device_id = d.id AND w.code = 'bundle_too_large')`, d.DeviceID); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Second)
+		return listCount(t, alice, "/api/v1/attention", q) == 1
+	})
+	readers := map[string]*env.Portal{
+		"org_admin":    alice,
+		"org_auditor":  login(t, env.Bob),
+		"org_operator": tokenPortal(t, createAPIToken(t, alice, env.Alice, "org_operator").Secret),
+	}
+	for role, p := range readers {
+		if n := listCount(t, p, "/api/v1/attention", q); n != 1 {
+			t.Fatalf("%s: bundle_too_large rows for %s: %d, want 1", role, hostname, n)
+		}
+	}
+	_, grouped := attentionDevices(t, alice, q)
+	var kinds []string
+	for _, g := range grouped {
+		for _, c := range g.Conditions {
+			kinds = append(kinds, c.Kind)
+		}
+	}
+	if len(grouped) != 1 || !slices.Contains(kinds, "bundle_too_large") {
+		t.Fatalf("grouped attention of %s: %+v", hostname, grouped)
+	}
+	if n := listCount(t, login(t, env.Carol), "/api/v1/attention", q); n != 0 {
+		t.Fatalf("carol sees bundle_too_large of the acme device %s", hostname)
+	}
+
+	if _, err := db.Exec(ctx, "DELETE FROM compile_warning WHERE device_id = $1 AND code = 'bundle_too_large'", d.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	if n := listCount(t, alice, "/api/v1/attention", q); n != 0 {
+		t.Fatalf("bundle_too_large rows for %s after the warning was replaced: %d", hostname, n)
 	}
 }
 

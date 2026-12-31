@@ -207,18 +207,24 @@ SELECT count(*) FROM (
 -- Vulnerabilities of the organization per CVE: the finding with the highest severity, then score (its fixed version
 -- and CVSS vector, if known) and the number of affected devices; CountVulnerabilities picks the same finding. In ORDER
 -- BY, severity is the rank (see ListDeviceVulnerabilities).
+-- The device count is one grouped pass joined per CVE (PDK-1409): as a correlated subquery in the DISTINCT ON list it
+-- ran once per finding, not per CVE, which took longer than the API client's timeout at 230 000 findings.
 -- name: ListVulnerabilities :many
 SELECT cve, cvss_score, label AS severity, device_count, fixed_version, cvss_vector FROM (
   SELECT DISTINCT ON (f.cve) f.cve, f.cvss_score, coalesce(f.severity, 'unknown')::text AS label,
          CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 END AS severity,
-         (SELECT count(DISTINCT g.device_id) FROM vulnerability_finding g
-            JOIN device gd ON gd.id = g.device_id AND gd.state IN ('active','quarantined') WHERE g.cve = f.cve)::int AS device_count,
          f.fixed_version, f.cvss_vector
   FROM vulnerability_finding f JOIN device d ON d.id = f.device_id AND d.state IN ('active','quarantined')
   WHERE sqlc.narg(q_pattern)::text IS NULL OR f.cve ILIKE sqlc.narg(q_pattern)::text ESCAPE '\'
   ORDER BY f.cve, CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 END DESC NULLS LAST, f.cvss_score DESC NULLS LAST,
     f.fixed_version NULLS LAST
 ) vulnerabilities
+JOIN (
+  SELECT g.cve AS counted_cve, count(DISTINCT g.device_id)::int AS device_count
+  FROM vulnerability_finding g JOIN device gd ON gd.id = g.device_id AND gd.state IN ('active','quarantined')
+  WHERE sqlc.narg(q_pattern)::text IS NULL OR g.cve ILIKE sqlc.narg(q_pattern)::text ESCAPE '\'
+  GROUP BY g.cve
+) counts ON counts.counted_cve = vulnerabilities.cve
 WHERE sqlc.narg(severities)::text[] IS NULL OR label = ANY(sqlc.narg(severities)::text[])
 ORDER BY
   CASE WHEN @sort::text = 'cvss_score' THEN cvss_score END ASC,
@@ -478,10 +484,11 @@ UPDATE device_fleet_binding SET suspended_at = NULL WHERE device_id = ANY(@devic
 
 -- Hosts a device left (review round 2).
 
+-- A reference outside the left-host table's CHECK names no host, so there is nothing to reserve (PDK-1386b).
 -- name: RecordReplacedInventoryHost :exec
 INSERT INTO device_inventory_left_host (device_id, organization_id, host_id, reason, left_at)
 SELECT r.device_id, r.organization_id, r.external_id, 'replaced', now() FROM device_inventory_ref r
-WHERE r.device_id = @device_id AND r.external_id <> '' AND r.external_id <> @external_id::text
+WHERE r.device_id = @device_id AND r.external_id ~ '^[0-9]{1,19}$' AND r.external_id <> @external_id::text
 ON CONFLICT (device_id, host_id) DO NOTHING;
 
 -- name: RecordRelistedInventoryHost :exec
@@ -509,8 +516,9 @@ SELECT l.device_id::uuid AS device_id, l.organization_id::uuid AS organization_i
        l.org_active::boolean AS org_active
 FROM paddock_inventory_left_hosts() l;
 
+-- A reference outside the left-host table's CHECK names no host, so there is nothing to reserve (PDK-1386b).
 -- name: RecordRetiredInventoryHost :exec
 INSERT INTO device_inventory_left_host (device_id, organization_id, host_id, reason, left_at)
 SELECT r.device_id, r.organization_id, r.external_id, 'retired', now() FROM device_inventory_ref r
-WHERE r.device_id = @device_id AND r.external_id <> ''
+WHERE r.device_id = @device_id AND r.external_id ~ '^[0-9]{1,19}$'
 ON CONFLICT (device_id, host_id) DO NOTHING;

@@ -14,7 +14,10 @@ logsource:
 detection:
   selection:
     code|startswith: 'device.tamper_'
-  condition: selection
+  package_activity:
+    code: 'device.tamper_service_stopped'
+    params.reason: 'cycle_during_package_activity'
+  condition: selection and not package_activity
 falsepositives:
   - A change that Paddock applied itself and the agent re-verified; correlate with a config.applied event.
 level: critical

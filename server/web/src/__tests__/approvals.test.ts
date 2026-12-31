@@ -36,6 +36,15 @@ describe('approval vocabulary', () => {
     }
   })
 
+  it('gives a failed request whose outcome is unknown a warning chip of its own', () => {
+    const unknown = changeRequestStatus('failed', 'outcome_unknown')
+    expect(unknown).toEqual({ status: 'warn', label: 'approvals.result.outcomeUnknownChip' })
+    expect(en.approvals.result.outcomeUnknownChip).toBe('Outcome unknown')
+    expect(de.approvals.result.outcomeUnknownChip).toBeTruthy()
+    expect(changeRequestStatus('failed', 'stale_request')).toEqual({ status: 'critical', label: 'approvals.states.failed' })
+    expect(changeRequestStatus('failed', 'interrupted')).toEqual({ status: 'critical', label: 'approvals.states.failed' })
+  })
+
   it('has the call table and the filter list name the same operations', () => {
     expect([...registeredOperations()].sort()).toEqual([...approvalOperations].sort())
   })

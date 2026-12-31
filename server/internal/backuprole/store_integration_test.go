@@ -256,8 +256,8 @@ func TestPGStore(t *testing.T) {
 		!hist[KindFleet].LastAttempt.Equal(at) {
 		t.Errorf("history %+v %v", hist, err)
 	}
-	if id, err := s.InstallationID(ctx); err != nil || uuid.Validate(id) != nil {
-		t.Errorf("installation ID %q %v", id, err)
+	if sys, err := s.SystemIdentifier(ctx); err != nil || sys == 0 {
+		t.Errorf("system identifier %d %v", sys, err)
 	}
 	if v, err := s.SchemaVersion(ctx); err != nil || v < 107 {
 		t.Errorf("schema version %d %v", v, err)
@@ -354,6 +354,52 @@ func TestPGStoreSchemaSince(t *testing.T) {
 	}
 	if since, err := s.SchemaSince(ctx, 166); err != nil || !since.IsZero() {
 		t.Errorf("SchemaSince(166) = %s %v, want the zero time", since, err)
+	}
+}
+
+// TestPGStoreInstallationID: the installation identity of the backup set is written once by role paddock_backup (plan
+// M23 amendment 2026-12-16 c, decision 20): no row at first, the first record wins, a second with another value
+// returns the first, and the role can neither update nor delete the row.
+func TestPGStoreInstallationID(t *testing.T) {
+	ctx := context.Background()
+	pg := pgtest.StartPaddock(t)
+	pool, err := db.NewBackupPool(ctx, pg.Backup, db.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	s := NewPGStore(pool, nil, nil)
+	if id, found, err := s.InstallationID(ctx); err != nil || found || id != "" {
+		t.Fatalf("before any record: %q %v %v, want none", id, found, err)
+	}
+	first, second := InstallationID(1), InstallationID(2)
+	if got, err := s.RecordInstallationID(ctx, first, "manifest"); err != nil || got != first {
+		t.Fatalf("first record = %q %v, want %s", got, err, first)
+	}
+	if got, err := s.RecordInstallationID(ctx, second, "system_identifier"); err != nil || got != first {
+		t.Errorf("second record = %q %v, want the first %s", got, err, first)
+	}
+	if id, found, err := s.InstallationID(ctx); err != nil || !found || id != first {
+		t.Errorf("recorded %q %v %v, want %s", id, found, err, first)
+	}
+	if _, err := s.RecordInstallationID(ctx, first, "guessed"); err == nil {
+		t.Error("a source outside manifest and system_identifier was accepted")
+	}
+	role, err := pgx.Connect(ctx, pg.Backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = role.Close(ctx) })
+	for _, sql := range []string{
+		"UPDATE backup_installation SET installation_id = '" + second + "'",
+		"DELETE FROM backup_installation",
+	} {
+		if _, err := role.Exec(ctx, sql); err == nil || !strings.Contains(err.Error(), "permission denied") {
+			t.Errorf("%s as paddock_backup: %v, want permission denied", sql, err)
+		}
+	}
+	if id, _, _ := s.InstallationID(ctx); id != first {
+		t.Errorf("after the refused writes: %q, want %s", id, first)
 	}
 }
 

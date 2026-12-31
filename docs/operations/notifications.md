@@ -81,7 +81,8 @@ added to a group later join it without a configuration change.
   `user.locked`, `user.unlocked`, `admin.login`, `admin.role_granted`, `admin.role_revoked`,
   `admin.mcp_write_enabled`, `admin.mcp_write_disabled`, `admin.sessions_revoked`, `agent_rollout.halted`,
   `agent_release.published`, `audit.chain_verification_failed`, `audit.export_requested`,
-  `audit.export_downloaded`, `config.applied`, `config_rollout.halted`, `managed_file.sensitive_confirmed`,
+  `audit.export_downloaded`, `change_request.outcome_unknown` (an approved change whose effect is unknown, see
+  [approvals](approvals.md)), `config.applied`, `config_rollout.halted`, `managed_file.sensitive_confirmed`,
   `notification.pseudonym_resolved`, `platform.osv_stale`, `platform.ip_allowlist_changed`,
   `platform.ip_allowlist_disabled`, `platform.ip_allowlist_denied`, `platform.mcp_policy_changed`,
   `platform.sessions_ended`, `platform.auto_unseal_enabled`, `platform.auto_unseal_disabled`,
@@ -89,7 +90,7 @@ added to a group later join it without a configuration change.
 
 Not in the preset, because they end a condition or are routine: `device.event_gap_filled`, `device.clock_drift_cleared`,
 `audit.chain_verified`, `audit.export_completed`, `retention.purged`, `device.inventory_purged`,
-`device.inventory_host_kept`, `device.uninstalled`, `device.uninstall_cancelled`, the `device.disk_conversion_*` and
+`device.inventory_host_kept`, `device.uninstalled`, `device.uninstall_cancelled`, `change_request.expired`, the `device.disk_conversion_*` and
 `device.encrypt_*` codes, `enrollment_token.*`, `agent_rollout.*` other than `halted`, `agent_release.*` other than
 `published`, `config_rollout.*` other than `halted`, `notification.delivered`, `notification.test_requested`,
 `notification.test_sent`.

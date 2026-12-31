@@ -296,6 +296,25 @@ session (the session record in Valkey, `admin.login` with `channel: mcp`) plus t
 audit events of its changes (`actor.client`); reads through the MCP are not recorded per call (RR-89). The session
 file on the workstation holds Authentik tokens of the administrator, not data of devices or users.
 
+## Network profiles and configuration secrets (M22)
+
+Paddock stores per device and WireGuard profile the device's **public key**, its **tunnel address** and the time of
+its last key change; the peer list a gateway fetches names each peer by its **hostname** and device ID next to key and
+address. Paddock stores no traffic, no connection times and nothing of what the gateway does: it records only that the
+gateway fetched the list. A device's **VPN private key** is created on the device and never leaves it (not in the
+check-in, a bundle, an audit event, a log line or the diagnostics bundle).
+
+Wi-Fi passphrases and preshared keys are configuration secrets: stored as OpenBao Transit ciphertext and sent to a
+device only sealed to that device's own key. **No administrator can read a value back** through the portal or the API;
+it is entered once and can only be replaced. On the device it is in clear in the NetworkManager keyfile (root only).
+The server keeps per device the sealed copy of each secret its bundle uses (`device_sealed_secret`) and the copy of
+every resource of its latest published bundle that names a secret, secret IDs only (`device_published_secret_use`).
+The rows of a retired device stay until the organization is offboarded; they no longer block deleting a secret, and a
+purge in the retention round follows (PDK-1424). An EAP Wi-Fi profile stores neither the user's identity nor password:
+each user enters them on the device, and they stay in the user's keyring.
+
+The desktop policy collects nothing; the device reports only whether the resource `desktop` applied.
+
 ## User offboarding and hand-over records
 
 Three records of the device lifecycle (plan M20, ADR 0058, ADR 0059) hold the names of people. They are written by

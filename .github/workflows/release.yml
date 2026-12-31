@@ -22,6 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # `latest` is computed from the release tags
+          persist-credentials: false # the `|direct` fallback below runs git: it must not find the job token
       - uses: ./.github/actions/free-disk
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -39,7 +40,8 @@ jobs:
         run: |
           (cd server && go mod download)
           (cd agent && go mod download)
-          git diff --exit-code -- go.work.sum '*/go.mod' '*/go.sum'
+          # status, not diff: an untracked go.sum (test/load, tools/*) is a change too
+          [[ -z "$(git status --porcelain -- go.work.sum '*/go.mod' '*/go.sum')" ]] || { git status --porcelain -- go.work.sum '*/go.mod' '*/go.sum'; exit 1; }
           echo "PADDOCK_CI_GOMODCACHE=$(go env GOMODCACHE)/cache/download" >> "$GITHUB_ENV"
       - name: Pinned binfmt and BuildKit images (deploy/compose/versions.env)
         id: pins

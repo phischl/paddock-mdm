@@ -15,7 +15,9 @@ async function lint(text: string, path: string): Promise<{ forbidden: number[]; 
   return { forbidden, reported }
 }
 
-describe('ESLint forbids browser-native dialogs (ADR 0018)', () => {
+// The first lintText call loads the whole flat config and the TypeScript and Vue parsers; that cold start measured
+// 2 to 3.4 s on a loaded host (PDK-1374), too close to the 5 s default for a test that only waits on file I/O.
+describe('ESLint forbids browser-native dialogs (ADR 0018)', { timeout: 20_000 }, () => {
   it('in TypeScript modules', async () => {
     const { forbidden, reported } = await lint(nativeDialogsTs, 'src/lib/fixture.ts')
     expect(forbidden.length).toBe(9)

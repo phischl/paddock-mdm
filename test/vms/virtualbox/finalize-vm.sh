@@ -33,7 +33,7 @@ fi
 
 log "First boot of $name"
 boot_unlocked || die "first boot failed"
-vm_ssh "$port" 'mokutil --sb-state' | grep -q 'SecureBoot enabled' || die "Secure Boot is not enabled in the guest"
+grep -q 'SecureBoot enabled' < <(vm_ssh "$port" 'mokutil --sb-state') || die "Secure Boot is not enabled in the guest"
 
 log "Applying updates"
 vm_ssh "$port" 'sudo cloud-init status --wait >/dev/null 2>&1 || true;
@@ -54,7 +54,7 @@ log "Powering off $name"
 vm_ssh "$port" 'sudo systemctl poweroff' || true
 wait_vm_state "$name" poweroff 300 5 || die "VM did not power off"
 
-if VBoxManage snapshot "$name" list --machinereadable 2>/dev/null | grep -q "=\"$SNAPSHOT\"$"; then
+if grep -q "=\"$SNAPSHOT\"$" < <(VBoxManage snapshot "$name" list --machinereadable 2>/dev/null); then
     log "Snapshot $SNAPSHOT already exists, not taking another"
 else
     VBoxManage snapshot "$name" take "$SNAPSHOT" --description "Fresh Ubuntu install, LUKS2 passphrase, Secure Boot, updates applied ($(date -I))"

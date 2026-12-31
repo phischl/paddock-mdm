@@ -172,6 +172,13 @@ type AttentionCondition struct {
 	LastContactAt *time.Time
 }
 
+type BackupInstallation struct {
+	ID             bool
+	InstallationID uuid.UUID
+	Source         string
+	RecordedAt     time.Time
+}
+
 type BackupKey struct {
 	KeyID              string
 	State              string
@@ -302,6 +309,7 @@ type ChangeRequest struct {
 	DecisionReason  *string
 	ResultCode      *string
 	ExecutedEventID uuid.NullUUID
+	AttemptActionID uuid.NullUUID
 }
 
 type ChangeSet struct {
@@ -385,6 +393,17 @@ type ConfigRolloutOrgKey struct {
 	ID             uuid.UUID
 }
 
+type ConfigSecret struct {
+	ID             uuid.UUID
+	OrganizationID uuid.UUID
+	Name           string
+	Version        int64
+	Ciphertext     string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	CreatedBy      uuid.NullUUID
+}
+
 type Device struct {
 	ID                           uuid.UUID
 	OrganizationID               uuid.UUID
@@ -417,6 +436,9 @@ type Device struct {
 	UninstallReason              *string
 	HardwareUuidSharedSince      *time.Time
 	HardwareUuidSharedReportedAt *time.Time
+	SecretsPublicKey             []byte
+	SecretsKeyUpdatedAt          *time.Time
+	CompileWarningsReadAt        *time.Time
 }
 
 type DeviceAlert struct {
@@ -553,6 +575,22 @@ type DeviceGroup struct {
 	DiskUnlockMode     *string
 }
 
+type DeviceGroupDesktopPolicy struct {
+	DeviceGroupID               uuid.UUID
+	OrganizationID              uuid.UUID
+	Enabled                     bool
+	IdleLockMinutes             *int32
+	LockOnSuspend               bool
+	HideLockScreenNotifications bool
+	DisableAutomount            bool
+	RemovableMediaReadOnly      bool
+	DisableLocation             bool
+	DisableTelemetry            bool
+	HideUserList                bool
+	UpdatedAt                   time.Time
+	UpdatedBy                   uuid.NullUUID
+}
+
 type DeviceGroupMaintenanceWindow struct {
 	OrganizationID  uuid.UUID
 	DeviceGroupID   uuid.UUID
@@ -601,6 +639,7 @@ type DeviceHandover struct {
 	CreatedBy               uuid.UUID
 	CreatedByName           string
 	CreatedAt               time.Time
+	RotatedVpnKeys          bool
 }
 
 type DeviceIdentityKey struct {
@@ -677,6 +716,14 @@ type DeviceOwner struct {
 	AssignedBy     uuid.NullUUID
 }
 
+type DevicePublishedSecretUse struct {
+	OrganizationID uuid.UUID
+	DeviceID       uuid.UUID
+	ResourceID     string
+	Spec           json.RawMessage
+	SecretIds      []uuid.UUID
+}
+
 type DeviceReleaseFile struct {
 	CommandID        uuid.UUID
 	OrganizationID   uuid.UUID
@@ -696,6 +743,16 @@ type DeviceResourceStatus struct {
 	Changes        []string
 	BundleVersion  int64
 	OccurredAt     time.Time
+}
+
+type DeviceSealedSecret struct {
+	DeviceID        uuid.UUID
+	SecretID        uuid.UUID
+	OrganizationID  uuid.UUID
+	SecretVersion   int64
+	DeviceKeySha256 string
+	Enc             []byte
+	Ciphertext      []byte
 }
 
 type DeviceSoftwareStatus struct {
@@ -738,6 +795,7 @@ type DeviceStatus struct {
 	RebootPendingSince   *time.Time
 	RebootDueAt          *time.Time
 	RebootDeferralsUsed  *int32
+	NetworkState         json.RawMessage
 }
 
 type DeviceUserSeen struct {
@@ -745,6 +803,14 @@ type DeviceUserSeen struct {
 	DeviceID       uuid.UUID
 	Username       string
 	LastSeenAt     time.Time
+}
+
+type DeviceVpnClearance struct {
+	DeviceID          uuid.UUID
+	OrganizationID    uuid.UUID
+	ClearedRequestIds []uuid.UUID
+	UpdatedAt         time.Time
+	UpdatedBy         uuid.NullUUID
 }
 
 type EnrollmentToken struct {
@@ -862,6 +928,8 @@ type ManagedFile struct {
 	UpdatedAt            time.Time
 	SensitiveConfirmedAt *time.Time
 	SensitiveConfirmedBy uuid.NullUUID
+	ContentEncoding      string
+	Triggers             []string
 }
 
 type ManagedUnit struct {
@@ -873,6 +941,69 @@ type ManagedUnit struct {
 	Active         bool
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+}
+
+type NetworkCaCertificate struct {
+	ID                uuid.UUID
+	OrganizationID    uuid.UUID
+	DeviceGroupID     uuid.NullUUID
+	Name              string
+	Pem               string
+	FingerprintSha256 string
+	NotAfter          time.Time
+	UpdatedAt         time.Time
+	UpdatedBy         uuid.NullUUID
+}
+
+type NetworkWifiProfile struct {
+	ID             uuid.UUID
+	OrganizationID uuid.UUID
+	DeviceGroupID  uuid.NullUUID
+	Name           string
+	Ssid           string
+	Hidden         bool
+	Autoconnect    bool
+	Security       string
+	PskSecretID    uuid.NullUUID
+	Eap            json.RawMessage
+	UpdatedAt      time.Time
+	UpdatedBy      uuid.NullUUID
+}
+
+type NetworkWireguardPeer struct {
+	ProfileID           uuid.UUID
+	DeviceID            uuid.UUID
+	OrganizationID      uuid.UUID
+	Address             netip.Addr
+	PublicKey           *string
+	KeyEpoch            int64
+	KeyUpdatedAt        *time.Time
+	RotationRequestedAt *time.Time
+	RetiredPublicKeys   []string
+	RejectedKeySha256   *string
+	AdminRevokedAt      *time.Time
+	AdminRevokedBy      uuid.NullUUID
+	AdminRevokedReason  *string
+	CreatedAt           time.Time
+}
+
+type NetworkWireguardProfile struct {
+	ID                      uuid.UUID
+	OrganizationID          uuid.UUID
+	DeviceGroupID           uuid.NullUUID
+	Name                    string
+	AddressPool             netip.Prefix
+	Dns                     []string
+	Autoconnect             bool
+	PeerPublicKey           string
+	PeerEndpoint            string
+	PeerAllowedIps          []string
+	PeerPersistentKeepalive int32
+	PresharedKeySecretID    uuid.NullUUID
+	ExportedEtag            *string
+	ExportedAt              *time.Time
+	UpdatedAt               time.Time
+	UpdatedBy               uuid.NullUUID
 }
 
 type NotificationDelivery struct {
@@ -1065,6 +1196,21 @@ type OrganizationBaselineException struct {
 	Reason         string
 	CreatedAt      time.Time
 	CreatedBy      uuid.NullUUID
+}
+
+type OrganizationDesktopPolicy struct {
+	OrganizationID              uuid.UUID
+	Enabled                     bool
+	IdleLockMinutes             *int32
+	LockOnSuspend               bool
+	HideLockScreenNotifications bool
+	DisableAutomount            bool
+	RemovableMediaReadOnly      bool
+	DisableLocation             bool
+	DisableTelemetry            bool
+	HideUserList                bool
+	UpdatedAt                   time.Time
+	UpdatedBy                   uuid.NullUUID
 }
 
 type OrganizationDmsSetting struct {

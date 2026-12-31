@@ -106,6 +106,11 @@ type Config struct {
 	// HighWaterFile is the host-side file the highest device.bundle_seq is recorded in after every successful round
 	// (decisions-alpha9 item 68); empty: none.
 	HighWaterFile string
+	// PriorSystemIdentifier is the system identifier of the cluster before a PostgreSQL major upgrade, which
+	// ./paddock upgrade records (PADDOCK_BACKUP_PRIOR_SYSTEM_IDENTIFIER, plan M23 amendment 2026-12-16 c, decision 25);
+	// HasPriorSystemIdentifier is false without one.
+	PriorSystemIdentifier    int64
+	HasPriorSystemIdentifier bool
 }
 
 // LeaderLocker runs fn while holding a cluster-wide advisory lock on one dedicated connection, checked every check;
@@ -257,6 +262,8 @@ func (e *Engine) lead(ctx context.Context) error {
 	defer stop()
 	e.metrics.leader.Set(1)
 	defer e.metrics.leader.Set(0)
+	// A former leader's last value must not hide the current leader's 0 under max().
+	defer e.metrics.manifestOK.Reset()
 	defer e.forgetPasses()
 	defer e.waitLanes()
 	tick := time.NewTicker(e.cfg.RoundInterval)
@@ -306,6 +313,7 @@ func (e *Engine) round(ctx context.Context) error {
 		e.metrics.keyConfirmed.Set(0)
 		e.metrics.series.Set(0)
 		e.metrics.walStanzas.Set(0)
+		e.metrics.manifestOK.Reset()
 		return errors.Join(append(errs, e.dropStaleDumps(ctx))...)
 	}
 	raw, err := e.keys.DecryptPlatform(ctx, app.BackupWrapKey, key.Ciphertext)
@@ -395,8 +403,10 @@ func (e *Engine) round(ctx context.Context) error {
 	kinds := e.kindState(idx, key.ID, history, runs)
 	if err := e.writeManifest(ctx, repo, idx, key, kinds, ret.escrow.copied); err != nil {
 		errs = append(errs, err)
+		e.metrics.manifestOK.WithLabelValues().Set(0)
 	} else {
 		ret.manifestOK = true
+		e.metrics.manifestOK.WithLabelValues().Set(1)
 	}
 	if idx, err = indexRepo(repo); err != nil {
 		return errors.Join(append(errs, err)...)
@@ -971,11 +981,59 @@ func (e *Engine) kindState(idx repoIndex, keyID string, history map[string]KindH
 	return out
 }
 
+// installationID is the only source of manifest.json's installation_id (plan M23 amendment 2026-12-16 c, decision
+// 21): the recorded identity; else the one of the local manifest.json, which carries an installation across pg_upgrade
+// (its pre-upgrade backup wrote it) and a rollback; else the one derived from the system identifier the upgrade
+// recorded before pg_upgrade (no local manifest: --skip-backup, a lost repository); else the one derived from the
+// system identifier. The first time, the value is recorded and the recorded value returned, so that every process
+// agrees.
+func (e *Engine) installationID(ctx context.Context, repo *os.Root) (string, error) {
+	id, found, err := e.store.InstallationID(ctx)
+	if err != nil {
+		return "", err
+	}
+	if found {
+		return id, nil
+	}
+	source := "manifest"
+	id = ""
+	data, err := repo.ReadFile(backupset.ManifestPath)
+	switch {
+	case err == nil:
+		if m, perr := backupset.Parse(data); perr == nil {
+			id = m.InstallationID
+		} else {
+			slog.WarnContext(ctx, "backup: the local manifest.json does not parse; the installation identity is derived from the system identifier",
+				"error", perr)
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return "", fmt.Errorf("read the local manifest.json: %w", err)
+	}
+	if id == "" && e.cfg.HasPriorSystemIdentifier {
+		id, source = InstallationID(e.cfg.PriorSystemIdentifier), "upgrade"
+	}
+	if id == "" {
+		sys, err := e.store.SystemIdentifier(ctx)
+		if err != nil {
+			return "", fmt.Errorf("system identifier: %w", err)
+		}
+		id, source = InstallationID(sys), "system_identifier"
+	}
+	got, err := e.store.RecordInstallationID(ctx, id, source)
+	if err != nil {
+		return "", fmt.Errorf("record: %w", err)
+	}
+	if got == id {
+		slog.InfoContext(ctx, "backup: installation identity recorded", "installation_id", got, "source", source)
+	}
+	return got, nil
+}
+
 // writeManifest writes manifest.json when the set's content changed (decision 16 d). An escrowed header's time is
 // the escrow object's time of this round's escrow pass (copied), else the one the previous manifest recorded.
 func (e *Engine) writeManifest(ctx context.Context, repo *os.Root, idx repoIndex, key ActiveKey, kinds map[string]kindInfo,
 	copied map[string]time.Time) error {
-	installation, err := e.store.InstallationID(ctx)
+	installation, err := e.installationID(ctx, repo)
 	if err != nil {
 		return fmt.Errorf("manifest: installation ID: %w", err)
 	}
@@ -1010,12 +1068,23 @@ func (e *Engine) writeManifest(ctx context.Context, repo *os.Root, idx repoIndex
 		m.Contents.Escrow[i].At = times[f.Path]
 	}
 	var prev *backupset.Manifest
-	if cur, err := repo.ReadFile(backupset.ManifestPath); err == nil {
-		if old, err := backupset.Parse(cur); err == nil {
-			prev = &old
+	cur, err := repo.ReadFile(backupset.ManifestPath)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		m.SchemaHistory = e.schemaHistory(ctx, nil, m)
+	case err != nil:
+		return fmt.Errorf("manifest: read previous: %w", err)
+	default:
+		old, err := backupset.Parse(cur)
+		if err != nil {
+			// An invalid previous manifest proves no schema before now (plan M19 amendment 2026-12-15 b point 2).
+			slog.WarnContext(ctx, "manifest: the previous manifest is invalid, the schema history starts now", "error", err)
+			m.SchemaHistory = []backupset.SchemaEntry{{Since: m.GeneratedAt, Versions: m.SchemaVersions}}
+			break
 		}
+		prev = &old
+		m.SchemaHistory = e.schemaHistory(ctx, prev, m)
 	}
-	m.SchemaHistory = e.schemaHistory(ctx, repo, repoPath, prev, m)
 	if prev != nil {
 		old := *prev
 		old.GeneratedAt = m.GeneratedAt
@@ -1031,13 +1100,12 @@ func (e *Engine) writeManifest(ctx context.Context, repo *os.Root, idx repoIndex
 }
 
 // schemaHistory is the previous manifest's schema history with m's schema appended when it changed (plan M19 D2). A
-// previous manifest without history (0.1.0-alpha.10) has its schema in force from the set's oldest restorable point.
-func (e *Engine) schemaHistory(ctx context.Context, repo *os.Root, repoPath string, prev *backupset.Manifest,
-	m backupset.Manifest) []backupset.SchemaEntry {
+// previous manifest without history has its schema in force from its own generated_at (amendment 2026-12-15 b).
+func (e *Engine) schemaHistory(ctx context.Context, prev *backupset.Manifest, m backupset.Manifest) []backupset.SchemaEntry {
 	var history []backupset.SchemaEntry
 	fallback := m.GeneratedAt
 	if prev != nil {
-		history = backupset.HistoryOf(*prev, setOldest(repo, repoPath))
+		history = backupset.HistoryOf(*prev)
 		fallback = prev.GeneratedAt
 	}
 	if !backupset.SchemaChanged(history, m.SchemaVersions) {

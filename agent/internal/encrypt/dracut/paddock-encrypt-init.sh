@@ -340,7 +340,7 @@ activate() {
 
 # root_ready reports whether the root device exists; the plain root's UUID link also exists before the conversion (on
 # the raw partition), so it must point at a device-mapper device. Called through wait_until.
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 root_ready() {
 	[ -e "$rootdev" ] || return 1
 	lvm_layout && return 0

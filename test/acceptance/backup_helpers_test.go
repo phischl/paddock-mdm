@@ -602,6 +602,26 @@ func targetObjects(t *testing.T, client *s3.Client, prefix string) int {
 	return n
 }
 
+// targetBytes sums the sizes of the objects of the development S3 target below prefix (relative to the set root).
+func targetBytes(t *testing.T, client *s3.Client, prefix string) int64 {
+	t.Helper()
+	bucket, p := devS3Bucket, s3SetRoot+prefix
+	var n int64
+	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &p})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(testContext(t, time.Minute))
+		if err != nil {
+			t.Fatalf("list %s/%s: %v", bucket, p, err)
+		}
+		for _, o := range page.Contents {
+			if o.Size != nil {
+				n += *o.Size
+			}
+		}
+	}
+	return n
+}
+
 // ownerConn is a paddock_owner connection: the backup gates set up key states that no API reaches (no active key, an
 // empty key table), as the gates that play a compromised database do.
 func ownerConn(t *testing.T) *pgx.Conn {

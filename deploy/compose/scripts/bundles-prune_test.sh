@@ -90,6 +90,7 @@ echo u >"$SECRETS_DIR/rustfs_root_user"
 echo p >"$SECRETS_DIR/rustfs_root_password"
 PADDOCK_PROJECT=t
 AWS_CLI_IMAGE=fake
+SIGIGN_LOG="$work/record_sigign"
 LISTING="$work/listing" calls="$work/calls" adminlog="$work/admin"
 aws() {
   case "$2" in
@@ -102,7 +103,9 @@ aws() {
       if [[ -n "${FAKE_AWS_DIES_AT:-}" && "$(grep -c '^delete' "$calls")" == "$FAKE_AWS_DIES_AT" ]]; then return 255; fi
       [[ -z "${FAKE_SLEEP_AT:-}" || "$(grep -c '^delete' "$calls")" != "$FAKE_SLEEP_AT" ]] || read -r <"$gate" || true
       # --query 'length(Errors)' --output text: the number of keys that failed.
-      if [[ -n "${FAKE_ERRORS_AT:-}" && "$(grep -c '^delete' "$calls")" == "$FAKE_ERRORS_AT" ]]; then
+      if [[ -n "${FAKE_RESP_AT:-}" && "$(grep -c '^delete' "$calls")" == "$FAKE_RESP_AT" ]]; then
+        echo "${FAKE_RESP-}"
+      elif [[ -n "${FAKE_ERRORS_AT:-}" && "$(grep -c '^delete' "$calls")" == "$FAKE_ERRORS_AT" ]]; then
         echo "${FAKE_ERRORS_N:-$n}"
       else
         echo 0
@@ -113,6 +116,8 @@ aws() {
 compose() {
   echo "$*" >>"$adminlog"
   [[ -z "${FAKE_CHECK_FAILS:-}" || "$*" != *--check* ]] || return 1
+  # awk is a child process: it inherits the signals the shell ignores, as the container client of the real record call does.
+  [[ "$*" == *--check* ]] || awk '/^SigIgn:/ { print $2 }' /proc/self/status >>"$SIGIGN_LOG"
   [[ -z "${FAKE_RECORD_FAILS:-}" || "$*" == *--check* ]] || return 1
 }
 reset() { : >"$calls"; : >"$adminlog"; }
@@ -226,6 +231,31 @@ expect "two failed keys in batch 2: deleted counts the rest of the batch" \
   "deleted 1998 of 2505 bundle objects of 2 devices; 2 keys failed" "$(cat "$work/err")"
 expect "two failed keys: one record with deleted 1998 and failed 2" 1 \
   "$(grep -c -- '--selected 2501 --deleted 1998 --failed 2' "$adminlog")"
+
+# A non-numeric or empty answer of the delete call is a failed batch, never a success; a count above the batch is clamped.
+for resp in None "" garbage; do
+  reset
+  FAKE_RESP_AT=2 FAKE_RESP="$resp" run --yes
+  expect "non-numeric answer [$resp] in batch 2: exit 1" 1 "$rc"
+  expect "non-numeric answer [$resp] in batch 2: no third batch" "delete 1000 delete 1000 " "$(tr '\n' ' ' <"$calls")"
+  expect "non-numeric answer [$resp] in batch 2: the whole batch failed" 1 \
+    "$(grep -c -- '--selected 2501 --deleted 1000 --failed 1000' "$adminlog")"
+done
+reset
+FAKE_ERRORS_AT=2 FAKE_ERRORS_N=5000 run --yes
+expect "more errors than keys in batch 2: clamped to the batch" 1 \
+  "$(grep -c -- '--selected 2501 --deleted 1000 --failed 1000' "$adminlog")"
+expect "more errors than keys in batch 2: stderr" "deleted 1000 of 2505 bundle objects of 2 devices; 1000 keys failed" "$(cat "$work/err")"
+
+# The record call must not be killed by the terminal's signals: the shell ignores INT, TERM and HUP around it, and the
+# record's own process inherits that; the check before the deletion does not (PDK-1105).
+reset
+: >"$SIGIGN_LOG"
+run --yes
+sigign="$(cat "$SIGIGN_LOG")"
+# Signal n is bit n-1 of the SigIgn mask: HUP 0x1, INT 0x2, TERM 0x4000.
+expect "the record call runs with INT, TERM and HUP ignored" 16387 "$((16#$sigign & 16387))"
+expect "exactly one record call" 1 "$(wc -l <"$SIGIGN_LOG")"
 
 reset
 fails_before=$failures

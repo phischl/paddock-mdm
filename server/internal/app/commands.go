@@ -22,12 +22,19 @@ import (
 type DeviceCommands struct {
 	runner *ActionRunner
 	org    *db.OrgPool
+	// expireBatch is the commands of one expiry transaction (commandExpireBatch).
+	expireBatch int32
 }
+
+// commandExpireBatch is the number of commands one expiry transaction marks: after a long worker outage an organization
+// can have a backlog of expired commands, and one transaction over all of them holds their row locks for seconds, keeps
+// vacuum back and stalls an organization deletion waiting in paddock_offboard_quiesce (PDK-1393, as PDK-1392).
+const commandExpireBatch = 1000
 
 // NewDeviceCommands creates the use cases; runner records the end of an uninstall request the device refused for
 // good (endRefusedUninstall).
 func NewDeviceCommands(runner *ActionRunner, org *db.OrgPool) *DeviceCommands {
-	return &DeviceCommands{runner: runner, org: org}
+	return &DeviceCommands{runner: runner, org: org, expireBatch: commandExpireBatch}
 }
 
 // CommandQuery selects a page of the commands of a device.
@@ -174,24 +181,36 @@ func (d *DeviceCommands) Due(ctx context.Context, now time.Time) ([]pgstore.Devi
 }
 
 // Expire marks the open commands of the context's organization whose lifetime ended at now as expired and returns
-// them (worker); a diagnostics request whose collect_status command expired unanswered expires with it.
+// them (worker); a diagnostics request whose collect_status command expired unanswered expires with it. Every batch of
+// commandExpireBatch commands commits on its own; when a batch fails, the commands of the batches before it stay
+// expired and are returned with the error, so the caller still removes them from Valkey.
 func (d *DeviceCommands) Expire(ctx context.Context, now time.Time) ([]pgstore.ExpireDeviceCommandsRow, error) {
 	var out []pgstore.ExpireDeviceCommandsRow
-	err := d.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
-		var err error
-		if out, err = q.ExpireDeviceCommands(ctx, now); err != nil {
+	for {
+		var batch []pgstore.ExpireDeviceCommandsRow
+		err := d.org.InOrg(ctx, func(ctx context.Context, q *pgstore.Queries) error {
+			var err error
+			if batch, err = q.ExpireDeviceCommands(ctx, pgstore.ExpireDeviceCommandsParams{Now: now, MaxRows: d.expireBatch}); err != nil {
+				return err
+			}
+			ids := make([]uuid.UUID, len(batch))
+			for i, e := range batch {
+				ids[i] = e.ID
+			}
+			_, err = q.ExpireRequestedDeviceDiagnostics(ctx, pgstore.ExpireRequestedDeviceDiagnosticsParams{
+				ObjectsUntil: now.Add(DiagnosticsUploadWindow), Ids: ids,
+			})
 			return err
-		}
-		ids := make([]uuid.UUID, len(out))
-		for i, e := range out {
-			ids[i] = e.ID
-		}
-		_, err = q.ExpireRequestedDeviceDiagnostics(ctx, pgstore.ExpireRequestedDeviceDiagnosticsParams{
-			ObjectsUntil: now.Add(DiagnosticsUploadWindow), Ids: ids,
 		})
-		return err
-	})
-	return out, err
+		if err != nil {
+			return out, err
+		}
+		out = append(out, batch...)
+		// A command finished concurrently shortens its batch; it no longer qualifies, and what remains follows next round.
+		if len(batch) < int(d.expireBatch) {
+			return out, nil
+		}
+	}
 }
 
 // Cancelled returns the commands of the context's organization cancelled since a time (worker): they are removed

@@ -115,6 +115,7 @@ func TestListContract(t *testing.T) {
 	rolloutAdmin, rollout := listContractRollout(t)
 	parents["/api/v1/config-rollouts/{id}/devices"] = rollout
 	parentSessions := map[string]*env.Portal{"/api/v1/config-rollouts/{id}/devices": rolloutAdmin}
+	parents["/api/v1/network/wireguard-profiles/{id}/peers"] = listContractWireGuard(t)
 	// The retained audit log of a deleted organization is listed for a tombstone only (plan M17 §8.7, ADR 0052), read
 	// with the platform session.
 	tombstone := deletedGateOrganization(t).String()

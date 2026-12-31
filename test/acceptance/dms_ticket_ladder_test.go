@@ -219,6 +219,9 @@ func TestTimeTicketLadderStall(t *testing.T) {
 			if out, err := stack.Compose(testContext(t, 2*time.Minute), nil, "start", "paddock-compiler"); err != nil {
 				t.Errorf("start the compiler: %v: %s", err, out)
 			}
+			// 3 min still covers the restart: the compiler is healthy at its first passing check (interval 10 s,
+			// unhealthy only after 6 retries, so at most ~80 s with start_period 20 s), plus the 30 s stability
+			// window of wait-healthy.sh (PDK-1385), plus margin; every other service stayed up.
 			if err := stack.WaitHealthy(testContext(t, 3*time.Minute)); err != nil {
 				t.Errorf("stack not healthy after the compiler restart: %v", err)
 			}

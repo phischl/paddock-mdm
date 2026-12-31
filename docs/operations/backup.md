@@ -82,7 +82,9 @@ printed copy in a safe.
 3. *Rotate.* A new key confirmed while one is active retires the old one (it stays decryptable for old sets). pgBackRest
    cannot change the cipher pass of an existing repository, so a rotation opens a new repository path
    `pgbackrest/<new key_id>/` and takes a full backup at once; the old path stays until its retention has passed
-   (below).
+   (below). Right after a rotation the first copy to the backup targets takes several minutes longer than a normal round (373 s
+   measured on the development stack), because it copies the whole new repository path, so the targets lag behind
+   then.
 
 The stored key is encrypted with the Transit key `backup-wrap`: the api may only encrypt, the backup role alone
 decrypts. The confirmation proves six characters, not a safe place (residual risk RR-100).
@@ -189,6 +191,71 @@ and the *Overview* grid show per target and kind when its last mirror succeeded.
 remove stays in the local repository while a mirror still copies the set that holds it, and goes in the first round
 after that mirror ended. Disabling or deleting a target stops its running mirror at the next round: nothing more is
 written to or deleted on that target, and the runs that waited for it are recorded without it.
+
+### Target lifecycle not expiring
+
+**Symptom.** The mirror to an S3 target takes minutes instead of seconds and keeps getting slower, the requested
+backups reach that target late, and `PaddockBackupMirrorSlow` fires once a single mirror has been running for more than
+an hour. The bucket keeps growing although the mirror deletes what the retention removes. Every mirror lists the whole
+target twice, and some S3 servers walk every deleted object of a versioned bucket while they list. So when the
+bucket's expiry does not run, every expired full backup adds its files to every later listing as delete markers and
+noncurrent versions.
+
+**Check.** With a credential that may list versions (the target's own credential does not need to):
+
+```sh
+B=<bucket> P=<prefix>/paddock-backup/     # a target without a prefix: P=paddock-backup/
+aws s3api get-bucket-lifecycle-configuration --bucket "$B"     # the rule from "S3 targets" above
+aws s3api list-object-versions --bucket "$B" --prefix "$P" \
+  --query '{markers: length(DeleteMarkers || `[]`), noncurrent: length(Versions[?IsLatest==`false`] || `[]`), current: length(Versions[?IsLatest] || `[]`)}'
+aws s3api list-object-versions --bucket "$B" --prefix "$P" \
+  --query 'min_by(DeleteMarkers || `[]`, &LastModified).LastModified'     # None: no delete markers
+```
+
+With the recommended rule (30 days), the markers and noncurrent versions together stay around 30 days of deletions
+(with daily fulls, about 30 full backups' files), and the oldest delete marker is at most about 31 days old. Far more,
+or a marker older than the rule's window, means the expiry does not run. Some servers apply lifecycle rules in a
+background scanner. On RustFS, the server log then shows scanner cycles that never complete (`cycle_timeout`,
+`budget_reached`, `bucket_failure_debt`).
+
+**Remedy.** Set the rule if it is missing. Then let the store do the expiry: fix its lifecycle processing (on RustFS,
+the scanner; ask your vendor for a managed store), or wait until it has caught up. The mirror is slow meanwhile, but no
+backup is lost, and the noncurrent versions keep protecting the copy for the rule's window.
+
+Clean up by hand only when the store cannot expire on its own soon enough. The cleanup must keep the window. Do not use
+a tool's "remove all noncurrent versions" option: it also removes the versions that are still in the window and that
+protect you against a compromised credential ("S3 targets" above). With the rule's `NoncurrentDays` as N, take the
+cutoff C = now − N days once, before you start, and then:
+
+1. Delete only those noncurrent versions whose successor is older than C. The successor is the next newer version or
+   delete marker of the same key. Its LastModified is when the version became noncurrent, the same clock the rule uses.
+2. Only after step 1 has finished without errors: delete only those delete markers older than C that have no version
+   left behind them.
+
+The order keeps every version in the window. All versions behind a marker older than C have a successor older than C,
+so step 1 has removed them before step 2 removes the marker. A marker that is removed while a version still stands
+behind it would make that version current again. The next mirror would see a deleted file reappear and delete it
+again, this time with a new marker and a new window. Never delete current versions; they are the target's copy of the
+backup set. Everything inside the window stays, so the listing only gets as fast as the rule allows, which is the
+trade-off of versioning. Paddock's development stack removes every noncurrent version of its test bucket every hour,
+because nothing there needs the protection; do not copy that to an operator's bucket.
+
+### Manifest step failing
+
+**Symptom.** `PaddockBackupManifestFailing` fires: `paddock_backup_manifest_ok` has been 0 for 15 minutes. The backup
+role cannot write or confirm `manifest.json` in the local repository. The round fails as a whole, but the backups
+themselves keep running, so `PaddockBackupStale` stays silent. Every mirror deletes nothing from the targets while the
+manifest is stale, and the set's schema history does not advance.
+
+**Check.** The `paddock-backup` log carries the WARN `backup round failed; retrying next round` with an error that
+starts with `manifest:` or names `manifest.json` (unreadable or unwritable manifest, schema version or installation ID
+not readable). Look at the repository volume: `df` for free space and inodes, and the owner and mode of
+`manifest.json` and its directory.
+
+**Remedy.** Fix the cause named in the log: free space on the `backup-repo` volume, restore the permissions, or a
+manifest that is a directory or otherwise unreadable. The next round (every minute) writes the manifest again and the
+gauge returns to 1; no restart is needed. Do not delete the manifest of a set whose history you need: the role
+rebuilds it, but the schema history of the old one is lost.
 
 ## Schedule and retention
 
@@ -318,17 +385,19 @@ repository), `paddock_backup_target_reachable{target}`, `paddock_backup_target_h
 `paddock_backup_key_confirmed`, `paddock_backup_runs_total{kind,outcome}`, `paddock_backup_repo_bytes{what}`,
 `paddock_backup_wal_last_archived_timestamp_seconds{stanza}`, `paddock_backup_escrow_unevidenced_missing`,
 `paddock_backup_escrow_listing_suspicious`, `paddock_backup_target_mirror_started_timestamp_seconds{target}` (when
-the mirror to the target that is still running started; absent while none runs), `paddock_backup_leader` (1 while the
-process holds the role's leader lock)
-and `paddock_backup_leader_lost_total`. Only the process that holds the leader lock runs rounds and mirrors; it holds
+the mirror to the target that is still running started; absent while none runs),
+`paddock_backup_manifest_ok` (1 when the last manifest step wrote or confirmed the manifest, 0 when it failed; absent
+before the first step, without a confirmed key and on a process that does not lead), `paddock_backup_leader` (1 while
+the process holds the role's leader lock) and `paddock_backup_leader_lost_total`. Only the process that holds the leader lock runs rounds and mirrors; it holds
 the lock on one database connection for its whole life. When that connection stops answering, it stops its rounds and
 mirrors before writing anything more, logs `backup role lost its leader lock` and takes the lock again once it is
 free; the runs it had not finished are mirrored by the next leader. Every leadership takes a new epoch; a process whose epoch another leader has replaced is
 refused its next database write, stops its rounds and mirrors, logs `backup role was fenced` and counts it on
 `paddock_backup_leader_lost_total` as well. The alerts `PaddockBackupStale`, `PaddockBackupAgeMissing`,
 `PaddockWALArchiveLag`, `PaddockWALArchiveLagMissing`, `PaddockBackupKeyUnconfirmed`,
-`PaddockBackupTargetUnreachable`, `PaddockBackupTargetHolding`, `PaddockBackupEscrowListingSuspicious` and
-`PaddockBackupRepoFull` are in `docs/operations/monitoring.md`.
+`PaddockBackupTargetUnreachable`, `PaddockBackupMirrorSlow`, `PaddockBackupManifestFailing`,
+`PaddockBackupTargetHolding`,
+`PaddockBackupEscrowListingSuspicious` and `PaddockBackupRepoFull` are in `docs/operations/monitoring.md`.
 
 ## Audit
 

@@ -62,6 +62,11 @@ type fakeStore struct {
 	schemaSince    time.Time
 	schemaSinceErr error
 	sincePrevious  []int
+	// installation and installationSource are the row of backup_installation (empty: none); systemIdentifier is
+	// PostgreSQL's (42 when zero).
+	installation       string
+	installationSource string
+	systemIdentifier   int64
 	// fenceMu guards epochs, fenceErr and fenceCancel: Fence is called from the engine's leadership goroutine.
 	fenceMu sync.Mutex
 	// epochs counts the leader epochs taken; fenceErr fails Fence; fenceCancel ends the newest leadership's context.
@@ -123,7 +128,21 @@ func (s *fakeStore) Targets(context.Context) ([]TargetRecord, error) {
 }
 func (s *fakeStore) RequestedRuns(context.Context) ([]RequestedRun, error)   { return s.requests, nil }
 func (s *fakeStore) History(context.Context) (map[string]KindHistory, error) { return s.history, nil }
-func (s *fakeStore) InstallationID(context.Context) (string, error)          { return InstallationID(42), nil }
+func (s *fakeStore) InstallationID(context.Context) (string, bool, error) {
+	return s.installation, s.installation != "", nil
+}
+func (s *fakeStore) RecordInstallationID(_ context.Context, id, source string) (string, error) {
+	if s.installation == "" {
+		s.installation, s.installationSource = id, source
+	}
+	return s.installation, nil
+}
+func (s *fakeStore) SystemIdentifier(context.Context) (int64, error) {
+	if s.systemIdentifier == 0 {
+		return 42, nil
+	}
+	return s.systemIdentifier, nil
+}
 func (s *fakeStore) SchemaVersion(context.Context) (int, error) {
 	if s.schema == 0 {
 		return 107, nil

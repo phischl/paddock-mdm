@@ -70,6 +70,12 @@ type DeviceQuery struct {
 	ConfigModes       []string
 	// RebootPending selects the devices that wait for a restart (true) or do not (false), plan M20 decision 19.
 	RebootPending *bool
+	// ConfigSecretID selects the devices whose published bundle still names this configuration secret (plan M22
+	// decision 89a).
+	ConfigSecretID *uuid.UUID
+	// CACertificateID selects the devices whose published bundle still carries this CA certificate with a Wi-Fi
+	// profile (plan M22 decision 89).
+	CACertificateID *uuid.UUID
 }
 
 // List returns one page of devices with their status.
@@ -110,6 +116,7 @@ func listDevices(ctx context.Context, q *pgstore.Queries, query DeviceQuery, out
 		QPattern: query.Page.QPattern, States: query.States, DeviceGroupID: group, DiskStates: query.DiskStates, Contacts: query.Contacts,
 		SecurityOverdueWindow: overdue, OwnerID: nullID(query.OwnerID), ComponentOutdated: query.ComponentOutdated, CountLimit: countLimit,
 		EnrollmentMethods: query.EnrollmentMethods, ConfigModes: query.ConfigModes, RebootPending: query.RebootPending,
+		ConfigSecretID: nullID(query.ConfigSecretID), CaCertificateID: nullID(query.CACertificateID),
 	})
 	if err != nil {
 		return fmt.Errorf("count devices: %w", err)
@@ -119,7 +126,9 @@ func listDevices(ctx context.Context, q *pgstore.Queries, query DeviceQuery, out
 		QPattern: query.Page.QPattern, States: query.States, DeviceGroupID: group, DiskStates: query.DiskStates, Contacts: query.Contacts,
 		SecurityOverdueWindow: overdue, OwnerID: nullID(query.OwnerID), ComponentOutdated: query.ComponentOutdated, Sort: query.Page.Sort, SkipRows: query.Page.Offset,
 		MaxRows: query.Page.Limit, EnrollmentMethods: query.EnrollmentMethods, ConfigModes: query.ConfigModes,
-		RebootPending: query.RebootPending,
+		RebootPending:   query.RebootPending,
+		ConfigSecretID:  nullID(query.ConfigSecretID),
+		CaCertificateID: nullID(query.CACertificateID),
 	})
 	if err != nil {
 		return fmt.Errorf("list devices: %w", err)
@@ -152,6 +161,9 @@ type DeviceDetail struct {
 	ComponentTargets map[string]string
 	// ConfigStatus counts the device's resources per apply status (plan M11 decision 14); zeros without rows.
 	ConfigStatus pgstore.CountDeviceResourceStatusRow
+	// VPNBlockingRevocationID is the newest Lock or Destroy request that blocks the device's VPN access in every
+	// WireGuard profile (plan M22 decision 98 point 8); invalid when none does.
+	VPNBlockingRevocationID uuid.NullUUID
 }
 
 // LoginManagement reports whether the device's agent supports bundle schema v2 (login and sudo, plan M3a decision
@@ -235,6 +247,13 @@ func loadDeviceDetail(ctx context.Context, q *pgstore.Queries, id uuid.UUID) (De
 	if out.ConfigStatus, err = q.CountDeviceResourceStatus(ctx, id); err != nil {
 		return out, err
 	}
+	blocking, err := q.GetDeviceVPNBlockingRevocation(ctx, id)
+	switch {
+	case err == nil:
+		out.VPNBlockingRevocationID = uuid.NullUUID{UUID: blocking, Valid: true}
+	case !db.IsNoRows(err):
+		return out, err
+	}
 	out.Login, err = loadLoginAssignment(ctx, q, id)
 	return out, err
 }
@@ -306,6 +325,13 @@ func (d *Devices) transition(ctx context.Context, spec ActionSpec, action device
 		out, err = TransitionDevice(ctx, q, rec, action, id)
 		if err != nil || !activates {
 			return err
+		}
+		// A device released from quarantine may have been copied: it returns to the VPN gateways only with new keys
+		// (plan M22 decision 55).
+		if action == device.ActionReleaseQuarantine {
+			if _, err := RenewVPNKeys(ctx, q, id); err != nil {
+				return err
+			}
 		}
 		return guard.check(ctx, q, rec, id)
 	})
@@ -588,7 +614,9 @@ type EffectiveConfig struct {
 	Rollout   *DeviceRollout // the open configuration rollout; nil without one
 }
 
-// EffectiveConfig resolves the managed files and units of a device (plan M2a decision 7).
+// EffectiveConfig resolves the managed files and units of a device (plan M2a decision 7) as the compiler renders them
+// (managedconfig.Deliverable): without the files its agent is too old for, the refused file triggers and the refused
+// managed units.
 func (d *Devices) EffectiveConfig(ctx context.Context, id uuid.UUID) (EffectiveConfig, error) {
 	if _, err := RequireOrg(ctx, RolesRead); err != nil {
 		return EffectiveConfig{}, err
@@ -606,7 +634,11 @@ func (d *Devices) EffectiveConfig(ctx context.Context, id uuid.UUID) (EffectiveC
 		if err != nil {
 			return err
 		}
-		eff := defs.Resolve(groups)
+		agent, err := q.GetDeviceAgentVersion(ctx, id)
+		if err != nil {
+			return fmt.Errorf("agent version: %w", err)
+		}
+		eff, _ := managedconfig.Deliverable(defs.Resolve(groups), agent)
 		for _, f := range eff.Files {
 			out.Files = append(out.Files, defs.fileRows[f.ID])
 		}
@@ -679,6 +711,7 @@ func LoadManagedDefinitions(ctx context.Context, q *pgstore.Queries) (ManagedDef
 		out.fileRows[f.ID] = f
 		out.Files = append(out.Files, managedconfig.File{
 			ID: f.ID, GroupID: groupPtr(f.DeviceGroupID), Path: f.Path, Mode: f.Mode, Owner: f.Owner, Group: f.Grp, Content: f.Content,
+			ContentEncoding: f.ContentEncoding, Triggers: f.Triggers,
 		})
 	}
 	units, err := q.ListAllManagedUnits(ctx)

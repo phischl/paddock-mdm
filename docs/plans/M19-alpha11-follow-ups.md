@@ -417,3 +417,111 @@ release accordingly.
    bundle" refusal. The refusal message names the way out (a later point, or the bundle of the release that ran
    then); `docs/operations/restore.md` says that the check applies to every component.
 5. ADR 0046 gets an amendment with points 1, 2 and 4 (same PR as this amendment).
+
+## Amendment 2026-12-15 a — schema history after a rollback: the accepted risk ends; the rollback record stays (architect, PDK-1197)
+
+Status: Accepted (architect, 2026-12-15; confirmed by main on the same day, decisions-alpha13 §M3). Points 1–3 are
+the architect decision that PDK-1197 asked for. Point 4 replaces the removal date in point 1 of the amendment of
+2026-12-08: the rollback record-and-override is kept, with no removal date. Verified against the code of tag
+`v0.1.0-alpha.12` and of the integration branch at 324ff4d1 (identical for the files named here).
+
+1. **The history needs no second place to live.** The loss described in point 1 of the amendment of 2026-12-08 (a
+   backup role without D2 rewrites the manifest without `schema_history`) needs a rollback target that predates D2.
+   From 0.1.0-alpha.13 on there is none:
+   - a rollback that restores data goes only to the release the host was upgraded from (`rollback.sh` restores only
+     with a record `.upgrade-rollback` whose `from` is the old directory's version), and `./paddock upgrade` stops on
+     the FAIL of `versions adjacent`, so that release is the one directly before. A rollback that restores nothing
+     (no record, `Schema: unchanged`) accepts any old directory; it is outside this argument and outside the
+     supported path, and point 2 stops the next upgrade from a release without D2;
+   - 0.1.0-alpha.12 writes the history (`server/internal/backuprole/engine.go`, `Engine.schemaHistory`), and when it
+     finds a higher version in the previous manifest it appends an entry that starts at its own `generated_at`
+     (`backupset.EntrySince`, the branch `cur < prev`). The entries of the abandoned period stay, so a point in that
+     period reports the newer schema and the older release's restore refuses it.
+   Rejected: a separate history object beside `manifest.json` (a second file to keep consistent, for a writer that no
+   supported path contains any more) and deriving the period from `.upgrade-rollback` (the record lives in a bundle
+   directory, not in the backup set, so an off-site set would not carry it).
+2. **The condition is checked, not assumed.** `./paddock upgrade-check` gains the item `backup schema history`,
+   directly after `versions adjacent`:
+   - INFO `n/a on the audit host: it runs no backup role` when the old `.env` has `PADDOCK_HOST=audit`;
+   - INFO `n/a: this lab host takes no backups` when the old `.env` has `PADDOCK_HOST=lab` and `PADDOCK_LAB_BACKUP`
+     is not `yes`;
+   - PASS when `<old dir>/scripts/restore.sh` contains the fixed string `schema.exact` (the restore preflight of D2,
+     shipped in the same release as the writer; present in 0.1.0-alpha.12, absent in 0.1.0-alpha.11);
+   - FAIL otherwise: the old release predates the schema history, and a rollback to it would lose the record of which
+     schema ran when; the detail names 0.1.0-alpha.12 as the release to upgrade through.
+   The item closes the one path `versions adjacent` leaves open (a bundle that is no release gets a WARN there), and
+   it reads a shipped file of the verified old bundle: no container, no network.
+3. **The round trip is proven for every pair of releases.** The CI job `upgrade` (`deploy/bundle/ci/upgrade.sh`,
+   plan M16; for 0.1.0-alpha.13 in the order of plan M23 decision 15) asserts through `backup manifest --at`:
+   - before the rollback, once the candidate's backup role has written the manifest: the candidate's schema is the
+     newest;
+   - after the rollback and a backup by the previous release, read with the previous release's bundle: the upgrade's
+     recorded rollback point reports the previous schema, a point at which the candidate ran reports the candidate's
+     schema, both with `schema.exact=true`, and the newest schema is the previous one;
+   - after the upgrade again, read with the candidate's bundle: both points still report the same, and the newest
+     schema is the candidate's.
+   This also proves, release by release, the rule that keeps point 1 true: **a manifest written by release N+1 MUST
+   parse and validate with release N's `backupset.Parse`** (the manifest schema stays `paddock.backup-set.v1`,
+   changes are additive). A release that breaks it would make release N start a new history, which is the loss this
+   amendment closes; the job fails on it.
+   With points 2 and 3 in place the sentence "This is accepted for the alpha" of the amendment of 2026-12-08 point 1
+   no longer applies: the accepted risk ends with 0.1.0-alpha.13.
+4. **The rollback record-and-override is kept, with no removal date.** Point 1 of the amendment of 2026-12-08 says
+   that `rollback.sh` drops the record-and-override in alpha.13, "whose oldest rollback target, alpha.12, reads the
+   history". The precondition holds, but removing it would make the emergency path depend on the history where it
+   depends on a recorded fact today:
+   - **Remove (history only).** + One source for the schema of a point; no wrapper around the old release's
+     `restore_read_set`. − The rollback point lies just before the first `up`, minutes before the new entry's
+     `since`. Whenever the writer cannot read the apply time, D2's fallback dates the entry at the previous
+     manifest's `generated_at`, which lies **before** the rollback point (the pre-upgrade backup wrote that
+     manifest): the old release's preflight then sees the new schema at the rollback point and refuses the rollback,
+     and `./paddock restore` refuses the same point. The fallback is conservative for a restore and fatal for a
+     rollback. The same follows from a wrong session time zone (the assumption noted at `BackupSchemaSince`).
+     − It changes `rb_restore` in the release in which PDK-1347 changes the same script for the PostgreSQL 19 path.
+   - **Keep (record first). Chosen.** + The record is read from the old release's manifest before anything changes
+     and is true by construction; the rollback works whatever the history says. + No change to `rollback.sh` for
+     PDK-1197, so nothing collides with PDK-1347. − The wrapper stays a copy of the old release's function, as since
+     0.1.0-alpha.10; `rollback_test.sh` covers it.
+   The two mechanisms have different jobs: the record tells a rollback what it restores, the history tells
+   `./paddock restore` what ran at any other point. A later removal needs a new architect decision that first makes
+   the entry's start independent of the fallback.
+5. **Left open (follow-up, not PDK-1197).** A previous manifest that exists but does not parse, or parses without
+   `schema_history`, still makes the writer start a history whose first entry reaches back to the first migration or
+   to the oldest restorable point. No supported path produces such a manifest from 0.1.0-alpha.13 on and point 3
+   detects a release that would; making the writer fail closed there changes D2 point 2 and the reader of sets
+   written before 0.1.0-alpha.12 and is a decision of its own: amendment 2026-12-15 b (PDK-1197a).
+6. ADR 0046 gets an amendment with points 1–4 (same commit as this amendment). The operator document
+   `docs/operations/upgrade.md` gets the new row of point 2 with PDK-1197; no operator document carries the accepted
+   risk, so none loses a sentence.
+
+## Amendment 2026-12-15 b — a manifest without usable history starts its history at its own time (architect, PDK-1197a)
+
+Status: Accepted (architect, 2026-12-15; accepted by main on the same day with the conditions of point 5,
+decisions-alpha13 §M4). It replaces the third
+sentence of D2 point 2 ("A manifest without `schema_history` … is migrated by writing one entry with `since` = the
+oldest restorable point of the set") and closes point 5 of amendment 2026-12-15 a for writers that implement this
+amendment. A rollback target that does not (0.1.0-alpha.12, for a rollback from 0.1.0-alpha.13) keeps the old rule;
+for that pair the round trip in the CI job (amendment 2026-12-15 a point 3) remains the only protection.
+
+1. **A manifest without `schema_history` proves its schema only at its own `generated_at`.** `backupset.HistoryOf`
+   returns for such a manifest the single entry `{since: generated_at, versions: schema_versions}`; the parameter
+   `oldest` is dropped. Reason: dating the schema from the oldest restorable point reports a point inside an
+   abandoned newer-schema period with the older schema (fails open). With the new rule `backup manifest --at <t>`
+   prints `schema.exact=false` for every `t` before that `generated_at`, and the restore preflight refuses it with
+   its existing message. This holds for the writer and for the reader of a set written before 0.1.0-alpha.12: a
+   point-in-time restore of such a set before the manifest's time needs the bundle of the release that wrote it; a
+   restore of its newest point (without `--at`) is unaffected.
+2. **A previous manifest that exists but does not parse starts a new history at the new manifest's
+   `generated_at`,** not at the apply time of the first migration. The backup role logs a warning and replaces the
+   file. A read error other than "does not exist" fails the round's manifest step and leaves the file as it is.
+3. **No previous manifest** (the file does not exist: a new repository): unchanged, the first entry starts as
+   amendment 2026-12-08 point 2 says.
+4. Alternatives rejected: refusing to overwrite an unparsable manifest (the set would stop describing new backups
+   until an operator intervenes); keeping the old rule for the reader only (two rules for one field, and the reader
+   is where the wrong schema is acted upon).
+5. **Conditions of the acceptance (main, decisions-alpha13 §M4).** (a) The refusal names the reason and the way
+   out: the point precedes the set's schema history, and the operator restores with the bundle of the release that
+   wrote the set (or chooses a later point). The existing preflight message of `restore.sh` says both and stays as
+   it is; a test pins both parts. (b) `docs/operations/upgrade.md` (the section of 0.1.0-alpha.13) and the changelog
+   fragment of PDK-1197a state the side effect of point 1 for sets written before 0.1.0-alpha.12. Both are part of
+   PDK-1197a's implementation.

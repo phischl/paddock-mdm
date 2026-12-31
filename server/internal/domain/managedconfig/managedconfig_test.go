@@ -2,6 +2,7 @@ package managedconfig
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -83,5 +84,41 @@ func TestResources(t *testing.T) {
 	}
 	if !strings.Contains(string(rs[0].Spec), `"content_sha256":"594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06"`) {
 		t.Fatalf("file spec %s", rs[0].Spec)
+	}
+}
+
+// TestDeliverable (PDK-1429): GateFiles, RefuseTriggers and RefuseUnits run in this order, so an old agent loses a
+// file with a refused trigger as too old and a current agent keeps it with its valid triggers in stored order; the
+// input that every device of a compile shares stays untouched.
+func TestDeliverable(t *testing.T) {
+	in := Effective{
+		Files: []File{
+			{Path: "/etc/app/a.conf", Triggers: []string{"restart_unit:-x.service", "systemd_daemon_reload", "restart_unit:app.service"}},
+			{Path: "/etc/app/b.conf", Triggers: []string{"restart_unit:display-manager.service"}},
+			{Path: "/etc/app/c.conf"},
+		},
+		Units: []Unit{{Unit: "display-manager.service"}, {Unit: "nginx.service"}},
+	}
+	aTriggers := slices.Clone(in.Files[0].Triggers)
+
+	got, o := Deliverable(in, "0.1.0-alpha.13")
+	if len(got.Files) != 3 || !slices.Equal(got.Files[0].Triggers, []string{"systemd_daemon_reload", "restart_unit:app.service"}) ||
+		got.Files[1].Triggers != nil || got.Files[2].Triggers != nil {
+		t.Errorf("current agent files %+v", got.Files)
+	}
+	if len(got.Units) != 1 || got.Units[0].Unit != "nginx.service" {
+		t.Errorf("current agent units %+v", got.Units)
+	}
+	wantRefused := []RefusedTrigger{{"/etc/app/a.conf", "restart_unit:-x.service"}, {"/etc/app/b.conf", "restart_unit:display-manager.service"}}
+	if o.TooOld != nil || !slices.Equal(o.Triggers, wantRefused) || len(o.Units) != 1 || o.Units[0].Unit != "display-manager.service" {
+		t.Errorf("current agent omitted %+v", o)
+	}
+	if !slices.Equal(in.Files[0].Triggers, aTriggers) || len(in.Files[1].Triggers) != 1 || len(in.Units) != 2 {
+		t.Errorf("input changed: %+v", in)
+	}
+
+	got, o = Deliverable(in, "0.1.0-alpha.12")
+	if len(got.Files) != 1 || got.Files[0].Path != "/etc/app/c.conf" || len(o.TooOld) != 2 || o.Triggers != nil || len(o.Units) != 1 {
+		t.Errorf("old agent: files %+v, omitted %+v", got.Files, o)
 	}
 }

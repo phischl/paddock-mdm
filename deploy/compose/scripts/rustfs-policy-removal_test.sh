@@ -97,8 +97,8 @@ INFO="0||" USERINFO="1||✗ Failed to get user info: Network error"
 expect "$(guard)" "info,userinfo abort" "guard: user info fails"
 INFO="1||✗ Failed to get policy info: Network error"
 expect "$(guard)" "info abort" "guard: policy info fails"
-if grep -B1 '^rc_remove_policy rc bundles paddock-escrow-read ESCROW_API_ACCESS_KEY$' "$here/rustfs-bundles-bootstrap.sh" |
-  grep -qx 'rc_require_successor rc bundles paddock-escrow-read ESCROW_API_ACCESS_KEY paddock-escrow-api'; then
+if grep -qx 'rc_require_successor rc bundles paddock-escrow-read ESCROW_API_ACCESS_KEY paddock-escrow-api' \
+  < <(grep -B1 '^rc_remove_policy rc bundles paddock-escrow-read ESCROW_API_ACCESS_KEY$' "$here/rustfs-bundles-bootstrap.sh"); then
   echo "ok   the bootstrap guards the removal of paddock-escrow-read with paddock-escrow-api"
 else
   echo "FAIL the bootstrap removes paddock-escrow-read without the successor guard"

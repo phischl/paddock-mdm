@@ -329,6 +329,254 @@ func (h *Helper) managedFiles(ctx context.Context) string {
 	return stepDone
 }
 
+// Where Ubuntu's netplan integration keeps a connection that a user edited through NetworkManager (plan M22 decision
+// 106a point 1, decision 126). agent/internal/reconcile has its own unexported copy on purpose (plan M22, interfaces
+// of decisions 106a and 106b, point 4).
+const (
+	netplanDir = "/etc/netplan" // file: 90-NM-<uuid>.yaml
+	// files: netplan-NM-<uuid>.nmconnection and netplan-NM-<uuid>-*.nmconnection, whichever exist; the two forms are
+	// those of a Wi-Fi connection and of other types. A WireGuard connection is rendered as
+	// netplan-<interface name>.nmconnection, which NetworkManager drops on the reload after its YAML file is removed
+	// (plan M22 decision 127).
+	netplanRunDir = "/run/NetworkManager/system-connections"
+)
+
+// paddockNetwork is what the helper finds of Paddock's network on the device: the keyfiles paddock-*.nmconnection
+// that carry Paddock's header (a file without it is another's connection and is never touched), the UUIDs of those of
+// type wireguard and of those of type wifi (whose netplan copies the helper removes, plan M22 decisions 106a and
+// 106b), Paddock's certificates net-*.crt, and whether /var/lib/paddock/network/ exists.
+type paddockNetwork struct {
+	keyfiles  []string
+	wireGuard []string
+	wgUUIDs   []string
+	wifiUUIDs []string
+	certs     []string
+	dir       bool
+}
+
+func (h *Helper) paddockNetwork() paddockNetwork {
+	var n paddockNetwork
+	keyfiles, _ := filepath.Glob(h.path(filepath.Join(reconcile.NetworkConnectionsDir, "paddock-*.nmconnection")))
+	for _, p := range keyfiles {
+		data, err := os.ReadFile(p) //nolint:gosec // a NetworkManager keyfile below the helper's root
+		if err != nil || !strings.HasPrefix(string(data), reconcile.ManagedHeader) {
+			continue
+		}
+		n.keyfiles = append(n.keyfiles, p)
+		switch {
+		case strings.Contains(string(data), "\ntype=wireguard\n"):
+			n.wireGuard = append(n.wireGuard, p)
+			n.wgUUIDs = appendUUID(n.wgUUIDs, string(data))
+		case strings.Contains(string(data), "\ntype=wifi\n"):
+			n.wifiUUIDs = appendUUID(n.wifiUUIDs, string(data))
+		}
+	}
+	n.certs, _ = filepath.Glob(h.path(filepath.Join(reconcile.NetworkCADir, "net-*.crt")))
+	_, err := os.Stat(h.path(paths.NetworkDir))
+	n.dir = err == nil
+	return n
+}
+
+// appendUUID appends the value of the keyfile's first uuid= line, if it has one.
+func appendUUID(uuids []string, keyfile string) []string {
+	for line := range strings.Lines(keyfile) {
+		if u, ok := strings.CutPrefix(strings.TrimSpace(line), "uuid="); ok {
+			return append(uuids, u)
+		}
+	}
+	return uuids
+}
+
+// canonicalUUID reports whether u is a UUID in NetworkManager's canonical form: 36 characters, lower-case hexadecimal
+// digits in groups of 8, 4, 4, 4 and 12, separated by "-".
+func canonicalUUID(u string) bool {
+	if len(u) != 36 {
+		return false
+	}
+	for i, c := range u {
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// removeNetplanCopies removes the netplan copy (plan M22 decision 106a point 1) of every UUID below the helper's
+// root. removed reports whether at least one file was removed; errs has one entry per file that exists and
+// could not be removed.
+func (h *Helper) removeNetplanCopies(ctx context.Context, uuids []string) (removed bool, errs []string) {
+	var valid []string
+	for _, u := range uuids {
+		// The UUID comes from a keyfile and becomes part of a file name: anything but the canonical form could
+		// name another file (interfaces of decisions 106a and 106b, point 1).
+		if !canonicalUUID(u) {
+			slog.WarnContext(ctx, "skipping the netplan copy of a Paddock connection whose UUID is not canonical", "uuid", u)
+			continue
+		}
+		valid = append(valid, u)
+	}
+	if len(valid) == 0 {
+		return false, nil
+	}
+	remove := func(p string) {
+		err := fsutil.Remove(h.path(p))
+		switch {
+		case err == nil:
+			removed = true
+		case !errors.Is(err, fs.ErrNotExist):
+			slog.WarnContext(ctx, "removing the netplan copy of a Paddock connection failed", "path", p, "error", err)
+			errs = append(errs, err.Error())
+		}
+	}
+	entries, err := os.ReadDir(h.path(netplanRunDir))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.WarnContext(ctx, "listing NetworkManager's netplan connections failed", "error", err)
+		errs = append(errs, err.Error())
+	}
+	for _, u := range valid {
+		remove(netplanDir + "/90-NM-" + u + ".yaml")
+		for _, e := range entries {
+			// The two netplan-NM-<uuid> forms are those of a Wi-Fi connection and of other types; a WireGuard connection
+			// is rendered as netplan-<interface name>.nmconnection, which NetworkManager drops on the reload after its
+			// YAML file is removed (plan M22 decision 127). A name such as netplan-NM-<uuid>.nmconnection.bak is not
+			// part of the copy.
+			if name := e.Name(); name == "netplan-NM-"+u+".nmconnection" ||
+				(strings.HasPrefix(name, "netplan-NM-"+u+"-") && strings.HasSuffix(name, ".nmconnection")) {
+				remove(netplanRunDir + "/" + name)
+			}
+		}
+	}
+	return removed, errs
+}
+
+// present reports whether the step has something to do in the mode: in leave only the WireGuard part counts.
+func (n paddockNetwork) present(reset bool) bool {
+	if reset {
+		return len(n.keyfiles) > 0 || len(n.certs) > 0 || n.dir
+	}
+	return len(n.wireGuard) > 0 || n.dir
+}
+
+// wireGuardDown brings Paddock's active WireGuard connections down and returns the failures (plan M22 decision 100
+// point 1a). It runs directly before the report, deletes nothing and reloads nothing: by ADR 0066 decision 11 a
+// WireGuard tunnel never is the report's path.
+func (h *Helper) wireGuardDown(ctx context.Context, n paddockNetwork) []string {
+	if len(n.wgUUIDs) == 0 {
+		return nil
+	}
+	out, exit, err := h.Run(ctx, packageTimeout, "nmcli", "-t", "-f", "UUID", "connection", "show", "--active")
+	if err != nil || exit != 0 {
+		return []string{fmt.Sprintf("nmcli active connections: exit %d: %v", exit, err)}
+	}
+	active := strings.Fields(out)
+	var errs []string
+	for _, u := range n.wgUUIDs {
+		if slices.Contains(active, u) {
+			if err := h.run(ctx, "nmcli", "connection", "down", "uuid", u); err != nil {
+				slog.WarnContext(ctx, "bringing a Paddock VPN connection down failed", "uuid", u, "error", err)
+				errs = append(errs, err.Error())
+			}
+		}
+	}
+	return errs
+}
+
+// wireGuardBeforeReport makes Paddock's WireGuard connections stop connecting by themselves and brings the active ones
+// down (plan M22 decision 100 point 1a as amended, main §M53): the netplan copy of each Paddock WireGuard connection
+// that a user edited through NetworkManager is removed first, so that NetworkManager uses Paddock's keyfile again
+// (decision 106a point 2); each Paddock WireGuard keyfile is rewritten with autoconnect=false and the connections are
+// reloaded when a keyfile was written or a copy file removed, so that a reboot during the report window, after which no
+// helper runs again, starts no tunnel whose peer the server drops (Amendment 2026-12-17 b). A keyfile that already says
+// autoconnect=false is not written. A failure is returned for the step's result and never prevents the down. The
+// agent is stopped by then, so no decision-99 reactivation follows the rewrite. The keyfiles themselves go after the
+// report.
+func (h *Helper) wireGuardBeforeReport(ctx context.Context, n paddockNetwork) []string {
+	removed, errs := h.removeNetplanCopies(ctx, n.wgUUIDs)
+	rewritten := false
+	for _, p := range n.wireGuard {
+		data, err := os.ReadFile(p) //nolint:gosec // a Paddock-headed NetworkManager keyfile below the helper's root
+		if err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		off := strings.Replace(string(data), "\nautoconnect=true\n", "\nautoconnect=false\n", 1)
+		if off == string(data) {
+			continue
+		}
+		// Atomic, below trusted parents, with the keyfile's mode and owner (root, as the reconciler wrote it).
+		mode, uid, gid := fs.FileMode(0o600), 0, 0
+		if info, err := os.Stat(p); err == nil {
+			mode = info.Mode().Perm()
+			if st, ok := info.Sys().(*syscall.Stat_t); ok {
+				uid, gid = int(st.Uid), int(st.Gid)
+			}
+		}
+		if err := fsutil.WriteFileOwned(p, []byte(off), mode, 0o755, uid, gid); err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		rewritten = true
+	}
+	if rewritten || removed {
+		if err := h.run(ctx, "nmcli", "connection", "reload"); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	return append(errs, h.wireGuardDown(ctx, n)...)
+}
+
+// networkProfiles removes Paddock's network profiles after the final report (plan M22 decision 100). Both modes bring
+// Paddock's WireGuard connections that are active (again) down, remove the netplan copy of every Paddock WireGuard
+// connection (decision 106a point 3: a retry of a removal before the report that failed), the WireGuard keyfiles and
+// /var/lib/paddock/network/ (device keys, record) and reload the connections. Mode reset also removes the netplan copy
+// of every Paddock Wi-Fi connection (decision 106b), the other Paddock keyfiles (Wi-Fi) and the certificates and runs
+// update-ca-certificates; mode leave keeps them, so the device stays on its networks and keeps its trust (ADR 0037
+// D3). Only connections a Paddock keyfile names now are known (decision 106a point 6). earlier are the failures of
+// wireGuardBeforeReport.
+func (h *Helper) networkProfiles(ctx context.Context, n paddockNetwork, reset bool, earlier []string) string {
+	errs := append([]string{}, earlier...)
+	errs = append(errs, h.wireGuardDown(ctx, n)...)
+	copies := n.wgUUIDs
+	if reset {
+		copies = append(slices.Clone(n.wgUUIDs), n.wifiUUIDs...)
+	}
+	_, copyErrs := h.removeNetplanCopies(ctx, copies)
+	errs = append(errs, copyErrs...)
+	remove := n.wireGuard
+	if reset {
+		remove = append(slices.Clone(n.keyfiles), n.certs...)
+	}
+	for _, p := range remove {
+		if err := fsutil.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err.Error())
+		}
+	}
+	if err := os.RemoveAll(h.path(paths.NetworkDir)); err != nil {
+		errs = append(errs, err.Error())
+	}
+	if (reset && len(n.keyfiles) > 0) || len(n.wireGuard) > 0 {
+		if err := h.run(ctx, "nmcli", "connection", "reload"); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if reset && len(n.certs) > 0 {
+		if err := h.run(ctx, "update-ca-certificates"); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if len(errs) > 0 {
+		return failed("%s", strings.Join(errs, "; "))
+	}
+	return stepDone
+}
+
 // Himmelblau's caches and configuration; home directories of directory users are never touched. The purge leaves the
 // socket nodes in /run/himmelblaud behind (the socket unit keeps them, PDK-1126).
 var himmelblauPaths = []string{"/etc/himmelblau", "/var/cache/himmelblau", "/var/lib/himmelblau", "/run/himmelblaud",

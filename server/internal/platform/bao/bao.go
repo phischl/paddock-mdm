@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -351,6 +352,13 @@ const (
 	FieldRepositorySigningKey ContextField = "repository_signing_key"
 )
 
+// ConfigSecretField is the field of the value of configuration secret id (Transit key config-secrets, plan M22 decision
+// 19): with the organization in the context, a ciphertext decrypts for its own organization and secret only, so a
+// row copied onto another secret's ID does not open.
+func ConfigSecretField(id uuid.UUID) ContextField {
+	return ContextField("config_secret:" + strings.ToLower(id.String()))
+}
+
 // OrganizationContext is the Transit context of a derived key (ADR 0031 amendment 2026-10-31): the lowercase canonical
 // organization ID, ":" and the field, base64-encoded as Transit requires. It is the only place that forms a context,
 // so a ciphertext made by the api decrypts in the notifier for the same organization and field only.
@@ -427,18 +435,32 @@ func (c *Client) writeCiphertext(ctx context.Context, path string, body map[stri
 	return ct, nil
 }
 
+// ErrRefused marks an error of DecryptContext for which OpenBao answered 400: it refused this ciphertext or context,
+// and the same request will fail again. Every other failure may pass on a retry: unreachable, sealed, 5xx, a timeout,
+// 412 and 429, any other 4xx, and a 403 that persists after a fresh login (a token revoked or a policy being
+// rewritten, which a retry or an operator fixes).
+var ErrRefused = errors.New("bao: request refused")
+
 // DecryptContext decrypts a ciphertext of Encrypt or WrappedDataKey ("vault:vN:…") with the derived Transit key under
-// the context of the organization and field; a ciphertext made for another organization or field fails.
+// the context of the organization and field; a ciphertext made for another organization or field fails with
+// ErrRefused. A 403 logs in again (the token may have been revoked before its renewal time) and retries once.
 func (c *Client) DecryptContext(ctx context.Context, key string, org uuid.UUID, field ContextField, ciphertext string) (
 	[]byte, error,
 ) {
 	if err := c.ensureToken(ctx); err != nil {
 		return nil, err
 	}
-	s, err := c.api.Logical().WriteWithContext(ctx, "transit/decrypt/"+key, map[string]any{
-		"ciphertext": ciphertext,
-		"context":    OrganizationContext(org, field),
-	})
+	body := map[string]any{"ciphertext": ciphertext, "context": OrganizationContext(org, field)}
+	s, err := c.api.Logical().WriteWithContext(ctx, "transit/decrypt/"+key, body)
+	if responseStatus(err) == http.StatusForbidden {
+		if err := c.relogin(ctx); err != nil {
+			return nil, fmt.Errorf("bao: decrypt: login again after 403: %w", err)
+		}
+		s, err = c.api.Logical().WriteWithContext(ctx, "transit/decrypt/"+key, body)
+	}
+	if responseStatus(err) == http.StatusBadRequest && !keyMissing(err) {
+		return nil, fmt.Errorf("bao: decrypt: %w: %w", ErrRefused, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("bao: decrypt: %w", err)
 	}
@@ -454,6 +476,33 @@ func (c *Client) DecryptContext(ctx context.Context, key string, org uuid.UUID, 
 		return nil, fmt.Errorf("bao: plaintext encoding: %w", err)
 	}
 	return out, nil
+}
+
+// responseStatus is the HTTP status of an OpenBao error response, 0 for any other error.
+func responseStatus(err error) int {
+	var resp *api.ResponseError
+	if errors.As(err, &resp) {
+		return resp.StatusCode
+	}
+	return 0
+}
+
+// keyMissing reports whether OpenBao answered that the Transit key itself does not exist. Transit says so with a 400,
+// but the key is created by ./paddock bootstrap openbao, so its absence is an operator's omission that affects every
+// secret, not a refusal of one ciphertext: it stays transient until the key exists.
+func keyMissing(err error) bool {
+	var resp *api.ResponseError
+	return errors.As(err, &resp) && slices.ContainsFunc(resp.Errors, func(e string) bool {
+		return strings.Contains(e, "encryption key not found")
+	})
+}
+
+// relogin discards the current token and logs in with the AppRole, whatever its renewal time says.
+func (c *Client) relogin(ctx context.Context) error {
+	c.mu.Lock()
+	c.renewAt, c.expires = time.Time{}, time.Time{}
+	c.mu.Unlock()
+	return c.ensureToken(ctx)
 }
 
 // KV reads the data of a KV v2 secret, e.g. path "secret/data/paddock/session".

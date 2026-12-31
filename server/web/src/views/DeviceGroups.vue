@@ -18,7 +18,7 @@ const problemText = useProblemText()
 const session = useSessionStore()
 const list = ref<{ reload: () => Promise<void> } | null>(null)
 const {
-  createOpen, createProblem, editTarget, editProblem, editReboot, pageProblem,
+  createOpen, createProblem, editTarget, editProblem, editReboot, editDesktop, pageProblem,
   openCreate, onCreate, openEdit, closeEdit, onEdit, onDelete,
 } = useDeviceGroupPage(() => void list.value?.reload())
 
@@ -134,7 +134,7 @@ const columns = computed<ListColumn[]>(() => [
       <v-card :title="t('deviceGroups.editTitle')">
         <v-card-text>
           <DeviceGroupForm
-            v-if="editTarget && editReboot !== undefined"
+            v-if="editTarget && editReboot !== undefined && editDesktop !== undefined"
             :key="editTarget.id"
             id-prefix="edit-group"
             :initial-name="editTarget.name"
@@ -144,6 +144,8 @@ const columns = computed<ListColumn[]>(() => [
             :initial-disk-unlock-mode="editTarget.disk_unlock_mode"
             show-reboot
             :initial-reboot-policy="editReboot"
+            show-desktop
+            :initial-desktop-policy="editDesktop"
             :submit-label="t('common.save')"
             :problem="editProblem"
             :pending="pending"

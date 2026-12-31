@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/apply"
 	"github.com/phischl/paddock-mdm/agent/internal/fsutil"
@@ -81,8 +82,9 @@ func (a *Agent) handleBundle(ctx context.Context, ref *protocol.BundleRef) {
 	a.event(protocol.EventBundleApplied, rep)
 }
 
-// drift re-plans the current bundle and corrects what changed locally (plan M2b decision 11); a report-only bundle
-// is neither planned nor corrected (plan M11 decision 9), its report came with the bundle.
+// drift re-plans the current bundle and corrects what changed locally (plan M2b decision 11) and retries the
+// pending triggers whose backoff ended (plan M22 decisions 12 and 75); a report-only bundle is neither planned nor corrected (plan M11 decision
+// 9), its report came with the bundle.
 func (a *Agent) drift(ctx context.Context) {
 	if a.current == nil {
 		return
@@ -92,7 +94,7 @@ func (a *Agent) drift(ctx context.Context) {
 		return
 	}
 	ids := apply.Drifted(a.d.Applier.Plan(ctx, a.current))
-	if len(ids) == 0 {
+	if len(ids) == 0 && !a.d.Applier.TriggersDue() {
 		return
 	}
 	rep := a.d.Applier.ApplyResources(ctx, a.current, ids)
@@ -115,6 +117,13 @@ func (a *Agent) reportOnly() bool {
 // event spools an event; a spool failure is logged (the device keeps working).
 func (a *Agent) event(typ string, data any) {
 	if err := a.d.Spool.Add(typ, a.d.Now(), data); err != nil {
+		slog.Error("spooling event failed", "type", typ, "error", err)
+	}
+}
+
+// eventAt spools an event that happened at at (a re-emitted event keeps the time of its change).
+func (a *Agent) eventAt(typ string, at time.Time, data any) {
+	if err := a.d.Spool.Add(typ, at, data); err != nil {
 		slog.Error("spooling event failed", "type", typ, "error", err)
 	}
 }

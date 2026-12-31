@@ -56,7 +56,7 @@ func escrowUpload(t *testing.T, d *devicesim.Device, b *bundle.Bundle, generatio
 func TestEscrowEndpoints(t *testing.T) {
 	alice := login(t, env.Alice)
 	d := v2Device(t, alice, "", 1, 2)
-	b := latestBundle(t, d, time.Minute, func(b *bundle.Bundle) bool { return b.Keys != nil && b.Keys.EscrowWrap != nil })
+	b := latestBundle(t, d, firstBundleWait, func(b *bundle.Bundle) bool { return b.Keys != nil && b.Keys.EscrowWrap != nil })
 	id, status := escrowUpload(t, d, b, 1, "first-password")
 	if status != escrow.StatusStored {
 		t.Fatalf("first upload %s", status)
@@ -70,12 +70,20 @@ func TestEscrowEndpoints(t *testing.T) {
 	}
 }
 
+// firstBundleWait is how long a new device waits for the bundle that carries its escrow keys (PDK-1411). On an idle
+// host that takes two compile cycles, each at most the compiler's 10 s MaxWait plus a compile of about 20-30 ms
+// (p95 24 ms, 31 ms with secrets, over 24 runs each), and two 2.5 s check-in intervals: about 25 s in the worst case.
+// The gate runs on a loaded host (in a PDK-1187 gate window this wait ran out after the former 1 min), so the bound
+// is five times that worst case. The measurement showed no latency regression from PDK-1186 and PDK-1187 that would
+// call for more.
+const firstBundleWait = 2 * time.Minute
+
 // escrowedDevice enrolls a v2 device of alice's organization whose local administrator password generation 1 is
 // escrowed and confirmed (local_admin.rotated), as an agent does it, and returns the device, the bundle it fetched and the password.
 func escrowedDevice(t *testing.T, alice *env.Portal) (*devicesim.Device, *bundle.Bundle, string) {
 	t.Helper()
 	d := v2Device(t, alice, "", 1, 2)
-	b := latestBundle(t, d, time.Minute, func(b *bundle.Bundle) bool { return b.Keys != nil && b.Keys.EscrowWrap != nil })
+	b := latestBundle(t, d, firstBundleWait, func(b *bundle.Bundle) bool { return b.Keys != nil && b.Keys.EscrowWrap != nil })
 	password := "escrowed-" + uniqueSuffix()
 	if _, status := escrowUpload(t, d, b, 1, password); status != escrow.StatusStored {
 		t.Fatalf("escrow upload %s", status)

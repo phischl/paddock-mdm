@@ -16,6 +16,10 @@ request, cluster, release), the flake policy and how to read the acceptance shar
   `PADDOCK_HTTPS_UNTRUSTED_PORT` in `deploy/compose/.env`), `127.0.0.1:5432`, `5433`, `5672`, `6379`, `15672`, `8200`,
   `9001`, `8412`, `9091` (development port mappings, `PADDOCK_DEV_*_PORT`; see "Running a second dev stack").
 - Node is not needed on the host; the portal is built in a container.
+- shellcheck is not needed on the host either: `make lint-shell` (part of `make lint`) runs it from the pinned
+  `SHELLCHECK_IMAGE` of `deploy/compose/versions.env`, the same image as in CI, without network access and with the
+  repository mounted read-only. A host `shellcheck` is never used; without Docker the target fails. The first run pulls
+  the image (8 MB).
 
 ## Start
 
@@ -224,7 +228,7 @@ and can also be set one by one; unset, they keep the first stack's values.
 | Setting | First stack | Instance 2 |
 | --- | --- | --- |
 | `PADDOCK_PROJECT` (Compose project: containers, volumes, networks) | `paddock` | `paddock2` |
-| `PADDOCK_IMAGE`, `PADDOCK_COMPILER_IMAGE`, `PADDOCK_PGBACKREST_IMAGE` (built tags) | `paddock-*:dev` | `paddock-*:dev-2` |
+| `PADDOCK_IMAGE`, `PADDOCK_COMPILER_IMAGE`, `PADDOCK_PGBACKREST_IMAGE`, `PADDOCK_PG_UPGRADE_IMAGE` (built tags) | `paddock-*:dev` | `paddock-*:dev-2` |
 | `PADDOCK_HTTPS_PORT`, `PADDOCK_HTTPS_UNTRUSTED_PORT` (Caddy) | `8443`, `8444` | `8543`, `8544` |
 | `PADDOCK_PUBLIC_ADMIN_URL`, `PADDOCK_PUBLIC_DEVICE_URL` | `https://admin.paddock.localhost:8443`, … | `…:8543` |
 | `PADDOCK_DEV_POSTGRES_PORT`, `PADDOCK_DEV_AUDIT_POSTGRES_PORT` | `5432`, `5433` | `5532`, `5533` |

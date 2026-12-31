@@ -6,6 +6,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,6 +61,9 @@ type Deps struct {
 	// Software is the software reconciler of Applier; New gives it the server's reachability, and its status goes
 	// into the health report after every pass (plan M13a decisions 25 and 27). Nil: no software report.
 	Software *reconcile.Software
+	// Network is the network reconciler of Applier; its WireGuard public keys go into the check-in (plan M22 decision
+	// 32). Nil: no network report.
+	Network *reconcile.Network
 	// Shield holds himmelblaud stopped around the package transactions of the reconcilers and of self-service
 	// (PDK-983); Run finishes a hold an earlier agent process left behind. Nil: no shield.
 	Shield *reconcile.NSSShield
@@ -152,6 +156,13 @@ type Agent struct {
 	// fleetTokenSent is fleetd's device token of the last check-in that returned HTTP 200; memory only, so a restarted
 	// agent sends the token once more (ADR 0057, H3).
 	fleetTokenSent string
+	// secretsKeySent is the encryption key (base64) of the last check-in that returned HTTP 200 with it, and
+	// secretsKeyFailed the last failure to load or create the key, logged once per change (plan M22 decision 16). Memory
+	// only: a restarted agent sends the key once more and the server finds it unchanged.
+	secretsKeySent   string
+	secretsKeyFailed string
+	// keyFileReported holds, per key file path, the finding already reported, so one finding is sent once.
+	keyFileReported map[string]string
 	// policySkipped is the last offered version the manual policy declined, so that it is logged once per version.
 	policySkipped string
 	// supervisorSkipped is the last supervisor package version and reason not installed, logged once.
@@ -197,6 +208,12 @@ type Agent struct {
 	lastSoftwareDigest string
 	lastSoftwareFullAt time.Time
 	softwarePending    string
+	// lastNetworkDigest and lastNetworkSentAt are the WireGuard keys the server has (plan M22 decision 32);
+	// networkPending is the digest of the keys the check-in in flight carries ("" for none) while networkInFlight.
+	lastNetworkDigest string
+	lastNetworkSentAt time.Time
+	networkPending    string
+	networkInFlight   bool
 	// diagnosticsJobs feeds the diagnostics worker, one collection at a time; diagnosticsDone returns its results to
 	// the loop (plan M12 decision 10).
 	diagnosticsJobs chan diagnosticsJob
@@ -219,7 +236,7 @@ func Load(l paths.Layout) (Deps, error) {
 	if err != nil {
 		return Deps{}, err
 	}
-	c, err := client.New(cfg.ServerURL, cfg.Proxy, key)
+	c, err := client.NewRedialing(cfg.ServerURL, cfg.Proxy, key)
 	if err != nil {
 		return Deps{}, err
 	}
@@ -229,18 +246,25 @@ func Load(l paths.Layout) (Deps, error) {
 	}
 	sys := reconcile.OS{Root: l.Root}
 	events := &reconcile.Events{}
+	actions := &reconcile.UnitActions{Sys: sys, LockFile: l.Join(reconcile.UnitActionsLock)}
 	shield := &reconcile.NSSShield{Sys: sys, Events: events, LockFile: l.Join(reconcile.NSSShieldLock),
-		DpkgBusy: reconcile.FrontendLockBusy(l.Join(reconcile.DpkgFrontendLock))}
+		DpkgBusy: reconcile.FrontendLockBusy(l.Join(reconcile.DpkgFrontendLock)), Actions: actions}
 	ApplyDevShieldDurations(shield)
 	pkgSys := reconcile.Shielded{System: sys, Shield: shield}
 	inventory := &reconcile.Inventory{Sys: pkgSys, Events: events, Download: c.Download, BundlesURL: BundlesURL(cfg.ServerURL)}
 	software := &reconcile.Software{Sys: pkgSys, Events: events}
+	network := &reconcile.Network{Sys: sys, Events: events, EncryptionKey: func() ([]byte, error) {
+		k, _, err := identity.LoadOrCreateGuardedEncryptionKey(l.EncryptionKey())
+		return k.Private, err
+	}}
 	integ := integrity.New(l, sys)
 	d := Deps{
 		Layout: l, Config: cfg, Trust: trust, Key: key, Client: c, Events: events, Sys: sys, Accounts: sys, Inventory: inventory,
-		Software: software, Shield: shield, Integrity: integ,
+		Software: software, Network: network, Shield: shield, Integrity: integ,
 		Applier: apply.New(pkgSys, managed, events).WithInventory(inventory).
-			WithWatch(&reconcile.Watch{Sys: sys, Events: events}).WithSoftware(software).WithNSSShield(shield).WithFileGuard(integ),
+			WithWatch(&reconcile.Watch{Sys: sys, Events: events, Actions: actions,
+				Runs: &reconcile.UnitRuns{Sys: sys, Path: reconcile.WatchRunsRecord}}).WithSoftware(software).WithNetwork(network).WithNSSShield(shield).
+			WithUnitActions(actions).WithLoginRuns(&reconcile.UnitRuns{Sys: sys, Path: reconcile.LoginRunsRecord}).WithFileGuard(integ),
 	}
 	if l.Root == "" || l.Root == "/" {
 		d.FollowLogins = localadmin.FollowJournal
@@ -288,6 +312,10 @@ func New(d Deps) (*Agent, error) {
 	a := &Agent{d: d, st: st, installJobs: make(chan installJob, installQueue), installDone: make(chan installDone, installQueue),
 		conversionJobs: make(chan struct{}, 1), conversionCalls: make(chan func()),
 		diagnosticsJobs: make(chan diagnosticsJob, diagnosticsQueue), diagnosticsDone: make(chan diagnosticsDone, diagnosticsQueue)}
+	if d.Applier != nil {
+		// Through a.d: tests replace the clock after New.
+		d.Applier.WithClock(func() time.Time { return a.d.Now() })
+	}
 	if d.Inventory != nil {
 		d.Inventory.UpdatesAllowed = a.updatesAllowed
 		d.Inventory.AnnounceReset = a.announceFleetReset
@@ -316,6 +344,7 @@ func New(d Deps) (*Agent, error) {
 	}
 	if a.d.Events != nil {
 		a.d.Events.Emit = a.event
+		a.d.Events.EmitAt = a.eventAt
 	}
 	if a.d.Integrity != nil {
 		a.d.Integrity.Now = d.Now
@@ -386,6 +415,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.reportInterruptedInstalls()
 	// Before the first integrity pass, and here and not in New for the same reason (plan M5a amendment 2026-11-17 f).
 	a.d.Applier.ConfirmPrevious()
+	// Before enrollment completes, so the first check-in of a new device already reports the key.
+	a.encryptionKey(ctx)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Registered before wg.Wait, so it runs after the diagnostics worker is joined and nothing sends any more.
@@ -460,6 +491,8 @@ func (a *Agent) loop(ctx context.Context, logins <-chan localadmin.Login) error 
 	defer dms.Stop()
 	rebootTick := time.NewTicker(RebootTick)
 	defer rebootTick.Stop()
+	guardTick := time.NewTicker(NetworkGuardTick)
+	defer guardTick.Stop()
 	nextAt := a.d.Now()
 	var selfService <-chan protocol.SoftwareSelfService
 	var requests <-chan protocol.SoftwareRequest
@@ -505,6 +538,10 @@ func (a *Agent) loop(ctx context.Context, logins <-chan localadmin.Login) error 
 			a.tickDMS(ctx)
 		case <-rebootTick.C:
 			a.tickReboot(ctx)
+		case <-guardTick.C:
+			if a.d.Network != nil {
+				a.d.Network.GuardTick(ctx, a.st.DeviceID)
+			}
 		case <-localAdmin.C:
 			a.tickLocalAdmin(ctx)
 			a.tickLUKS(ctx, false)
@@ -562,7 +599,10 @@ func (a *Agent) waitActive(ctx context.Context) error {
 }
 
 // Cycle runs one check-in and returns the time until the next one.
-func (a *Agent) Cycle(ctx context.Context) time.Duration {
+func (a *Agent) Cycle(ctx context.Context) time.Duration { return a.cycle(ctx, false) }
+
+// cycle is Cycle; probe marks the check-in the WireGuard guard asked for (plan M22 decision 60).
+func (a *Agent) cycle(ctx context.Context, probe bool) time.Duration {
 	a.lastAttempt = a.d.Now()
 	req := a.checkinRequest(ctx)
 	resp, err := a.d.Client.Checkin(ctx, a.st.DeviceID, a.st.Seq, req)
@@ -580,11 +620,23 @@ func (a *Agent) Cycle(ctx context.Context) time.Duration {
 			a.markCheckinFailed()
 		}
 		a.setError(fmt.Sprintf("check-in: %v", err))
+		if noResponse(err) {
+			// Before the guard: its probe must not reuse a connection stuck in a dead route (PDK-1460).
+			a.d.Client.DropConnections()
+		}
+		if a.networkGuard(ctx, probe, !noResponse(err)) {
+			return a.cycle(ctx, true)
+		}
 		return d
 	}
 	a.failures = 0
+	a.networkGuard(ctx, probe, true)
 	a.fleetCheckedIn(req)
+	if req.SecretsPublicKey != "" {
+		a.secretsKeySent = req.SecretsPublicKey
+	}
 	a.softwareDelivered()
+	a.networkDelivered()
 	if err := a.checkedIn(resp); err != nil {
 		slog.ErrorContext(ctx, "storing check-in state failed", "error", err)
 		a.setError(err.Error())
@@ -616,6 +668,7 @@ func (a *Agent) checkinRequest(ctx context.Context) protocol.CheckinRequest {
 	a.refreshHostname(ctx)
 	report := a.d.Health.Report()
 	a.softwareCheckin(ctx, &report)
+	a.networkCheckin(&report)
 	health, err := json.Marshal(report)
 	if err != nil {
 		health = nil
@@ -624,7 +677,63 @@ func (a *Agent) checkinRequest(ctx context.Context) protocol.CheckinRequest {
 		AppliedBundleVersion: a.st.AppliedBundleVersion, AgentVersion: buildinfo.Version,
 		SchemaVersions: apply.SchemaVersions, EventSeqHigh: a.st.EventSeq, Arch: runtime.GOARCH, Health: health,
 		OSRelease: a.osRelease(ctx), FleetDeviceToken: a.fleetDeviceToken(), FleetEnrollmentResetAt: a.fleetResetAnnounced(),
+		SecretsPublicKey: a.secretsPublicKey(ctx),
 	}
+}
+
+// encryptionKey loads the device encryption key and creates it when the file is missing (plan M22 decision 16). A
+// failure is logged once per distinct error, never with key material, and the agent goes on without the key (fail
+// safe): the server then delivers no resource that needs a secret.
+func (a *Agent) encryptionKey(ctx context.Context) (identity.EncryptionKey, bool) {
+	a.reportKeyFile(ctx, identity.CheckKeyFile(a.d.Layout.IdentityKey()), false)
+	k, c, err := identity.LoadOrCreateGuardedEncryptionKey(a.d.Layout.EncryptionKey())
+	a.reportKeyFile(ctx, c, true)
+	if err != nil {
+		if msg := err.Error(); msg != a.secretsKeyFailed {
+			a.secretsKeyFailed = msg
+			slog.ErrorContext(ctx, "device encryption key unavailable", "error", err)
+		}
+		return identity.EncryptionKey{}, false
+	}
+	a.secretsKeyFailed = ""
+	return k, true
+}
+
+// reportKeyFile reports a key file that is not a regular file of the agent's user with mode 0600 as a tamper finding,
+// once per distinct finding. refused tells that the file is not used when the check says so: an encryption key that
+// is refused degrades like a missing one (no secrets are delivered) but is never replaced, so the evidence stays.
+// sign.key is repaired where possible and reported but always kept in use (refused false): without it the device
+// could neither authenticate nor report the finding, so refusing would take the device off the server (design
+// contract 8).
+func (a *Agent) reportKeyFile(ctx context.Context, c identity.KeyFileCheck, refused bool) {
+	path := c.Path
+	if c.Finding == "" {
+		delete(a.keyFileReported, path)
+		return
+	}
+	if a.keyFileReported[path] != c.Finding {
+		if a.keyFileReported == nil {
+			a.keyFileReported = map[string]string{}
+		}
+		a.keyFileReported[path] = c.Finding
+		slog.WarnContext(ctx, "key file is not a regular file of the agent's user with mode 0600",
+			"file", path, "finding", c.Finding, "repaired", c.Repaired, "refused", c.Refuse && refused, "repair_error", c.RepairErr)
+		a.event(protocol.EventTamperProtectedFileChanged, protocol.TamperProtectedFileChanged{
+			File: path, Reason: protocol.TamperReasonKeyFileInsecure})
+	}
+}
+
+// secretsPublicKey returns the encryption key's public half for the check-in while no check-in with it succeeded,
+// else "". The key file is read each time, so a key replaced while the agent runs is reported at the next check-in.
+func (a *Agent) secretsPublicKey(ctx context.Context) string {
+	k, ok := a.encryptionKey(ctx)
+	if !ok {
+		return ""
+	}
+	if pub := base64.StdEncoding.EncodeToString(k.Public); pub != a.secretsKeySent {
+		return pub
+	}
+	return ""
 }
 
 // fleetResetAnnounce bounds how long the agent announces fleetd's enrollment reset (ADR 0057, H14).

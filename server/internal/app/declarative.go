@@ -697,7 +697,7 @@ func loadConfig(ctx context.Context, q *pgstore.Queries) (configState, error) {
 	mfs := make([]declarative.ManagedFile, 0, len(files))
 	for _, f := range files {
 		item := declarative.ManagedFile{Path: f.Path, DeviceGroup: groupName(f.DeviceGroupID), Mode: f.Mode, Owner: f.Owner,
-			Group: f.Grp, Content: f.Content}
+			Group: f.Grp, Content: f.Content, ContentEncoding: f.ContentEncoding, Triggers: nonNil(f.Triggers)}
 		st.ids[declarative.SectionManagedFiles][item.Key().String()] = f.ID
 		mfs = append(mfs, item)
 	}

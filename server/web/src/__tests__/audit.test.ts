@@ -118,3 +118,23 @@ describe('audit event list (plan M7c decisions 32 and 34)', () => {
     expect(w.findAll('th').map((th) => th.text())).not.toContain('Device')
   })
 })
+
+describe('device.revocation_refused with the reason no_self_lock_token (PDK-1327)', () => {
+  const refused = (reason: string) => eventOf({
+    code: 'device.revocation_refused', actor: { type: 'device', step_up: false }, params: { reason },
+  })
+
+  it('renders its own sentence in English and German', () => {
+    const en = createPortalI18n('en').global
+    expect(auditText(en.t, en.te, refused('no_self_lock_token')))
+      .toBe("The dead man's switch period ended on acme-lt-0142, but the device holds no self-lock token; nothing was locked")
+    const de = createPortalI18n('de').global
+    expect(auditText(de.t, de.te, refused('no_self_lock_token')))
+      .toBe('Die Frist des Totmannschalters ist auf acme-lt-0142 abgelaufen, aber das Gerät besitzt kein Token des Totmannschalters; es wurde nichts gesperrt')
+  })
+
+  it('keeps the generic text for every other reason', () => {
+    const en = createPortalI18n('en').global
+    expect(auditText(en.t, en.te, refused('expired'))).toBe('The device acme-lt-0142 refused a revocation (expired)')
+  })
+})

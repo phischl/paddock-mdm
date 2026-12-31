@@ -13,7 +13,8 @@ import TimeCell from './TimeCell.vue'
 
 /**
  * The audit events as a list (plan M7c decisions 32 and 34): time, actor chip, the sentence, the device, the code
- * and the outcome chip; a row expands to the stored fields, never translated. The device tab leaves out the device
+ * and the outcome chip; a row expands to the stored fields, never translated (but for the step values of a device's
+ * uninstall report, plan M22 decision 100). The device tab leaves out the device
  * column. Events are shown as stored; only the device name is resolved at read time by the server.
  */
 const props = withDefaults(
@@ -37,7 +38,17 @@ function details(e: AuditEvent): [string, string][] {
     ['event_id', e.event_id], ['correlation_id', e.correlation_id], ['source', e.source],
     ['actor_ip', e.actor.ip ?? '–'], ['step_up', String(e.actor.step_up)], ['error_code', e.error_code ?? '–'],
   ]
-  for (const [k, v] of Object.entries(e.params)) rows.push(['params.' + k, typeof v === 'string' ? v : JSON.stringify(v)])
+  for (const [k, v] of Object.entries(e.params)) {
+    if (e.code === 'device.uninstalled' && k === 'steps' && v && typeof v === 'object' && !Array.isArray(v)) {
+      // The agent's uninstall steps; a value the portal names is localized, anything else (a failure text) is shown as stored.
+      for (const [step, value] of Object.entries(v as Record<string, unknown>)) {
+        const stored = String(value)
+        rows.push(['params.steps.' + step, te('uninstall.steps.' + stored) ? t('uninstall.steps.' + stored) : stored])
+      }
+      continue
+    }
+    rows.push(['params.' + k, typeof v === 'string' ? v : JSON.stringify(v)])
+  }
   return rows
 }
 </script>

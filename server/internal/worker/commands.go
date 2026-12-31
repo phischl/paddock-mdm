@@ -174,15 +174,16 @@ func (c *Commands) Round(ctx context.Context) error {
 
 func (c *Commands) roundOrg(ctx context.Context, org uuid.UUID) error {
 	now := c.now()
-	expired, err := c.commands.Expire(ctx, now)
-	if err != nil {
-		return err
-	}
+	// The commands of the batches committed before a failed one are expired for good and never returned again.
+	expired, expireErr := c.commands.Expire(ctx, now)
 	for _, e := range expired {
 		if err := c.cache.DeleteCommand(ctx, e.DeviceID, e.ID); err != nil {
 			return err
 		}
 		slog.InfoContext(ctx, "command expired", "organization_id", org, "device_id", e.DeviceID, "command_id", e.ID)
+	}
+	if expireErr != nil {
+		return expireErr
 	}
 	// A cancelled uninstall leaves Valkey before the device can fetch it; the scan reaches back one lifetime of the
 	// command, so a worker that was down meanwhile still removes it (plan M8d decision 38).

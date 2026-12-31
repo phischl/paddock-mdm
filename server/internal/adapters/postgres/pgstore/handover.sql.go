@@ -56,7 +56,7 @@ func (q *Queries) DeleteDeviceLoginAssignmentsOfUsers(ctx context.Context, arg D
 }
 
 const getDeviceHandover = `-- name: GetDeviceHandover :one
-SELECT id, organization_id, device_id, previous_owners, new_owners, reason, moved_login_assignments, rotated_local_admin, boot_pin_changed, previous_user_data_handled, created_by, created_by_name, created_at FROM device_handover WHERE id = $1 AND device_id = $2
+SELECT id, organization_id, device_id, previous_owners, new_owners, reason, moved_login_assignments, rotated_local_admin, boot_pin_changed, previous_user_data_handled, created_by, created_by_name, created_at, rotated_vpn_keys FROM device_handover WHERE id = $1 AND device_id = $2
 `
 
 type GetDeviceHandoverParams struct {
@@ -81,6 +81,7 @@ func (q *Queries) GetDeviceHandover(ctx context.Context, arg GetDeviceHandoverPa
 		&i.CreatedBy,
 		&i.CreatedByName,
 		&i.CreatedAt,
+		&i.RotatedVpnKeys,
 	)
 	return i, err
 }
@@ -88,10 +89,10 @@ func (q *Queries) GetDeviceHandover(ctx context.Context, arg GetDeviceHandoverPa
 const insertDeviceHandover = `-- name: InsertDeviceHandover :one
 
 INSERT INTO device_handover (id, organization_id, device_id, previous_owners, new_owners, reason,
-  moved_login_assignments, rotated_local_admin, created_by, created_by_name)
+  moved_login_assignments, rotated_local_admin, rotated_vpn_keys, created_by, created_by_name)
 VALUES ($1, $2, $3, $4, $5, $6, $7,
-  $8, $9, $10)
-RETURNING id, organization_id, device_id, previous_owners, new_owners, reason, moved_login_assignments, rotated_local_admin, boot_pin_changed, previous_user_data_handled, created_by, created_by_name, created_at
+  $8, $9, $10, $11)
+RETURNING id, organization_id, device_id, previous_owners, new_owners, reason, moved_login_assignments, rotated_local_admin, boot_pin_changed, previous_user_data_handled, created_by, created_by_name, created_at, rotated_vpn_keys
 `
 
 type InsertDeviceHandoverParams struct {
@@ -103,6 +104,7 @@ type InsertDeviceHandoverParams struct {
 	Reason                string
 	MovedLoginAssignments bool
 	RotatedLocalAdmin     bool
+	RotatedVpnKeys        bool
 	CreatedBy             uuid.UUID
 	CreatedByName         string
 }
@@ -118,6 +120,7 @@ func (q *Queries) InsertDeviceHandover(ctx context.Context, arg InsertDeviceHand
 		arg.Reason,
 		arg.MovedLoginAssignments,
 		arg.RotatedLocalAdmin,
+		arg.RotatedVpnKeys,
 		arg.CreatedBy,
 		arg.CreatedByName,
 	)
@@ -136,12 +139,13 @@ func (q *Queries) InsertDeviceHandover(ctx context.Context, arg InsertDeviceHand
 		&i.CreatedBy,
 		&i.CreatedByName,
 		&i.CreatedAt,
+		&i.RotatedVpnKeys,
 	)
 	return i, err
 }
 
 const listDeviceHandovers = `-- name: ListDeviceHandovers :many
-SELECT id, organization_id, device_id, previous_owners, new_owners, reason, moved_login_assignments, rotated_local_admin, boot_pin_changed, previous_user_data_handled, created_by, created_by_name, created_at FROM device_handover
+SELECT id, organization_id, device_id, previous_owners, new_owners, reason, moved_login_assignments, rotated_local_admin, boot_pin_changed, previous_user_data_handled, created_by, created_by_name, created_at, rotated_vpn_keys FROM device_handover
 WHERE device_id = $1
   AND ($2::text IS NULL
     OR reason ILIKE $2::text ESCAPE '\'
@@ -193,6 +197,7 @@ func (q *Queries) ListDeviceHandovers(ctx context.Context, arg ListDeviceHandove
 			&i.CreatedBy,
 			&i.CreatedByName,
 			&i.CreatedAt,
+			&i.RotatedVpnKeys,
 		); err != nil {
 			return nil, err
 		}
@@ -205,7 +210,7 @@ func (q *Queries) ListDeviceHandovers(ctx context.Context, arg ListDeviceHandove
 }
 
 const lockDeviceHandover = `-- name: LockDeviceHandover :one
-SELECT id, organization_id, device_id, previous_owners, new_owners, reason, moved_login_assignments, rotated_local_admin, boot_pin_changed, previous_user_data_handled, created_by, created_by_name, created_at FROM device_handover WHERE id = $1 AND device_id = $2 FOR UPDATE
+SELECT id, organization_id, device_id, previous_owners, new_owners, reason, moved_login_assignments, rotated_local_admin, boot_pin_changed, previous_user_data_handled, created_by, created_by_name, created_at, rotated_vpn_keys FROM device_handover WHERE id = $1 AND device_id = $2 FOR UPDATE
 `
 
 type LockDeviceHandoverParams struct {
@@ -230,6 +235,7 @@ func (q *Queries) LockDeviceHandover(ctx context.Context, arg LockDeviceHandover
 		&i.CreatedBy,
 		&i.CreatedByName,
 		&i.CreatedAt,
+		&i.RotatedVpnKeys,
 	)
 	return i, err
 }
@@ -237,7 +243,7 @@ func (q *Queries) LockDeviceHandover(ctx context.Context, arg LockDeviceHandover
 const updateDeviceHandoverChecklist = `-- name: UpdateDeviceHandoverChecklist :one
 UPDATE device_handover SET boot_pin_changed = $1, previous_user_data_handled = $2
 WHERE id = $3 AND device_id = $4
-RETURNING id, organization_id, device_id, previous_owners, new_owners, reason, moved_login_assignments, rotated_local_admin, boot_pin_changed, previous_user_data_handled, created_by, created_by_name, created_at
+RETURNING id, organization_id, device_id, previous_owners, new_owners, reason, moved_login_assignments, rotated_local_admin, boot_pin_changed, previous_user_data_handled, created_by, created_by_name, created_at, rotated_vpn_keys
 `
 
 type UpdateDeviceHandoverChecklistParams struct {
@@ -269,6 +275,7 @@ func (q *Queries) UpdateDeviceHandoverChecklist(ctx context.Context, arg UpdateD
 		&i.CreatedBy,
 		&i.CreatedByName,
 		&i.CreatedAt,
+		&i.RotatedVpnKeys,
 	)
 	return i, err
 }

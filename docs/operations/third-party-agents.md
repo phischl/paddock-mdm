@@ -29,7 +29,7 @@ parameters `unit` and `state`:
 | `state` | Meaning |
 | --- | --- |
 | `inactive` | the unit is loaded and not running |
-| `failed` | the unit failed (for a crash loop systemd shows `auto-restart`; the agent reports it as `failed` once it still sees it on the next pass, so a single restart is not reported) |
+| `failed` | the unit failed (for a crash loop systemd shows `auto-restart`; the agent reports it as `failed` once it still sees it on the next pass); with the reason `cycle`, systemd restarted the unit after it exited since the last pass |
 | `missing` | systemd does not know the unit (the package is not installed or was removed) |
 
 Rules of the report:
@@ -37,6 +37,22 @@ Rules of the report:
 - **Once per stop.** A unit that stays stopped is reported once; a unit that runs again and stops later is reported
   again. The agent holds the reported state in memory, so a unit that is still stopped is reported once more after the
   Paddock agent restarts. A unit that changes from stopped to missing produces no second event.
+- **Stop and start between two passes.** A unit that runs at both passes but was stopped and started in between
+  (systemd gave it a new invocation ID or counted an automatic restart) is reported once, with `state` `inactive`
+  (stopped and started) or `failed` (restarted by systemd after it exited) and the parameter `reason`:
+  `cycle_during_package_activity` when a dpkg run (entries of `/var/log/dpkg.log` at most two minutes apart) reaches
+  to within two minutes of the cycle but does not explain it (SIEM level 7), `cycle` otherwise (tamper level 12). Not reported: restarts by Paddock
+  itself (a `restart_unit` trigger), and restarts attributable to a package transaction in that window: `needrestart`
+  named the unit in apt's log (`/var/log/apt/term.log`, `/var/log/unattended-upgrades/unattended-upgrades-dpkg.log`), or
+  a package that run changed (installed, upgraded to another version, removed; a reinstall of the same version changes
+  nothing) ships the unit's `ExecStart` binary or a file its new process maps (a library).
+  The agent keeps the last run of each unit with the boot ID in `/var/lib/paddock/state/watch-runs.json`, so a cycle
+  while the agent itself restarted is reported too; after a reboot the first pass compares nothing.
+- **Root can edit the records.** The records of runs and of Paddock's own restarts
+  (`/var/lib/paddock/state/watch-runs.json`, `login-runs.json`, `unit-actions.json`) and the logs the attribution reads
+  (`/var/log/dpkg.log`, apt's logs, `/var/lib/dpkg/info/*.list`) are files a local administrator can write, and a
+  local administrator can install a crafted package that ships a unit's binary or library: one who forges them before
+  the next pass can hide a cycle, as one who stops the agent could.
 - **Transitions are not stops.** A plain start or stop in progress (`activating`, `deactivating`) keeps the previous
   state and reports nothing. A failing query for one unit is logged on the device, keeps the previous state and does not
   stop the other units.

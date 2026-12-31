@@ -1519,3 +1519,75 @@ once at the end.
   invariant (one event per state change) still holds, since a no-event rollback happens only when the state change
   did not happen. Each destination gets a 60 s budget per round: no new delivery starts after 60 s, so the worst case
   is about 120 s per destination and round.
+
+## Amendment 2026-12-16 (decision 40: stop/start cycles between passes, PDK-1400)
+
+Author: architect. Basis: the alpha.13 cluster at `cb256004`, PDK-1399 (PR #889, documentation) and PDK-1400 (PR #892,
+in review at `d9293707`). This amendment **applies once PR #892 is merged**; until then the amendment of 2026-10-31
+describes the shipped behaviour, with the limit PDK-1399 documents (the agent reads a unit's state once per pass, every
+5 minutes in production, so a stop that ends before the next pass is not seen). Where it contradicts decision 40 or its
+amendment of 2026-10-31, this amendment wins. It covers the watched units of decision 40 and, with the same rules,
+`himmelblaud.service` (PDK-983); `orbit.service` is outside it, because the agent starts it again itself.
+
+**What changes**
+
+1. **The sentence "a crash loop is reported and a single restart is not" (amendment 2026-10-31) is withdrawn.** A
+   watched unit that runs at two consecutive passes but is not the same run (systemd `InvocationID` changed, or
+   `NRestarts` grew; the stop and start times come from `InactiveEnterTimestamp` and `ActiveEnterTimestamp`) had a
+   **cycle**. A cycle MUST be reported once as `protocol.EventTamperServiceStopped`
+   (`device.tamper_service_stopped`), with `State` `failed` when systemd restarted the unit after it exited and
+   `inactive` otherwise, and with the parameter `reason`. A single unexplained crash and automatic restart of a watched
+   unit is therefore reported (`failed`, `cycle`). The rule that `activating` with `SubState=auto-restart` counts as
+   failed only when it is still seen on the next pass stays; it decides when a unit that is **not** running is
+   reported.
+2. **A cycle is excused (no event) only when it is attributed** to one of:
+   - a restart by the agent itself (the login reconciler's restart of `himmelblaud`);
+   - a package hold of Paddock (the NSS shield, also of `paddockd updates run`);
+   - a `restart_unit` trigger of the applied bundle;
+   - a package change in the contiguous dpkg run that contains the cycle: the `needrestart` output in apt's terminal
+     log or the unattended-upgrades log names the unit, or a package that run changed (installed, upgraded to another version, removed or purged; a reinstall
+     of the same version is not a change) owns the unit's `ExecStart` binary or a library the unit's process maps.
+3. **A cycle during package activity that is not attributed MUST be reported once** with
+   `reason = cycle_during_package_activity`; every other cycle with `reason = cycle`. Package activity alone never
+   excuses a cycle. The first reason carries a lower SIEM severity than the general tamper rule; the audit code is the
+   same and no code is added to the registry.
+4. **Reference runs are persisted with the boot ID** (`/proc/sys/kernel/random/boot_id`). The first pass of a restarted
+   agent compares with the persisted run of the same boot and reports a cycle that happened while the agent was down;
+   with another boot ID, an unreadable one or no stored run it compares nothing. A unit for which systemd gives no
+   `InvocationID` is not judged.
+5. **Unchanged:** the reconciler MUST NOT start, stop, enable, disable or mask a watched unit or `himmelblaud`, and it
+   blocks nothing (fail safe); it reads systemd, the package logs and its own records and emits events. A stop that is
+   still present at a pass is reported once per stop as before, and a reported stop is not reported again as a cycle.
+   A failing query keeps the previous state and the reference run and produces no event.
+
+**Reasons**
+
+- Visibility over silence (lead decisions of 2026-12-16 on PDK-1399 and PDK-1400). The polling of decision 40 let
+  anyone with root stop a protected service for less than a pass without a trace. A tamper signal is evidence after
+  the fact, not prevention, so the cost of a wrong report is one event an administrator reads, while a missed stop
+  leaves a gap in the audit trail.
+- A blanket excuse for any package activity (the first implementation: any dpkg log line within two minutes) was
+  rejected: a no-op `dpkg --configure -a` would have hidden a stop. An excuse therefore needs a cause that names the
+  unit or a file it runs; what cannot be attributed is reported under its own reason, so a SIEM can rank it lower
+  instead of the device staying silent.
+- A single crash-restart cannot be told apart on the device from a kill by a local administrator. `State` `failed`
+  keeps it distinguishable from a manual stop and start (`inactive`) for the reader.
+- A normal `apt upgrade`, including restarts by package scripts and `needrestart`, MUST stay silent; this is why the
+  attribution reads the whole contiguous dpkg run and not a fixed window around the cycle.
+
+**Accepted behaviours and residual risks**
+
+- Operators may see occasional `failed`/`cycle` events for a third-party agent that crashes and restarts once.
+- The records of runs and of the agent's own restarts, the dpkg and apt logs and the package database are
+  root-writable. A local administrator who edits them, or installs a crafted package that owns the unit's binary, can
+  hide a cycle, as one who stops the agent can. The operations documents (`docs/operations/third-party-agents.md`,
+  `docs/operations/device-login.md`) name this.
+- The check needs `systemctl show --timestamp=unix` (systemd 248 or later; the supported targets Ubuntu 24.04 and 26.04
+  have it). On an older systemd the query fails, is logged, and nothing is reported.
+- A device with a report-only bundle checks in apply rounds only (PDK-1399), so the interval between two passes there
+  is the check-in cadence, not the drift interval.
+
+**Verification** (gates of PDK-1400, not of this amendment): unit tests of the classification per item of 2 to 4 with a
+negative case each, and the check on both test VMs: `apt upgrade` with an attributable restart produces no event; a
+manual stop and start produces exactly one event with `reason = cycle`; the same during an unrelated package
+transaction produces exactly one event with `reason = cycle_during_package_activity`.

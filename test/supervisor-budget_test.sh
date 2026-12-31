@@ -35,8 +35,8 @@ pad() { for ((i = 0; i < $2; i++)); do echo "var _ = $i"; done >>"$1"; }
 
 expect "the supervisor as it is" pass "of 865 counted lines in"
 
-cp -r "$root/agent/internal/supervisor" "$work/supervisor"
-cp -r "$root/agent/cmd/paddock-supervisor" "$work/cmd"
+cp -R "$root/agent/internal/supervisor" "$work/supervisor"
+cp -R "$root/agent/cmd/paddock-supervisor" "$work/cmd"
 real="$(counted "$work/supervisor" "$work/cmd")"
 pad "$work/supervisor/probation.go" $((865 - real))
 expect "the supervisor padded to 865 lines" pass "865 of 865 counted lines" "$work/supervisor" "$work/cmd"

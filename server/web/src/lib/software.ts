@@ -609,7 +609,12 @@ export function listUserSoftware(userID: string): (p: ListParams) => Promise<Pag
 }
 
 /** The codes of compile warnings the portal names (architect decisions A10-9, A10-10, A10-11); the list may grow. */
-export const compileWarningCodes = ['audience_truncated', 'flatpak_forbidden', 'flatpak_users_truncated'] as const
+export const compileWarningCodes = [
+  'audience_truncated', 'flatpak_forbidden', 'flatpak_users_truncated', 'bundle_too_large', 'unit_refused', 'trigger_refused',
+  'watched_unit_refused', 'agent_too_old',
+  'secrets_unsupported', 'secrets_key_invalid', 'secrets_unavailable', 'secrets_truncated', 'secrets_carried', 'address_pool_exhausted',
+  'network_profile_conflict', 'network_ca_missing',
+] as const
 
 /** The filter of the codes of a compile-warning list. */
 export const compileWarningCodeFilter: ListFilter = {
@@ -621,10 +626,21 @@ export const compileWarningCodeFilter: ListFilter = {
  * The message key and arguments of a compile warning. A code this portal does not know yet is shown with the generic
  * text and its code, never dropped, because the server's list of codes may grow.
  */
-export function compileWarningMessage(w: Pick<CompileWarning, 'code' | 'params'>): { key: string; args: Record<string, string | number> } {
+export function compileWarningMessage(
+  w: Pick<CompileWarning, 'code' | 'params'>, names?: ReadonlyMap<string, string>,
+): { key: string; args: Record<string, string | number> } {
   const args: Record<string, string | number> = { code: w.code }
   for (const [k, v] of Object.entries(w.params ?? {})) {
     if (typeof v === 'string' || typeof v === 'number') args[k] = v
+  }
+  // Network warnings name profiles and CA certificates by ID, bare or as the bundle resource network:<kind>:<id>; the
+  // name is shown where the portal knows it, the ID otherwise.
+  // The desktop policy is told apart before the name lookup, so that a profile named "desktop" is not shown as the policy.
+  if (typeof args.resource === 'string') args.resource_kind = args.resource === 'desktop' ? 'desktop' : 'other'
+  for (const k of ['resource', 'resource_id', 'profile_id', 'ca_certificate_id']) {
+    const v = args[k]
+    const name = typeof v === 'string' ? names?.get(v.replace(/^network:[a-z_]+:/, '')) : undefined
+    if (name) args[k] = name
   }
   return (compileWarningCodes as readonly string[]).includes(w.code)
     ? { key: 'software.compileWarnings.text.' + w.code, args }

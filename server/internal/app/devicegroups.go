@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -283,6 +284,9 @@ func (d *DeviceGroups) Delete(ctx context.Context, id uuid.UUID) error {
 		if err := q.DetachInactiveEnrollmentTokens(ctx, uuid.NullUUID{UUID: id, Valid: true}); err != nil {
 			return err
 		}
+		if err := networkProfilesOfGroup(ctx, q, id, strconv.Quote(old.Name)); err != nil {
+			return err
+		}
 		n, err := q.DeleteDeviceGroup(ctx, id)
 		if db.IsForeignKeyViolation(err) {
 			return problem.InUse.WithDetail("an enrollment token still assigns devices to this group")
@@ -315,4 +319,18 @@ func notFound(err error) error {
 		return problem.NotFound
 	}
 	return err
+}
+
+// networkProfilesOfGroup refuses the deletion of a device group that a network profile names (plan M22 decision 25):
+// the profile would otherwise become organization-wide or disappear with the group. The profiles' foreign keys refuse
+// it as well; this check names the reason.
+func networkProfilesOfGroup(ctx context.Context, q *pgstore.Queries, id uuid.UUID, name string) error {
+	n, err := q.CountNetworkProfilesOfDeviceGroup(ctx, uuid.NullUUID{UUID: id, Valid: true})
+	if err != nil {
+		return fmt.Errorf("count the network profiles of device group %s: %w", id, err)
+	}
+	if n > 0 {
+		return problem.InUse.WithDetail(fmt.Sprintf("device group %s is named by %d network profiles; change or delete them first", name, n))
+	}
+	return nil
 }

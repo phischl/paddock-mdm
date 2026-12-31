@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/phischl/paddock-mdm/agent/internal/fsutil"
 	"github.com/phischl/paddock-mdm/pkg/bundle"
@@ -91,6 +92,14 @@ type System interface {
 	EvalSymlinks(path string) (string, error)
 	// Dconf runs dconf (update: compile the system databases).
 	Dconf(ctx context.Context, args ...string) (output string, exit int, err error)
+	// UpdateCACertificates runs update-ca-certificates without arguments (plan M22 decision 11).
+	UpdateCACertificates(ctx context.Context) (output string, exit int, err error)
+	// Nmcli runs nmcli (connection reload, connection down uuid <uuid>, --wait 30 connection up uuid <uuid>, the
+	// active connections; plan M22 decisions 31 and 99).
+	Nmcli(ctx context.Context, args ...string) (stdout string, exit int, err error)
+	// WritePrivateFile writes a file like WriteFileAtomic with mode 0600, owned by root, and creates missing parents
+	// with mode 0700 (the network record and the WireGuard key files, plan M22 decisions 31 and 32).
+	WritePrivateFile(path string, data []byte) error
 	// Gpasswd runs gpasswd (-d <user> <group>).
 	Gpasswd(ctx context.Context, args ...string) (output string, exit int, err error)
 	// Rename renames a file within the file system (rename(2)).
@@ -107,6 +116,9 @@ type System interface {
 // dropped.
 type Events struct {
 	Emit func(typ string, data any)
+	// EmitAt emits an event with the given occurred_at (the WireGuard guard re-emits a stored event with the time of
+	// its change, plan M22 decision 101 point 4); nil falls back to Emit.
+	EmitAt func(typ string, at time.Time, data any)
 	// loginReports counts the login.* events emitted: the server keeps only the latest of them per device, so a
 	// reconciler can tell whether its own report was replaced since.
 	loginReports atomic.Uint64
@@ -122,6 +134,18 @@ func (e *Events) emit(typ string, data any) {
 	if e.Emit != nil {
 		e.Emit(typ, data)
 	}
+}
+
+// emitAt emits an event that happened at at.
+func (e *Events) emitAt(typ string, at time.Time, data any) {
+	if e == nil {
+		return
+	}
+	if e.EmitAt != nil {
+		e.EmitAt(typ, at, data)
+		return
+	}
+	e.emit(typ, data)
 }
 
 // loginCount is the number of login.* events emitted so far; 0 without Events.

@@ -139,19 +139,23 @@ func TestAppendSchemaKeepsAtMost64(t *testing.T) {
 	}
 }
 
-// TestHistoryOfMigratesAlpha10Manifest: a manifest without history has its schema in force from the set's oldest
-// restorable point, or from its generated_at when the set holds none; a history is returned as it is.
+// TestHistoryOfMigratesAlpha10Manifest: a manifest without history proves its schema only from its own generated_at
+// on, so a point before it reports an inexact schema; a history is returned as it is (plan M19 amendment 2026-12-15 b
+// point 1).
 func TestHistoryOfMigratesAlpha10Manifest(t *testing.T) {
 	m := validManifest()
-	h := backupset.HistoryOf(m, t0)
-	if len(h) != 1 || !h[0].Since.Equal(t0) || !maps.Equal(h[0].Versions, m.SchemaVersions) {
+	h := backupset.HistoryOf(m)
+	if len(h) != 1 || !h[0].Since.Equal(m.GeneratedAt) || !maps.Equal(h[0].Versions, m.SchemaVersions) {
 		t.Fatalf("migrated history %+v", h)
 	}
-	if h := backupset.HistoryOf(m, time.Time{}); len(h) != 1 || !h[0].Since.Equal(m.GeneratedAt) {
-		t.Fatalf("migrated history without a restorable point %+v", h)
+	if _, exact := backupset.SchemaAt(h, m.GeneratedAt.Add(-time.Second)); exact {
+		t.Error("a point before generated_at of a manifest without history is exact")
+	}
+	if v, exact := backupset.SchemaAt(h, m.GeneratedAt); !exact || !maps.Equal(v, m.SchemaVersions) {
+		t.Errorf("at generated_at: %v exact %t", v, exact)
 	}
 	m.SchemaHistory = []backupset.SchemaEntry{entry(t0, 90), {Since: t1, Versions: m.SchemaVersions}}
-	if h := backupset.HistoryOf(m, t2); len(h) != 2 || !h[0].Since.Equal(t0) {
+	if h := backupset.HistoryOf(m); len(h) != 2 || !h[0].Since.Equal(t0) {
 		t.Fatalf("existing history %+v", h)
 	}
 }

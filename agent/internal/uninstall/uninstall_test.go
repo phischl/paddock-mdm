@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -212,7 +214,7 @@ func TestLeave(t *testing.T) {
 	}
 	var data protocol.AgentUninstalled
 	if err := json.Unmarshal(w.sent[0][0].Data, &data); err != nil || data.CommandID != "c1" || data.Outcome != "completed" ||
-		len(data.Steps) != 10 {
+		len(data.Steps) != 11 {
 		t.Fatalf("event data %+v, %v", data, err)
 	}
 	var summary Summary
@@ -748,4 +750,603 @@ func TestSelfLockDeletionFailedRemovesNothing(t *testing.T) {
 		}
 	}
 	w.userDataIntact()
+}
+
+const (
+	netVPNUUID   = "f3c2c3c1-71df-589a-8279-82058cdf861f"
+	netIdleUUID  = "e3c2c3c1-71df-589a-8279-82058cdf861f"
+	netWiFiUUID  = "a1c2c3c1-71df-589a-8279-82058cdf861f"
+	netOtherUUID = "bbbbbbbb-0000-4000-8000-000000000000"
+	netDir       = "/etc/NetworkManager/system-connections/"
+	netCA        = "/usr/local/share/ca-certificates/paddock/net-corp-ca.crt"
+)
+
+// withNetwork gives the world Paddock's network: an active WireGuard keyfile, an inactive one, an active Wi-Fi
+// keyfile, a CA certificate, the network directory, and a foreign keyfile plus a paddock-* keyfile without Paddock's
+// header (both with active connections).
+func (w *world) withNetwork() {
+	h := reconcile.ManagedHeader
+	w.write(netDir+"paddock-vpn.nmconnection", h+"[connection]\nid=paddock-vpn\nuuid="+netVPNUUID+"\ntype=wireguard\nautoconnect=true\n")
+	w.write(netDir+"paddock-idle.nmconnection", h+"[connection]\nid=paddock-idle\nuuid="+netIdleUUID+"\ntype=wireguard\nautoconnect=true\n")
+	w.write(netDir+"paddock-office.nmconnection", h+"[connection]\nid=paddock-office\nuuid="+netWiFiUUID+"\ntype=wifi\nautoconnect=true\n")
+	w.write(netDir+"paddock-mine.nmconnection", "[connection]\nid=paddock-mine\nuuid="+netOtherUUID+"\ntype=wireguard\n")
+	w.write(netDir+"home.nmconnection", "[connection]\nid=home\ntype=wifi\n")
+	w.write(netCA, "pem")
+	w.write("/usr/local/share/ca-certificates/own.crt", "pem")
+	w.write("/var/lib/paddock/network/state.json", "{}")
+	w.write("/var/lib/paddock/network/wg-x.key", "k")
+	w.out = map[string]string{"nmcli -t -f UUID connection show --active": netVPNUUID + "\n" + netWiFiUUID + "\n" + netOtherUUID + "\n"}
+}
+
+func (w *world) summary() Summary {
+	var s Summary
+	if err := json.Unmarshal([]byte(w.read(filepath.Join(ResultDir, "result.json"))), &s); err != nil {
+		w.t.Fatal(err)
+	}
+	return s
+}
+
+// TestNetworkProfilesAfterReport (plan M22 decision 100 points 1, 1a and 5, main §M53): in both modes the report is
+// sent while every Paddock keyfile, the CA file and the network directory are still there; before it the helper only
+// sets the WireGuard keyfiles to autoconnect=false, reloads, lists the active connections and brings the active Paddock
+// WireGuard connection down; the report says after_report.
+func TestNetworkProfilesAfterReport(t *testing.T) {
+	for _, mode := range []string{"leave", "reset"} {
+		w := newWorld(t)
+		w.withNetwork()
+		h := w.helper()
+		var before []string
+		send := h.Send
+		h.Send = func(ctx context.Context, events []protocol.Event) error {
+			before = slices.Clone(w.calls)
+			for _, f := range []string{netDir + "paddock-vpn.nmconnection", netDir + "paddock-office.nmconnection", netCA, "/var/lib/paddock/network/wg-x.key"} {
+				if !w.exists(f) {
+					t.Errorf("%s: %s gone before the report", mode, f)
+				}
+			}
+			return send(ctx, events)
+		}
+		h.Execute(context.Background(), Plan{CommandID: "c1", Mode: mode, DeviceID: "d1", EventSeqBase: 5})
+		var net []string
+		for _, c := range before {
+			if strings.HasPrefix(c, "nmcli") || strings.HasPrefix(c, "update-ca-certificates") {
+				net = append(net, c)
+			}
+		}
+		if !slices.Equal(net, []string{"nmcli connection reload", "nmcli -t -f UUID connection show --active", "nmcli connection down uuid " + netVPNUUID}) {
+			t.Fatalf("%s: network calls before the report %v", mode, net)
+		}
+		var data protocol.AgentUninstalled
+		if err := json.Unmarshal(w.sent[0][0].Data, &data); err != nil || data.Steps[StepNetwork] != "after_report" || data.Outcome != "completed" {
+			t.Fatalf("%s: report %+v", mode, data)
+		}
+		if s := w.summary(); s.Steps[StepNetwork] != "done" {
+			t.Fatalf("%s: summary %v", mode, s.Steps)
+		}
+	}
+}
+
+// TestNetworkProfilesModes (decision 100 points 3 and 4): leave removes only the WireGuard keyfiles and the network
+// directory and keeps the Wi-Fi keyfile and the CA file byte for byte, without update-ca-certificates; reset removes
+// all three kinds and runs both commands. A foreign keyfile and a paddock-* file without Paddock's header stay in both.
+func TestNetworkProfilesModes(t *testing.T) {
+	for _, mode := range []string{"leave", "reset"} {
+		w := newWorld(t)
+		w.withNetwork()
+		wifi, ca := w.read(netDir+"paddock-office.nmconnection"), w.read(netCA)
+		w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: mode, DeviceID: "d1", EventSeqBase: 5})
+		for _, gone := range []string{netDir + "paddock-vpn.nmconnection", netDir + "paddock-idle.nmconnection", "/var/lib/paddock/network"} {
+			if w.exists(gone) {
+				t.Fatalf("%s: %s left", mode, gone)
+			}
+		}
+		for _, kept := range []string{netDir + "paddock-mine.nmconnection", netDir + "home.nmconnection", "/usr/local/share/ca-certificates/own.crt"} {
+			if !w.exists(kept) {
+				t.Fatalf("%s: %s removed", mode, kept)
+			}
+		}
+		if !w.called("nmcli connection down uuid "+netVPNUUID) || w.called("nmcli connection down uuid "+netIdleUUID) ||
+			w.called("nmcli connection down uuid "+netWiFiUUID) || w.called("nmcli connection down uuid "+netOtherUUID) ||
+			!w.called("nmcli connection reload") {
+			t.Fatalf("%s: calls %v", mode, w.calls)
+		}
+		if mode == "leave" {
+			if w.read(netDir+"paddock-office.nmconnection") != wifi || w.read(netCA) != ca || w.called("update-ca-certificates") {
+				t.Fatalf("leave changed the Wi-Fi keyfile or the CA: calls %v", w.calls)
+			}
+		} else if w.exists(netDir+"paddock-office.nmconnection") || w.exists(netCA) || !w.called("update-ca-certificates") {
+			t.Fatalf("reset kept Wi-Fi or CA: calls %v", w.calls)
+		}
+		if s := w.summary(); s.Steps[StepNetwork] != "done" {
+			t.Fatalf("%s: summary %v", mode, s.Steps)
+		}
+	}
+}
+
+// TestNetworkProfilesReportOutcomes (decision 100 point 2): the step runs whatever the report returned — sends failing
+// for the whole window, no identity, a cancelled context — and a report whose successful sends run past the window
+// stops before the send that would start after it.
+func TestNetworkProfilesReportOutcomes(t *testing.T) {
+	removed := func(t *testing.T, w *world, name string) {
+		t.Helper()
+		if w.exists(netDir+"paddock-vpn.nmconnection") || w.exists("/var/lib/paddock/network") {
+			t.Fatalf("%s: the WireGuard keyfile or the network directory is left", name)
+		}
+	}
+	for _, mode := range []string{"leave", "reset"} {
+		w := newWorld(t)
+		w.withNetwork()
+		w.sendErr = 1 << 20
+		s := w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: mode, DeviceID: "d1", EventSeqBase: 5})
+		if s.Delivered || w.now.Sub(time.Date(2026, 10, 18, 9, 0, 0, 0, time.UTC)) < 25*time.Minute {
+			t.Fatalf("%s: delivered %v at %v", mode, s.Delivered, w.now)
+		}
+		removed(t, w, mode+" offline")
+	}
+	w := newWorld(t)
+	w.withNetwork()
+	h := w.helper()
+	h.Send = nil
+	h.Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1", EventSeqBase: 5})
+	removed(t, w, "no identity")
+
+	w = newWorld(t)
+	w.withNetwork()
+	h = w.helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	h.Send = func(context.Context, []protocol.Event) error { cancel(); return errors.New("offline") }
+	h.Sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	h.Execute(ctx, Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1", EventSeqBase: 5})
+	removed(t, w, "cancelled")
+
+	w = newWorld(t)
+	w.withNetwork()
+	var spooled strings.Builder
+	for i := 1; i <= 4*protocol.MaxEventsPerBatch; i++ {
+		fmt.Fprintf(&spooled, `{"event_seq":%d,"type":"bundle.applied","occurred_at":"2026-10-18T08:00:00Z","data":{}}`+"\n", i)
+	}
+	w.write("/var/lib/paddock/spool/events.jsonl", spooled.String())
+	h = w.helper()
+	sends := 0
+	h.Send = func(context.Context, []protocol.Event) error {
+		sends++
+		w.now = w.now.Add(10 * time.Minute)
+		return nil
+	}
+	if s := h.Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1", EventSeqBase: 5}); s.Delivered || sends != 3 {
+		t.Fatalf("delivered %v after %d sends, want false after 3", s.Delivered, sends)
+	}
+	removed(t, w, "slow spool")
+}
+
+// TestNetworkProfilesResults (decision 100 points 1a and 5): nothing of Paddock's network → skipped in the event and in
+// result.json; a failing down before the report still sends the report and makes the summary failed and partial; a
+// WireGuard connection active again after the report is brought down by the step.
+func TestNetworkProfilesResults(t *testing.T) {
+	w := newWorld(t)
+	w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: "reset", DeviceID: "d1", EventSeqBase: 5})
+	var data protocol.AgentUninstalled
+	if err := json.Unmarshal(w.sent[0][0].Data, &data); err != nil || data.Steps[StepNetwork] != "skipped" ||
+		w.summary().Steps[StepNetwork] != "skipped" || w.called("nmcli") {
+		t.Fatalf("without network: report %v calls %v", data.Steps, w.calls)
+	}
+
+	w = newWorld(t)
+	w.withNetwork()
+	w.fail["nmcli connection down uuid "+netVPNUUID] = 4
+	s := w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1", EventSeqBase: 5})
+	if err := json.Unmarshal(w.sent[0][0].Data, &data); err != nil || data.Steps[StepNetwork] != "after_report" || data.Outcome != "completed" {
+		t.Fatalf("report %+v", data)
+	}
+	if sum := w.summary(); !strings.HasPrefix(sum.Steps[StepNetwork], "failed:") || sum.Outcome != protocol.UninstallPartial || s.Outcome != protocol.UninstallPartial {
+		t.Fatalf("summary %+v", sum)
+	}
+
+	w = newWorld(t)
+	w.withNetwork()
+	w.out["nmcli -t -f UUID connection show --active"] = netWiFiUUID + "\n"
+	h := w.helper()
+	send := h.Send
+	h.Send = func(ctx context.Context, events []protocol.Event) error {
+		w.out["nmcli -t -f UUID connection show --active"] = netVPNUUID + "\n"
+		return send(ctx, events)
+	}
+	h.Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1", EventSeqBase: 5})
+	if i := slices.Index(w.calls, "nmcli connection down uuid "+netVPNUUID); i < 0 || w.sent == nil {
+		t.Fatalf("the connection active again after the report was not brought down: %v", w.calls)
+	}
+}
+
+// TestNetworkProfilesRebootDuringReport (decision 100 point 1a, main §M53): a reboot during the report window, after
+// which no helper runs, finds no Paddock WireGuard connection that starts by itself: both WireGuard keyfiles are there
+// with autoconnect=false, the Wi-Fi keyfile is unchanged, and nothing was brought up.
+func TestNetworkProfilesRebootDuringReport(t *testing.T) {
+	w := newWorld(t)
+	w.withNetwork()
+	wifi := w.read(netDir + "paddock-office.nmconnection")
+	h := w.helper()
+	checked := false
+	h.Send = func(context.Context, []protocol.Event) error {
+		if checked {
+			return errors.New("offline")
+		}
+		checked = true
+		for _, f := range []string{"paddock-vpn.nmconnection", "paddock-idle.nmconnection"} {
+			if k := w.read(netDir + f); !strings.Contains(k, "\nautoconnect=false\n") || strings.Contains(k, "autoconnect=true") {
+				t.Errorf("%s at the report: %q", f, k)
+			}
+		}
+		if w.read(netDir+"paddock-office.nmconnection") != wifi || slices.ContainsFunc(w.calls, func(c string) bool { return strings.Contains(c, "connection up") }) {
+			t.Errorf("Wi-Fi changed or a connection brought up before the report: %v", w.calls)
+		}
+		return errors.New("offline")
+	}
+	h.Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1", EventSeqBase: 5})
+	if !checked {
+		t.Fatal("no report attempted")
+	}
+}
+
+// TestNetworkProfilesBeforeReportDetails (Amendment 2026-12-17 b): only the autoconnect line of a WireGuard keyfile
+// changes; a WireGuard keyfile that already says autoconnect=false is not written and, being the only one, needs no
+// reload; a keyfile that cannot be written does not prevent the down or the report, and the summary is failed and
+// partial.
+func TestNetworkProfilesBeforeReportDetails(t *testing.T) {
+	w := newWorld(t)
+	w.withNetwork()
+	before := w.read(netDir + "paddock-vpn.nmconnection")
+	h := w.helper()
+	send := h.Send
+	h.Send = func(ctx context.Context, events []protocol.Event) error {
+		if got := w.read(netDir + "paddock-vpn.nmconnection"); got != strings.Replace(before, "\nautoconnect=true\n", "\nautoconnect=false\n", 1) {
+			t.Errorf("keyfile at the report %q", got)
+		}
+		return send(ctx, events)
+	}
+	h.Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1", EventSeqBase: 5})
+
+	w = newWorld(t)
+	w.write(netDir+"paddock-vpn.nmconnection", reconcile.ManagedHeader+"[connection]\nid=paddock-vpn\nuuid="+netVPNUUID+"\ntype=wireguard\nautoconnect=false\n")
+	w.out = map[string]string{"nmcli -t -f UUID connection show --active": netVPNUUID + "\n"}
+	h = w.helper()
+	send = h.Send
+	var calls []string
+	h.Send = func(ctx context.Context, events []protocol.Event) error {
+		calls = slices.Clone(w.calls)
+		return send(ctx, events)
+	}
+	h.Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1", EventSeqBase: 5})
+	if slices.Contains(calls, "nmcli connection reload") || !slices.Contains(calls, "nmcli connection down uuid "+netVPNUUID) {
+		t.Fatalf("calls before the report %v", calls)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory; the failing write needs an unprivileged run")
+	}
+	w = newWorld(t)
+	w.withNetwork()
+	dir := filepath.Join(w.root, netDir)
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	s := w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1", EventSeqBase: 5})
+	if !w.called("nmcli connection down uuid "+netVPNUUID) || len(w.sent) == 0 {
+		t.Fatalf("no down or no report: %v", w.calls)
+	}
+	if sum := w.summary(); !strings.HasPrefix(sum.Steps[StepNetwork], "failed:") || sum.Outcome != protocol.UninstallPartial || s.Outcome != protocol.UninstallPartial {
+		t.Fatalf("summary %+v", sum)
+	}
+}
+
+// netplanCopy returns the files of the netplan copy of the connection u (plan M22 decisions 106a point 1 and 126): the
+// YAML and the /run file in the form expected for the type — with the SSID after the UUID for the Paddock Wi-Fi
+// connection, nothing after it for the WireGuard ones, and both forms for the foreign connection.
+func netplanCopy(u string) []string {
+	run := "/run/NetworkManager/system-connections/netplan-NM-" + u
+	files := []string{"/etc/netplan/90-NM-" + u + ".yaml"}
+	switch u {
+	case netWiFiUUID:
+		return append(files, run+"-office.nmconnection")
+	case netOtherUUID:
+		return append(files, run+".nmconnection", run+"-home.nmconnection")
+	}
+	return append(files, run+".nmconnection")
+}
+
+// withNetplanCopies gives the world's Paddock VPN connections, Paddock Wi-Fi and foreign connection the netplan copy a
+// user's edit through NetworkManager leaves (Amendment 2026-12-17 e, fact 2), plus a netplan file of the device's own.
+func (w *world) withNetplanCopies() {
+	for _, u := range []string{netVPNUUID, netIdleUUID, netWiFiUUID, netOtherUUID} {
+		for _, f := range netplanCopy(u) {
+			w.write(f, "copy of "+u+"\n")
+		}
+	}
+	w.write("/etc/netplan/01-own.yaml", "network: {}\n")
+}
+
+// filesNaming lists the files below the netplan directory, NetworkManager's /run connections and its keyfile directory
+// whose name or content names the UUID u.
+func (w *world) filesNaming(u string) []string {
+	var found []string
+	for _, dir := range []string{"/etc/netplan", "/run/NetworkManager/system-connections", netDir} {
+		entries, _ := os.ReadDir(filepath.Join(w.root, dir))
+		for _, e := range entries {
+			data, _ := os.ReadFile(filepath.Join(w.root, dir, e.Name()))
+			if strings.Contains(e.Name(), u) || strings.Contains(string(data), "uuid="+u) {
+				found = append(found, filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	return found
+}
+
+// files lists every file below the world's root, relative to it.
+func (w *world) files() []string {
+	var all []string
+	_ = filepath.WalkDir(w.root, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			all = append(all, strings.TrimPrefix(p, w.root))
+		}
+		return nil
+	})
+	return all
+}
+
+// TestNetplanCopiesBeforeReport (plan M22 decisions 106a point 2 and 106b, unit tests 1, 2 and 5 of Amendment
+// 2026-12-17 e): in both modes the netplan copy of the Paddock VPN connection is gone when the report is sent, the copy
+// of the Paddock Wi-Fi connection is still there, and the network calls before it are one reload, the active list and
+// the down; at the reload the copy is gone and the keyfile already rewritten. A copy alone, without a keyfile to
+// rewrite, still makes the helper reload.
+func TestNetplanCopiesBeforeReport(t *testing.T) {
+	for _, mode := range []string{"leave", "reset"} {
+		w := newWorld(t)
+		w.withNetwork()
+		w.withNetplanCopies()
+		reloaded := false
+		w.onRun = func(line string) {
+			if line != "nmcli connection reload" || reloaded {
+				return
+			}
+			reloaded = true
+			for _, f := range netplanCopy(netVPNUUID) {
+				if w.exists(f) {
+					t.Errorf("%s: %s still there at the reload", mode, f)
+				}
+			}
+			if !strings.Contains(w.read(netDir+"paddock-vpn.nmconnection"), "\nautoconnect=false\n") {
+				t.Errorf("%s: keyfile not rewritten at the reload", mode)
+			}
+		}
+		h := w.helper()
+		var before []string
+		send := h.Send
+		h.Send = func(ctx context.Context, events []protocol.Event) error {
+			before = slices.Clone(w.calls)
+			for _, f := range netplanCopy(netVPNUUID) {
+				if w.exists(f) {
+					t.Errorf("%s: %s still there at the report", mode, f)
+				}
+			}
+			for _, f := range netplanCopy(netWiFiUUID) {
+				if !w.exists(f) {
+					t.Errorf("%s: %s gone before the report", mode, f)
+				}
+			}
+			return send(ctx, events)
+		}
+		h.Execute(context.Background(), Plan{CommandID: "c1", Mode: mode, DeviceID: "d1", EventSeqBase: 5})
+		var net []string
+		for _, c := range before {
+			if strings.HasPrefix(c, "nmcli") {
+				net = append(net, c)
+			}
+		}
+		if !slices.Equal(net, []string{"nmcli connection reload", "nmcli -t -f UUID connection show --active", "nmcli connection down uuid " + netVPNUUID}) {
+			t.Fatalf("%s: network calls before the report %v", mode, net)
+		}
+	}
+
+	w := newWorld(t)
+	w.write(netDir+"paddock-vpn.nmconnection", reconcile.ManagedHeader+"[connection]\nid=paddock-vpn\nuuid="+netVPNUUID+"\ntype=wireguard\nautoconnect=false\n")
+	w.write(netplanCopy(netVPNUUID)[0], "copy\n")
+	h := w.helper()
+	send := h.Send
+	var calls []string
+	h.Send = func(ctx context.Context, events []protocol.Event) error {
+		calls = slices.Clone(w.calls)
+		return send(ctx, events)
+	}
+	h.Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1", EventSeqBase: 5})
+	if n := slices.Index(calls, "nmcli connection reload"); n < 0 || slices.Contains(calls[n+1:], "nmcli connection reload") {
+		t.Fatalf("want one reload before the report for a removed copy: %v", calls)
+	}
+}
+
+// TestNetplanCopiesAfterReport (decisions 106a point 3 and 106b, unit test 3): after the helper no file of the Paddock
+// VPN connection is left in either mode; mode leave keeps the copy of the Paddock Wi-Fi connection byte for byte, mode
+// reset removes it; the foreign connection's copy and the device's own netplan file stay byte for byte in both.
+func TestNetplanCopiesAfterReport(t *testing.T) {
+	for _, mode := range []string{"leave", "reset"} {
+		w := newWorld(t)
+		w.withNetwork()
+		w.withNetplanCopies()
+		kept := map[string]string{"/etc/netplan/01-own.yaml": w.read("/etc/netplan/01-own.yaml")}
+		keptUUIDs := []string{netOtherUUID}
+		if mode == "leave" {
+			keptUUIDs = append(keptUUIDs, netWiFiUUID)
+		}
+		for _, u := range keptUUIDs {
+			for _, f := range netplanCopy(u) {
+				kept[f] = w.read(f)
+			}
+		}
+		w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: mode, DeviceID: "d1", EventSeqBase: 5})
+		if left := w.filesNaming(netVPNUUID); len(left) > 0 {
+			t.Fatalf("%s: files of the VPN connection left %v", mode, left)
+		}
+		if left := w.filesNaming(netWiFiUUID); mode == "reset" && len(left) > 0 {
+			t.Fatalf("reset: files of the Wi-Fi connection left %v", left)
+		}
+		for f, data := range kept {
+			if !w.exists(f) || w.read(f) != data {
+				t.Fatalf("%s: %s changed", mode, f)
+			}
+		}
+		if s := w.summary(); s.Steps[StepNetwork] != "done" {
+			t.Fatalf("%s: summary %v", mode, s.Steps)
+		}
+	}
+}
+
+// TestNetplanCopiesFailures (decision 106a point 4, unit test 4): a copy file that cannot be removed does not prevent
+// the down or the report and makes the step failed and the outcome partial; a /run directory that cannot be listed is
+// a failure, and the YAML file is still removed.
+func TestNetplanCopiesFailures(t *testing.T) {
+	w := newWorld(t)
+	w.withNetwork()
+	w.write("/run/NetworkManager/system-connections", "not a directory")
+	w.write(netplanCopy(netVPNUUID)[0], "copy\n")
+	w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1", EventSeqBase: 5})
+	if sum := w.summary(); !strings.HasPrefix(sum.Steps[StepNetwork], "failed:") || sum.Outcome != protocol.UninstallPartial {
+		t.Fatalf("unlistable /run directory: summary %+v", sum)
+	}
+	if w.exists(netplanCopy(netVPNUUID)[0]) {
+		t.Fatal("unlistable /run directory: the YAML file was not removed")
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root removes from a read-only directory; the failing removal needs an unprivileged run")
+	}
+	w = newWorld(t)
+	w.withNetwork()
+	w.withNetplanCopies()
+	dir := filepath.Join(w.root, "/etc/netplan")
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	s := w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: "leave", DeviceID: "d1", EventSeqBase: 5})
+	if !w.called("nmcli connection down uuid "+netVPNUUID) || len(w.sent) == 0 {
+		t.Fatalf("no down or no report: %v", w.calls)
+	}
+	if sum := w.summary(); !strings.HasPrefix(sum.Steps[StepNetwork], "failed:") || sum.Outcome != protocol.UninstallPartial || s.Outcome != protocol.UninstallPartial {
+		t.Fatalf("summary %+v", sum)
+	}
+}
+
+// TestNetplanCopiesReportWindow (decision 106a points 3 and 6): a copy that appears during the report while Paddock's
+// keyfile is still there is removed after the report in both modes; an edit during the report window that deletes
+// Paddock's keyfile leaves a connection the helper does not know, and its copy stays (the documented limit, PDK-1446).
+func TestNetplanCopiesReportWindow(t *testing.T) {
+	for _, mode := range []string{"leave", "reset"} {
+		w := newWorld(t)
+		w.withNetwork()
+		w.withNetplanCopies()
+		h := w.helper()
+		send := h.Send
+		h.Send = func(ctx context.Context, events []protocol.Event) error {
+			for _, f := range netplanCopy(netVPNUUID) {
+				w.write(f, "copy again\n")
+			}
+			return send(ctx, events)
+		}
+		h.Execute(context.Background(), Plan{CommandID: "c1", Mode: mode, DeviceID: "d1", EventSeqBase: 5})
+		if left := w.filesNaming(netVPNUUID); len(left) > 0 {
+			t.Fatalf("%s: retry left %v", mode, left)
+		}
+
+		w = newWorld(t)
+		w.withNetwork()
+		h = w.helper()
+		send = h.Send
+		h.Send = func(ctx context.Context, events []protocol.Event) error {
+			if err := os.Remove(filepath.Join(w.root, netDir, "paddock-vpn.nmconnection")); err != nil {
+				t.Error(err)
+			}
+			for _, f := range netplanCopy(netVPNUUID) {
+				w.write(f, "edited\n")
+			}
+			return send(ctx, events)
+		}
+		h.Execute(context.Background(), Plan{CommandID: "c1", Mode: mode, DeviceID: "d1", EventSeqBase: 5})
+		for _, f := range netplanCopy(netVPNUUID) {
+			if !w.exists(f) || w.read(f) != "edited\n" {
+				t.Fatalf("%s: %s of an unknown connection changed", mode, f)
+			}
+		}
+		if s := w.summary(); s.Steps[StepNetwork] != "done" {
+			t.Fatalf("%s: summary %v", mode, s.Steps)
+		}
+	}
+}
+
+// TestNetplanCopiesNonCanonicalUUID (decision 106b, interface point 1, unit test 6): a Paddock Wi-Fi keyfile whose
+// uuid= value is a path or a pattern removes nothing but itself in mode reset, and the step is done.
+func TestNetplanCopiesNonCanonicalUUID(t *testing.T) {
+	setup := func(bad bool) *world {
+		w := newWorld(t)
+		w.withNetplanCopies()
+		for _, f := range []string{"/etc/netplan/x.yaml", "/etc/netplan/90-NM-*.yaml", "/x.yaml", "/run/NetworkManager/system-connections/netplan-NM-*-x.nmconnection",
+			"/run/NetworkManager/system-connections/netplan-NM-*.nmconnection"} {
+			w.write(f, "bait\n")
+		}
+		if bad {
+			h := reconcile.ManagedHeader
+			w.write(netDir+"paddock-a.nmconnection", h+"[connection]\nid=paddock-a\nuuid=../../x\ntype=wifi\n")
+			w.write(netDir+"paddock-b.nmconnection", h+"[connection]\nid=paddock-b\nuuid=*\ntype=wifi\n")
+		}
+		w.helper().Execute(context.Background(), Plan{CommandID: "c1", Mode: "reset", DeviceID: "d1", EventSeqBase: 5})
+		return w
+	}
+	w, base := setup(true), setup(false)
+	if got, want := w.files(), base.files(); !slices.Equal(got, want) {
+		t.Fatalf("files after the helper %v, want %v", got, want)
+	}
+	if w.exists(netDir+"paddock-a.nmconnection") || w.exists(netDir+"paddock-b.nmconnection") {
+		t.Fatal("a Paddock keyfile with a non-canonical UUID was left")
+	}
+	if s := w.summary(); s.Steps[StepNetwork] != "done" {
+		t.Fatalf("summary %v", s.Steps)
+	}
+}
+
+// TestNetplanCopiesRunNameForms (plan M22 decision 126): a WireGuard connection whose copy has a /run file of each form
+// loses both before the report already, in both modes; a file whose name only looks like the copy's stays byte for
+// byte, and the step is done.
+func TestNetplanCopiesRunNameForms(t *testing.T) {
+	run := "/run/NetworkManager/system-connections/netplan-NM-" + netVPNUUID
+	both := append(netplanCopy(netVPNUUID), run+"-x.nmconnection")
+	lookalikes := []string{run + ".nmconnection.bak", run + "x.nmconnection"}
+	for _, mode := range []string{"leave", "reset"} {
+		w := newWorld(t)
+		w.withNetwork()
+		for _, f := range append(slices.Clone(both), lookalikes...) {
+			w.write(f, "file "+f+"\n")
+		}
+		h := w.helper()
+		send := h.Send
+		h.Send = func(ctx context.Context, events []protocol.Event) error {
+			for _, f := range both {
+				if w.exists(f) {
+					t.Errorf("%s: %s still there at the report", mode, f)
+				}
+			}
+			return send(ctx, events)
+		}
+		h.Execute(context.Background(), Plan{CommandID: "c1", Mode: mode, DeviceID: "d1", EventSeqBase: 5})
+		for _, f := range both {
+			if w.exists(f) {
+				t.Fatalf("%s: %s left", mode, f)
+			}
+		}
+		for _, f := range lookalikes {
+			if !w.exists(f) || w.read(f) != "file "+f+"\n" {
+				t.Fatalf("%s: %s changed", mode, f)
+			}
+		}
+		if s := w.summary(); s.Steps[StepNetwork] != "done" {
+			t.Fatalf("%s: summary %v", mode, s.Steps)
+		}
+	}
 }

@@ -1,0 +1,10 @@
+# The PostgreSQL project's apt repository (PGDG) supplies pgBackRest and its libpq5 only (plan M23 decision 4): every
+# other package of the image stays Debian's, even where PGDG offers a newer version. The Dockerfile checks the
+# priorities with apt-cache policy.
+Package: *
+Pin: origin apt.postgresql.org
+Pin-Priority: 1
+
+Package: pgbackrest libpq5
+Pin: origin apt.postgresql.org
+Pin-Priority: 990

@@ -106,7 +106,7 @@ describe('navigation drawer', () => {
     expect(linkLabels(w)).toEqual([
       'Overview', 'Attention', 'Findings',
       'Devices', 'Device groups', 'Diagnostics', 'Enrollment tokens',
-      'Permission profiles', 'Managed files', 'Managed units', 'Operator roots', 'Package sources', 'Software catalog', 'Software requests', 'Package holds', 'Change sets', 'Configuration rollouts', 'Configuration status',
+      'Permission profiles', 'Managed files', 'Managed units', 'Operator roots', 'Network', 'Secrets', 'Desktop policy', 'Package sources', 'Software catalog', 'Software requests', 'Package holds', 'Change sets', 'Configuration rollouts', 'Configuration status',
       'Security review', 'Access review', 'Revocations', 'Approvals', "Dead man's switch", 'Watched units', 'Login & privileges',
       'Software', 'Vulnerabilities', 'Compliance', 'Baseline', 'Patch compliance',
       'Users', 'Groups', 'User offboardings', 'API tokens', 'Notifications', 'Approval setting', 'MCP', 'Updates', 'Restarts', 'Rollouts', 'Privacy', 'Patch SLA', 'Audit log', 'Evidence integrity',
@@ -181,6 +181,8 @@ describe('navigation drawer', () => {
     expect(linkLabels(auditor.w)).not.toContain('Enrollment tokens')
     expect(linkLabels(auditor.w)).not.toContain('Revocations')
     expect(linkLabels(auditor.w)).not.toContain('Diagnostics')
+    expect(linkLabels(auditor.w)).not.toContain('Secrets')
+    expect(linkLabels(auditor.w)).toContain('Network')
     expect(linkLabels(auditor.w)).toContain('Access review')
     expect(linkLabels(auditor.w)).toContain('Approvals')
     expect(linkLabels(auditor.w)).toContain('Audit log')
@@ -227,10 +229,10 @@ describe('navigation drawer', () => {
   it('is one Tab stop with a roving tabindex: Up/Down move, Home/End jump', async () => {
     const { w } = await mountApp(admin, '/managed-files')
     const links = drawer(w).findAll('a.pd-nav-item')
-    expect(links.length).toBe(45)
+    expect(links.length).toBe(48)
     const stops = links.filter((a) => a.attributes('tabindex') === '0')
     expect(stops.map((a) => a.attributes('href'))).toEqual(['/managed-files'])
-    expect(links.filter((a) => a.attributes('tabindex') === '-1').length).toBe(44)
+    expect(links.filter((a) => a.attributes('tabindex') === '-1').length).toBe(47)
 
     ;(stops[0].element as HTMLElement).focus()
     await stops[0].trigger('keydown', { key: 'ArrowDown' })

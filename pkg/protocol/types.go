@@ -99,6 +99,10 @@ type CheckinRequest struct {
 	// sent until a check-in with the new device token succeeded, at most 24 hours (ADR 0057). Agents before
 	// 0.1.0-alpha.11 leave it out.
 	FleetEnrollmentResetAt *time.Time `json:"fleet_enrollment_reset_at,omitempty"`
+	// SecretsPublicKey is the standard base64 of the device's 32-byte X25519 encryption key (pkg/secretbox), sent
+	// until a check-in with it succeeded and again whenever the key changed (plan M22 decision 16). Agents before
+	// 0.1.0-alpha.13 leave it out.
+	SecretsPublicKey string `json:"secrets_public_key,omitempty"`
 }
 
 // ValidFleetDeviceToken reports whether s has the format of fleetd's device token, a lower-case UUID (ADR 0057).
@@ -284,6 +288,33 @@ const (
 	EventRebootDeferred  = "reboot.deferred"  // data: {deferrals_used, max_deferrals}
 	EventRebootPerformed = "reboot.performed" // data: {pending_since, deferrals_used}; after the restart
 	EventRebootFailed    = "reboot.failed"    // data: {reason: "inhibited" | "command_failed"}
+	// The WireGuard guard (plan M22 decisions 59–63, ADR 0066 decision 9): the agent emits them only for a profile of
+	// its bundle's network section, which only a server that knows the section renders (ADR 0024).
+	EventNetworkProfileDisabled = "network.profile_disabled" // data: NetworkProfileDisabled; once per series
+	EventNetworkProfileEnabled  = "network.profile_enabled"  // data: NetworkProfileEnabled; ends a series
+)
+
+// NetworkProfileDisabled is the data of network.profile_disabled: the guard took the profile's connection down because
+// the server was reachable only without it. HoldSeconds is how long the connection is kept from connecting by itself in
+// the first round of the series, 0 for a profile without autoconnect.
+type NetworkProfileDisabled struct {
+	ProfileID   string `json:"profile_id"`
+	Reason      string `json:"reason"`
+	HoldSeconds int64  `json:"hold_seconds"`
+}
+
+// NetworkProfileEnabled is the data of network.profile_enabled: the guard series of the profile ended.
+type NetworkProfileEnabled struct {
+	ProfileID string `json:"profile_id"`
+	Reason    string `json:"reason"`
+}
+
+// Reasons of the network.profile_* events (plan M22 decision 61).
+const (
+	NetworkReasonServerUnreachable = "server_unreachable"
+	NetworkReasonConnected         = "connected"
+	NetworkReasonProfileChanged    = "profile_changed"
+	NetworkReasonProfileRemoved    = "profile_removed"
 )
 
 // RebootStatus is the reboot object of the health report (ADR 0058 decision 5). DueAt is the moment the agent
@@ -460,7 +491,19 @@ type TamperServiceStopped struct {
 	// State is inactive, failed or missing for a watched third-party unit (plan M9 decision 40); empty for
 	// orbit.service, which the agent starts again.
 	State string `json:"state,omitempty"`
+	// Reason is TamperServiceCycle or TamperServiceCyclePackageActivity for a unit that runs again but was stopped and
+	// started since the last check (PDK-1400): State is inactive for a stop and start, failed for an automatic restart
+	// after it exited.
+	Reason string `json:"reason,omitempty"`
 }
+
+// Reasons of a tamper.service_stopped for a stop/start cycle between two checks (PDK-1400): TamperServiceCycle outside
+// package activity, TamperServiceCyclePackageActivity during package activity that does not explain the cycle (no
+// changed package ships the unit's binary or a library it maps, and needrestart did not name it).
+const (
+	TamperServiceCycle                = "cycle"
+	TamperServiceCyclePackageActivity = "cycle_during_package_activity"
+)
 
 // EventTypes is the closed set of event types.
 var EventTypes = []string{
@@ -481,6 +524,7 @@ var EventTypes = []string{
 	EventSoftwareInstalled, EventSoftwareReinstalled, EventSoftwareRemoved, EventSoftwareApplyFailed,
 	EventSoftwareSelfService, EventSoftwareRequest, EventSoftwareRequestWithdrawn,
 	EventRebootDeferred, EventRebootPerformed, EventRebootFailed,
+	EventNetworkProfileDisabled, EventNetworkProfileEnabled,
 }
 
 // SudoGroupMemberKeptLastAdmin is the reason of a TamperSudoGroupMember whose member was kept because no break-glass
@@ -725,6 +769,10 @@ const (
 	// TamperReasonUpdateResultUnstaged: an update result named no release the agent staged; the baseline of the agent
 	// slots was kept, and File is the update result (plan M5a R16).
 	TamperReasonUpdateResultUnstaged = "update_result_unstaged"
+	// TamperReasonKeyFileInsecure: a private key file of the device (sign.key, enc.key) was not a regular file of the
+	// agent's user with mode 0600; File is the key file. The agent repaired a loose mode. It refuses to use an
+	// encryption key that is a symlink or belongs to another user; the signing key is reported and stays in use.
+	TamperReasonKeyFileInsecure = "key_file_insecure"
 )
 
 // Outcomes of login.nss_shield.
@@ -850,4 +898,19 @@ type SoftwareItem struct {
 	Reason         string `json:"reason,omitempty"`
 	Error          string `json:"error,omitempty"`
 	Scope          string `json:"scope,omitempty"`
+}
+
+// NetworkHealth is the network state of the device in the check-in health (health.network, plan M22 §6.1): the
+// public key the device holds for each of its WireGuard profiles. The server stores the keys (ADR 0066 decision 3,
+// PDK-1345); the private keys never leave the device.
+type NetworkHealth struct {
+	WireGuard []WireGuardKey `json:"wireguard"`
+}
+
+// WireGuardKey is the device's public key of one WireGuard profile, standard base64 of 32 bytes, with the key epoch of
+// the bundle it was created for (ADR 0066 decision 2).
+type WireGuardKey struct {
+	ProfileID string `json:"profile_id"`
+	PublicKey string `json:"public_key"`
+	KeyEpoch  int64  `json:"key_epoch"`
 }

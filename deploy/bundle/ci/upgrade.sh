@@ -16,15 +16,25 @@
 #       nothing else but removing paddock-escrow-read, and a second run of it changes nothing (snapshots of
 #       assert-buckets.sh, checksums only);
 #    5  probes: the hosts, the hardening, every seeded object with its ID, the audit count, the chain verification, the
-#       API token, the escrowed password revealed with a step-up, the old device's check-in and events, a new device;
+#       API token, the escrowed password revealed with a step-up, the old device's check-in and events, its agent_too_old
+#       warnings for a CA certificate, a Wi-Fi and a WireGuard profile without a secret (M22 decision 104), a new device;
+#       5.5 the candidate's backup role recorded its schema as the set's newest (plan M19 amendment 2026-12-15 a);
 #    6  ./paddock rollback --yes on the control plane (the backup key on stdin), then on the audit host (the
 #       candidate's audit writer reads what the previous control plane sends, never the other way round);
-#    7  probes on the previous release: the pre-upgrade set;
+#    7  probes on the previous release: the pre-upgrade set; 7.3 the backup schema history read with the previous
+#       release's bundle after a backup of its own: the rollback point reports the previous schema, the point at
+#       which the candidate ran the candidate's, both exact, and the previous schema is the newest;
+#       After a candidate that moves POSTGRES_IMAGE to the next major (plan M23 decision 15): 4.4 both Paddock clusters
+#       on it and Authentik's on its pin, 7.4 the previous release on the kept clusters with the new major's
+#       rolled-back directory and one backup of its own, 8.5 the new major again beside that directory; in 4.4, 7.4
+#       and 8.5 the local backup target of step 2.1 mirrors without an error and keeps its installation_id.
 #    8  ./paddock upgrade --yes again from the same directories: after a rollback it starts again at the check, copies
 #       .env and .secrets/ again, carries the raised high-water file into the bundle-seq/ its release handed to uid 999
 #       (PDK-980) and takes its own pre-upgrade backup (rollback.sh); the object store is planted again (the rollback
 #       restores no RustFS user or policy) and the bucket bootstrap is asserted as in step 4;
-#    9  the probes of step 5 on the release upgraded again;
+#    9  the probes of step 5 on the release upgraded again; 9.5 the backup schema history read with the candidate's
+#       bundle: the points of 7.3 report the same, the point after the rollback the previous schema, and the
+#       candidate's schema is the newest again;
 #   10  restore drill, backup: a confirmed backup key, the local target, ./paddock backup now --label ci --wait;
 #   11  restore drill, loss and restore: ./paddock down --volumes, ./paddock secrets, ./paddock restore --from --at;
 #   12  probes again.
@@ -176,9 +186,23 @@ prev_artifacts_staged() {
 
 # orphans: containers of paddock-cp whose service the running release does not define. ./paddock upgrade removes the
 # services the release retired (PDK-845: 0.1.0-alpha.8's fleet-backup-upload), so any such container fails the job.
+# shipped_services: the services of the control plane's Compose file set without the rendered backup targets, by
+# docker compose itself: ./paddock compose config refuses to print any configuration while compose.backup-targets.yaml
+# (the SMB passwords) is in the set, and the overlay defines no service. lib.sh's BACKUP_TARGETS_OVERLAY= leaves it out;
+# without interpolation no value is read or printed.
+shipped_services() {
+  # shellcheck disable=SC2016 # expanded by the inner shell, which sourced the bundle's lib.sh
+  PADDOCK_COMPOSE_EXTRA="$CP_OVERLAY" BACKUP_TARGETS_OVERLAY='' bash -c 'set -euo pipefail
+    . "$1/scripts/lib.sh"
+    args=()
+    while IFS= read -r f; do [[ -z "$f" ]] || args+=(-f "$f"); done < <(compose_files)
+    docker compose --project-directory "$COMPOSE_DIR" -p "$PADDOCK_PROJECT" "${args[@]}" --profile "*" config --no-interpolate --services' \
+    _ "$CP_DIR" </dev/null
+}
+
 orphans() {
   local services found=() svc
-  services="$(cp_paddock compose --profile '*' config --services </dev/null)"
+  services="$(shipped_services)"
   while read -r svc; do
     grep -qxF "$svc" <<<"$services" || found+=("$svc")
   done < <(docker ps -a --filter label=com.docker.compose.project=paddock-cp \
@@ -207,9 +231,10 @@ seq_high_water_carried() {
   echo "high-water: candidate $c, previous $p"
 }
 
-# ladder_key_generated: ./paddock upgrade created the time-ticket ladder key (ADR 0065) without an operator step: the
-# candidate's file is one 43-character base64url token with mode 644, and the previous release had none. Only the
-# verdict is printed, never the content.
+# ladder_key_generated: after ./paddock upgrade the candidate holds the time-ticket ladder key (ADR 0065) without an
+# operator step: one 43-character base64url token with mode 644. A previous release without the key (alpha.11 and
+# older) gets a new one; a previous release that has it (alpha.12 and later) keeps exactly that key, since a new key
+# would invalidate the time tickets devices already hold. Only the verdict is printed, never the content.
 ladder_key_generated() {
   local f="$W/cand/cp/.secrets/time_ticket_ladder_key"
   [[ -f "$f" && ! -L "$f" ]] || fail "the upgrade did not create .secrets/time_ticket_ladder_key"
@@ -217,9 +242,44 @@ ladder_key_generated() {
   if ! grep -qxE '[A-Za-z0-9_-]{43}' "$f" || (($(wc -l <"$f") > 1)) || [[ "$(tr -d '\n' <"$f" | wc -c)" -ne 43 ]]; then
     fail ".secrets/time_ticket_ladder_key is not a single 43-character base64url token"
   fi
-  [[ ! -e "$W/prev/cp/.secrets/time_ticket_ladder_key" ]] ||
-    fail "the previous release's directory already has .secrets/time_ticket_ladder_key"
+  local prev="$W/prev/cp/.secrets/time_ticket_ladder_key"
+  if [[ -e "$prev" ]]; then
+    cmp -s "$prev" "$f" || fail "the upgrade replaced the previous release's .secrets/time_ticket_ladder_key"
+    echo "time-ticket ladder key kept"
+    return
+  fi
   echo "time-ticket ladder key generated"
+}
+
+# config_secrets_key_present: the upgrade's step openbao created the Transit key config-secrets and its policies (plan
+# M22 decision 19, PDK-1186), as ./paddock check --online reports them with the root token. Only that item decides:
+# the other items of the check are the job's other probes'. The token reaches the check by the environment only.
+config_secrets_key_present() {
+  local out
+  out="$(BAO_TOKEN="$(sed -n 's/.*"root_token": *"\([^"]*\)".*/\1/p' "$W/init.json")" cp_paddock check --online 2>&1 </dev/null)" || true
+  grep -q '^PASS  openbao: transit key config-secrets and its policies' <<<"$out" ||
+    fail "./paddock check --online does not report the Transit key config-secrets and its policies: $(grep -A3 'openbao: transit key config-secrets' <<<"$out" || echo 'item missing')"
+  echo "config-secrets key and policies present"
+}
+
+# old_agent_warned: the device of the previous release, which the probe's CA certificate, Wi-Fi and WireGuard profiles
+# (without a secret) apply to, got its bundle without the network section and one agent_too_old compile warning for
+# each of them (plan M22 decision 104). The previous release's simulator decodes a bundle with its own schema, so the
+# warnings are the evidence that the section was left out.
+old_agent_warned() {
+  if ! prev_lacks_network "$prev_version"; then
+    echo "old_agent_warned skipped: previous release already ships network profiles"
+    return 0
+  fi
+  probe_env "$UPGRADEPROBE" network-warnings --state "$W/seed" --agent-version "$prev_version"
+}
+# prev_lacks_network <version>: succeeds for a previous release before 0.1.0-alpha.13, whose agent gets no network
+# section; from alpha.13 on the agent receives the profiles and no agent_too_old warning is due.
+prev_lacks_network() {
+  case "$1" in
+    0.1.0-alpha.[0-9] | 0.1.0-alpha.1[0-2]) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # compiler_acl_current: the candidate's Valkey enforces its own ACL (PDK-1328a). The entrypoint renders the ACL only at
@@ -269,6 +329,38 @@ device_checks_in() { probe_env "$1" checkin --state "$W/seed/device.json" --want
 
 # local_target: the directory the local backup target mirrors to (step 10).
 local_target=/srv/paddock-backup/ci
+# backup_and_mirror <label> <want|"">: a backup run, then target_identity for it; the time is taken before the run.
+# The run's own output goes to stderr (the log): callers capture stdout, which is the installation_id alone.
+backup_and_mirror() {
+  local since
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  cp_paddock backup now --label "$1" --wait </dev/null >&2
+  target_identity "$since" "$2"
+}
+
+# target_identity <since> <want|"">: waits up to 3 minutes until the local target ci-local has mirrored a backup of the
+# Paddock database taken after <since> (its LAST SUCCESS in ./paddock backup status; backup now --wait waits for the
+# local backup only, and the target still holds the earlier manifest), shows no error and holds a manifest.json, and
+# prints the manifest's installation_id; with <want>, until it is that one (plan M23 amendment 2026-12-16 c, decision
+# 23: the identity of the backup set survives the major upgrade, the rollback and the second upgrade).
+target_identity() {
+  local since="$1" want="$2" m id="" err="" last="" status i
+  for ((i = 0; i < 36; i++)); do
+    m="$(sudo find "$local_target" -maxdepth 3 -name manifest.json -path '*/paddock-backup/*' 2>/dev/null | head -1 || true)"
+    id=""
+    if [[ -n "$m" ]]; then id="$(sudo cat "$m" | sed -n 's/.*"installation_id": *"\([^"]*\)".*/\1/p' | head -1)"; fi
+    status="$(cp_paddock backup status </dev/null || true)"
+    err="$(awk -F '  +' '$1 == "ci-local" && NF >= 7 && $7 != "-" { print $7; exit }' <<<"$status")"
+    last="$(awk -F '  +' '$1 == "ci-local" && $5 == "postgres" { print $6; exit }' <<<"$status")"
+    if [[ -n "$id" && -z "$err" && "$last" != - && ! "$last" < "$since" && (-z "$want" || "$id" == "$want") ]]; then
+      echo "$id"
+      return 0
+    fi
+    sleep 5
+  done
+  fail "backup target ci-local: no mirror of a backup after $since within 3 minutes (last success ${last:-none}), installation_id ${id:-none} (want ${want:-any}), error ${err:-none}"
+}
+
 # db_sql <service> <user> <database> <sql>: one statement through psql in the service's container, unaligned.
 db_sql() { cp_paddock compose exec -T "$1" psql -U "$2" -d "$3" -Atc "$4" </dev/null; }
 
@@ -355,6 +447,28 @@ prev_supported() {
   esac
 }
 
+# pg_pin_major <bundle dir> <variable>: the PostgreSQL major of a postgres pin in the bundle's versions.env.
+pg_pin_major() { sed -n "s/^$2=\([^@]*\/\)\{0,1\}postgres:\([0-9][0-9]*\)\..*/\2/p" "$1/versions.env" | tail -n 1; }
+# pg_running_major <cp|audit> <service> <user> <database>: the major the running server reports.
+pg_running_major() {
+  local out
+  if [[ "$1" == cp ]]; then out="$(cp_paddock compose exec -T "$2" psql -U "$3" -d "$4" -Atc 'show server_version_num' </dev/null)"
+  else out="$(audit_paddock compose exec -T "$2" psql -U "$3" -d "$4" -Atc 'show server_version_num' </dev/null)"; fi
+  echo "$((10#${out:-0} / 10000))"
+}
+# pg_majors_are <want Paddock> <want Authentik>: the control plane's database and the audit index run the first major,
+# Authentik's database the second.
+pg_majors_are() {
+  local got
+  got="$(pg_running_major cp postgres postgres paddock) $(pg_running_major audit audit-postgres postgres paddock_audit) $(pg_running_major cp authentik-postgres authentik authentik)"
+  [[ "$got" == "$1 $1 $2" ]] || fail "PostgreSQL majors (control plane, audit index, Authentik): $got, want $1 $1 $2"
+}
+# pg_rolled_back_kept <major>: the control plane's volume keeps the new major's rolled-back directory of the rollback.
+pg_rolled_back_kept() {
+  cp_paddock compose exec -T postgres sh -c "ls -d /var/lib/postgresql/$1/rolled-back-*" </dev/null ||
+    fail "no $1/rolled-back-* directory in the control plane's PostgreSQL volume"
+}
+
 # buckets <bundle dir> <command…>: assert-buckets.sh on the control plane's project.
 buckets() { "$here/assert-buckets.sh" paddock-cp "$@" </dev/null; }
 
@@ -396,6 +510,7 @@ upgraded_probes() {
   step "$1.1 $2: hosts"
   hosts_healthy
   ladder_key_generated
+  config_secrets_key_present
   compiler_acl_current
   smoke_hardening
   # The candidate's trust zones after the upgrade recreated every container (ADR 0051 decision 1).
@@ -405,13 +520,69 @@ upgraded_probes() {
     echo "upgrade: the escrow reveal is skipped (UPGRADE_SKIP_REVEAL=1); it must run before a release tag" >&2
     annotate warning "escrow reveal skipped (UPGRADE_SKIP_REVEAL=1)"
   fi
-  seeded "$3" --touch "$4" "${reveal[@]}"
+  network_opt=()
+  if prev_lacks_network "$prev_version"; then network_opt=(--network); fi
+  seeded "$3" --touch "$4" "${network_opt[@]}" "${reveal[@]}"
   step "$1.3 $2: the device of v$prev_version"
   device_checks_in "$W/bin/upgradesim-prev" "$4"
+  old_agent_warned
   step "$1.4 $2: a device of the candidate"
   probe_env "$W/bin/upgradesim" enroll --state "$W/seed/device-candidate.json" --hostname ci-upgrade-candidate \
     <"$W/seed/enroll.json"
   if [[ -n "$agent_artifacts" ]]; then smoke_agent_release "$agent_artifacts"; fi
+}
+
+# --- the backup schema history (plan M19 amendment 2026-12-15 a point 3, PDK-1197) -------------------------------------
+# Steps 5.5, 7.3 and 9.5 read one backup set with the candidate's bundle and the previous release's: a manifest that
+# release N cannot parse would make it start a new history, and the abandoned period would report the old schema.
+
+# set_schema [<at>]: the schema.* lines of the set's manifest through the bundle of CP_DIR (use_prev / use_cand), read
+# as upgrade.sh's ug_set_schema reads them; with <at>, for that point in time (also schema.exact). Exit 1 when the
+# command fails, 2 when it prints no schema line.
+set_schema() {
+  local out at_arg=()
+  if [[ -n "${1:-}" ]]; then at_arg=(--at "$1"); fi
+  out="$(cp_paddock compose --profile paddock run --rm --no-deps -T -e PADDOCK_LOG_LEVEL=error paddock-backup \
+    backup manifest "${at_arg[@]}" /backup-repo </dev/null)" || { printf '%s\n' "$out"; return 1; }
+  grep '^schema\.' <<<"$out" || { printf '%s\n' "$out"; return 2; }
+}
+
+# bundle_schema: the Paddock schema version the bundle of CP_DIR embeds (its `migrate --version` line `paddock <n>`).
+bundle_schema() {
+  local out n
+  out="$(cp_paddock compose --profile paddock run --rm --no-deps -T -e PADDOCK_LOG_LEVEL=error paddock-backup \
+    migrate --version </dev/null)" || fail "migrate --version failed in $CP_DIR: $out"
+  n="$(sed -n 's/^paddock \([0-9][0-9]*\)$/\1/p' <<<"$out" | head -n 1)"
+  [[ -n "$n" ]] || fail "migrate --version in $CP_DIR named no Paddock schema: $out"
+  echo "$n"
+}
+
+# newest_schema_is <n>: polls set_schema every 5 s, at most WAIT_TIMEOUT seconds, until the set's newest Paddock
+# schema is <n>: the running release's backup role has written the manifest.
+newest_schema_is() {
+  local out="" i rc
+  for ((i = 0; i < (WAIT_TIMEOUT + 4) / 5; i++)); do
+    rc=0
+    out="$(set_schema 2>&1)" || rc=$?
+    if ((rc == 0)) && grep -qx "schema\.paddock=$1" <<<"$out"; then
+      echo "backup set: newest schema paddock=$1"
+      return 0
+    fi
+    sleep 5
+  done
+  fail "the backup set's newest schema is not paddock=$1 within $WAIT_TIMEOUT s; last read (exit $rc): $(tr '\n' ' ' <<<"$out")"
+}
+
+# schema_at_is <at> <n>: the set reports the Paddock schema <n> at <at>, and knows it (schema.exact=true).
+schema_at_is() {
+  local out rc=0
+  out="$(set_schema "$1" 2>&1)" || rc=$?
+  ((rc != 1)) || fail "backup manifest --at $1 failed in $CP_DIR: $(tr '\n' ' ' <<<"$out")"
+  ((rc != 2)) || fail "backup manifest --at $1 in $CP_DIR printed no schema. line: $(tr '\n' ' ' <<<"$out")"
+  if ! grep -qx "schema\.paddock=$2" <<<"$out" || ! grep -qx 'schema\.exact=true' <<<"$out"; then
+    fail "the backup set at $1 does not report schema.paddock=$2 with schema.exact=true: $(tr '\n' ' ' <<<"$out")"
+  fi
+  echo "backup set at $1: schema paddock=$2, exact"
 }
 
 # install_traps: finish on every exit. A TERM (the workflow's timeout) or an INT exits non-zero through finish, which
@@ -455,11 +626,23 @@ step "1.8 previous: probes"
 hosts_healthy
 smoke_agent_release "$(prev_artifacts_staged "$prev_artifacts")"
 start_unsealer
+prev_schema="$(bundle_schema)"
 
 # --- 2 seed ----------------------------------------------------------------------------------------------------------
 step "2 seed"
-CP_OVERLAY="$CP_OVERLAY" "$here/seed.sh" "$W" "$CP_DIR" "$W/bin/upgradesim-prev"
+# The seeded device reports the previous release's version: devicesim's own 0.0.0-devicesim is a development build,
+# which the server never treats as an old agent.
+UPGRADESIM_AGENT_VERSION="$prev_version" CP_OVERLAY="$CP_OVERLAY" "$here/seed.sh" "$W" "$CP_DIR" "$W/bin/upgradesim-prev"
 probe_env "$UPGRADEPROBE" backup-key --state "$W/seed" --key-out "$W/seed/backup.key"
+# The local directory target of backup-key mirrors on the previous release already: its manifest's installation_id
+# is the identity every later step must keep (plan M23 amendment 2026-12-16 c, decision 23).
+step "2.1 seed: the local backup target mirrors on v$prev_version"
+sudo install -d -m 0755 -o root -g root /srv/paddock-backup
+sudo install -d -m 0750 -o 999 -g 999 "$local_target"
+cp_paddock backup-target apply
+cp_paddock up
+ci_installation="$(backup_and_mirror ci-previous "")"
+echo "backup set installation_id $ci_installation"
 
 # --- 3 upgrade-check -------------------------------------------------------------------------------------------------
 step "3 upgrade-check"
@@ -477,9 +660,30 @@ done
 
 # --- 4 upgrade -------------------------------------------------------------------------------------------------------
 upgrade_hosts 4 upgrade
+# A candidate that moves POSTGRES_IMAGE to the next major (plan M23 decision 15): both Paddock clusters run it after
+# the upgrade, Authentik's keeps its pin, and the post-upgrade backup completed before "upgrade complete" (step 7 of
+# .pg-upgrade, recorded only after it).
+pg_prev="$(pg_pin_major "$W/prev/cp" POSTGRES_IMAGE)" pg_cand="$(pg_pin_major "$W/cand/cp" POSTGRES_IMAGE)"
+pg_authentik="$(pg_pin_major "$W/cand/cp" AUTHENTIK_POSTGRES_IMAGE)"
+pg_authentik="${pg_authentik:-$pg_prev}"
+if [[ "$pg_prev" != "$pg_cand" ]]; then
+  step "4.4 upgrade: PostgreSQL $pg_prev → $pg_cand"
+  pg_majors_are "$pg_cand" "$pg_authentik"
+  if ! grep -q '^step=7 ' "$W/cand/cp/.pg-upgrade" || ! grep -q '^step=8 ' "$W/cand/cp/.pg-upgrade"; then
+    fail "the control plane's .pg-upgrade records no post-upgrade backup before the end: $(cat "$W/cand/cp/.pg-upgrade" 2>&1)"
+  fi
+  backup_and_mirror ci-upgraded "$ci_installation" >/dev/null
+fi
 
 # --- 5 probes --------------------------------------------------------------------------------------------------------
 upgraded_probes 5 probes upgraded "phase=upgraded"
+step "5.5 probes: the backup role recorded the candidate's schema"
+use_cand
+cand_schema="$(bundle_schema)"
+newest_schema_is "$cand_schema"
+history_pre_at="$(sed -n 's/^at=//p' "$W/cand/cp/.upgrade-rollback" | tail -n 1)"
+[[ -n "$history_pre_at" ]] || fail "the control plane's .upgrade-rollback records no at= line"
+history_new_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # --- 6 rollback ------------------------------------------------------------------------------------------------------
 step "6.1 rollback: control plane"
@@ -495,15 +699,43 @@ hosts_healthy
 step "7.2 previous again: the pre-upgrade set and the device"
 seeded rolled-back "${reveal[@]}"
 device_checks_in "$W/bin/upgradesim-prev" /etc/paddock-ci/upgrade.conf
+if [[ "$pg_prev" != "$pg_cand" ]]; then
+  # The rollback after the major upgrade (plan M23 decision 15): the previous release on the kept clusters, the new
+  # major's directory set aside, and one backup by the previous release's pgBackRest after the stanza went back.
+  step "7.4 previous again: PostgreSQL $pg_prev on the kept clusters and a backup"
+  pg_majors_are "$pg_prev" "$pg_authentik"
+  pg_rolled_back_kept "$pg_cand"
+  backup_and_mirror ci-after-rollback "$ci_installation" >/dev/null
+fi
+step "7.3 previous again: the backup schema history"
+use_prev
+# Without a major change block 7 takes no backup of its own; the history needs one by the previous release.
+if [[ "$pg_prev" == "$pg_cand" ]]; then cp_paddock backup now --label history --wait </dev/null; fi
+newest_schema_is "$prev_schema"
+schema_at_is "$history_pre_at" "$prev_schema"
+schema_at_is "$history_new_at" "$cand_schema"
+history_back_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # --- 8 upgrade again -------------------------------------------------------------------------------------------------
 prev_hw="$(prev_high_water)"
 upgrade_hosts 8 "upgrade-again"
 step "8.4 upgrade-again: the bundle sequence's high-water file"
 seq_high_water_carried "$prev_hw"
+if [[ "$pg_prev" != "$pg_cand" ]]; then
+  step "8.5 upgrade-again: PostgreSQL $pg_cand beside the rolled-back directory"
+  pg_majors_are "$pg_cand" "$pg_authentik"
+  pg_rolled_back_kept "$pg_cand"
+  backup_and_mirror ci-upgraded-again "$ci_installation" >/dev/null
+fi
 
 # --- 9 probes after the upgrade again --------------------------------------------------------------------------------
 upgraded_probes 9 "probes after the upgrade again" upgraded-again "phase=upgraded-again"
+step "9.5 upgrade-again: the backup schema history"
+use_cand
+newest_schema_is "$cand_schema"
+schema_at_is "$history_pre_at" "$prev_schema"
+schema_at_is "$history_new_at" "$cand_schema"
+schema_at_is "$history_back_at" "$prev_schema"
 
 # --- 10 restore drill: backup ----------------------------------------------------------------------------------------
 step "10 restore drill: backup"

@@ -40,7 +40,7 @@ func TestSecurityCodesContent(t *testing.T) {
 		"platform.auto_unseal_disabled", "device.retired", "device.uninstall_requested", "device.escrow_destroyed",
 		"managed_file.sensitive_confirmed", "vulnerability.critical_summary", "notification.pseudonym_resolved",
 		"audit.export_requested", "audit.export_downloaded", "notification.destination_created", "notification.destination_secret_rotated",
-		"config_rollout.halted", "access_review.exported",
+		"config_rollout.halted", "access_review.exported", "change_request.outcome_unknown",
 	} {
 		if !slices.Contains(codes, c) {
 			t.Errorf("%s missing from the preset", c)
@@ -53,6 +53,7 @@ func TestSecurityCodesContent(t *testing.T) {
 		"device.event_gap_filled", "device.clock_drift_cleared", "audit.chain_verified", "retention.purged",
 		"action.finalized_unknown", "device.uninstalled", "device.uninstall_cancelled", "enrollment_token.created",
 		"agent_rollout.started", "agent_release.created", "device.encrypt_requested", "config_rollout.advanced",
+		"change_request.expired",
 	} {
 		if slices.Contains(codes, c) || outbound.IsSecurityCode(c) {
 			t.Errorf("%s must not be in the preset", c)
@@ -86,6 +87,11 @@ func TestMatches(t *testing.T) {
 	grant := ev(audit.CodeAdminRoleGranted, audit.OutcomeSuccess, map[string]any{"baseline": false})
 	if !outbound.Matches(outbound.FilterSecurity, nil, grant) {
 		t.Error("security: a non-baseline role grant does not match")
+	}
+	// An approved change whose effect is unknown is what a security destination must see (plan M21 amendment
+	// 2026-12-15 a, P7).
+	if !outbound.Matches(outbound.FilterSecurity, nil, ev(audit.CodeChangeRequestOutcomeUnknown, audit.OutcomeSuccess, nil)) {
+		t.Error("security: change_request.outcome_unknown does not match")
 	}
 	group := ev("device_group.created", audit.OutcomeSuccess, nil)
 	for m, want := range map[outbound.FilterMode]bool{

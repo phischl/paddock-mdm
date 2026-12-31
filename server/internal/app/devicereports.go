@@ -1,7 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/phischl/paddock-mdm/pkg/escrow"
 	"github.com/phischl/paddock-mdm/pkg/protocol"
+	"github.com/phischl/paddock-mdm/pkg/secretbox"
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
 	"github.com/phischl/paddock-mdm/server/internal/domain/audit"
 	"github.com/phischl/paddock-mdm/server/internal/domain/components"
@@ -31,6 +35,7 @@ import (
 type DeviceReports struct {
 	runner *ActionRunner
 	org    *db.OrgPool
+	peers  *NetworkPeers
 	now    func() time.Time
 	// afterClockRead runs in the clock drift claim after it read the clock state and before it updates the episode
 	// (tests of the race with a concurrent check-in, PDK-418).
@@ -39,7 +44,7 @@ type DeviceReports struct {
 
 // NewDeviceReports creates the use cases.
 func NewDeviceReports(runner *ActionRunner, org *db.OrgPool) *DeviceReports {
-	return &DeviceReports{runner: runner, org: org, now: time.Now}
+	return &DeviceReports{runner: runner, org: org, peers: NewNetworkPeers(runner, org), now: time.Now}
 }
 
 // RecordFleetReport records the device token and the announced enrollment reset a heartbeat carries for the active
@@ -67,6 +72,54 @@ func (d *DeviceReports) RecordFleetReport(ctx context.Context, hb ingest.Heartbe
 		return q.RecordFleetEnrollmentReset(ctx, pgstore.RecordFleetEnrollmentResetParams{ResetAt: *hb.FleetEnrollmentResetAt,
 			DeviceID: hb.DeviceID})
 	})
+}
+
+// RecordSecretsKey stores the encryption key a heartbeat carries for a device of the organization in ctx that is not
+// retired or rejected (plan M22 decision 17). Every stored key queues a recompile, so that the device's secrets are
+// sealed to it; the first key is stored without an audit event, a key that replaces a different stored key records
+// device.secrets_key_changed with the fingerprints of both. A heartbeat received before the stored key's, one of a
+// suspected clone and a key that is not secretbox.KeySize bytes change nothing; the last is logged without its value.
+// A quarantined device stores its key too: the agent reports it only until a check-in succeeded, which the gateway
+// already answered.
+func (d *DeviceReports) RecordSecretsKey(ctx context.Context, hb ingest.Heartbeat) error {
+	key := hb.SecretsPublicKey
+	if len(key) == 0 || hb.CloneSuspected {
+		return nil
+	}
+	if len(key) != secretbox.KeySize {
+		slog.WarnContext(ctx, "ignoring a device encryption key of the wrong size", "device_id", hb.DeviceID, "length", len(key))
+		return nil
+	}
+	spec := ActionSpec{Code: audit.CodeDeviceSecretsKeyChanged, Target: &audit.Target{Type: "device", ID: hb.DeviceID.String()}}
+	_, err := d.runner.RecordOnceOrChange(ctx, spec, func(ctx context.Context, q *pgstore.Queries, rec Recorder) (bool, error) {
+		dev, err := q.LockDevice(ctx, hb.DeviceID)
+		if err != nil {
+			return false, notFound(err)
+		}
+		if dev.State == device.StateRetired || dev.State == device.StateRejected || bytes.Equal(dev.SecretsPublicKey, key) ||
+			dev.SecretsKeyUpdatedAt != nil && !dev.SecretsKeyUpdatedAt.Before(hb.ReceivedAt) {
+			return false, nil
+		}
+		if _, err := q.StoreDeviceSecretsKey(ctx, pgstore.StoreDeviceSecretsKeyParams{SecretsPublicKey: key,
+			ReceivedAt: hb.ReceivedAt, DeviceID: hb.DeviceID}); err != nil {
+			return false, err
+		}
+		rec.StateChanged(statechange.ScopeDevice, hb.DeviceID)
+		if dev.SecretsPublicKey == nil {
+			return false, nil
+		}
+		rec.SetParam("old_fingerprint", secretsKeyFingerprint(dev.SecretsPublicKey))
+		rec.SetParam("new_fingerprint", secretsKeyFingerprint(key))
+		return true, nil
+	})
+	return err
+}
+
+// secretsKeyFingerprint is the first 8 hex characters of the SHA-256 of a public key: enough to tell keys apart in the
+// audit trail, and the only key material it holds (plan M22 decision 17).
+func secretsKeyFingerprint(key []byte) string {
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:4])
 }
 
 // RecordStatus materializes a heartbeat into device_status; an older heartbeat never overwrites a newer one. A heartbeat
@@ -133,6 +186,32 @@ func (d *DeviceReports) RecordStatus(ctx context.Context, hb ingest.Heartbeat) e
 		return nil
 	}
 	return d.recordClockDrift(ctx, hb.DeviceID, raise)
+}
+
+// RecordWireGuardKeys weighs the WireGuard keys a heartbeat reports (health.network.wireguard) with
+// NetworkPeers.RecordKeys (plan M22 decision 50); those of a suspected clone's heartbeat are not weighed. It runs for
+// every heartbeat, coalesced or not (PDK-1459): the agent reports a changed key once and resends it only after 24 hours.
+// A key the device's row already holds at the same epoch changes nothing (rule 4).
+func (d *DeviceReports) RecordWireGuardKeys(ctx context.Context, hb ingest.Heartbeat) error {
+	if hb.CloneSuspected {
+		return nil
+	}
+	keys := healthWireGuardKeys(hb.Health)
+	if len(keys) == 0 {
+		return nil
+	}
+	return d.peers.RecordKeys(ctx, hb.DeviceID, keys)
+}
+
+// healthWireGuardKeys reads health.network.wireguard of a check-in; an unreadable report reads as none.
+func healthWireGuardKeys(health json.RawMessage) []protocol.WireGuardKey {
+	var h struct {
+		Network *protocol.NetworkHealth `json:"network"`
+	}
+	if json.Unmarshal(health, &h) != nil || h.Network == nil {
+		return nil
+	}
+	return h.Network.WireGuard
 }
 
 // reportedReboot is the restart a check-in reports (plan M20 decision 18): required is reboot_required; the other
@@ -527,6 +606,9 @@ var eventCodes = map[string]audit.Code{
 	protocol.EventRebootDeferred:  audit.CodeDeviceRebootDeferred,
 	protocol.EventRebootPerformed: audit.CodeDeviceRebootPerformed,
 	protocol.EventRebootFailed:    audit.CodeDeviceRebootFailed,
+
+	protocol.EventNetworkProfileDisabled: audit.CodeDeviceNetworkProfileDisabled,
+	protocol.EventNetworkProfileEnabled:  audit.CodeDeviceNetworkProfileEnabled,
 }
 
 // RecordEvent records one device event as an audit event with the device as actor, once per (device, event_seq).
@@ -689,6 +771,9 @@ func eventEntry(deviceID uuid.UUID, ev protocol.Event, receivedAt time.Time) (On
 		if area := loginStateArea(ev.Type, spec.Params); area != "" && err == nil {
 			err = setLoginState(ctx, q, deviceID, org, area, ev, spec.Params)
 		}
+		if strings.HasPrefix(ev.Type, "network.") && err == nil {
+			err = setNetworkState(ctx, q, deviceID, org, ev, spec.Params)
+		}
 		if configStatusEvent(ev.Type) && err == nil {
 			err = recordConfigStatus(ctx, q, org, deviceID, ev, receivedAt)
 		}
@@ -836,6 +921,33 @@ func setLoginState(ctx context.Context, q *pgstore.Queries, deviceID, org uuid.U
 	return q.SetDeviceLoginState(ctx, pgstore.SetDeviceLoginStateParams{DeviceID: deviceID, OrganizationID: org, Area: area, State: state})
 }
 
+// setNetworkState records ev as the newest network.* event of its profile unless a newer one is recorded already (plan
+// M22 decision 101 point 5); the attention kind network_profile_disabled reads it. A network.profile_disabled is stored
+// only for a WireGuard profile of the organization and a network.profile_enabled only for a profile that has a value,
+// so that a device cannot grow the object beyond the organization's profiles; the audit event is recorded either way.
+func setNetworkState(ctx context.Context, q *pgstore.Queries, deviceID, org uuid.UUID, ev protocol.Event, params map[string]any) error {
+	raw, _ := params["profile_id"].(string)
+	profile, err := uuid.Parse(raw)
+	if err != nil || profile.String() != raw {
+		return nil
+	}
+	var known bool
+	switch ev.Type {
+	case protocol.EventNetworkProfileDisabled:
+		known, err = q.WireGuardProfileExists(ctx, profile)
+	case protocol.EventNetworkProfileEnabled:
+		known, err = q.DeviceNetworkStateHas(ctx, pgstore.DeviceNetworkStateHasParams{DeviceID: deviceID, ProfileID: raw})
+	}
+	if err != nil || !known {
+		return err
+	}
+	state, err := json.Marshal(map[string]any{"type": ev.Type, "occurred_at": params["occurred_at"], "params": params})
+	if err != nil {
+		return err
+	}
+	return q.SetDeviceNetworkState(ctx, pgstore.SetDeviceNetworkStateParams{DeviceID: deviceID, OrganizationID: org, ProfileID: raw, State: state})
+}
+
 // updateOutcomes are the agent update events the rollout evaluation counts (agent_update_report.outcome).
 var updateOutcomes = map[string]string{
 	protocol.EventAgentUpdated:      "updated",
@@ -930,7 +1042,7 @@ func eventParams(ev protocol.Event) map[string]any {
 		return params
 	}
 	for _, key := range []string{"bundle_version", "changed", "count", "from_seq", "to_seq", "sessions_locked", "sessions_terminated", "generation", "upgraded",
-		"data_bytes", "duration_s", "init_s", "deferrals_used", "max_deferrals"} {
+		"data_bytes", "duration_s", "init_s", "deferrals_used", "max_deferrals", "hold_seconds"} {
 		if v, ok := data[key].(float64); ok {
 			params[key] = int64(v)
 		}
@@ -939,7 +1051,7 @@ func eventParams(ev protocol.Event) map[string]any {
 		"file", "quarantined_as", "sha256_before", "sha256_after", "service", "at", "field", "unit",
 		"kind", "started_at", "finished_at", "result", "error", "volume", "command_id", "mode", "local_admin", "tpm",
 		"conversion_id", "layout", "init_result", "by", "state", "package", "intent", "catalog_entry_id", "source",
-		"user", "entry_id", "flatpak_ref", "scope", "action", "pending_since"} {
+		"user", "entry_id", "flatpak_ref", "scope", "action", "pending_since", "profile_id"} {
 		if v, ok := boundedString(data[key]); ok {
 			params[key] = v
 		}

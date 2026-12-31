@@ -818,10 +818,12 @@ func TestMirrorBudgetResumesNextRound(t *testing.T) {
 	}
 }
 
-// trickleTarget reads what it stores one byte at a time, slowly but steadily, until its context ends.
+// trickleTarget reads what it stores one byte at a time and lets the watchdog's clock move by every per byte: the
+// target is slow in the watchdog's time while the test only paces the reads by a millisecond of real time.
 type trickleTarget struct {
 	*memTarget
 	every time.Duration
+	clock *stepClock
 	done  atomic.Int64
 }
 
@@ -831,8 +833,9 @@ func (tt *trickleTarget) Put(ctx context.Context, p string, r io.Reader, size in
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(tt.every):
+		case <-time.After(time.Millisecond):
 		}
+		tt.clock.Advance(tt.every)
 		if _, err := r.Read(b); err == io.EOF {
 			tt.done.Add(1)
 			return nil
@@ -844,17 +847,26 @@ func (tt *trickleTarget) Put(ctx context.Context, p string, r io.Reader, size in
 
 // TestTricklingTargetHitsHardCap: a target that keeps making progress far below the minimum rate cannot hold the
 // round past budget + size/minRate of the file it copies (plan M15, amendment 2026-11-05, A7; PDK-732 review 3).
+// The watchdog runs on a step clock that only the trickling target moves, so the cap, the time the copy would need
+// and the stall deadline are all measured in the target's own steps and not in how long a loaded host takes to run
+// them (PDK-1450: the wall-clock bound of the earlier version failed at 5 s and 9.5 s under load).
 func TestTricklingTargetHitsHardCap(t *testing.T) {
+	const (
+		fileSize = 10000
+		minRate  = 1000
+		every    = 30 * time.Millisecond
+	)
 	f := newFixture(t)
 	f.confirmKey()
-	f.engine.stall, f.engine.budget, f.engine.minRate = 200*time.Millisecond, 0, 1000
-	slow := &trickleTarget{memTarget: newMemTarget(), every: 30 * time.Millisecond}
+	// The escrowed header is the first file of the copy; it must be large enough that the target cannot finish it
+	// before the watchdog's real-time ticker first checks the cap.
+	f.escrow["org/o1/devices/d1/luks-header/1.bin"] = strings.Repeat("h", fileSize)
+	clock := newStepClock()
+	f.engine.watch = clock.Now
+	f.engine.stall, f.engine.budget, f.engine.minRate = 200*time.Millisecond, 0, minRate
+	slow := &trickleTarget{memTarget: newMemTarget(), every: every, clock: clock}
 	rec := f.addTarget(t, backupset.TypeS3, slow)
-	start := time.Now()
 	f.round(t)
-	if took := time.Since(start); took > 4*time.Second {
-		t.Errorf("the round took %s", took)
-	}
 	r, ok := f.store.run(KindOpenBao)
 	if !ok || len(r.Targets) != 1 || r.Targets[0].TargetID != rec.ID.String() || r.Targets[0].OK ||
 		r.Targets[0].ErrorClass != ClassIO {
@@ -863,6 +875,12 @@ func TestTricklingTargetHitsHardCap(t *testing.T) {
 	// Without the cap the budget would end the mirror only after its first file.
 	if n := slow.done.Load(); n != 0 {
 		t.Errorf("the trickling target finished %d files; the cap did not cancel the copy in flight", n)
+	}
+	capAt := time.Duration(float64(fileSize) / minRate * float64(time.Second))
+	copyTakes := fileSize * every
+	if took := clock.Elapsed(); took < capAt || took >= copyTakes {
+		t.Errorf("the copy was cut off after %s of the target's time, want from the cap (%s) up to before it would "+
+			"have finished (%s)", took, capAt, copyTakes)
 	}
 }
 

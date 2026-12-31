@@ -22,7 +22,7 @@ func (u *Unit) spec(r bundle.Resource) (bundle.UnitSpec, error) {
 	if err := json.Unmarshal(r.Spec, &s); err != nil {
 		return s, fmt.Errorf("invalid unit spec: %w", err)
 	}
-	return s, policy.ValidateUnit(s.Unit) // defence in depth: never touch Paddock's own or protected units
+	return s, policy.ValidateManagedUnit(s.Unit) // defence in depth: never touch Paddock's own, protected or session-critical units
 }
 
 // Plan implements Reconciler.

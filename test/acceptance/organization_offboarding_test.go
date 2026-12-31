@@ -685,3 +685,54 @@ func TestDeletedOrganizationSlugReuse(t *testing.T) {
 		t.Fatalf("tombstone after the reuse: %+v", o)
 	}
 }
+
+// TestOrganizationDeletionSkipsInvalidInventoryRef is the gate of PDK-1375 (plan M17 amendment 2026-12-15 ac, AC1,
+// AC1b): a device whose inventory reference names no Fleet host, inserted as owner the way the patch compliance gate
+// does, no longer holds the deletion at step fleet. The organization reaches deleted; the step fleet completes with
+// count 0 and fleet_refs_invalid 1, organization.deleted carries the same total, and no step fleet failed.
+func TestOrganizationDeletionSkipsInvalidInventoryRef(t *testing.T) {
+	slug, orgID := gateOrganization(t)
+	conn := ownerDB(t)
+	device := uuid.Must(uuid.NewV7())
+	ctx := testContext(t, time.Minute)
+	if _, err := conn.Exec(ctx, "INSERT INTO device (id, organization_id, hostname, state) VALUES ($1, $2, $3, 'active')",
+		device, orgID, "invalid-ref-"+uniqueSuffix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "INSERT INTO device_inventory_ref (device_id, organization_id, external_id) VALUES ($1, $2, $3)",
+		device, orgID, "gate-"+device.String()); err != nil {
+		t.Fatal(err)
+	}
+
+	deleteNow(t, orgID, slug, "invalid inventory reference gate")
+	root := login(t, env.PlatformAdmin)
+	var last gateOrgState
+	for deadline := time.Now().Add(orgDeletedWithin); ; time.Sleep(2 * time.Second) {
+		res := call(t, root, http.MethodGet, orgPath+orgID.String(), nil)
+		last = gateOrgState{}
+		if res.Status == http.StatusOK && res.JSON(&last) == nil && last.Status == "deleted" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("gate organization %s not deleted within %s: status %q%s", slug, orgDeletedWithin, last.Status, stepOf(last))
+		}
+	}
+
+	idx := auditIndex(t)
+	step := expectOneIndexEvent(t, idx, platformOrg,
+		"code = 'organization.deletion_step_completed' AND params->>'step' = 'fleet' AND target->>'id' = $1",
+		orgID.String(), "organization.deletion_step_completed", "success", 2*time.Minute)
+	if step.Params["count"] != float64(0) || step.Params["fleet_refs_invalid"] != float64(1) {
+		t.Fatalf("step fleet completed with %+v, want count 0 and fleet_refs_invalid 1", step.Params)
+	}
+	deleted := expectOneIndexEvent(t, idx, platformOrg, "code = 'organization.deleted' AND target->>'id' = $1",
+		orgID.String(), "organization.deleted", "success", 2*time.Minute)
+	if deleted.Params["fleet_refs_invalid"] != float64(1) || deleted.Params["fleet_hosts_deleted"] != float64(0) {
+		t.Fatalf("organization.deleted %+v, want fleet_refs_invalid 1 and fleet_hosts_deleted 0", deleted.Params)
+	}
+	failed, err := idx.Events(testContext(t, time.Minute), platformOrg,
+		"code = 'organization.deletion_step_failed' AND params->>'step' = 'fleet' AND target->>'id' = $1", orgID.String())
+	if err != nil || len(failed) != 0 {
+		t.Fatalf("failed fleet steps %+v, %v; want none", failed, err)
+	}
+}

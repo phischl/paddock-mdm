@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import type { CompileWarning, DeviceManagedSoftware } from '../api/client'
@@ -7,6 +7,7 @@ import DataList from '../components/DataList.vue'
 import SoftwareStateChip from '../components/SoftwareStateChip.vue'
 import TimeCell from '../components/TimeCell.vue'
 import type { ListColumn } from '../lib/listQuery'
+import { networkNames } from '../lib/network'
 import {
   compileWarningCodeFilter, compileWarningMessage, listCompileWarnings, listDeviceManagedSoftware, softwareIntentFilter, softwareScopeFilter,
   softwareStateFilter, type ScopedRow,
@@ -38,8 +39,14 @@ const warningColumns: ListColumn[] = [
   { key: 'created_at', title: 'software.compileWarnings.compiledAt', sortable: true, role: 'meta' },
 ]
 
+/** Profile and CA certificate names for the network warnings. */
+const names = ref<Map<string, string>>(new Map())
+onMounted(async () => {
+  names.value = await networkNames()
+})
+
 function warningText(w: CompileWarning): string {
-  const m = compileWarningMessage(w)
+  const m = compileWarningMessage(w, names.value)
   return t(m.key, m.args)
 }
 </script>

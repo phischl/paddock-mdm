@@ -24,6 +24,11 @@ const (
 	CodeDeviceGroupRebootPolicyChanged Code = "device_group.reboot_policy_changed"
 	CodeDeviceGroupRebootPolicyRemoved Code = "device_group.reboot_policy_removed"
 
+	// Desktop policy (PDK-1189, ADR 0062).
+	CodeSettingsDesktopChanged          Code = "settings.desktop_changed"
+	CodeDeviceGroupDesktopPolicyChanged Code = "device_group.desktop_policy_changed"
+	CodeDeviceGroupDesktopPolicyRemoved Code = "device_group.desktop_policy_removed"
+
 	CodeEnrollmentTokenCreated   Code = "enrollment_token.created"
 	CodeEnrollmentTokenRevoked   Code = "enrollment_token.revoked"
 	CodeDeviceEnrolled           Code = "device.enrolled"
@@ -247,6 +252,10 @@ const (
 	CodeDeviceClockDrift             Code = "device.clock_drift"
 	CodeDeviceClockDriftCleared      Code = "device.clock_drift_cleared"
 	CodeDeviceOSReleaseChanged       Code = "device.os_release_changed"
+	CodeDeviceSecretsKeyChanged      Code = "device.secrets_key_changed"
+	CodeDeviceWireGuardKeyChanged    Code = "device.wireguard_key_changed"
+	CodeDeviceWireGuardKeyRejected   Code = "device.wireguard_key_rejected"
+	CodeDeviceVPNReinstated          Code = "device.vpn_reinstated"
 	CodeAuditChainVerified           Code = "audit.chain_verified"
 	CodeAuditChainVerificationFailed Code = "audit.chain_verification_failed"
 	CodeAdminRoleGranted             Code = "admin.role_granted"
@@ -274,6 +283,22 @@ const (
 	CodeNotificationPseudonymResolved        Code = "notification.pseudonym_resolved"
 	// Replay of a push destination (plan M12 decision 21, §6.4).
 	CodeNotificationReplayRequested Code = "notification.replay_requested"
+
+	// Configuration secrets (plan M22 decision 20, ADR 0063 decision 2).
+	CodeConfigSecretCreated Code = "config_secret.created" //nolint:gosec // an audit code, not a credential
+	CodeConfigSecretRotated Code = "config_secret.rotated" //nolint:gosec // an audit code, not a credential
+	CodeConfigSecretDeleted Code = "config_secret.deleted" //nolint:gosec // an audit code, not a credential
+
+	// Network profiles (plan M22 decision 26, ADR 0063 decision 5).
+	CodeNetworkProfileCreated Code = "network_profile.created"
+	CodeNetworkProfileUpdated Code = "network_profile.updated"
+	CodeNetworkProfileDeleted Code = "network_profile.deleted"
+	// WireGuard peers (plan M22 §3.5a, ADR 0066, PDK-1345).
+	CodeNetworkProfilePeersExported        Code = "network_profile.peers_exported"
+	CodeNetworkProfilePeerAdded            Code = "network_profile.peer_added"
+	CodeNetworkProfilePeerRevoked          Code = "network_profile.peer_revoked"
+	CodeNetworkProfilePeerReinstated       Code = "network_profile.peer_reinstated"
+	CodeNetworkProfileKeyRotationRequested Code = "network_profile.key_rotation_requested"
 
 	// Privacy settings per organization (ADR 0032 §2, plan M10 §6.4).
 	CodeSettingsPrivacyChanged Code = "settings.privacy_changed"
@@ -359,6 +384,11 @@ const (
 	CodeDeviceRebootPerformed Code = "device.reboot_performed"
 	CodeDeviceRebootFailed    Code = "device.reboot_failed"
 
+	// The WireGuard guard of a device took a Paddock VPN connection down and ended that series (plan M22 decisions
+	// 61 and 63, ADR 0066 decision 9).
+	CodeDeviceNetworkProfileDisabled Code = "device.network_profile_disabled"
+	CodeDeviceNetworkProfileEnabled  Code = "device.network_profile_enabled"
+
 	// Patch SLA and the patch compliance report (plan M13c decisions 17 and 18): the settings, the report's view and
 	// export, and the worker's daily summary of findings open longer than the SLA (a notification code).
 	CodeSettingsPatchSLAChanged  Code = "settings.patch_sla_changed"
@@ -377,6 +407,7 @@ const (
 	CodeChangeRequestRejected                  Code = "change_request.rejected"
 	CodeChangeRequestCancelled                 Code = "change_request.cancelled"
 	CodeChangeRequestExpired                   Code = "change_request.expired"
+	CodeChangeRequestOutcomeUnknown            Code = "change_request.outcome_unknown"
 	// The daily compliance snapshot of an organization, sealed in the audit chain (plan M21 decision 14).
 	CodeComplianceSnapshotRecorded Code = "compliance.snapshot_recorded"
 	CodeComplianceExported         Code = "compliance.exported"
@@ -437,6 +468,9 @@ const (
 	CodeUserOffboardingStarted   Code = "user.offboarding_started"
 	CodeUserOffboardingCompleted Code = "user.offboarding_completed"
 	CodeUserOffboardingRetried   Code = "user.offboarding_retried"
+
+	// An organization whose create stopped between its transactions, moved on by the worker (PDK-1340).
+	CodeOrganizationProvisioningAbandoned Code = "organization.provisioning_abandoned"
 )
 
 // Definition documents one code (rendered into docs/compliance/audit-codes.md by `make gen`).
@@ -474,6 +508,18 @@ var adminOutcomes = []Outcome{OutcomeSuccess, OutcomeFailure, OutcomeDenied}
 // rebootParams are the settings of a reboot policy, with the old_ values when withOld.
 func rebootParams(withOld bool) []string {
 	params := []string{"mode", "notify_after_days", "deadline_days", "max_deferrals", "deferral_hours"}
+	if withOld {
+		for _, p := range slices.Clone(params) {
+			params = append(params, "old_"+p)
+		}
+	}
+	return params
+}
+
+// desktopParams are the settings of a desktop policy, with the old_ values when withOld.
+func desktopParams(withOld bool) []string {
+	params := []string{"enabled", "idle_lock_minutes", "lock_on_suspend", "hide_lock_screen_notifications",
+		"disable_automount", "removable_media_read_only", "disable_location", "disable_telemetry", "hide_user_list"}
 	if withOld {
 		for _, p := range slices.Clone(params) {
 			params = append(params, "old_"+p)
@@ -584,6 +630,27 @@ var registry = map[Code]Definition{
 		Code: CodeDeviceGroupRebootPolicyRemoved, Emitted: true,
 		Description: "The reboot policy of a device group was removed: its devices follow the organization's policy again.",
 		Params:      append([]string{"name"}, rebootParams(false)...),
+		Outcomes:    adminOutcomes,
+		Note:        "The params are the removed policy. Failure with not_found when the group has no policy.",
+	},
+	CodeSettingsDesktopChanged: {
+		Code: CodeSettingsDesktopChanged, Emitted: true,
+		Description: "An organization administrator or operator changed the GNOME desktop policy of the organization: screen lock after idle time, lock on suspend, lock-screen notifications, removable media, location, telemetry reports and the user list of the login screen.",
+		Params:      desktopParams(true),
+		Outcomes:    adminOutcomes,
+		Note:        "idle_lock_minutes is null when the idle lock is not managed; the old_ params are the settings before the change (the defaults without a stored row). Failure with invalid_request for an idle lock outside 1 to 60 minutes.",
+	},
+	CodeDeviceGroupDesktopPolicyChanged: {
+		Code: CodeDeviceGroupDesktopPolicyChanged, Emitted: true,
+		Description: "The desktop policy of a device group was set or changed: a device takes the strictest value of the organization's policy and the policies of its groups (the smallest idle lock, and every restriction any of them sets).",
+		Params:      append([]string{"name"}, desktopParams(true)...),
+		Outcomes:    adminOutcomes,
+		Note:        "The old_ params are null when the group had no policy of its own. Failure with invalid_request for an idle lock outside 1 to 60 minutes.",
+	},
+	CodeDeviceGroupDesktopPolicyRemoved: {
+		Code: CodeDeviceGroupDesktopPolicyRemoved, Emitted: true,
+		Description: "The desktop policy of a device group was removed: its devices follow the organization's policy and their other groups again.",
+		Params:      append([]string{"name"}, desktopParams(false)...),
 		Outcomes:    adminOutcomes,
 		Note:        "The params are the removed policy. Failure with not_found when the group has no policy.",
 	},
@@ -769,7 +836,7 @@ var registry = map[Code]Definition{
 	CodeDeviceHandedOver: {
 		Code: CodeDeviceHandedOver, Emitted: true,
 		Description: "An administrator or operator handed a device over to other people: the owners were replaced, optionally the direct login assignments of the previous owners moved to the new owners, and optionally a rotation of the local administrator password requested. Nothing on the device is deleted: the previous user's files stay on its disk.",
-		Params:      []string{"hostname", "handover_id", "previous_owners", "new_owners", "move_login_assignments", "rotate_local_admin", "reason", "command_id"},
+		Params:      []string{"hostname", "handover_id", "previous_owners", "new_owners", "move_login_assignments", "rotate_local_admin", "rotated_vpn_keys", "reason", "command_id"},
 		Outcomes:    adminOutcomes,
 		Note:        "previous_owners and new_owners are user names. Failure with invalid_state unless the device is active and has no open uninstall or lock or destroy request; invalid_request when confirm_hostname does not match or a new owner is unknown.",
 	},
@@ -920,20 +987,22 @@ var registry = map[Code]Definition{
 			"for longer than a fixed bound, and file names the path that blocks the check. reason baseline_reset: the agent's " +
 			"baseline of its own components was corrupt or missing and was recorded anew, and file names the baseline file. " +
 			"reason update_result_unstaged: an update result named no release the agent staged, the agent kept its baseline " +
-			"of its slots, and file names the update result.",
+			"of its slots, and file names the update result. reason key_file_insecure: a private key file of the device was a " +
+			"symlink, belonged to another user or was readable by others, and file names it; the agent repaired a loose mode. " +
+			"It does not use an encryption key that is a symlink or belongs to another user; the signing key is reported and stays in use.",
 		Params:   deviceEventParams,
 		Outcomes: []Outcome{OutcomeSuccess},
 	},
 	CodeManagedFileCreated: {
 		Code: CodeManagedFileCreated, Emitted: true,
 		Description: "A managed file was defined for the organization or a device group.",
-		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier"}),
+		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier", "content_encoding", "triggers"}),
 		Outcomes:    adminOutcomes,
 	},
 	CodeManagedFileUpdated: {
 		Code: CodeManagedFileUpdated, Emitted: true,
 		Description: "A managed file definition was changed.",
-		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier", "content_changed", "old_path"}),
+		Params:      withChangeSetParams([]string{"path", "device_group_id", "mode", "owner", "group", "tier", "content_changed", "old_path", "content_encoding", "triggers"}),
 		Outcomes:    adminOutcomes,
 	},
 	CodeManagedFileDeleted: {
@@ -1113,9 +1182,9 @@ var registry = map[Code]Definition{
 	},
 	CodeDeviceInventoryPurged: {
 		Code: CodeDeviceInventoryPurged, Emitted: true,
-		Description: "The retention job deleted the inventory of a retired device in Paddock and its host in Fleet, retired_inventory_days after retirement (actor: system). software, findings and policy_results are the deleted rows. fleet_host_in_use is the answer of the check across all organizations before the host is deleted: ref (another device of any organization references the host; the host stays, the device's Paddock rows go), hardware (an active, quarantined or pending device with the same hardware has no reference yet) or none; it is absent when the device had no Fleet host or the check did not run. On none, Fleet's last check-in of the host is read first: fleet_host_seen_at is that time when known, and a host seen after the device's retirement and within the last 7 days is still in use. fleet_host_kept names why the host stays with the device's host reference while its other rows go: hardware or seen_recently; the device is checked again next round, and an event is recorded only when that answer changes (device.inventory_host_kept after 30 unchanged rounds). fleet_host_deleted is true only when the host was deleted or Fleet no longer knew it. A failure keeps all Paddock rows (the counts are the rows kept) and the device is retried next round: upstream_unavailable when Fleet failed or could not be reached (also an answer from a proxy in front of Fleet or a redirect), invalid_state when Fleet refused this host with its own error body, another code when a check failed or the device changed after it was listed.",
+		Description: "The retention job deleted the inventory of a retired device in Paddock and its host in Fleet, retired_inventory_days after retirement (actor: system). software, findings and policy_results are the deleted rows. fleet_host_in_use is the answer of the check across all organizations before the host is deleted: ref (another device of any organization references the host; the host stays, the device's Paddock rows go), hardware (an active, quarantined or pending device with the same hardware has no reference yet) or none; it is absent when the device had no Fleet host or the check did not run. On none, Fleet's last check-in of the host is read first: fleet_host_seen_at is that time when known, and a host seen after the device's retirement and within the last 7 days is still in use. fleet_host_kept names why the host stays with the device's host reference while its other rows go: hardware or seen_recently; the device is checked again next round, and an event is recorded only when that answer changes (device.inventory_host_kept after 30 unchanged rounds). fleet_host_deleted is true only when the host was deleted or Fleet no longer knew it. fleet_ref_invalid is true, and present only then, when the device's host reference cannot name a Fleet host (it is not Fleet's numeric host ID): Fleet is not asked, no host can exist under it, and the device's Paddock rows are deleted with fleet_host_deleted false. A failure keeps all Paddock rows (the counts are the rows kept) and the device is retried next round: upstream_unavailable when Fleet failed or could not be reached (also an answer from a proxy in front of Fleet or a redirect), invalid_state when Fleet refused this host with its own error body, another code when a check failed or the device changed after it was listed.",
 		Params: []string{"hostname", "retired_at", "software", "findings", "policy_results", "fleet_host_deleted", "fleet_host_in_use",
-			"fleet_host_kept", "fleet_host_seen_at"},
+			"fleet_host_kept", "fleet_host_seen_at", "fleet_ref_invalid"},
 		Outcomes: []Outcome{OutcomeSuccess, OutcomeFailure},
 		Note:     "Deletion evidence (ISO/IEC 27001 A.8.10); ADR 0032.",
 	},
@@ -1369,7 +1438,7 @@ var registry = map[Code]Definition{
 		Description: "paddock-revoke on a device refused a revocation token; no session and no keyslot was touched (actor: the device).",
 		Params:      deviceEventParams,
 		Outcomes:    []Outcome{OutcomeSuccess},
-		Note:        "reason is disabled, trust_missing, signature, malformed, wrong_device, expired, not_yet_valid, already_executed, rate_limited, period_not_reached, test_target_present, not_encrypted, not_enrolled, not_installed or internal_error.",
+		Note:        "reason is disabled, trust_missing, signature, malformed, wrong_device, expired, not_yet_valid, already_executed, rate_limited, period_not_reached, test_target_present, not_encrypted, not_enrolled, not_installed, no_self_lock_token or internal_error. no_self_lock_token: the dead man's switch period ended but the device holds no self-lock token (disarmed while the applied bundle still enables the switch, or the token was lost); no revocation token existed and nothing was locked.",
 	},
 	CodeSettingsDMSChanged: {
 		Code: CodeSettingsDMSChanged, Emitted: true,
@@ -1389,7 +1458,7 @@ var registry = map[Code]Definition{
 		Description: "A device found a service stopped outside Paddock: a service Paddock keeps running, which it started again, the login daemon himmelblaud, or a watched third-party service, both of which it only reports (actor: the device).",
 		Params:      deviceEventParams,
 		Outcomes:    []Outcome{OutcomeSuccess},
-		Note:        "unit is orbit.service (fleetd, the mutual watch; started again by the agent), himmelblaud.service (the login daemon, stopped by someone other than Paddock's own package holds; reported only, never started again, state inactive or failed; PDK-983) or a watched third-party unit of the organization's presence policy (plan M9; reported only, state inactive, failed or missing).",
+		Note:        "unit is orbit.service (fleetd, the mutual watch; started again by the agent), himmelblaud.service (the login daemon, stopped by someone other than Paddock's own package holds; reported only, never started again, state inactive or failed; PDK-983) or a watched third-party unit of the organization's presence policy (plan M9; reported only, state inactive, failed or missing). A device checks once per drift pass (every 5 minutes); a stop that ends before the next pass is still reported for himmelblaud and a watched unit, as a unit that runs again but was stopped and started since the last check, with a reason (PDK-1400): cycle outside package activity, cycle_during_package_activity during package activity the device could not attribute to it (SIEM rule 100917, level 7); state inactive for a stop and start, failed for a restart by systemd after it exited. Not reported: restarts by Paddock itself and its package holds, and restarts attributable to a package transaction (needrestart named the unit, or a changed package ships its binary or a library it maps).",
 	},
 	CodeVulnerabilityCriticalSummary: {
 		Code: CodeVulnerabilityCriticalSummary, Emitted: true,
@@ -1428,8 +1497,8 @@ var registry = map[Code]Definition{
 	},
 	CodeDeviceInventoryHostRemoved: {
 		Code: CodeDeviceInventoryHostRemoved, Emitted: true,
-		Description: "The inventory round removed from Fleet a host that the device no longer speaks from (actor: system). reason replaced: the host Paddock stores for the device changed and fleet_host was the previous one; reason relisted: Fleet lists fleet_host, the host stored for the device, with another hardware UUID; reason retired: the device was retired and fleet_host is the host Paddock stored for it. Until it is removed, the host is reserved for the device: no other device is bound to it or stores it. left_at is when it was left. fleet_host_deleted is true when Fleet deleted the host or no longer knew it. A host that another device stores, is bound to or holds reserved is not removed and records no event. A failure keeps the reservation: upstream_unavailable when Fleet failed or could not be reached (retried next round), invalid_state when Fleet refused this host (retried after an hour). After a Fleet rebuild, the removed host can be another machine's record; that machine's fleetd enrolls again under a new ID.",
-		Params:      []string{"hostname", "fleet_host", "reason", "left_at", "fleet_host_deleted"},
+		Description: "The inventory round removed from Fleet a host that the device no longer speaks from (actor: system). reason replaced: the host Paddock stores for the device changed and fleet_host was the previous one; reason relisted: Fleet lists fleet_host, the host stored for the device, with another hardware UUID; reason retired: the device was retired and fleet_host is the host Paddock stored for it. Until it is removed, the host is reserved for the device: no other device is bound to it or stores it. left_at is when it was left. fleet_host_deleted is true when Fleet deleted the host or no longer knew it. fleet_ref_invalid is true, and present only then, when fleet_host cannot name a Fleet host (it is not Fleet's numeric host ID): Fleet is not asked, the reservation ends and fleet_host_deleted stays false. A host that another device stores, is bound to or holds reserved is not removed and records no event. A failure keeps the reservation: upstream_unavailable when Fleet failed or could not be reached (retried next round), invalid_state when Fleet refused this host (retried after an hour). After a Fleet rebuild, the removed host can be another machine's record; that machine's fleetd enrolls again under a new ID.",
+		Params:      []string{"hostname", "fleet_host", "reason", "left_at", "fleet_host_deleted", "fleet_ref_invalid"},
 		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure},
 		Note:        "Deletion evidence (ISO/IEC 27001 A.8.10); ADR 0057.",
 	},
@@ -1560,6 +1629,7 @@ var registry = map[Code]Definition{
 		Description: "An operator ran ./paddock bundles prune --yes on the control-plane host: superseded bundle versions were deleted from the bundles bucket, keeping the newest keep per device (actor: system, platform pseudo-organization).",
 		Params:      []string{"keep", "listed", "devices", "selected", "deleted", "failed"},
 		Outcomes:    []Outcome{OutcomeSuccess, OutcomeFailure},
+		Note:        "failed is an upper bound: a failed or partly applied delete request may have removed some of its keys, so some failed keys can already be gone. A run stopped by a signal records failure with error_code internal and counts every key not confirmed deleted as failed (deleted + failed equals selected); a run that stops at a failed batch (store error, 503, transport failure) counts the keys of the batches never sent in neither number, they stay for the next run. A run killed by SIGKILL, the OOM killer or a host crash records nothing.",
 	},
 	CodePlatformCacheRebuilt: {
 		Code: CodePlatformCacheRebuilt, Emitted: true,
@@ -1733,6 +1803,34 @@ var registry = map[Code]Definition{
 		Params:      []string{"old_id", "old_version_id", "new_id", "new_version_id"},
 		Outcomes:    []Outcome{OutcomeSuccess},
 		Note:        "The values are the ID and VERSION_ID of os-release; an old value is empty when the device enrolled without one.",
+	},
+	CodeDeviceSecretsKeyChanged: {
+		Code: CodeDeviceSecretsKeyChanged, Emitted: true,
+		Description: "A device reported another encryption key than the one stored for it, for example after its key file was deleted or replaced (actor: system). The new key replaces the stored one and the device is recompiled, so that its configuration secrets are sealed to the new key.",
+		Params:      []string{"old_fingerprint", "new_fingerprint"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "A fingerprint is the first 8 hex characters of the SHA-256 of the 32-byte public key; no other key material is recorded. The first key a device reports is stored without an event; it recompiles the device too.",
+	},
+	CodeDeviceWireGuardKeyChanged: {
+		Code: CodeDeviceWireGuardKeyChanged, Emitted: true,
+		Description: "A device reported a new public WireGuard key for a profile and the server stored it (actor: the device). cause is rotation when the server asked for a new key or held none, unrequested when the device replaced its key on its own, for example after losing it. The previous key is retired and the device is recompiled; the list for the gateway carries the new key.",
+		Params:      []string{"profile_id", "profile", "cause", "key_epoch", "key_fingerprint", "previous_fingerprint"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "A fingerprint is the first 8 hex characters of the SHA-256 of the 32 key bytes; no other key material is recorded. previous_fingerprint is absent when the row held no key. The private key never leaves the device.",
+	},
+	CodeDeviceWireGuardKeyRejected: {
+		Code: CodeDeviceWireGuardKeyRejected, Emitted: true,
+		Description: "A device reported a public WireGuard key the server did not store (actor: the device): wrong_epoch (the key was made for another key epoch than the server expects), retired_key (the device's own earlier key, retired by a rotation, revocation or hand-over) or key_in_use (another device of the profile holds it). Recorded once per distinct key.",
+		Params:      []string{"profile_id", "profile", "reason", "key_fingerprint"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "A fingerprint is the first 8 hex characters of the SHA-256 of the 32 key bytes. A device outside the profile's audience, with a revoked peer or blocked by a Lock or Destroy request is ignored without an event.",
+	},
+	CodeDeviceVPNReinstated: {
+		Code: CodeDeviceVPNReinstated, Emitted: true,
+		Description: "An administrator reinstated a device's VPN access after a step-up, once for every WireGuard profile: the finished Lock and Destroy requests that blocked it are cleared (cleared: how many were newly cleared) and every peer row that is not revoked needs a new key of the next epoch (peers: how many rows).",
+		Params:      []string{"cleared", "peers"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_state while a Lock or Destroy of the device is under way, after a confirmed Destroy (the device returns only by a new enrollment) and when no Lock or Destroy blocks the device; not_found for an unknown device; denied with step_up_required without a fresh step-up. A Lock or Destroy recorded later blocks again.",
 	},
 	CodeAuditChainVerified: {
 		Code: CodeAuditChainVerified, Emitted: true,
@@ -2008,6 +2106,83 @@ var registry = map[Code]Definition{
 		Outcomes:    adminOutcomes,
 		Note:        "to_forward_seq is the destination's last forward sequence number at the request. Denied with step_up_required without a fresh step-up (API tokens never have one); failure with invalid_request when from_forward_seq is below 1 or above to_forward_seq, invalid_state while a batch is being retried or a replay of the destination runs.",
 	},
+	CodeConfigSecretCreated: {
+		Code: CodeConfigSecretCreated, Emitted: true,
+		Description: "An administrator stored a new configuration secret (a Wi-Fi passphrase or a VPN preshared key) after a step-up. The value is kept only as Transit ciphertext of config-secrets and never shown again.",
+		Params:      []string{"name", "version"},
+		Outcomes:    adminOutcomes,
+		Note:        "The value is never recorded, and neither is a name that fails validation (it could be a value pasted into the wrong field). Denied with step_up_required without a fresh step-up (API tokens never have one); failure with invalid_request for a name or value out of bounds, name_taken for a name the organization uses.",
+	},
+	CodeConfigSecretRotated: {
+		Code: CodeConfigSecretRotated, Emitted: true,
+		Description: "An administrator replaced the value of a configuration secret after a step-up; its version rose by one and every device that carries it gets it sealed anew.",
+		Params:      []string{"name", "version"},
+		Outcomes:    adminOutcomes,
+		Note:        "version is the new version; the value is never recorded. Denied with step_up_required without a fresh step-up; failure with invalid_request for a value out of bounds, not_found for an unknown secret.",
+	},
+	CodeConfigSecretDeleted: {
+		Code: CodeConfigSecretDeleted, Emitted: true,
+		Description: "An administrator deleted a configuration secret after a step-up, together with the values sealed from it for devices.",
+		Params:      []string{"name", "version"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with in_use while a configuration references the secret, not_found for an unknown secret; denied with step_up_required without a fresh step-up.",
+	},
+	CodeNetworkProfileCreated: {
+		Code: CodeNetworkProfileCreated, Emitted: true,
+		Description: "An administrator defined a network profile after a step-up: a CA certificate, a Wi-Fi or a WireGuard profile (kind) for the organization or a device group. Its devices receive it with their next bundle.",
+		Params:      []string{"kind", "name"},
+		Outcomes:    adminOutcomes,
+		Note:        "A profile names a configuration secret by ID; no secret value is ever recorded. Denied with step_up_required without a fresh step-up (API tokens never have one); failure with invalid_request for a profile that breaks the validation rules, name_taken for a name in use.",
+	},
+	CodeNetworkProfileUpdated: {
+		Code: CodeNetworkProfileUpdated, Emitted: true,
+		Description: "An administrator changed a network profile after a step-up (kind, name). The device group and the address pool of a WireGuard profile never change.",
+		Params:      []string{"kind", "name"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_request for a change that breaks the validation rules or changes the device group or address pool of a WireGuard profile, not_found for an unknown profile; denied with step_up_required without a fresh step-up.",
+	},
+	CodeNetworkProfileDeleted: {
+		Code: CodeNetworkProfileDeleted, Emitted: true,
+		Description: "An administrator deleted a network profile after a step-up (kind, name); its devices remove it with their next bundle. Deleting a WireGuard profile ends its peers; peers is their number.",
+		Params:      []string{"kind", "name", "peers"},
+		Outcomes:    adminOutcomes,
+		Note:        "peers only for a WireGuard profile. Failure with in_use for a CA certificate a Wi-Fi profile names or that a device's published configuration still carries with a Wi-Fi profile kept in its earlier version (secrets_carried), not_found for an unknown profile; denied with step_up_required without a fresh step-up.",
+	},
+	CodeNetworkProfilePeersExported: {
+		Code: CodeNetworkProfilePeersExported, Emitted: true,
+		Description: "Someone fetched the list of a WireGuard profile's peers for the VPN gateway (name); the profile records it as exported. etag is the first 12 hex characters of the list's ETag, peers the number of peers in it. A fetch that already holds the current list (If-None-Match) is answered 304 without an event.",
+		Params:      []string{"name", "etag", "peers"},
+		Outcomes:    adminOutcomes,
+		Note:        "Open to every organization role, API tokens included (a gateway fetches with an org_auditor token). The list holds hostnames, tunnel addresses and public keys; never a preshared key. Failure with not_found for an unknown profile.",
+	},
+	CodeNetworkProfilePeerAdded: {
+		Code: CodeNetworkProfilePeerAdded, Emitted: true,
+		Description: "A device reported its first public WireGuard key for a profile (actor: the device) and received a tunnel address from the profile's pool (name, device_id, address). The gateway lets it in from its next fetch of the list.",
+		Params:      []string{"name", "device_id", "address", "key_fingerprint"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "key_fingerprint is the first 8 hex characters of the SHA-256 of the 32 key bytes. Recorded once per device and profile.",
+	},
+	CodeNetworkProfilePeerRevoked: {
+		Code: CodeNetworkProfilePeerRevoked, Emitted: true,
+		Description: "An administrator took a device out of a WireGuard profile's list for the gateway after a step-up (name, device_id, hostname, reason). Its key is retired; it returns only when reinstated, with a new key.",
+		Params:      []string{"name", "device_id", "hostname", "reason", "key_fingerprint"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_state for a revoked peer, not_found for an unknown profile or a device without a peer, invalid_request for a reason outside 1-500 characters; denied with step_up_required without a fresh step-up.",
+	},
+	CodeNetworkProfilePeerReinstated: {
+		Code: CodeNetworkProfilePeerReinstated, Emitted: true,
+		Description: "An administrator ended the revocation of a device's peer in a WireGuard profile after a step-up (name, device_id, hostname). The device must create a new key of the next epoch; its old key stays retired.",
+		Params:      []string{"name", "device_id", "hostname"},
+		Outcomes:    adminOutcomes,
+		Note:        "Does not end a Lock or Destroy block: a peer reinstated while one blocks the device stays out of the list until device.vpn_reinstated. Failure with invalid_state for a peer that is not revoked; not_found for an unknown profile or a device without a peer; denied with step_up_required without a fresh step-up.",
+	},
+	CodeNetworkProfileKeyRotationRequested: {
+		Code: CodeNetworkProfileKeyRotationRequested, Emitted: true,
+		Description: "An administrator asked for new WireGuard keys after a step-up: of one device (scope peer, device_id, immediate) or of every device of the profile whose peer is not revoked (scope profile, peers). Without immediate the gateway keeps the old key until the new one arrives; with immediate the old key leaves the list at once.",
+		Params:      []string{"name", "scope", "device_id", "hostname", "immediate", "peers"},
+		Outcomes:    adminOutcomes,
+		Note:        "Failure with invalid_state for a revoked peer, not_found for an unknown profile or a device without a peer; denied with step_up_required without a fresh step-up.",
+	},
 	CodeNotificationReplayed: {
 		Code: CodeNotificationReplayed, Emitted: true,
 		Description: "The notifier re-sent a stored batch or checkpoint of a push destination after a replay request, with its original delivery ID (original_delivery_id) and forward sequence numbers.",
@@ -2184,6 +2359,19 @@ var registry = map[Code]Definition{
 		Outcomes:    []Outcome{OutcomeSuccess},
 		Note:        "Only an agent whose bundle carries a reboot section sends it.",
 	},
+	CodeDeviceNetworkProfileDisabled: {
+		Code: CodeDeviceNetworkProfileDisabled, Emitted: true,
+		Description: "A device lost the server while a Paddock WireGuard connection was up, took the connection down, and reached the server without it (actor: the device). reason is server_unreachable; hold_seconds is how long the connection is kept from connecting by itself in the first round (0 for a profile without autoconnect). The device is listed under attention until the series ends.",
+		Params:      []string{"event_seq", "occurred_at", "profile_id", "reason", "hold_seconds"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Recorded once per series; further rounds of the series (holds of 900 and 3600 seconds) are not reported. The device touches only Paddock's own WireGuard connections and keeps working.",
+	},
+	CodeDeviceNetworkProfileEnabled: {
+		Code: CodeDeviceNetworkProfileEnabled, Emitted: true,
+		Description: "The guard series of a Paddock WireGuard profile on a device ended (actor: the device): reason connected (a check-in succeeded while the connection was up), profile_changed (the profile the configuration asks for changed) or profile_removed (the profile left the device's configuration).",
+		Params:      []string{"event_seq", "occurred_at", "profile_id", "reason"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+	},
 	CodeDeviceRebootFailed: {
 		Code: CodeDeviceRebootFailed, Emitted: true,
 		Description: "A device did not restart at its deadline (actor: the device): a session or a running operation held the restart back (reason inhibited) or the restart command failed (reason command_failed).",
@@ -2259,7 +2447,7 @@ var registry = map[Code]Definition{
 		Description: "A second organization administrator approved a change request with a step-up; the server executes the stored operation at once under the approver's session, and that change records its own event with change_request_id and requested_by.",
 		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by"},
 		Outcomes:    adminOutcomes,
-		Note:        "Denied with self_approval (403) for the requester. Failure with invalid_state (409) unless the request is open. The request ends executed, or failed with stale_request when its target changed since the request or with the problem code of the executed operation.",
+		Note:        "Denied with self_approval (403) for the requester. Failure with invalid_state (409) unless the request is open. The request ends executed, or failed with stale_request when its target changed since the request, with the problem code of the executed operation, or with outcome_unknown when the change of an operation with an identity provider step committed but the end of its execution could not be recorded (then change_request.outcome_unknown is recorded).",
 	},
 	CodeChangeRequestRejected: {
 		Code: CodeChangeRequestRejected, Emitted: true,
@@ -2277,9 +2465,16 @@ var registry = map[Code]Definition{
 	},
 	CodeChangeRequestExpired: {
 		Code: CodeChangeRequestExpired, Emitted: true,
-		Description: "A change request expired 7 days after it was requested without a decision (actor: system; the worker's change request round). An approved request whose execution was interrupted (the server stopped before it finished; its change did not commit) is ended by the first round an hour after its approval as failed with result_code interrupted; interrupted is true then and false for an expiry.",
+		Description: "A change request expired 7 days after it was requested without a decision (actor: system; the worker's change request round). An approved request whose execution was interrupted before its change committed (the server stopped before it finished) is ended by the first round an hour after its approval as failed with result_code interrupted; interrupted is true then and false for an expiry. An interrupted request whose change may have committed records change_request.outcome_unknown instead.",
 		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by", "interrupted"},
 		Outcomes:    []Outcome{OutcomeSuccess},
+	},
+	CodeChangeRequestOutcomeUnknown: {
+		Code: CodeChangeRequestOutcomeUnknown, Emitted: true,
+		Description: "An approved change request ended failed with result_code outcome_unknown (actor: system): the change of an operation with an identity provider step (create a user, add a user group member) committed, but the end of its execution was not recorded, because the server stopped (ended by the first change request round an hour after the approval) or the recording failed. The change may be in effect: check the target before requesting it again. attempt_event_id is the event of the attempted change, which keeps its own outcome.",
+		Params:      []string{"change_request_id", "operation", "reason", "change_ref", "body_sha256", "requested_by", "approved_by", "attempt_event_id"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Recorded exactly once per request, in the transaction that ends it. approved_by is the approver's name. Target is the change request.",
 	},
 	CodeComplianceSnapshotRecorded: {
 		Code: CodeComplianceSnapshotRecorded, Emitted: true,
@@ -2462,16 +2657,16 @@ var registry = map[Code]Definition{
 	CodeOrganizationDeletionStepCompleted: {
 		Code: CodeOrganizationDeletionStepCompleted, Emitted: true,
 		Description: "The worker completed one step of an organization's deletion (actor: system).",
-		Params:      []string{"slug", "step", "count", "uninstalls_reissued", "disarms_issued"},
+		Params:      []string{"slug", "step", "count", "uninstalls_reissued", "disarms_issued", "fleet_refs_invalid"},
 		Outcomes:    []Outcome{OutcomeSuccess},
-		Note:        "Platform pseudo-organization. step is sessions, devices, outbox, authentik, fleet, objects, valkey, audit_final, database or tombstone; count is what the step removed or recorded over all its attempts; the database step stores it after each batch in a transaction of its own, the other steps per attempt, so a worker that stops between a database batch and its stored count, or inside one call to Authentik, Fleet, the object store or Valkey, can undercount that batch or call (a lower bound, never too high). For step devices, count is the devices recorded as offboarded (each once, however often the step runs), uninstalls_reissued counts the devices that got a fresh uninstall because they had none they could still act on, or whose pending uninstall would have expired within the retention and was replaced with the same mode (plan M17 amendments e point 10 and m point 2), and disarms_issued counts the delete_self_lock commands that disarm the devices' dead man's switch (amendment n); both are totals over all attempts of the step.",
+		Note:        "Platform pseudo-organization. step is sessions, devices, outbox, authentik, fleet, objects, valkey, audit_final, database or tombstone; count is what the step removed or recorded over all its attempts; the database step stores it after each batch in a transaction of its own, the other steps per attempt, so a worker that stops between a database batch and its stored count, or inside one call to Authentik, the object store or Valkey, can undercount that batch or call (a lower bound, never too high). The fleet step stores each finished page of hosts together with its position, so its count names each host once, however often a page is retried. For step devices, count is the devices recorded as offboarded (each once, however often the step runs), uninstalls_reissued counts the devices that got a fresh uninstall because they had none they could still act on, or whose pending uninstall would have expired within the retention and was replaced with the same mode (plan M17 amendments e point 10 and m point 2), and disarms_issued counts the delete_self_lock commands that disarm the devices' dead man's switch (amendment n); both are totals over all attempts of the step. For step fleet, fleet_refs_invalid counts the inventory references that cannot name a Fleet host (anything but Fleet's numeric host ID) and were skipped, each once (plan M17 amendment 2026-12-15 ac).",
 	},
 	CodeOrganizationDeletionStepFailed: {
 		Code: CodeOrganizationDeletionStepFailed, Emitted: true,
 		Description: "A step of an organization's deletion failed and is retried in the next round (actor: system).",
 		Params:      []string{"slug", "step", "error_code"},
 		Outcomes:    []Outcome{OutcomeFailure},
-		Note:        "Platform pseudo-organization; recorded once per step and error code until the step succeeds (the worker metric paddock_offboarding_step_failing shows a failure for as long as it lasts). error_code is authentik_unavailable, fleet_unavailable, object_store_unavailable, object_retained (Object Lock keeps objects of the organization), valkey_unavailable, outbox_pending (unpublished outbox rows of the organization), audit_writer_pending (step audit_final: the audit writer has not acknowledged the final verification more than one hour after the request), database_error, signing_unavailable (step devices: the uninstall commands could not be signed) or finalize_waiting (step devices or tombstone, after more than one hour waiting for organization transactions that were open when the deletion started). step uninstalls: the worker's issue of the deletion's uninstalls while the deletion is pending (plan M17 amendment x).",
+		Note:        "Platform pseudo-organization; recorded once per step and error code until the step succeeds (the worker metric paddock_offboarding_step_failing shows a failure for as long as it lasts). error_code is authentik_unavailable, fleet_unavailable, fleet_host_refused (step fleet: Fleet refused to delete one host of the organization; the step does not skip it), object_store_unavailable, object_retained (Object Lock keeps objects of the organization), valkey_unavailable, outbox_pending (unpublished outbox rows of the organization), audit_writer_pending (step audit_final: the audit writer has not acknowledged the final verification more than one hour after the request), database_error, signing_unavailable (step devices: the uninstall commands could not be signed) or finalize_waiting (step devices or tombstone, after more than one hour waiting for organization transactions that were open when the deletion started). step uninstalls: the worker's issue of the deletion's uninstalls while the deletion is pending (plan M17 amendment x).",
 	},
 	CodeOrganizationDeletionUninstallsIssued: {
 		Code: CodeOrganizationDeletionUninstallsIssued, Emitted: true,
@@ -2483,9 +2678,9 @@ var registry = map[Code]Definition{
 	CodeOrganizationDeleted: {
 		Code: CodeOrganizationDeleted, Emitted: true,
 		Description: "The worker deleted an organization's data and left its tombstone in status deleted (actor: system).",
-		Params:      []string{"slug", "devices_offboarded", "devices_pending_dropped", "rows_deleted", "objects_deleted", "authentik_objects_deleted", "fleet_hosts_deleted", "audit_final_outcome"},
+		Params:      []string{"slug", "devices_offboarded", "devices_pending_dropped", "rows_deleted", "objects_deleted", "authentik_objects_deleted", "fleet_hosts_deleted", "fleet_refs_invalid", "audit_final_outcome"},
 		Outcomes:    []Outcome{OutcomeSuccess},
-		Note:        "Platform pseudo-organization. The audit evidence of the organization is kept until its retention ends. The counts are the sums of the steps' counts (organization.deletion_step_completed), lower bounds when a worker stopped inside a step. audit_final_outcome is verified or failed, the outcome of the final verification of the organization's audit chain (ADR 0052 decision 6); failed does not stop the deletion and raises PaddockAuditFinalVerificationFailed. devices_pending_dropped counts the devices still pending approval that were deleted without an uninstall: they never received a bundle and cannot verify one (plan M17 amendment m point 1).",
+		Note:        "Platform pseudo-organization. The audit evidence of the organization is kept until its retention ends. The counts are the sums of the steps' counts (organization.deletion_step_completed), lower bounds when a worker stopped inside a step. audit_final_outcome is verified or failed, the outcome of the final verification of the organization's audit chain (ADR 0052 decision 6); failed does not stop the deletion and raises PaddockAuditFinalVerificationFailed. devices_pending_dropped counts the devices still pending approval that were deleted without an uninstall: they never received a bundle and cannot verify one (plan M17 amendment m point 1). fleet_refs_invalid counts the inventory references that cannot name a Fleet host and were skipped by the step fleet (plan M17 amendment 2026-12-15 ac).",
 	},
 	CodePlatformOffboardedDeviceUninstalled: {
 		Code: CodePlatformOffboardedDeviceUninstalled, Emitted: true,
@@ -2570,6 +2765,13 @@ var registry = map[Code]Definition{
 		Params:      []string{"offboarding_id", "username", "steps"},
 		Outcomes:    adminOutcomes,
 		Note:        "steps lists the failed steps that run again. Failure with invalid_state (the offboarding is running or has no failed step) or not_found; denied with forbidden for another role.",
+	},
+	CodeOrganizationProvisioningAbandoned: {
+		Code: CodeOrganizationProvisioningAbandoned, Emitted: true,
+		Description: "The worker moved an organization that stayed in status provisioning for more than 5 minutes to provisioning_failed (actor: system): its create stopped between its transactions, for example on an API restart. The organization can now be created again with the same slug or deleted.",
+		Params:      []string{"slug", "age_seconds"},
+		Outcomes:    []Outcome{OutcomeSuccess},
+		Note:        "Platform pseudo-organization; recorded once per abandoned provisioning. age_seconds is the time since the provisioning started. The create's own organization.created event keeps its outcome (usually unknown with error_code reaped) and is not rewritten.",
 	},
 	CodeActionFinalizedUnknown: {
 		Code: CodeActionFinalizedUnknown, Emitted: false,

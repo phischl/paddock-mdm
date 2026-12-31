@@ -1934,3 +1934,57 @@ func TestLoginDenyListFailureWithoutAChangeLeavesTheRecord(t *testing.T) {
 		})
 	}
 }
+
+// TestLoginFailureStaysVisibleForEveryStage (PDK-1126j): a lasting failure of any stage is reported again once, after
+// another login.* event replaced it, and not on the pass after that; a failure that ended is not reported again.
+func TestLoginFailureStaysVisibleForEveryStage(t *testing.T) {
+	stages := []string{protocol.LoginStageRestart, protocol.LoginStageConfig, protocol.LoginStageApt, protocol.LoginStagePAM,
+		protocol.LoginStageSessions, protocol.LoginStageNotice, protocol.LoginStageDenyList}
+	for _, stage := range stages {
+		t.Run(stage, func(t *testing.T) {
+			_, l, events := suspensionFixture(t)
+			failures := func() int {
+				return len(eventsOf(takeEvents(events), protocol.EventLoginApplyFailed))
+			}
+			fail := func() { reconcile.LoginFail(l, stage, errors.New("boom")) }
+			replace := func() {
+				reconcile.LoginEmit(l, protocol.EventLoginNSSShield, protocol.LoginNSSShield{Action: "dpkg -i", Outcome: protocol.NSSShieldRestored})
+			}
+			fail()
+			if n := failures(); n != 1 {
+				t.Fatalf("first pass: %d reports", n)
+			}
+			fail()
+			if n := failures(); n != 0 {
+				t.Fatalf("unchanged failure reported again: %d", n)
+			}
+			replace()
+			takeEvents(events)
+			fail()
+			if n := failures(); n != 1 {
+				t.Fatalf("after the replacement: %d reports", n)
+			}
+			fail()
+			if n := failures(); n != 0 {
+				t.Fatalf("reported again without a replacement: %d", n)
+			}
+		})
+	}
+}
+
+// TestLoginEndedFailureIsNotReportedAgain (PDK-1126j): once the failure is gone, a later login.* event does not bring
+// it back.
+func TestLoginEndedFailureIsNotReportedAgain(t *testing.T) {
+	ctx := context.Background()
+	_, l, events := suspensionFixture(t)
+	reconcile.LoginFail(l, protocol.LoginStageRestart, errors.New("boom"))
+	if res := l.Apply(ctx, loginResource(t, loginSpec())); res.Status == reconcile.Error {
+		t.Fatalf("pass after the failure %+v", res)
+	}
+	takeEvents(events)
+	reconcile.LoginEmit(l, protocol.EventLoginNSSShield, protocol.LoginNSSShield{Action: "dpkg -i", Outcome: protocol.NSSShieldRestored})
+	l.Apply(ctx, loginResource(t, loginSpec()))
+	if n := len(eventsOf(takeEvents(events), protocol.EventLoginApplyFailed)); n != 0 {
+		t.Fatalf("%d login.apply_failed after the failure ended", n)
+	}
+}

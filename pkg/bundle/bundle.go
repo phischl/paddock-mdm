@@ -52,6 +52,8 @@ const (
 	TypeWatch = "watch"
 	// TypeSoftware is the type and ID of the resource the agent makes of the software section (ADR 0042 decision 2).
 	TypeSoftware = "software"
+	// TypeDesktop is the type and ID of the resource the agent makes of the desktop section (ADR 0062).
+	TypeDesktop = "desktop"
 )
 
 // Bundle is the desired state of one device.
@@ -96,6 +98,16 @@ type Bundle struct {
 	// Reboot is the device's reboot policy (schema v2 only, ADR 0058). Agents that do not know the section ignore it;
 	// a device whose resolved mode is off has no section.
 	Reboot *Reboot `json:"reboot,omitempty"`
+	// Secrets are the configuration secrets the resources name, sealed to the device's encryption key and sorted by ID
+	// (plan M22 decision 22). Agents that do not know the field ignore it; the compiler renders no resource that names
+	// a secret for them (decision 23).
+	Secrets []Secret `json:"secrets,omitempty"`
+	// Desktop is the device's GNOME desktop policy (schema v2 only, ADR 0062). Agents that do not know the section
+	// ignore it; a device without an enabled policy has no section.
+	Desktop *Desktop `json:"desktop,omitempty"`
+	// Network are the device's CA certificates, Wi-Fi and WireGuard profiles (plan M22 decision 29). Agents that do
+	// not know the section ignore it; the compiler renders it only for agents that read Secrets.
+	Network *Network `json:"network,omitempty"`
 }
 
 // WatchSpec is the watch section: the systemd services of third-party agents (an EDR or SIEM agent) the device only
@@ -235,14 +247,37 @@ type Resource struct {
 	Spec json.RawMessage `json:"spec"`
 }
 
-// FileSpec is the spec of a TypeFile resource.
+// FileSpec is the spec of a TypeFile resource. A non-empty file sets exactly one of Content and ContentBase64
+// (standard base64 of the bytes, ADR 0062); ContentSHA256 is over the file's bytes. Triggers are the reactions of the
+// closed list of policy.ValidateTrigger that the agent runs when the file changes, at most MaxFileTriggers.
 type FileSpec struct {
-	Path          string `json:"path"`
-	Mode          string `json:"mode"`
-	Owner         string `json:"owner"`
-	Group         string `json:"group"`
-	Content       string `json:"content"`
-	ContentSHA256 string `json:"content_sha256"` // hex
+	Path          string   `json:"path"`
+	Mode          string   `json:"mode"`
+	Owner         string   `json:"owner"`
+	Group         string   `json:"group"`
+	Content       string   `json:"content"`
+	ContentBase64 string   `json:"content_base64,omitempty"`
+	ContentSHA256 string   `json:"content_sha256"` // hex
+	Triggers      []string `json:"triggers,omitempty"`
+}
+
+// MaxFileTriggers bounds the triggers of one file (plan M22 decision 2).
+const MaxFileTriggers = 4
+
+// Bytes returns the file's bytes: Content, or the decoded ContentBase64. Both set, or a ContentBase64 that is no
+// standard base64, is an error.
+func (s FileSpec) Bytes() ([]byte, error) {
+	if s.ContentBase64 == "" {
+		return []byte(s.Content), nil
+	}
+	if s.Content != "" {
+		return nil, errors.New("file " + s.Path + ": content and content_base64 are exclusive")
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(s.ContentBase64)
+	if err != nil {
+		return nil, fmt.Errorf("file %s: content_base64: %w", s.Path, err)
+	}
+	return data, nil
 }
 
 // UnitSpec is the spec of a TypeSystemdUnit resource.
@@ -963,9 +998,14 @@ func SoftwareResource(s SoftwareSpec) (Resource, error) {
 	return resource(TypeSoftware, TypeSoftware, s)
 }
 
-// FileResource builds a file resource; ContentSHA256 is computed from Content.
+// FileResource builds a file resource; ContentSHA256 is computed from Content, or from the decoded ContentBase64. Both
+// set, or a ContentBase64 that is no standard base64, is an error.
 func FileResource(s FileSpec) (Resource, error) {
-	sum := sha256.Sum256([]byte(s.Content))
+	data, err := s.Bytes()
+	if err != nil {
+		return Resource{}, err
+	}
+	sum := sha256.Sum256(data)
 	s.ContentSHA256 = hex.EncodeToString(sum[:])
 	return resource("file:"+s.Path, TypeFile, s)
 }
@@ -1072,8 +1112,9 @@ var (
 )
 
 // Verify checks, in this order, the DSSE signature against any trusted key and the payload type, device and
-// organization, version > minVersion and the schema version (SchemaVersion). It returns the decoded bundle or one of
-// ErrSignature, ErrWrongDevice, ErrDowngrade, ErrSchema.
+// organization, version > minVersion, the schema version (SchemaVersion) and the secrets list (a dangling secret
+// reference is ErrSchema). It returns the decoded bundle or one of ErrSignature, ErrWrongDevice, ErrDowngrade,
+// ErrSchema.
 func Verify(envelope []byte, trust Trust, deviceID, orgID string, minVersion int64) (*Bundle, error) {
 	return VerifyVersions(envelope, trust, deviceID, orgID, minVersion, []int{SchemaVersion})
 }
@@ -1106,6 +1147,9 @@ func VerifyVersions(envelope []byte, trust Trust, deviceID, orgID string, minVer
 	}
 	if b.Mode != ModeEnforce && b.Mode != ModeReportOnly {
 		return nil, fmt.Errorf("%w: mode %q", ErrSchema, b.Mode)
+	}
+	if err := validateSecrets(&b); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrSchema, err)
 	}
 	return &b, nil
 }

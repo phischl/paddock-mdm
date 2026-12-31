@@ -20,6 +20,7 @@ import (
 
 	"github.com/phischl/paddock-mdm/agent/internal/desktop"
 	"github.com/phischl/paddock-mdm/agent/internal/health"
+	"github.com/phischl/paddock-mdm/agent/internal/paths"
 	"github.com/phischl/paddock-mdm/agent/internal/reconcile/fakesys"
 	"github.com/phischl/paddock-mdm/pkg/bundle"
 	"github.com/phischl/paddock-mdm/pkg/dsse"
@@ -60,6 +61,7 @@ func luksLine(uuid string) string { return "cryptsetup luksDump -- /dev/disk/by-
 // Planted secrets: none of them may appear in any archive file.
 const (
 	identityKey    = "-----BEGIN PRIVATE KEY-----planted-identity"
+	encryptionKey  = "planted-encryption-key-32-bytes!"
 	enrollToken    = "pdk_enroll_planted_token_value"
 	shadowHash     = "$y$j9T$planted$shadowhash"
 	clientSecret   = "planted-client-secret-value"
@@ -80,6 +82,7 @@ func device() *fakesys.System {
 	sys := fakesys.New()
 	file := func(p, data string) { sys.Files[p] = &fakesys.File{Data: []byte(data), Mode: 0o644} }
 	file("/var/lib/paddock/identity/sign.key", identityKey)
+	file("/var/lib/paddock/identity/enc.key", encryptionKey)
 	file("/etc/paddock/enroll.json", `{"token":"`+enrollToken+`"}`)
 	file("/var/lib/paddock/install-passphrase", luksPassphrase)
 	file("/etc/shadow", "root:"+shadowHash+":20000::::::\n")
@@ -198,6 +201,23 @@ func TestEntriesClosedList(t *testing.T) {
 		case KindHealth, KindHealthz:
 		default:
 			t.Fatalf("%s: kind %q", e.Name, e.Kind)
+		}
+	}
+}
+
+// TestEntriesExcludeEncryptionKey (plan M22 decision 18): no entry of the content list reads the device encryption
+// key, neither by its path nor through a glob or a directory that holds it.
+func TestEntriesExcludeEncryptionKey(t *testing.T) {
+	key := paths.Default.EncryptionKey()
+	for _, e := range Entries() {
+		switch e.Kind {
+		case KindFile, KindGlob, KindTPM:
+			for _, src := range strings.Fields(e.Source) {
+				matched, err := filepath.Match(src, key)
+				if err != nil || matched || src == filepath.Dir(key) || strings.HasPrefix(key, src+"/") {
+					t.Fatalf("%s: source %q covers %s", e.Name, src, key)
+				}
+			}
 		}
 	}
 }
@@ -329,7 +349,7 @@ func TestCollect(t *testing.T) {
 		t.Fatalf("apt history %q", files["system/apt-history.log"])
 	}
 	for name, data := range files {
-		for _, secret := range []string{identityKey, enrollToken, shadowHash, clientSecret, proxyPassword, userFile, rootHistory,
+		for _, secret := range []string{identityKey, encryptionKey, enrollToken, shadowHash, clientSecret, proxyPassword, userFile, rootHistory,
 			luksPassphrase, stateIdentity, aptUser, macAddress, "shadow_sha256", "password@proxy", enrollSecret, fileContent,
 			repoPassword, "aaaa@repo", cifsPassword} {
 			if bytes.Contains(data, []byte(secret)) {

@@ -154,7 +154,7 @@ func TestFileRemoveDeniedPath(t *testing.T) {
 	f.Apply(ctx, fileRes(t, "/etc/myapp/app.conf", "0644", "root", "root", "managed\n"))
 	sum := f.Managed.Files["/etc/myapp/app.conf"]
 	sys.Files["/etc/ld.so.preload"] = &fakesys.File{Data: []byte("managed\n"), Mode: 0o644}
-	if err := f.Managed.Record("/etc/ld.so.preload", sum); err != nil {
+	if err := f.Managed.Record("/etc/ld.so.preload", sum, nil); err != nil {
 		t.Fatal(err)
 	}
 	sys.TakeCalls()
@@ -277,7 +277,7 @@ func TestFileParentNotTrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256([]byte("x\n"))
-	if err := f.Managed.Record("/opt/app/conf/keep", hex.EncodeToString(sum[:])); err != nil {
+	if err := f.Managed.Record("/opt/app/conf/keep", hex.EncodeToString(sum[:]), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Remove("/opt/app/conf/keep"); !errors.Is(err, reconcile.ErrParentNotTrusted) || reconcile.Message(err) != "parent_not_trusted" {
@@ -374,6 +374,32 @@ func TestUnit(t *testing.T) {
 	sys.FailCmd = "systemctl start fails.service"
 	if res := u.Apply(ctx, unitRes(t, "fails.service", true, true)); res.Status != reconcile.Error || !strings.Contains(res.Message, "exit 1") {
 		t.Fatalf("failing start: %+v", res)
+	}
+}
+
+// TestUnitRefusesSessionCritical (plan M22 decision 72, PDK-1377): the agent never plans or applies a managed unit that
+// is session- or system-critical, also under an alias or another case, and runs no systemctl for it, even when the unit
+// exists on the device.
+func TestUnitRefusesSessionCritical(t *testing.T) {
+	ctx := context.Background()
+	sys := fakesys.New()
+	u := &reconcile.Unit{Sys: sys}
+	for _, name := range []string{"display-manager.service", "dbus-org.freedesktop.login1.service", "dbus.service",
+		"user@1000.service", "getty@tty1.service", "Rescue.service", "-x.service"} {
+		sys.Units[name] = &fakesys.Unit{State: "enabled", Active: true}
+		r := unitRes(t, name, false, false)
+		if _, err := u.Plan(ctx, r); err == nil {
+			t.Errorf("plan of %s succeeded", name)
+		}
+		if res := u.Apply(ctx, r); res.Status != reconcile.Error {
+			t.Errorf("apply of %s: %+v", name, res)
+		}
+		if st := sys.Units[name]; st.State != "enabled" || !st.Active {
+			t.Errorf("%s changed: %+v", name, st)
+		}
+	}
+	if calls := sys.TakeCalls(); len(calls) != 0 {
+		t.Fatalf("calls %v", calls)
 	}
 }
 

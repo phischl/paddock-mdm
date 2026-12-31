@@ -185,9 +185,9 @@ func (c *Client) HostInventory(ctx context.Context, ref ports.HostRef) (ports.Ho
 // Fleet's own error body says so (isFleetErrorBody). An invalid reference and every other failure are classified by
 // hostError (plan M10 amendments 2026-10-30, PDK-583).
 func (c *Client) DeleteHost(ctx context.Context, ref ports.HostRef) error {
-	id, err := strconv.Atoi(string(ref))
+	id, err := hostID(ref)
 	if err != nil {
-		return fmt.Errorf("%w: fleet: invalid host reference %q", problem.InvalidState, ref)
+		return err
 	}
 	err = c.do(ctx, http.MethodDelete, "/api/v1/fleet/hosts/"+strconv.Itoa(id), nil, nil)
 	st := (*errStatus)(nil)
@@ -197,14 +197,25 @@ func (c *Client) DeleteHost(ctx context.Context, ref ports.HostRef) error {
 	return hostError(err, fmt.Sprintf("delete fleet host %d", id))
 }
 
+// hostID returns Fleet's host ID of ref, or an error wrapping problem.InvalidState and ports.ErrHostRefInvalid
+// with the text `fleet: invalid host reference "<ref>"` for a ref that is not valid: only the canonical decimal of a
+// positive integer can be a Fleet host ID, so "0", "007", "+7" or "pc-1" name no host (plan M17 amendment 2026-12-15 ac).
+func hostID(ref ports.HostRef) (int, error) {
+	id, err := strconv.Atoi(string(ref))
+	if err != nil || id < 1 || strconv.Itoa(id) != string(ref) {
+		return 0, fmt.Errorf("%w: %w: fleet: invalid host reference %q", problem.InvalidState, ports.ErrHostRefInvalid, ref)
+	}
+	return id, nil
+}
+
 // HostSeenAt implements ports.InventoryAdmin with Fleet's host detail without its software. A host Fleet no longer
 // knows (a 404 with Fleet's own error body) and a host that never checked in (Fleet's zero seen_time) report the zero
 // time; failures are classified like DeleteHost's. A 200 without the host or its seen_time is upstream_unavailable:
 // Fleet always sends both, so another answer is not Fleet's, and reading it as never seen would delete a host in use.
 func (c *Client) HostSeenAt(ctx context.Context, ref ports.HostRef) (time.Time, error) {
-	id, err := strconv.Atoi(string(ref))
+	id, err := hostID(ref)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("%w: fleet: invalid host reference %q", problem.InvalidState, ref)
+		return time.Time{}, err
 	}
 	var out struct {
 		Host *struct {

@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import type { DeviceDetail, VulnerabilityFinding } from '../api/client'
 import DangerZone from '../components/DangerZone.vue'
 import DeviceOwners from '../components/DeviceOwners.vue'
+import DeviceVpnBlock from '../components/DeviceVpnBlock.vue'
 import DeviceNameCard from '../components/DeviceNameCard.vue'
 import DiskEncryptionCard from '../components/DiskEncryptionCard.vue'
 import EnforceCard from '../components/EnforceCard.vue'
@@ -74,6 +75,7 @@ async function copyId(): Promise<void> {
 <template>
   <div class="pd-device-overview">
     <div class="pd-device-col">
+      <DeviceVpnBlock />
       <section
         class="pd-panel"
         data-testid="device-health"

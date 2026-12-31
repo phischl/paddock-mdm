@@ -16,8 +16,9 @@ const bundleNote = "Redacted rendering of the applied bundle.dsse: every field t
 // 2026-11-05): a path of JSON names from the payload root, array elements share the path of their array, ".*" stands
 // for every key of a map and "resources.spec:<type>" for the spec of a resource of that type. The server is ahead of
 // the agent during every staged rollout, so a field this agent does not know — a new secret among them — must fail
-// closed. inventory.enroll_secret, software.repository.password and resources.spec:file.content are deliberately
-// absent, and so is software.packages.denied.reason: an administrator's free text about a person (M13c decision 9).
+// closed. inventory.enroll_secret, software.repository.password, resources.spec:file.content and
+// resources.spec:file.content_base64 (the same content in binary form, ADR 0062) are deliberately absent, and so is
+// software.packages.denied.reason: an administrator's free text about a person (M13c decision 9).
 func publicBundleFields() map[string]bool {
 	fields := []string{
 		"schema_version", "bundle_version", "device_id", "organization_id", "issued_at", "mode",
@@ -48,12 +49,28 @@ func publicBundleFields() map[string]bool {
 		"software.windows.duration_minutes", "software.windows.timezone",
 		"reboot.mode", "reboot.notify_after_days", "reboot.deadline_days", "reboot.max_deferrals", "reboot.deferral_hours",
 		"reboot.windows.days", "reboot.windows.start_minute", "reboot.windows.duration_minutes", "reboot.windows.timezone",
+		"desktop.idle_lock_seconds", "desktop.lock_on_suspend", "desktop.hide_lock_screen_notifications",
+		"desktop.disable_automount", "desktop.removable_media_read_only", "desktop.disable_location",
+		"desktop.disable_telemetry", "desktop.hide_user_list",
 		// The repository user is the same constant for every organization (app.RepositoryUsername), so it reveals
 		// nothing; software.repository.password is the organization's read credential and is deliberately absent.
 		"software.repository.host", "software.repository.username",
+		// A sealed configuration secret keeps its ID and version; enc and ciphertext are left out although only the
+		// device's enc.key opens them, so a diagnostics bundle never carries a secret in any form (plan M22 §3.4).
+		"secrets.id", "secrets.version",
+		// The network section names secrets by ID only; a CA certificate, the gateway's public key and the device's
+		// tunnel address are public (plan M22 §6.1). The device's WireGuard private key is never in a bundle.
+		"network.ca_certificates.id", "network.ca_certificates.name", "network.ca_certificates.pem",
+		"network.wifi.id", "network.wifi.name", "network.wifi.ssid", "network.wifi.hidden", "network.wifi.autoconnect",
+		"network.wifi.security", "network.wifi.psk_secret_id", "network.wifi.eap.method", "network.wifi.eap.ca_certificate_id",
+		"network.wifi.eap.domain_suffix_match", "network.wifi.eap.anonymous_identity",
+		"network.wireguard.id", "network.wireguard.name", "network.wireguard.autoconnect", "network.wireguard.address",
+		"network.wireguard.key_epoch", "network.wireguard.dns", "network.wireguard.peer.public_key",
+		"network.wireguard.peer.endpoint", "network.wireguard.peer.allowed_ips", "network.wireguard.peer.persistent_keepalive",
+		"network.wireguard.peer.preshared_key_secret_id",
 		"resources.spec:time.ntp",
 		"resources.spec:file.path", "resources.spec:file.mode", "resources.spec:file.owner", "resources.spec:file.group",
-		"resources.spec:file.content_sha256",
+		"resources.spec:file.content_sha256", "resources.spec:file.triggers",
 		"resources.spec:systemd_unit.unit", "resources.spec:systemd_unit.enabled", "resources.spec:systemd_unit.active",
 		"resources.spec:login.provider", "resources.spec:login.suspended", "resources.spec:login.locked_users",
 		"resources.spec:login.session_action", "resources.spec:login.break_glass_accounts", "resources.spec:login.notice",

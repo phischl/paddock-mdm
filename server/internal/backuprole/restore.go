@@ -223,13 +223,7 @@ func InspectSet(root *os.Root, at time.Time) (SetInfo, error) {
 	}
 	info.Schema, info.SchemaExact = m.SchemaVersions, true
 	if !at.IsZero() {
-		var oldest time.Time
-		for _, t := range info.Oldest {
-			if oldest.IsZero() || t.Before(oldest) {
-				oldest = t
-			}
-		}
-		info.Schema, info.SchemaExact = backupset.SchemaAt(backupset.HistoryOf(m, oldest), at)
+		info.Schema, info.SchemaExact = backupset.SchemaAt(backupset.HistoryOf(m), at)
 	}
 	if info.OpenBao, err = newestAtOrBefore(root, "openbao", ".snap.enc", at); err != nil {
 		return SetInfo{}, err
@@ -238,19 +232,6 @@ func InspectSet(root *os.Root, at time.Time) (SetInfo, error) {
 		return SetInfo{}, err
 	}
 	return info, nil
-}
-
-// setOldest is the oldest restorable point of the set's repository at repoPath: the earliest start of a stanza's
-// oldest backup, zero when it holds none.
-func setOldest(root *os.Root, repoPath string) time.Time {
-	var oldest time.Time
-	for _, stanza := range Stanzas {
-		t, err := oldestBackup(root, repoPath+"/backup/"+stanza)
-		if err == nil && !t.IsZero() && (oldest.IsZero() || t.Before(oldest)) {
-			oldest = t
-		}
-	}
-	return oldest
 }
 
 // oldestBackup is the start of the oldest backup in a stanza's directory, zero when it holds none. The labels are

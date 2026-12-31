@@ -140,6 +140,15 @@ onMounted(async () => {
         {{ t('approvals.result.executed') }}
       </v-alert>
       <v-alert
+        v-else-if="request.state === 'failed' && request.result_code === 'outcome_unknown'"
+        type="warning"
+        variant="tonal"
+        class="conflict"
+        data-testid="approval-result"
+      >
+        {{ t('approvals.result.outcomeUnknown') }}
+      </v-alert>
+      <v-alert
         v-else-if="request.state === 'failed'"
         type="error"
         variant="tonal"
@@ -162,8 +171,8 @@ onMounted(async () => {
         <dt>{{ t('approvals.state') }}</dt>
         <dd>
           <StatusChip
-            :status="changeRequestStatus(request.state).status"
-            :label="t(changeRequestStatus(request.state).label)"
+            :status="changeRequestStatus(request.state, request.result_code).status"
+            :label="t(changeRequestStatus(request.state, request.result_code).label)"
           />
         </dd>
         <dt>{{ t('approvals.requestedBy') }}</dt>

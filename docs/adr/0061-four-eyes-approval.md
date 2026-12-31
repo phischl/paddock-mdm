@@ -115,3 +115,10 @@ requestable, because the setup link can be issued again. Returning the secret to
 requester and gating only auto-approve tokens were rejected; a requestable token whose secret is issued after
 approval is an open follow-up. Consequence: the first sentence of *Consequences* holds with this exception — that
 change has no request, it is refused. Details: plan M21 amendment 2026-12-09 b.
+
+## Amendment 2026-12-15 (PDK-1291) — outcome unknown
+
+Decision 4 gains the audit code `change_request.outcome_unknown`: an approved request whose change committed in the
+first transaction of an operation with an identity-provider step, and whose outcome the server could not record,
+ends `failed` with `result_code` `outcome_unknown` and records this code once (actor: system). It joins the security
+preset of notifications like `change_request.requested`. Details: plan M21, amendment 2026-12-15 a.

@@ -58,6 +58,11 @@ type directory struct {
 	ensures int
 	// memberFail makes AddMember fail.
 	memberFail error
+	// afterMember runs after a successful AddMember, outside the lock: a crash or a concurrent change between the two
+	// transactions of RunExternal (PDK-1291).
+	afterMember func()
+	// upstream are the upstream groups the organization may import.
+	upstream []ports.IdentityGroup
 }
 
 func newDirectory() *directory {
@@ -185,12 +190,17 @@ func (d *directory) DeleteGroup(_ context.Context, pk string) error {
 }
 func (d *directory) AddMember(_ context.Context, g, u string) error {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.memberFail != nil {
+		d.mu.Unlock()
 		return d.memberFail
 	}
 	if !slices.Contains(d.members[g], u) {
 		d.members[g] = append(d.members[g], u)
+	}
+	after := d.afterMember
+	d.mu.Unlock()
+	if after != nil {
+		after()
 	}
 	return nil
 }
@@ -221,7 +231,9 @@ func (d *directory) DeviceLoginGroups(_ context.Context, slug string) (map[strin
 	return out, nil
 }
 func (d *directory) UpstreamGroups(context.Context, string) ([]ports.IdentityGroup, error) {
-	return nil, nil
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.upstream), nil
 }
 
 // syncHarness runs the identity sync with the worker's database role, as the worker does.

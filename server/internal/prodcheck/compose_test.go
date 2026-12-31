@@ -745,7 +745,7 @@ func TestPortalBlueprintBindsMFAOnTheDefaultFlow(t *testing.T) {
 	}
 	dev := read(filepath.Join("dev", "paddock-dev.yaml"))
 	for _, stage := range []string{"paddock-default-login-mfa", "paddock-default-login-mfa-enrol"} {
-		target := "[slug, default-authentication-flow]]], [stage, !Find [authentik_stages_authenticator_validate.authenticatorvalidatestage, [name, " + stage + "]]]]"
+		target := "[slug, default-authentication-flow]]], [flowstagebinding__stage, !Find [authentik_stages_authenticator_validate.authenticatorvalidatestage, [name, " + stage + "]]]]"
 		if e := blueprintEntries(dev, "authentik_policies.policybinding", "policy: !KeyOf skip-mfa\n", target); len(e) != 1 {
 			t.Errorf("paddock-dev.yaml skips %s of default-authentication-flow %d times, want once", stage, len(e))
 		}
@@ -897,7 +897,7 @@ func TestDevBlueprintSkipsPortalLoginMFA(t *testing.T) {
 	dev := string(b)
 	for _, stage := range []string{"paddock-admin-login-mfa", "paddock-admin-login-mfa-enrol", "paddock-admin-login-webauthn",
 		"paddock-admin-login-webauthn-enrol", "paddock-admin-login-webauthn-confirm"} {
-		target := "[slug, paddock-admin-login]]], [stage, !Find [authentik_stages_authenticator_validate.authenticatorvalidatestage, [name, " + stage + "]]]]"
+		target := "[slug, paddock-admin-login]]], [flowstagebinding__stage, !Find [authentik_stages_authenticator_validate.authenticatorvalidatestage, [name, " + stage + "]]]]"
 		i := strings.Index(dev, target)
 		if i < 0 {
 			t.Errorf("the development blueprint binds no policy to paddock-admin-login's stage %s", stage)

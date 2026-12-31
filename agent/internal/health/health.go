@@ -52,6 +52,9 @@ type Report struct {
 	// Software is the status of the software section after the last pass that ran it (plan M13a decision 27); nil
 	// before. The check-in sends its items only when they changed or once a day (agent.checkinRequest).
 	Software *protocol.SoftwareHealth `json:"software,omitempty"`
+	// Network are the public keys of the device's WireGuard profiles (plan M22 decision 32). Only the check-in sets
+	// it, when the keys changed, until a check-in with them succeeded, and once a day (agent.networkCheckin).
+	Network *protocol.NetworkHealth `json:"network,omitempty"`
 }
 
 // State is the current health, shared between the run loop (writer) and the socket server (reader).

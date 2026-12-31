@@ -12,6 +12,33 @@ import (
 	"github.com/google/uuid"
 )
 
+const abandonOrganizationProvisioning = `-- name: AbandonOrganizationProvisioning :one
+UPDATE organization o SET status = 'provisioning_failed', idp_ensured_at = NULL, updated_at = now()
+FROM organization prev
+WHERE o.id = $1 AND prev.id = o.id AND o.status = 'provisioning'
+  AND o.updated_at < now() - make_interval(secs => $2::float8)
+RETURNING o.id, o.slug, floor(extract(epoch FROM now() - prev.updated_at))::bigint AS age_seconds
+`
+
+type AbandonOrganizationProvisioningParams struct {
+	ID           uuid.UUID
+	StaleSeconds float64
+}
+
+type AbandonOrganizationProvisioningRow struct {
+	ID         uuid.UUID
+	Slug       string
+	AgeSeconds int64
+}
+
+// prev is the row before the update (the caller holds its lock), for the age of the abandoned provisioning.
+func (q *Queries) AbandonOrganizationProvisioning(ctx context.Context, arg AbandonOrganizationProvisioningParams) (AbandonOrganizationProvisioningRow, error) {
+	row := q.db.QueryRow(ctx, abandonOrganizationProvisioning, arg.ID, arg.StaleSeconds)
+	var i AbandonOrganizationProvisioningRow
+	err := row.Scan(&i.ID, &i.Slug, &i.AgeSeconds)
+	return i, err
+}
+
 const advanceOrganizationOffboardingStep = `-- name: AdvanceOrganizationOffboardingStep :one
 UPDATE organization SET offboarding_step = $1, offboarding_error_code = NULL, updated_at = now()
 WHERE id = $2 AND status = 'deleting' AND offboarding_step = $3
@@ -920,6 +947,37 @@ func (q *Queries) ListOrganizationsClaimingDomains(ctx context.Context, arg List
 	return items, nil
 }
 
+const listStaleProvisioningOrganizations = `-- name: ListStaleProvisioningOrganizations :many
+SELECT id FROM organization
+WHERE status = 'provisioning' AND updated_at < now() - make_interval(secs => $1::float8)
+ORDER BY updated_at, id
+`
+
+// Abandoned provisioning (PDK-1340): a create whose process stopped between its transactions leaves the organization in
+// status provisioning. The worker's sweep lists those older than its bound and moves each to provisioning_failed under
+// the row lock; the status guard makes a second replica's or a late create's transition win only once.
+// The age is measured with the database's clock, the one that wrote updated_at: a worker host whose clock runs ahead
+// must not abandon a create that is still running.
+func (q *Queries) ListStaleProvisioningOrganizations(ctx context.Context, staleSeconds float64) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listStaleProvisioningOrganizations, staleSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockOrganization = `-- name: LockOrganization :one
 SELECT id, slug, name, status, created_at, updated_at, domains, deletion_requested_at, deletion_requested_by, deletion_reason, delete_after, offboarding_step, offboarding_error_code, deleted_at, idp_ensured_at, idp_ensure_revision, deletion_uninstalls_issued, deletion_uninstalls_skipped, deleting_committed_at, offboarding_wait_vxids, offboarding_wait_taken_at, recovery_exports, recovery_exports_since, offboarding_counts, audit_retirement_requested_at, audit_final_verified_at, audit_final_outcome, offboarding_db_order, offboarding_cursor, offboarding_failures_recorded, deletion_uninstalls_issued_at, deletion_issue_cursor FROM organization WHERE id = $1 FOR NO KEY UPDATE
 `
@@ -1192,6 +1250,36 @@ func (q *Queries) SaveOrganizationOffboardingDatabaseBatch(ctx context.Context, 
 	return err
 }
 
+const saveOrganizationOffboardingFleetPage = `-- name: SaveOrganizationOffboardingFleetPage :exec
+UPDATE organization
+SET offboarding_error_code = NULL,
+    offboarding_counts = offboarding_counts || jsonb_build_object(
+      'fleet', coalesce((offboarding_counts ->> 'fleet')::bigint, 0) + $1::bigint,
+      'fleet.refs_invalid', coalesce((offboarding_counts ->> 'fleet.refs_invalid')::bigint, 0) + $2::bigint),
+    offboarding_cursor = $3::text
+WHERE id = $4 AND status = 'deleting' AND offboarding_step = 'fleet'
+`
+
+type SaveOrganizationOffboardingFleetPageParams struct {
+	Hosts       int64
+	RefsInvalid int64
+	Cursor      string
+	ID          uuid.UUID
+}
+
+// One finished page of the step fleet: the hosts it deleted, the references it skipped because they name no Fleet host
+// and the position after the page, in one statement, so a retried page never counts a host twice (plan M17 amendment
+// 2026-12-15 ac).
+func (q *Queries) SaveOrganizationOffboardingFleetPage(ctx context.Context, arg SaveOrganizationOffboardingFleetPageParams) error {
+	_, err := q.db.Exec(ctx, saveOrganizationOffboardingFleetPage,
+		arg.Hosts,
+		arg.RefsInvalid,
+		arg.Cursor,
+		arg.ID,
+	)
+	return err
+}
+
 const saveOrganizationOffboardingProgress = `-- name: SaveOrganizationOffboardingProgress :exec
 UPDATE organization
 SET offboarding_error_code = NULL,
@@ -1345,6 +1433,29 @@ func (q *Queries) StartOrganizationDeletion(ctx context.Context, arg StartOrgani
 		&i.DeletionIssueCursor,
 	)
 	return i, err
+}
+
+const storeOrganizationOffboardingErrorCode = `-- name: StoreOrganizationOffboardingErrorCode :execrows
+UPDATE organization SET offboarding_error_code = $1, updated_at = now()
+WHERE id = $2 AND status = 'deleting' AND offboarding_step = $3
+  AND offboarding_error_code IS DISTINCT FROM $1::text
+`
+
+type StoreOrganizationOffboardingErrorCodeParams struct {
+	ErrorCode *string
+	ID        uuid.UUID
+	Step      *string
+}
+
+// A failed attempt that removed nothing: stores the error code only when the stored one differs, read at failure time
+// (a saved page or batch of this attempt may have cleared it), so a repeated failure stays visible and an unchanged
+// one writes nothing.
+func (q *Queries) StoreOrganizationOffboardingErrorCode(ctx context.Context, arg StoreOrganizationOffboardingErrorCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, storeOrganizationOffboardingErrorCode, arg.ErrorCode, arg.ID, arg.Step)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const tombstoneOrganization = `-- name: TombstoneOrganization :one

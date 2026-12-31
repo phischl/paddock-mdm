@@ -79,7 +79,7 @@ mkrepo() {
   local dir="$work/repo-$1"
   mkdir -p "$dir/deploy"
   cp "$repo/Makefile" "$dir/"
-  cp -r "$repo/deploy/compose" "$dir/deploy/compose"
+  cp -R "$repo/deploy/compose" "$dir/deploy/compose"
   rm -rf "$dir/deploy/compose/.env" "$dir/deploy/compose/.secrets"
   printf '%s' "$dir"
 }

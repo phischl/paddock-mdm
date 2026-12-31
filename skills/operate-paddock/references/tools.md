@@ -56,13 +56,16 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | --- | --- | --- | --- |
 | `createDeviceGroup` | write | no | POST /api/v1/device-groups |
 | `deleteDeviceGroup` | write | yes | While a configuration rollout is open, a group that scopes one of its staged items or is its canary group is refused with 409 rollout_conflict; the items of a deleted group are removed from every device at once (plan M11 amendment R6.13). |
+| `deleteDeviceGroupDesktopPolicy` | write | yes | Removes the group's desktop policy: its devices follow the organization's settings and their other groups again. |
 | `deleteDeviceGroupMaintenanceWindow` | write | yes | Removes the group's window: its devices apply their software policy at the next pass unless another group of theirs has a window. |
 | `deleteDeviceGroupRebootPolicy` | write | yes | Removes the group's reboot policy: its devices follow the organization's settings again. |
 | `getDeviceGroup` | read | no | GET /api/v1/device-groups/{id} |
+| `getDeviceGroupDesktopPolicy` | read | no | The group's desktop policy override (ADR 0062). |
 | `getDeviceGroupMaintenanceWindow` | read | no | GET /api/v1/device-groups/{id}/maintenance-window |
 | `getDeviceGroupRebootPolicy` | read | no | The group's reboot policy override (ADR 0058). |
 | `listDeviceGroupDevices` | read | no | The members of a device group. |
 | `listDeviceGroups` | read | no | GET /api/v1/device-groups |
+| `setDeviceGroupDesktopPolicy` | write | no | Sets or replaces the group's desktop policy (ADR 0062, plan M22 decision 37). |
 | `setDeviceGroupMaintenanceWindow` | write | no | Sets or replaces the group's maintenance window (plan M13c decision 4): the group's devices install and remove the software of their policy only inside the union of the windows of their groups; urgent assignments, the users' own self-service operations and source files do not wait. |
 | `setDeviceGroupRebootPolicy` | write | no | Sets or replaces the group's reboot policy (ADR 0058 decision 1). |
 | `updateDeviceGroup` | write | no | While a configuration rollout is open, renaming a group that scopes one of its staged items or is its canary group is refused with 409 rollout_conflict (plan M11 amendment R6.13). |
@@ -79,7 +82,7 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `getDeviceLocalAdmin` | read | no | The managed local administrator of the device (plan M4a decision 17): the active and a pending password generation (stored by the server, not yet confirmed by the device), the last rotation and the last failed one. |
 | `getDeviceUpdates` | read | no | The update state of the device (plan M5b decision 12): its last security and regular update runs, whether a reboot is pending, the holds that apply to it and the packages held with different versions (the smallest version wins). |
 | `getDiagnostics` | read | no | One diagnostics bundle; org_auditor: 403. |
-| `handOverDevice` | write | no | Hands an active device over to other people in one audited action: the owners are replaced by new_owner_ids (0 to 10 users), with move_login_assignments (default true) the previous owners' direct login assignments are removed and the new owners' added (group assignments stay; the directory group follows as for the login assignment), and with rotate_local_admin (default true) a rotate_admin_password command is issued. |
+| `handOverDevice` | write | no | Hands an active device over to other people in one audited action: the owners are replaced by new_owner_ids (0 to 10 users), with move_login_assignments (default true) the previous owners' direct login assignments are removed and the new owners' added (group assignments stay; the directory group follows as for the login assignment), and with rotate_local_admin (default true) a rotate_admin_password command is issued; with rotate_vpn_keys (default true) every WireGuard profile of the device needs a new key, and its old keys leave the gateways' lists at once. |
 | `listAttention` | read | no | The conditions that need an administrator, one row per open condition of a device (plan M5b decision 11): staleness warning and critical (the organization's thresholds), presumed lost, quarantined (clone suspected), disk encryption not compliant, agent not the current release, the latest login or sudo configuration failed, a Lock or Destroy waiting, or expired within the last 30 days, an agent release whose rollback failed and is still pending on the device (ADR 0024), a device clock more than 60 s off the server's, measured at check-in and cleared once it is back within 30 s (clock_drift, plan M8b decision 15), a hole in a device's event numbering still open after two further check-ins (event_gap, plan M8b decision 23). |
 | `listAttentionDevices` | read | no | The attention list grouped by device: one item per device with an open condition, its conditions most severe first. |
 | `listConfigStatus` | read | no | The fleet view of the apply status (plan M11 decision 14): one item per resource ID with the number of active devices per status and when a device last reported it failed. |
@@ -144,14 +147,21 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 
 | Tool | Class | Destructive | Summary |
 | --- | --- | --- | --- |
-| `createManagedFile` | write | no | A file on a sensitive path needs org_admin (403 forbidden) and a step-up (403 step_up_required); a denied path is 422 path_not_allowed (see ManagedFileCreate.path). |
+| `createManagedFile` | write | no | A file on a sensitive path, with triggers or with base64 content needs org_admin (403 forbidden) and a step-up (403 step_up_required); a denied path is 422 path_not_allowed (see ManagedFileCreate.path); invalid base64 content, triggers or CA certificates are 422 invalid_request; a 33rd file with base64 content in the organization, or one that brings the organization's base64 files above 4 MiB decoded in total, is 409 limit_reached. |
 | `createManagedUnit` | write | no | POST /api/v1/managed-units |
 | `deleteManagedFile` | write | yes | DELETE /api/v1/managed-files/{id} |
 | `deleteManagedUnit` | write | yes | DELETE /api/v1/managed-units/{id} |
 | `getManagedFile` | read | no | GET /api/v1/managed-files/{id} |
 | `getManagedUnit` | read | no | GET /api/v1/managed-units/{id} |
+| `getNetworkCACertificate` | read | no | GET /api/v1/network/ca-certificates/{id} |
+| `getNetworkWiFiProfile` | read | no | GET /api/v1/network/wifi-profiles/{id} |
+| `getNetworkWireGuardProfile` | read | no | GET /api/v1/network/wireguard-profiles/{id} |
 | `listManagedFiles` | read | no | GET /api/v1/managed-files |
 | `listManagedUnits` | read | no | GET /api/v1/managed-units |
+| `listNetworkCACertificates` | read | no | CA certificates the devices of the organization or of a device group trust and EAP profiles name (plan M22 decisions 25 and 26). |
+| `listNetworkWiFiProfiles` | read | no | Wi-Fi profiles of the organization or of a device group; a passphrase is a configuration secret named by ID (plan M22 decisions 25 and 26). |
+| `listNetworkWireGuardPeers` | read | no | Every peer row of the profile (plan M22 decision 52): the device, its tunnel address, its public key (null while awaited), its key epoch and the administrator's revocation. |
+| `listNetworkWireGuardProfiles` | read | no | WireGuard profiles; the name is unique in the organization and a device gets every profile whose audience contains it (plan M22 decisions 25 and 26). |
 | `updateManagedFile` | write | no | The scope (device_group_id) cannot be changed. |
 | `updateManagedUnit` | write | no | The scope (device_group_id) cannot be changed. |
 
@@ -242,7 +252,9 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | Tool | Class | Destructive | Summary |
 | --- | --- | --- | --- |
 | `getBaselineSettings` | read | no | Whether the organization uses the compliance baseline and the checks that do not apply to it, with their reasons (plan M21 decisions 6 and 7). |
+| `getConfigSecret` | read | no | A configuration secret without its value. |
 | `getDMSSettings` | read | no | The dead man's switch; off with the defaults until changed. |
+| `getDesktopSettings` | read | no | The organization's GNOME desktop policy (ADR 0062); switched off with every restriction off (and lock_on_suspend on) until changed. |
 | `getLoginSettings` | read | no | GET /api/v1/settings/login |
 | `getManagedFileSettings` | read | no | The operator roots of the managed files (ADR 0034 amendment 2026-10-16); empty until changed. |
 | `getPatchSlaSettings` | read | no | The patch SLA (plan M13c decision 17): days a vulnerability with a fixed version may stay open per severity, 0 = no SLA; the defaults 7/30/90/0 until changed. |
@@ -251,8 +263,10 @@ The tools `paddockctl mcp` can offer, generated from the admin API contract. A s
 | `getRolloutSettings` | read | no | The settings of staged configuration rollouts (plan M11 decision 24); the defaults (rollouts off) until changed. |
 | `getUpdateSettings` | read | no | The update settings (plan M5b decisions 1 and 9); the defaults until changed. |
 | `getWatchedUnits` | read | no | The third-party systemd services of the presence policy: the agents report when one of them stops. |
+| `listConfigSecrets` | read | no | The organization's configuration secrets (plan M22 decision 20, ADR 0063 decision 2): Wi-Fi passphrases and VPN preshared keys that configurations name by ID. |
 | `updateBaselineSettings` | write | no | Replaces the selection: enabled and the exceptions, each a check_key of the baseline catalog with a reason of 2 to 500 characters (listed once). |
 | `updateDMSSettings` | write | no | Replaces the dead man's switch settings (plan M4c decision 15): period_days 7–365 (the portal warns below 30), distinct warn_days below the period. |
+| `updateDesktopSettings` | write | no | Replaces the organization's GNOME desktop policy (ADR 0062): screen lock after idle time, lock on suspend, hidden lock-screen notifications, no automount of removable media, read-only removable media, no location services, no telemetry reports and a hidden user list on the login screen. |
 | `updateLoginSettings` | write | no | Replaces the login settings; every device is recompiled. |
 | `updatePatchSlaSettings` | write | no | Replaces the patch SLA: critical_days, high_days, medium_days and low_days, each 0 to 365 (0 = the severity has no SLA). |
 | `updatePrivacySettings` | write | no | Replaces the privacy settings: retired_inventory_days (1–365; the inventory of a retired device, in Paddock and in Fleet, is deleted that many days after retirement), audit_search_recorded (searches of the audit log are recorded as audit.searched, once per administrator, hour and set of filters) and inventory_view_recorded (views of a device's software and vulnerabilities are recorded as device.inventory_viewed, once per administrator, device and day). |
@@ -345,14 +359,22 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `createBackupRestorePlan` | platform | Approves a restore plan, which the host executes within 24 hours with ./paddock restore --plan <id> (host_command). |
 | `createBackupTarget` | platform | Adds a target. |
 | `createChangeRequest` | approvals | Stores an operation that four-eyes approval refused (409 approval_required) for a second administrator's approval: operation is the operation ID of the admin API, path_params its path parameters, body its request body, decoded strictly with the operation's own request type. |
+| `createConfigSecret` | settings | Stores a configuration secret at version 1. |
 | `createDeletedOrganizationAuditExport` | platform | Requests the signed evidence package of a deleted organization for its auditors, with the body, checks and answers of POST /api/v1/audit/exports; the package verifies offline with paddockctl audit verify-export. |
 | `createIpAllowlistEntry` | platform | Adds a range. |
+| `createNetworkCACertificate` | managed-config | Defines the profile; its devices receive it with their next bundle. |
+| `createNetworkWiFiProfile` | managed-config | Defines the profile; its devices receive it with their next bundle. |
+| `createNetworkWireGuardProfile` | managed-config | Defines the profile; its devices receive it with their next bundle. |
 | `createNotificationDestination` | notifications | Creates a destination. |
 | `createPlatformNotificationDestination` | platform | Creates a destination. |
 | `createSoftwareSource` | software | Adds a package source with its signing key: an APT repository (kind apt, the default) or a Flatpak remote (kind flatpak: exactly one URI, the remote's URL, and no suites, components or architectures, else 400 invalid_request; the signing key is the remote's GPG key). |
 | `createUserEnrolmentLink` | users | A one-time sign-in setup link for the user (ADR 0053 decision 1), valid 24 hours: the account sets up a passkey if it has none, and a password only if Paddock created the account and it has none. |
 | `deleteBackupTarget` | platform | Deletes the target; the backup sets already on it stay. |
+| `deleteConfigSecret` | settings | Deletes a configuration secret and the values sealed from it. |
 | `deleteIpAllowlistEntry` | platform | Removes the entry. |
+| `deleteNetworkCACertificate` | managed-config | Deletes the CA certificate; its devices remove it with their next bundle. |
+| `deleteNetworkWiFiProfile` | managed-config | Deletes the profile; its devices remove it with their next bundle. |
+| `deleteNetworkWireGuardProfile` | managed-config | Deletes the profile; its devices remove it with their next bundle. |
 | `deleteNotificationDestination` | notifications | Deletes the destination with its delivery state and history. |
 | `deleteOrganization` | platform | Starts the deletion of the organization (ADR 0052): it stays active and usable until deletion.delete_after, then the worker deletes its data and leaves a tombstone in status deleted. |
 | `deletePlatformNotificationDestination` | platform | Deletes the destination with its delivery state and history. |
@@ -376,13 +398,19 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `importAgentRelease` | platform | Imports the version from the configured release source (ADR 0043): the version must be newer than the newest published release, every file is verified with the release public key before anything is stored, and the release is published without a rollout; paddock-revoke is never imported. |
 | `lockDevice` | revocation | POST /api/v1/devices/{id}/lock |
 | `putBackupSchedule` | platform | Replaces the schedule; every field is required and checked against its range (400 invalid_request naming the field). |
+| `reinstateDeviceVPN` | devices | Reinstates the device's VPN access once for every WireGuard profile (plan M22 decision 98): the finished Lock and Destroy requests that block it (rejected, failed, expired, a confirmed Lock) are cleared by their IDs, and every peer of the device that is not revoked needs a new key of the next epoch. |
+| `reinstateNetworkWireGuardPeer` | managed-config | Ends an administrator's revocation of the peer (plan M22 decisions 54 and 98): the key epoch is raised and the old key stays retired, so the device returns only with a new key. |
 | `rejectRevocationRequest` | revocation | POST /api/v1/revocation-requests/{id}/reject |
+| `replaceConfigSecretValue` | settings | Replaces the value of a configuration secret; its version rises by one and every device that carries the secret gets it sealed anew with its next bundle. |
 | `replayNotificationDestination` | notifications | Asks the notifier to send the destination's stored batches and checkpoints again from from_forward_seq on, with their original delivery IDs and forward sequence numbers, before it continues at the cursor; the receiver sees the same numbers again and must deduplicate. |
 | `replayPlatformNotificationDestination` | platform | Asks the notifier to send the destination's stored batches and checkpoints again from from_forward_seq on, with their original delivery IDs and forward sequence numbers, before it continues at the cursor; the receiver sees the same numbers again and must deduplicate. |
 | `requestBackupRun` | platform | Backs up now: one run in state requested per kind (kinds absent, null or empty: every kind), which the backup role runs in its next round. |
 | `resolveNotificationPseudonym` | notifications | Asks which user name a pseudonym (u_ and 24 hexadecimal characters) of the organization's notifications stands for. |
 | `revealDeviceLocalAdmin` | devices | Returns the active password and a pending one; confirm_hostname must equal the device's hostname. |
 | `revealDeviceRecoveryKey` | devices | Returns the newest stored recovery key of the device; confirm_hostname must equal the device's hostname. |
+| `revokeNetworkWireGuardPeer` | managed-config | Takes the device out of the profile's list for the gateway (plan M22 decision 54): its key is retired; it returns only by reinstate, with a new key. |
+| `rotateNetworkWireGuardPeerKey` | managed-config | Asks the device for a new key of the next epoch (plan M22 decision 54). |
+| `rotateNetworkWireGuardProfileKeys` | managed-config | Asks every device of the profile whose peer is not revoked for a new key (plan M22 decision 54); the gateway keeps each old key until its new one arrives. |
 | `rotateNotificationDestinationSecret` | notifications | Replaces the signing secret of a webhook destination and returns the new one once; deliveries are signed with it from the notifier's next round. |
 | `rotatePlatformNotificationDestinationSecret` | platform | Replaces the signing secret of a webhook destination and returns the new one once; deliveries are signed with it from the notifier's next round. |
 | `rotateSoftwareRepositoryCredential` | software | Replaces the repository's read credential (HTTP basic authentication, user paddock) with a new random secret and returns it once; it is never shown again and never recorded. |
@@ -396,6 +424,9 @@ These operations need a step-up, which an MCP session never satisfies. They are 
 | `updateIpAllowlistEntry` | platform | Changes the range and/or the label (at least one). |
 | `updateManagedFileSettings` | settings | Replaces the operator roots: directories of the form /etc/<name>/, /usr/local/etc/<name>/ or /opt/<name>/ (trailing slash), outside the denied and sensitive paths and the never-operator directories (422 path_not_allowed naming the root), at most 50. |
 | `updateMcpSettings` | mcp | Replaces the MCP policy of the organization. |
+| `updateNetworkCACertificate` | managed-config | Replaces every field of the profile with the rules of the create. |
+| `updateNetworkWiFiProfile` | managed-config | Replaces every field of the profile with the rules of the create; a name that a WireGuard profile of the organization uses is 409 name_taken. |
+| `updateNetworkWireGuardProfile` | managed-config | Replaces every field of the profile with the rules of the create. |
 | `updateNotificationDestination` | notifications | Replaces every setting except the type (400 invalid_request when it differs) and the signing secret. |
 | `updatePlatformMcpSettings` | mcp | Replaces the MCP policy of the platform (platform administrators' MCP sessions). |
 | `updatePlatformNotificationDestination` | platform | Replaces every setting except the type (400 invalid_request when it differs) and the signing secret. |
@@ -416,6 +447,7 @@ Revoking API tokens, the MCP settings and opt-in, uploads and downloads that are
 | `enforceDevice` | devices | Ends the report-only mode of an adopted device (plan M11 decision 42): its next bundle quarantines foreign sudoers files, removes unexpected members of privileged groups (never the last administrator), installs the login component and applies every managed resource. |
 | `exportAccessReview` | overview | The access review as a download: format json (the same object as the view) or csv (one file for every section, told apart by the section column; cells that a spreadsheet could run as a formula carry a leading apostrophe). |
 | `exportComplianceSnapshots` | overview | The snapshots of the days from to to (inclusive, at most 400 days; a longer range is 422 invalid_request, a range that ends before it starts 400 invalid_request) as a download: format json (an object with from, to and the snapshots as the single-day view returns them) or csv (a header and one line per stored day with the day, taken_at, metrics_sha256, sealed_event_id and the headline numbers). |
+| `exportNetworkWireGuardPeers` | managed-config | The list of the peers the gateway lets in, in WireGuard configuration syntax: a header line, then one [Peer] block per peer sorted by address (a comment with hostname and device ID, PublicKey, AllowedIPs = <address>/32), blocks separated by one empty line. |
 | `exportPatchCompliance` | overview | The patch compliance report as a download, with every device (no cap): format json (the report object) or csv (one file for every section, told apart by the section column: summary, severity, group, one breach row per breached finding, catalog; cells that a spreadsheet could run as a formula carry a leading apostrophe). |
 | `exportPlatformAccessReview` | platform | The access review as a download: format json (the same object as the view) or csv (one file for every section, told apart by the section column; cells that a spreadsheet could run as a formula carry a leading apostrophe). |
 | `feedAuditEvents` | audit | Commit-ordered cursor feed of the organization's audit events for a SIEM pull (ADR 0031): repeat with after = next_after to read every event exactly once. |

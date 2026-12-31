@@ -165,13 +165,22 @@ func TestWatchRefusesInvalidUnits(t *testing.T) {
 	}
 }
 
+// TestWatchAcceptsCriticalUnits (plan M22 decision 72, architect revision): watching the display manager or the message
+// bus stays valid; only managed units refuse them.
+func TestWatchAcceptsCriticalUnits(t *testing.T) {
+	sys, w, _ := watchFixture(t)
+	sys.Units["display-manager.service"] = &fakesys.Unit{State: "enabled", Active: true}
+	sys.Units["dbus.service"] = &fakesys.Unit{State: "static", Active: true}
+	applyWatch(t, w, watchResource(t, "display-manager.service", "dbus.service"))
+}
+
 // TestWatchQueryFailure: a systemd query that fails (here a bus error) is an error, never a missing unit, and keeps the
 // unit's previous state: no event while it fails, no second event for a stop reported before it.
 func TestWatchQueryFailure(t *testing.T) {
 	ctx := context.Background()
 	sys, w, events := watchFixture(t)
 	r := watchResource(t, "wazuh-agent.service")
-	sys.FailCmd = "systemctl show -p LoadState -p ActiveState -p SubState -- wazuh-agent.service"
+	sys.FailCmd = "systemctl show --timestamp=unix -p LoadState -p ActiveState -p SubState -p InvocationID -p NRestarts -p InactiveEnterTimestamp -p ActiveEnterTimestamp -p MainPID -p ExecStart -- wazuh-agent.service"
 	if _, err := w.Plan(ctx, r); err == nil {
 		t.Fatal("plan succeeded while systemd fails")
 	}
@@ -185,7 +194,7 @@ func TestWatchQueryFailure(t *testing.T) {
 	sys.FailCmd = ""
 	sys.Units["wazuh-agent.service"].Active = false
 	applyWatch(t, w, r)
-	sys.FailCmd = "systemctl show -p LoadState -p ActiveState -p SubState -- wazuh-agent.service"
+	sys.FailCmd = "systemctl show --timestamp=unix -p LoadState -p ActiveState -p SubState -p InvocationID -p NRestarts -p InactiveEnterTimestamp -p ActiveEnterTimestamp -p MainPID -p ExecStart -- wazuh-agent.service"
 	w.Apply(ctx, r)
 	sys.FailCmd = ""
 	applyWatch(t, w, r)
@@ -290,7 +299,7 @@ func TestWatchPlanSkipsFailingUnit(t *testing.T) {
 	ctx := context.Background()
 	sys, w, events := watchFixture(t)
 	r := watchResource(t, "falcon-sensor.service", "wazuh-agent.service")
-	sys.FailCmd = "systemctl show -p LoadState -p ActiveState -p SubState -- falcon-sensor.service"
+	sys.FailCmd = "systemctl show --timestamp=unix -p LoadState -p ActiveState -p SubState -p InvocationID -p NRestarts -p InactiveEnterTimestamp -p ActiveEnterTimestamp -p MainPID -p ExecStart -- falcon-sensor.service"
 	sys.Units["wazuh-agent.service"].Active = false
 	if plan, err := w.Plan(ctx, r); err != nil || !slices.Equal(plan, []string{"report wazuh-agent.service inactive"}) {
 		t.Fatalf("plan %v (%v)", plan, err)

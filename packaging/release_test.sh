@@ -46,7 +46,7 @@ done
 
 for v in 0.1.0 0.1.0-alpha.1; do
   check "images of $v" "$(value RELEASE_IMAGES RELEASE_VERSION="$v")" \
-    "server=ghcr.io/phischl/paddock-server:$v compiler=ghcr.io/phischl/paddock-compiler:$v pgbackrest=ghcr.io/phischl/paddock-pgbackrest:$v"
+    "server=ghcr.io/phischl/paddock-server:$v compiler=ghcr.io/phischl/paddock-compiler:$v pgbackrest=ghcr.io/phischl/paddock-pgbackrest:$v pgupgrade=ghcr.io/phischl/paddock-pg-upgrade:$v"
 done
 
 # Tags (plan M7b decisions 4-5): a pre-release only its version; a plain x.y.z also <major>.<minor> and latest only as
@@ -74,19 +74,19 @@ if make -s -C "$root" --no-print-directory release-check RELEASE_VERSION=edge-20
 else got=1; fi
 check "release-check rejects an edge version on the stable channel" "$got" 1
 
-# The printed buildx commands: three multi-platform images, every label of decision 6, never latest for a pre-release.
+# The printed buildx commands: four multi-platform images, every label of decision 6, never latest for a pre-release.
 dry_dir="$(mktemp -d)"
 recipe="$(make -s -C "$root" --no-print-directory release-images RELEASE_VERSION=0.1.0-alpha.1 DRY_RUN=1 \
   RELEASE_DIR="$dry_dir")"
-check "release-images builds three images" \
-  "$(grep -c 'docker buildx build --platform linux/amd64,linux/arm64 --push' <<<"$recipe")" 3
+check "release-images builds four images" \
+  "$(grep -c 'docker buildx build --platform linux/amd64,linux/arm64 --push' <<<"$recipe")" 4
 if grep -q latest <<<"$recipe"; then got=1; else got=0; fi
 check "release-images never tags a pre-release latest" "$got" 0
 for label in source url documentation title description version revision created licenses vendor; do
   check "label org.opencontainers.image.$label on every image" \
-    "$(grep -c "org.opencontainers.image.$label=" <<<"$recipe")" 3
+    "$(grep -c "org.opencontainers.image.$label=" <<<"$recipe")" 4
 done
-check "label io.paddock.channel on every image" "$(grep -c 'io.paddock.channel=stable' <<<"$recipe")" 3
+check "label io.paddock.channel on every image" "$(grep -c 'io.paddock.channel=stable' <<<"$recipe")" 4
 
 # PDK-1144: the module cache downloaded in the release run is the named context of the images built from the compose
 # Dockerfile (server, compiler), not of pgBackRest; without it no command has a build context.
@@ -96,16 +96,60 @@ for image in paddock-server paddock-compiler; do
   check "release-images gives $image the module cache context" \
     "$(grep -c -- "--build-context gomodcache=/x .* -t ghcr.io/phischl/$image:" <<<"$cached")" 1
 done
-check "release-images gives pgbackrest no module cache context" \
-  "$(grep -- '-t ghcr.io/phischl/paddock-pgbackrest:' <<<"$cached" | grep -c -- '--build-context')" 0
+for image in paddock-pgbackrest paddock-pg-upgrade; do
+  check "release-images gives $image no module cache context" \
+    "$(grep -- "-t ghcr.io/phischl/$image:" <<<"$cached" | grep -c -- '--build-context')" 0
+done
+check "release-images builds paddock-pg-upgrade from the pinned PostgreSQL with the old major's package and both minor bounds" \
+  "$(grep -- '-t ghcr.io/phischl/paddock-pg-upgrade:' <<<"$recipe" | grep -- '--build-arg POSTGRES_IMAGE=postgres:' |
+    grep -- '--build-arg AUTHENTIK_POSTGRES_IMAGE=postgres:' | grep -- '--build-arg PG_UPGRADE_OLD_PACKAGE=' |
+    grep -c -- '--build-arg PG_UPGRADE_FROM_MINOR=[0-9]')" 1
 check "release-images passes the context unquoted" "$(grep -c "'gomodcache" <<<"$cached")" 0
-check "release-images without the module cache has no build context" "$(grep -c -- '--build-context' <<<"$recipe")" 0
+# The words are asserted one by one: a single word "--build-context gomodcache=/x" would pass a substring match.
+server_words="$(grep -- '-t ghcr.io/phischl/paddock-server:' <<<"$cached" | tr ' ' '\n')"
+check "release-images passes --build-context as a word of its own" "$(grep -cx -- '--build-context' <<<"$server_words")" 1
+check "release-images passes gomodcache=/x as a word of its own" "$(grep -cx -- 'gomodcache=/x' <<<"$server_words")" 1
+# PDK-1203: only the cache serves the modules of a release image, no network fallback.
+for image in paddock-server paddock-compiler; do
+  words="$(grep -- "-t ghcr.io/phischl/$image:" <<<"$cached" | tr ' ' '\n')"
+  check "release-images pins the GOPROXY of $image to the cache" \
+    "$(grep -cx -- 'GOPROXY=file:///gomodcache' <<<"$words")" 1
+  check "release-images gives $image no network proxy" "$(grep -c -- 'proxy.golang.org' <<<"$words")" 0
+done
+check "release-images passes no GOPROXY to the images without the cache" \
+  "$(grep -- "-t ghcr.io/phischl/paddock-pgbackrest:" <<<"$cached" | grep -c -- 'GOPROXY')" 0
+check "release-images without the module cache has no build context" \
+  "$(env -u PADDOCK_CI_GOMODCACHE make -s -C "$root" --no-print-directory release-images RELEASE_VERSION=0.1.0-alpha.1 \
+    DRY_RUN=1 RELEASE_DIR="$dry_dir" | grep -c -- '--build-context')" 0
+check "release-images without the module cache has no GOPROXY argument" "$(grep -c -- 'GOPROXY' <<<"$recipe")" 0
+check "the image build takes its GOPROXY from a build argument" \
+  "$(grep -c '^ARG GOPROXY=file:///gomodcache,https://proxy.golang.org,direct$' "$root/deploy/compose/Dockerfile")" 1
+
+# PDK-1203: the module-file guard of the release workflow sees an untracked go.sum and a changed go.mod, and the
+# checkout keeps no credentials.
+check "the release build checkout does not persist credentials" \
+  "$(grep -c 'persist-credentials: false # the' "$root/.github/workflows/release.yml")" 1
+guard="$(grep -F 'git status --porcelain' "$root/.github/workflows/release.yml" | head -1)"
+guard_repo="$(mktemp -d)"
+mkdir -p "$guard_repo/server" "$guard_repo/test/load"
+echo sum >"$guard_repo/go.work.sum"
+echo mod >"$guard_repo/server/go.mod"
+echo mod >"$guard_repo/test/load/go.mod"
+git -C "$guard_repo" init -q
+git -C "$guard_repo" add -A
+git -C "$guard_repo" -c user.name=t -c user.email=t@t commit -q -m init
+if (cd "$guard_repo" && bash -c "$guard" >/dev/null 2>&1); then got=0; else got=1; fi
+check "the module-file guard passes a clean checkout" "$got" 0
+echo sum >"$guard_repo/test/load/go.sum"
+if (cd "$guard_repo" && bash -c "$guard" >/dev/null 2>&1); then got=0; else got=1; fi
+check "the module-file guard fails on an untracked go.sum below test/load" "$got" 1
+rm -rf "$guard_repo"
 
 # The printed cosign commands: every index recursively, one attestation per image and platform, both blobs.
 echo sums >"$dry_dir/SHA256SUMS"
 signing="$(make -s -C "$root" --no-print-directory release-sign RELEASE_VERSION=0.1.0 DRY_RUN=1 RELEASE_DIR="$dry_dir")"
-check "release-sign signs three indexes recursively" "$(grep -c 'sign --yes --recursive' <<<"$signing")" 3
-check "release-sign attests six platform manifests" "$(grep -c 'attest --yes --type spdxjson' <<<"$signing")" 6
+check "release-sign signs four indexes recursively" "$(grep -c 'sign --yes --recursive' <<<"$signing")" 4
+check "release-sign attests eight platform manifests" "$(grep -c 'attest --yes --type spdxjson' <<<"$signing")" 8
 check "release-sign signs SHA256SUMS" \
   "$(grep -c 'sign-blob --yes --bundle /work/SHA256SUMS.sigstore.json /work/SHA256SUMS' <<<"$signing")" 1
 check "release-sign signs the bundle" \
@@ -141,7 +185,7 @@ make -s -C "$root" --no-print-directory release-debs RELEASE_VERSION=0.1.0-alpha
 check "release package names" "$(ls "$work/out" | LC_ALL=C sort | tr '\n' ' ')" \
   "paddock-agent_0.1.0-alpha.1_amd64-unsigned.deb paddock-revoke_0.1.0-alpha.1_amd64-unsigned.deb paddock-self-service_0.1.0-alpha.1_all-unsigned.deb paddock-supervisor_0.1.0-alpha.1_amd64-unsigned.deb "
 # shellcheck disable=SC2010 # the test asserts on the names as ls prints them
-if ls "$work/out" | grep -qv '^[A-Za-z0-9._+-]*$'; then got=1; else got=0; fi
+if grep -qv '^[A-Za-z0-9._+-]*$' < <(ls "$work/out"); then got=1; else got=0; fi
 check "release file names keep to [A-Za-z0-9._+-]" "$got" 0
 if make -s -C "$root" --no-print-directory release-names-check RELEASE_DIR="$work/out" >/dev/null 2>&1; then got=0; else got=1; fi
 check "release-names-check accepts the release files" "$got" 0
@@ -157,8 +201,8 @@ v=0.1.0-alpha.1
 rel="$work/rel/$v" signed="$work/signed" keys="$work/keys"
 mkdir -p "$rel" "$keys"
 (cd "$root/agent" && GOTOOLCHAIN=auto go build -o "$keys/minisign" aead.dev/minisign/cmd/minisign)
-printf 'throwaway passphrase\n' | "$keys/minisign" -G -p "$keys/release.pub" -s "$keys/release.key" >/dev/null
-printf 'other passphrase\n' | "$keys/minisign" -G -p "$keys/other.pub" -s "$keys/other.key" >/dev/null
+printf 'throwaway passphrase\nthrowaway passphrase\n' | "$keys/minisign" -G -E -p "$keys/release.pub" -s "$keys/release.key" >/dev/null
+printf 'other passphrase\nother passphrase\n' | "$keys/minisign" -G -E -p "$keys/other.pub" -s "$keys/other.key" >/dev/null
 for arch in amd64 arm64; do echo "paddockd $arch" >"$rel/paddockd_${v}_linux_${arch}-unsigned"; done
 for pkg in paddock-agent paddock-supervisor paddock-revoke; do echo "$pkg" >"$rel/${pkg}_${v}_amd64-unsigned.deb"; done
 echo paddock-self-service >"$rel/paddock-self-service_${v}_all-unsigned.deb"
@@ -178,13 +222,13 @@ check "sign-release output" "$(find "$signed" -type f -printf '%f\n' | LC_ALL=C 
   "paddock-agent_${v}_amd64.deb paddock-agent_${v}_amd64.deb.minisig paddock-self-service_${v}_all.deb paddock-self-service_${v}_all.deb.minisig paddock-supervisor_${v}_amd64.deb paddock-supervisor_${v}_amd64.deb.minisig paddockd_${v}_linux_amd64 paddockd_${v}_linux_amd64.minisig paddockd_${v}_linux_arm64 paddockd_${v}_linux_arm64.minisig "
 check "trusted comment of paddockd arm64" \
   "$("$keys/minisign" -V -p "$keys/release.pub" -m "$signed/paddockd_${v}_linux_arm64" -Q)" \
-  "Trusted comment: paddock-agent version=$v arch=arm64"
+  "paddock-agent version=$v arch=arm64"
 check "trusted comment of paddock-supervisor" \
   "$("$keys/minisign" -V -p "$keys/release.pub" -m "$signed/paddock-supervisor_${v}_amd64.deb" -Q)" \
-  "Trusted comment: paddock-agent version=$v arch=amd64"
+  "paddock-agent version=$v arch=amd64"
 check "trusted comment of paddock-self-service" \
   "$("$keys/minisign" -V -p "$keys/release.pub" -m "$signed/paddock-self-service_${v}_all.deb" -Q)" \
-  "Trusted comment: paddock-agent version=$v arch=all"
+  "paddock-agent version=$v arch=all"
 check "sign-release copies the files unchanged" "$(cat "$signed/paddockd_${v}_linux_amd64")" "paddockd amd64"
 if PADDOCK_RELEASE_KEY_PASSPHRASE='wrong' sign_release --out "$work/s-wrong" --public-key "$keys/release.pub"; then
   got=0

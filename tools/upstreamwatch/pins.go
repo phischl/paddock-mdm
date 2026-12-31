@@ -28,6 +28,7 @@ const (
 	gateFleet        = "inventory gates F0–F4 (make acceptance T='TestFleet|TestInventory')"
 	gateGitleaks     = "update GITLEAKS_DEFAULT_CONFIG_BYTES and GITLEAKS_DEFAULT_CONFIG_SHA256 in versions.env (ADR 0026), then make scan-secrets"
 	gateHimmelblau   = "make system-test VM=all T=TestIdentity"
+	gateLintShell    = "make lint-shell"
 )
 
 // PinInfo is the table row of one pin: its reported name, the GitHub repository whose releases carry the release
@@ -64,6 +65,7 @@ func imagePins() map[string]PinInfo {
 		"NODE_IMAGE":             {Name: "node", Gates: acc},
 		"PLAYWRIGHT_IMAGE":       {Name: "playwright", Gates: acc},
 		"GOLANGCI_LINT_IMAGE":    {Name: "golangci_lint", GitHub: "golangci/golangci-lint", Gates: acc},
+		"SHELLCHECK_IMAGE":       {Name: "shellcheck", GitHub: "koalaman/shellcheck", Gates: []string{gateLintShell}},
 		"NFPM_IMAGE":             {Name: "nfpm", GitHub: "goreleaser/nfpm", Gates: acc},
 		"BINFMT_IMAGE":           {Name: "binfmt", GitHub: "tonistiigi/binfmt", Gates: acc},
 		"BUILDKIT_IMAGE":         {Name: "buildkit", GitHub: "moby/buildkit", Gates: acc},
@@ -73,6 +75,9 @@ func imagePins() map[string]PinInfo {
 		"GITLEAKS_IMAGE":         {Name: "gitleaks", GitHub: "gitleaks/gitleaks", Gates: []string{gateGitleaks}},
 		"TRIVY_IMAGE":            {Name: "trivy", GitHub: "aquasecurity/trivy", Gates: acc},
 		"NGINX_IMAGE":            {Name: "nginx", Gates: acc},
+
+		// Authentik documents no PostgreSQL 19 (ADR 0064 amendment 2026-12-10 point 5): its cluster follows the 18 line.
+		"AUTHENTIK_POSTGRES_IMAGE": {Name: "authentik_postgres", Line: "18.", Gates: []string{gateRestoreDrill, gateAuthentik, gateAcceptance}},
 	}
 }
 

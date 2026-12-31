@@ -113,3 +113,20 @@ address per device); RR-22 follow-up; no new Go module, npm package or container
      it did not write") stands.
 3. **Still open in this ADR: nothing.** Decisions 1, 2, 4, 5 (without WireGuard) and 7 were never contested. ADR
    0066 was accepted on the same day with the maintainer's answers to its four questions.
+
+## Amendment 2026-12-15 a — who said what in point 1 of the amendment of 2026-12-10
+
+Wording only; no decision changes. Point 1 of the amendment of 2026-12-10 lists five rules as "the wording the
+maintainer confirmed". The maintainer's approval of 2026-12-10 (decisions-alpha13 §1) names four things: a Transit
+key of its own for configuration secrets, decrypt for the compiler role only, no secret value in clear in the
+database, and delivery encrypted per device. Two parts of the sentence are not the maintainer's words:
+
+- **"the api role may only encrypt"** is the architect's design in this ADR: option B2 ("the api may only encrypt",
+  values are write-only in the API) and decision 3 ("policy for the api: encrypt"). Plan
+  `docs/plans/M22-extended-configuration.md` decision 19 makes it exact: the api role's policy holds
+  `transit/encrypt/config-secrets` and the compiler role's `transit/decrypt/config-secrets`.
+- **"never … logged in clear"** is the project's standing rule for secrets in logs and audit parameters, not part of
+  that approval.
+
+Both stay binding: the maintainer approved decision 3 as written, and decision 3 contains the encrypt-only policy of
+the api role.

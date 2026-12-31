@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -149,6 +150,14 @@ type Login struct {
 	restartPending atomic.Bool
 	// reloadPending marks socket drop-ins written whose daemon-reload failed; the next pass retries it.
 	reloadPending atomic.Bool
+	// Actions records the agent's own restarts of himmelblaud and holds the shield's; nil: none are known. daemonRun
+	// is himmelblaud's run on the last pass that saw it running, the reference of a stop/start cycle (PDK-1400);
+	// runMu guards it, because Plan reads it from the agent socket.
+	// Runs keeps daemonRun across agent restarts within a boot; nil: memory only.
+	Actions   *UnitActions
+	Runs      *UnitRuns
+	runMu     sync.Mutex
+	daemonRun unitRun
 	// suspensionPending marks a suspension whose himmelblau.conf is written but not yet in effect in a restarted
 	// himmelblaud, suspensionTerminated the distinct sessions terminated for it so far and suspensionSessions their
 	// IDs; pendingLoaded that the LoginPendingRecord was read. Only Apply uses them.
@@ -268,11 +277,14 @@ func (l *Login) Plan(ctx context.Context, r bundle.Resource) ([]string, error) {
 	if l.restartPending.Load() {
 		changes = append(changes, "restart himmelblaud")
 	}
-	switch state := l.daemonState(ctx); {
+	switch state, st := l.daemonState(ctx); {
 	case (state == WatchInactive || state == WatchFailed) && !l.daemonStopped.Load():
 		changes = append(changes, "report "+himmelblauUnits[0]+" "+state)
 	case state == daemonRunning && l.daemonStopped.Load():
 		changes = append(changes, "clear "+himmelblauUnits[0])
+	case state == daemonRunning && !st.run.same(l.lastRun()):
+		// Apply compares the run with the last one and keeps it.
+		changes = append(changes, "observe "+himmelblauUnits[0]+" run")
 	}
 	return changes, nil
 }
@@ -282,39 +294,69 @@ const daemonRunning = "running"
 
 // daemonState is the state of himmelblaud as far as a foreign stop goes: daemonRunning, WatchInactive or WatchFailed;
 // "" while the package is not installed, the unit is starting, stopping or restarting, systemd cannot be asked, or
-// the agent's own shield holds it.
-func (l *Login) daemonState(ctx context.Context) string {
+// the agent's own shield holds it; st is what systemd answered.
+func (l *Login) daemonState(ctx context.Context) (state string, st unitStatus) {
 	if !l.Sys.PackageInstalled("himmelblau") || l.Shield.Holds(himmelblauUnits[0]) {
-		return ""
+		return "", st
 	}
-	state, err := watchState(ctx, l.Sys, himmelblauUnits[0])
+	st, err := showUnit(ctx, l.Sys, himmelblauUnits[0])
 	// A hold writes its marker before it stops the daemon: a stop seen here with a hold that began after the first
 	// check is that hold's.
 	switch {
 	case l.Shield.Holds(himmelblauUnits[0]):
-		return ""
+		return "", st
 	case err != nil:
-		return ""
-	case state == watchRunning:
-		return daemonRunning
-	case state == WatchInactive || state == WatchFailed:
-		return state
+		return "", st
+	case st.state == watchRunning:
+		return daemonRunning, st
+	case st.state == WatchInactive || st.state == WatchFailed:
+		return st.state, st
 	}
-	return ""
+	return "", st
+}
+
+// lastRun is the reference run of himmelblaud: the one this process saw last or, before it saw one, the one kept for
+// this boot, so that a cycle while the agent was restarting is not lost.
+func (l *Login) lastRun() unitRun {
+	l.runMu.Lock()
+	defer l.runMu.Unlock()
+	if !l.daemonRun.known() {
+		return l.Runs.get(himmelblauUnits[0])
+	}
+	return l.daemonRun
+}
+
+func (l *Login) setRun(r unitRun) {
+	l.runMu.Lock()
+	defer l.runMu.Unlock()
+	l.daemonRun = r
+	l.Runs.set(himmelblauUnits[0], r)
 }
 
 // reportDaemon reports a foreign stop of himmelblaud once per stop as tamper.service_stopped (protected area 4). It
 // never starts the daemon: a local administrator may stop it on purpose around an apt run of their own (PDK-983), and
-// the agent does not act on its own initiative (agent design contract 8).
+// the agent does not act on its own initiative (agent design contract 8). A daemon that runs but was stopped and
+// started since the last pass is reported once per cycle (PDK-1400), unless the agent's own restart, a hold of the
+// shield or a package transaction it is attributable to explains it.
 func (l *Login) reportDaemon(ctx context.Context) {
-	switch state := l.daemonState(ctx); state {
+	switch state, st := l.daemonState(ctx); state {
 	case WatchInactive, WatchFailed:
+		l.setRun(unitRun{})
 		if !l.daemonStopped.Swap(true) {
 			slog.WarnContext(ctx, "himmelblaud stopped outside Paddock", "state", state)
 			l.Events.emit(protocol.EventTamperServiceStopped, protocol.TamperServiceStopped{Unit: himmelblauUnits[0], State: state})
 		}
 	case daemonRunning:
-		l.daemonStopped.Store(false)
+		now := l.now()
+		if !l.daemonStopped.Swap(false) {
+			if c, reason := cycle(ctx, l.Sys, l.Actions, himmelblauUnits[0], l.lastRun(), st, now); c != "" {
+				slog.WarnContext(ctx, "himmelblaud stopped and started again outside Paddock", "state", c, "reason", reason)
+				l.Events.emit(protocol.EventTamperServiceStopped, protocol.TamperServiceStopped{Unit: himmelblauUnits[0],
+					State: c, Reason: reason})
+			}
+		}
+		st.run.seen = now
+		l.setRun(st.run)
 	}
 }
 
@@ -498,13 +540,13 @@ func failureCause(err error) string {
 }
 
 // fail reports login.apply_failed once per distinct failure and returns the error result. A package operation
-// killed at its timeout has reason timeout. A lasting deny-list failure is reported again once another login.* event
+// killed at its timeout has reason timeout. A lasting failure of any stage is reported again once another login.* event
 // replaced it on the server.
 func (l *Login) fail(id, stage string, err error) Result {
 	key := stage + ": " + failureCause(err)
-	// A failing deny list holds back a lock's session action and a suspension; the admin must see it for as long as
-	// it lasts, not only until the next login.* event (for example login.nss_shield) replaces it.
-	replaced := stage == protocol.LoginStageDenyList && l.Events.loginCount() != l.failureReports
+	// The attention page reads only the newest login.* event of a device; a lasting failure must see it for as long
+	// as it lasts, not only until another login.* event (for example login.nss_shield) replaces it.
+	replaced := l.Events.loginCount() != l.failureReports
 	if key != l.lastFailure || replaced {
 		l.lastFailure = key
 		ev := protocol.LoginApplyFailed{Stage: stage, Message: err.Error()}
@@ -861,6 +903,8 @@ func (l *Login) restartAfterHolds(ctx context.Context) error {
 // is active. reset-failed first: the package starts the daemon before a configuration exists, which hits the
 // start limit (PoC M1).
 func (l *Login) restart(ctx context.Context) error {
+	from := l.now()
+	defer func() { l.Actions.Record(himmelblauUnits, from, l.now()) }()
 	for _, verb := range []string{"reset-failed", "restart"} {
 		for _, u := range himmelblauUnits {
 			if err := run(ctx, l.Sys, []string{"systemctl " + verb + " " + u}); err != nil {
@@ -1047,15 +1091,18 @@ func (l *Login) read(path string) []byte {
 }
 
 // fileIs reports whether path is a regular file 0644 root:root with content want; want nil means absent.
-func (l *Login) fileIs(path string, want []byte) bool {
-	data, info, err := l.Sys.ReadFile(path)
+func (l *Login) fileIs(path string, want []byte) bool { return fileIs(l.Sys, path, want) }
+
+// fileIs reports whether path holds exactly want (nil: absent) as a root-owned 0644 regular file.
+func fileIs(sys System, path string, want []byte) bool {
+	data, info, err := sys.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return want == nil
 	}
 	if err != nil || data == nil || want == nil || !bytes.Equal(data, want) || info.Mode().Perm() != 0o644 {
 		return false
 	}
-	uid, gid := l.Sys.Owner(info)
+	uid, gid := sys.Owner(info)
 	return uid == 0 && gid == 0
 }
 

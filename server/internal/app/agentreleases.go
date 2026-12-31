@@ -5,16 +5,19 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"aead.dev/minisign"
 	"github.com/google/uuid"
 
 	"github.com/phischl/paddock-mdm/pkg/releasesig"
+	"github.com/phischl/paddock-mdm/server/internal/adapters/githubreleases"
 	"github.com/phischl/paddock-mdm/server/internal/adapters/postgres/pgstore"
 	"github.com/phischl/paddock-mdm/server/internal/debcontrol"
 	"github.com/phischl/paddock-mdm/server/internal/domain/agentrelease"
@@ -365,6 +368,30 @@ func checkPackageControl(name, packageVersion, version, arch string, deb []byte)
 	return nil
 }
 
+// errOnlyEd25519 tells the operator why a signature file is refused and how to get a supported key; minisign 0.4 of
+// the Go tool creates SLH-DSA keys by default, whose signatures exceed the limit of ADR 0043 decision 5.
+const errOnlyEd25519 = "only Ed25519 minisign keys are supported; create one with `minisign -G -E` (Go tool v0.4+) or the reference minisign `-G`"
+
+// checkSignatureKind refuses a signature file that is oversized or made with another algorithm than Ed25519 with a
+// message that names the supported key type. A malformed file passes here and fails verification.
+func checkSignatureKind(sig []byte) error {
+	if len(sig) > githubreleases.MaxMinisigBytes {
+		return problem.InvalidRequest.WithDetail("the signature file exceeds 4 KiB; " + errOnlyEd25519)
+	}
+	lines := strings.SplitN(string(sig), "\n", 3)
+	if len(lines) < 3 {
+		return nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimRight(lines[1], "\r"))
+	if err != nil || len(raw) < 2 {
+		return nil
+	}
+	if alg := binary.LittleEndian.Uint16(raw[:2]); alg != minisign.EdDSA && alg != minisign.HashEdDSA {
+		return problem.InvalidRequest.WithDetail("the signature uses another algorithm than Ed25519; " + errOnlyEd25519)
+	}
+	return nil
+}
+
 // checkFile validates a release file on its own — architecture, size and signature — and returns the signature's
 // trusted comment. name is the package of a Debian package and empty for paddockd.
 func checkFile(verify VerifyRelease, name, arch string, body []byte, minisigB64 string) (string, error) {
@@ -379,6 +406,11 @@ func checkFile(verify VerifyRelease, name, arch string, body []byte, minisigB64 
 		return "", problem.InvalidRequest.WithDetail("the file must have 1 byte to 128 MiB")
 	}
 	sig, err := base64.StdEncoding.DecodeString(minisigB64)
+	if err == nil {
+		if sigErr := checkSignatureKind(sig); sigErr != nil {
+			return "", sigErr
+		}
+	}
 	var comment string
 	ok := false
 	if err == nil && verify != nil {

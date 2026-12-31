@@ -8,6 +8,10 @@ import "path/filepath"
 // agent's delete_self_lock and the removal helper both delete it.
 const SelfLockFile = "/var/lib/paddock/revoke/self-lock.dsse"
 
+// NetworkDir holds the network reconciler's record and the device's WireGuard private keys (0700 root; plan M22
+// decisions 31 and 32).
+const NetworkDir = "/var/lib/paddock/network"
+
 // DMSIssueFile is the login-screen warning of the dead man's switch; the agent writes and removes it, the removal
 // helper removes it.
 const DMSIssueFile = "/etc/issue.d/80-paddock-dms.issue"
@@ -29,6 +33,10 @@ func (l Layout) Trust() string { return l.Join("/etc/paddock/trust.json") }
 
 // IdentityKey is the device signing key (PKCS#8 PEM, 0600, directory 0700).
 func (l Layout) IdentityKey() string { return l.Join("/var/lib/paddock/identity/sign.key") }
+
+// EncryptionKey is the device encryption key: the raw 32-byte X25519 private key the server seals configuration
+// secrets to (0600, directory 0700; plan M22 decision 16).
+func (l Layout) EncryptionKey() string { return l.Join("/var/lib/paddock/identity/enc.key") }
 
 // State is state.json (enrollment, sequence numbers, applied bundle).
 func (l Layout) State() string { return l.Join("/var/lib/paddock/state/state.json") }

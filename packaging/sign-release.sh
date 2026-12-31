@@ -62,7 +62,7 @@ sign() {
     echo "$2: the signature does not verify with $pub" >&2
     exit 1
   }
-  # aead.dev/minisign prints "Trusted comment: <comment>" with -Q, the C minisign only the comment.
+  # aead.dev/minisign before v0.4.0 prints "Trusted comment: <comment>" with -Q; v0.4.0 and the C minisign print only the comment.
   got="${got#Trusted comment: }"
   [[ "$got" == "$comment" ]] || {
     echo "$2: trusted comment '$got', want '$comment'" >&2

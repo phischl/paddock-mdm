@@ -18,14 +18,14 @@ for pair in audit:rustfs-audit-bootstrap.sh bundles:rustfs-bundles-bootstrap.sh 
     failures=$((failures + 1))
   fi
   calls="rc [\"']rc admin user (info|add|passwd) "
-  if grep -qE "$calls" "$here/$script" && ! grep -E "$calls" "$here/$script" | grep -qv -- ' -- '; then
+  if grep -qE "$calls" "$here/$script" && ! grep -qv -- ' -- ' < <(grep -E "$calls" "$here/$script"); then
     echo "ok   $script passes the user arguments after --"
   else
     echo "FAIL $script: rc admin user without --"
     failures=$((failures + 1))
   fi
   if grep -q "rc admin user info" "$here/$script" &&
-    ! grep "rc admin user info" "$here/$script" | grep -qv "if rc_user_absent rc "; then
+    ! grep -qv "if rc_user_absent rc " < <(grep "rc admin user info" "$here/$script"); then
     echo "ok   $script creates a user only when rc_user_absent confirms it is missing"
   else
     echo "FAIL $script: rc admin user info not checked through rc_user_absent"

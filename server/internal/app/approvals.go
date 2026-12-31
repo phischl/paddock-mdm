@@ -69,6 +69,9 @@ type changeRequestMarker struct {
 	// deferred: the gate passed in the prepare transaction of RunExternal, so the request ends with the transaction that
 	// records the external call's outcome (finishDeferredChangeRequest), never before the external side succeeded.
 	deferred bool
+	// outcomeUnknown: the prepare transaction committed the change with the request's marker, but the transaction that
+	// records the external call's outcome failed, so the change may be in effect (plan M21 amendment 2026-12-15 a, P3).
+	outcomeUnknown bool
 }
 
 type changeRequestKey struct{}
@@ -108,10 +111,35 @@ func finishDeferredChangeRequest(ctx context.Context, q *pgstore.Queries) error 
 	return nil
 }
 
+// markDeferredOutcomeUnknown records that the second transaction of RunExternal failed for a change request whose gate
+// passed in the prepare transaction, whose commit carried the request's marker; a no-op for any other context.
+func markDeferredOutcomeUnknown(ctx context.Context) {
+	if m, ok := ctx.Value(changeRequestKey{}).(*changeRequestMarker); ok && m.deferred {
+		// finishDeferredChangeRequest may have run in the failed transaction: its end of the request rolled back with it.
+		m.finished = false
+		m.outcomeUnknown = true
+	}
+}
+
 // WithChangeRequest marks ctx as the execution of the approved change request id, requested by requestedBy: Gate lets
 // it pass and names the request in the executed action's audit event (ADR 0061 decision 4).
 func WithChangeRequest(ctx context.Context, id uuid.UUID, requestedBy string) context.Context {
 	return context.WithValue(ctx, changeRequestKey{}, &changeRequestMarker{id: id, requestedBy: requestedBy})
+}
+
+// nameChangeRequest names the approved request in the event of a change executed for it, also when the change never
+// reaches the gate (nothing needed approval), and remembers the ID of the first recorder created for the execution as
+// the request's executed event; the gate, when reached, overrides both with the same values (PDK-1339).
+func nameChangeRequest(ctx context.Context, rec *recorder) {
+	m, ok := ctx.Value(changeRequestKey{}).(*changeRequestMarker)
+	if !ok {
+		return
+	}
+	rec.SetParam("change_request_id", m.id.String())
+	rec.SetParam("requested_by", m.requestedBy)
+	if m.executed == uuid.Nil {
+		m.executed = rec.ActionID()
+	}
 }
 
 // Gate is the four-eyes rule of ADR 0061 decision 2, called after the role and step-up checks of a change that grants
@@ -172,6 +200,16 @@ func passApproved(ctx context.Context, q *pgstore.Queries, rec Recorder, m *chan
 		return nil
 	}
 	if ctx.Value(externalPrepareKey{}) != nil {
+		// The marker commits exactly when the prepare transaction's change does, so a request that does not end with the
+		// second transaction is told apart from one whose change never committed (plan M21 amendment 2026-12-15 a, P1).
+		n, err := q.MarkChangeRequestAttempt(ctx, pgstore.MarkChangeRequestAttemptParams{ID: m.id,
+			AttemptActionID: uuid.NullUUID{UUID: m.executed, Valid: true}})
+		if err != nil {
+			return fmt.Errorf("mark change request %s: %w", m.id, err)
+		}
+		if n != 1 {
+			return fmt.Errorf("mark change request %s: %d rows, want 1", m.id, n)
+		}
 		m.deferred = true
 		return nil
 	}

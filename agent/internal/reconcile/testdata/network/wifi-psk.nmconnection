@@ -1,0 +1,16 @@
+# Managed by Paddock. Do not edit: local changes are reverted.
+[connection]
+id=paddock-office
+uuid=d6a57600-96ea-53c7-99aa-0d1792b9d01e
+type=wifi
+autoconnect=true
+[wifi]
+ssid=Office WLAN
+hidden=false
+[wifi-security]
+key-mgmt=wpa-psk
+psk=correct horse battery
+[ipv4]
+method=auto
+[ipv6]
+method=auto

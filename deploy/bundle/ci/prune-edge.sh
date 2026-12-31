@@ -30,7 +30,7 @@ done
 [[ "$days" =~ ^[0-9]+$ ]] || usage
 [[ -z "$versions_json" || -f "$versions_json" ]] || usage
 for p in "${packages[@]}"; do
-  case "$p" in paddock-server | paddock-compiler | paddock-pgbackrest) ;; *) usage ;; esac
+  case "$p" in paddock-server | paddock-compiler | paddock-pgbackrest | paddock-pg-upgrade) ;; *) usage ;; esac
 done
 command -v jq >/dev/null || { echo "prune-edge.sh: jq is required" >&2; exit 1; }
 if [[ -n "$now" ]]; then

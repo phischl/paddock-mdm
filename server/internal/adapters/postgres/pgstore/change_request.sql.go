@@ -16,7 +16,7 @@ import (
 const claimChangeRequestApproval = `-- name: ClaimChangeRequestApproval :one
 UPDATE change_request SET decided_by = $1, decided_by_name = $2, decided_at = $3
 WHERE id = $4 AND state = 'requested' AND decided_by IS NULL
-RETURNING id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id
+RETURNING id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id, attempt_action_id
 `
 
 type ClaimChangeRequestApprovalParams struct {
@@ -56,6 +56,7 @@ func (q *Queries) ClaimChangeRequestApproval(ctx context.Context, arg ClaimChang
 		&i.DecisionReason,
 		&i.ResultCode,
 		&i.ExecutedEventID,
+		&i.AttemptActionID,
 	)
 	return i, err
 }
@@ -64,7 +65,7 @@ const closeChangeRequest = `-- name: CloseChangeRequest :one
 UPDATE change_request SET state = $1, decided_by = $2, decided_by_name = $3,
   decided_at = $4, decision_reason = $5
 WHERE id = $6 AND state = 'requested' AND decided_by IS NULL
-RETURNING id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id
+RETURNING id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id, attempt_action_id
 `
 
 type CloseChangeRequestParams struct {
@@ -107,6 +108,7 @@ func (q *Queries) CloseChangeRequest(ctx context.Context, arg CloseChangeRequest
 		&i.DecisionReason,
 		&i.ResultCode,
 		&i.ExecutedEventID,
+		&i.AttemptActionID,
 	)
 	return i, err
 }
@@ -172,14 +174,58 @@ func (q *Queries) DeleteExpiredChangeRequests(ctx context.Context, cutoff time.T
 	return result.RowsAffected(), nil
 }
 
+const endChangeRequestOutcomeUnknown = `-- name: EndChangeRequestOutcomeUnknown :one
+UPDATE change_request SET state = 'failed', result_code = $1
+WHERE id = $2 AND state = 'requested' AND decided_by IS NOT NULL AND attempt_action_id IS NOT NULL
+  AND ($3::timestamptz IS NULL OR decided_at < $3::timestamptz)
+RETURNING id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id, attempt_action_id
+`
+
+type EndChangeRequestOutcomeUnknownParams struct {
+	ResultCode    *string
+	ID            uuid.UUID
+	ClaimedBefore *time.Time
+}
+
+// A marked request whose second transaction did not commit ends failed with result_code outcome_unknown: its change
+// may be in effect. claimed_before is NULL on the approval's path and bounds the claim's age in the round (P3, P4).
+func (q *Queries) EndChangeRequestOutcomeUnknown(ctx context.Context, arg EndChangeRequestOutcomeUnknownParams) (ChangeRequest, error) {
+	row := q.db.QueryRow(ctx, endChangeRequestOutcomeUnknown, arg.ResultCode, arg.ID, arg.ClaimedBefore)
+	var i ChangeRequest
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.Operation,
+		&i.PathParams,
+		&i.Body,
+		&i.Fingerprint,
+		&i.Reason,
+		&i.ChangeRef,
+		&i.State,
+		&i.RequestedBy,
+		&i.RequestedByName,
+		&i.RequestedAt,
+		&i.ExpiresAt,
+		&i.DecidedBy,
+		&i.DecidedByName,
+		&i.DecidedAt,
+		&i.DecisionReason,
+		&i.ResultCode,
+		&i.ExecutedEventID,
+		&i.AttemptActionID,
+	)
+	return i, err
+}
+
 const expireChangeRequest = `-- name: ExpireChangeRequest :one
 UPDATE change_request SET
   state = CASE WHEN decided_by IS NULL THEN 'expired' ELSE 'failed' END,
   result_code = CASE WHEN decided_by IS NULL THEN result_code ELSE $1::text END,
   decided_at = CASE WHEN decided_by IS NULL THEN $2::timestamptz ELSE decided_at END
 WHERE id = $3 AND state = 'requested'
-  AND ((decided_by IS NULL AND expires_at <= $2::timestamptz) OR (decided_by IS NOT NULL AND decided_at < $4::timestamptz))
-RETURNING id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id
+  AND ((decided_by IS NULL AND expires_at <= $2::timestamptz)
+       OR (decided_by IS NOT NULL AND attempt_action_id IS NULL AND decided_at < $4::timestamptz))
+RETURNING id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id, attempt_action_id
 `
 
 type ExpireChangeRequestParams struct {
@@ -189,10 +235,10 @@ type ExpireChangeRequestParams struct {
 	ClaimedBefore time.Time
 }
 
-// An unclaimed request expires. A claimed one was interrupted; it fails with result_code interrupted and keeps the
-// approver's decided_at. A gated change ends its request in the executing transaction, so its change did not commit,
-// except for an operation with an identity provider step (RunExternal): its first transaction commits before the
-// request ends, so its change may be in effect (PDK-1180 review 1 finding L2, open for an architect decision).
+// An unclaimed request expires. A claimed one without a marker was interrupted; it fails with result_code interrupted
+// and keeps the approver's decided_at: a gated change ends its request in the executing transaction, and an operation
+// with an identity provider step marks it in the transaction that commits its change, so no change committed. A
+// claimed request with a marker is left to EndChangeRequestOutcomeUnknown (plan M21 amendment 2026-12-15 a, P4).
 func (q *Queries) ExpireChangeRequest(ctx context.Context, arg ExpireChangeRequestParams) (ChangeRequest, error) {
 	row := q.db.QueryRow(ctx, expireChangeRequest,
 		arg.Interrupted,
@@ -221,6 +267,7 @@ func (q *Queries) ExpireChangeRequest(ctx context.Context, arg ExpireChangeReque
 		&i.DecisionReason,
 		&i.ResultCode,
 		&i.ExecutedEventID,
+		&i.AttemptActionID,
 	)
 	return i, err
 }
@@ -228,7 +275,7 @@ func (q *Queries) ExpireChangeRequest(ctx context.Context, arg ExpireChangeReque
 const finishChangeRequest = `-- name: FinishChangeRequest :one
 UPDATE change_request SET state = $1, result_code = $2, executed_event_id = $3
 WHERE id = $4 AND state = 'requested' AND decided_by IS NOT NULL
-RETURNING id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id
+RETURNING id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id, attempt_action_id
 `
 
 type FinishChangeRequestParams struct {
@@ -266,6 +313,7 @@ func (q *Queries) FinishChangeRequest(ctx context.Context, arg FinishChangeReque
 		&i.DecisionReason,
 		&i.ResultCode,
 		&i.ExecutedEventID,
+		&i.AttemptActionID,
 	)
 	return i, err
 }
@@ -287,7 +335,7 @@ func (q *Queries) GetApprovalSettings(ctx context.Context) (OrganizationApproval
 }
 
 const getChangeRequest = `-- name: GetChangeRequest :one
-SELECT id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id FROM change_request WHERE id = $1
+SELECT id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id, attempt_action_id FROM change_request WHERE id = $1
 `
 
 func (q *Queries) GetChangeRequest(ctx context.Context, id uuid.UUID) (ChangeRequest, error) {
@@ -313,12 +361,13 @@ func (q *Queries) GetChangeRequest(ctx context.Context, id uuid.UUID) (ChangeReq
 		&i.DecisionReason,
 		&i.ResultCode,
 		&i.ExecutedEventID,
+		&i.AttemptActionID,
 	)
 	return i, err
 }
 
 const getChangeRequestForUpdate = `-- name: GetChangeRequestForUpdate :one
-SELECT id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id FROM change_request WHERE id = $1 FOR UPDATE
+SELECT id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id, attempt_action_id FROM change_request WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) GetChangeRequestForUpdate(ctx context.Context, id uuid.UUID) (ChangeRequest, error) {
@@ -344,6 +393,7 @@ func (q *Queries) GetChangeRequestForUpdate(ctx context.Context, id uuid.UUID) (
 		&i.DecisionReason,
 		&i.ResultCode,
 		&i.ExecutedEventID,
+		&i.AttemptActionID,
 	)
 	return i, err
 }
@@ -378,7 +428,7 @@ INSERT INTO change_request (id, organization_id, operation, path_params, body, f
   requested_by, requested_by_name, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'requested',
   $9, $10, $11)
-RETURNING id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id
+RETURNING id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id, attempt_action_id
 `
 
 type InsertChangeRequestParams struct {
@@ -430,12 +480,13 @@ func (q *Queries) InsertChangeRequest(ctx context.Context, arg InsertChangeReque
 		&i.DecisionReason,
 		&i.ResultCode,
 		&i.ExecutedEventID,
+		&i.AttemptActionID,
 	)
 	return i, err
 }
 
 const listChangeRequests = `-- name: ListChangeRequests :many
-SELECT id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id FROM change_request
+SELECT id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id, attempt_action_id FROM change_request
 WHERE ($1::text IS NULL
        OR reason ILIKE $1::text ESCAPE '\'
        OR requested_by_name ILIKE $1::text ESCAPE '\')
@@ -507,6 +558,7 @@ func (q *Queries) ListChangeRequests(ctx context.Context, arg ListChangeRequests
 			&i.DecisionReason,
 			&i.ResultCode,
 			&i.ExecutedEventID,
+			&i.AttemptActionID,
 		); err != nil {
 			return nil, err
 		}
@@ -519,7 +571,7 @@ func (q *Queries) ListChangeRequests(ctx context.Context, arg ListChangeRequests
 }
 
 const listChangeRequestsToExpire = `-- name: ListChangeRequestsToExpire :many
-SELECT id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id FROM change_request
+SELECT id, organization_id, operation, path_params, body, fingerprint, reason, change_ref, state, requested_by, requested_by_name, requested_at, expires_at, decided_by, decided_by_name, decided_at, decision_reason, result_code, executed_event_id, attempt_action_id FROM change_request
 WHERE state = 'requested'
   AND ((decided_by IS NULL AND expires_at <= $1::timestamptz) OR (decided_by IS NOT NULL AND decided_at < $2::timestamptz))
 ORDER BY expires_at, id
@@ -563,6 +615,7 @@ func (q *Queries) ListChangeRequestsToExpire(ctx context.Context, arg ListChange
 			&i.DecisionReason,
 			&i.ResultCode,
 			&i.ExecutedEventID,
+			&i.AttemptActionID,
 		); err != nil {
 			return nil, err
 		}
@@ -584,6 +637,26 @@ SELECT pg_advisory_xact_lock(hashtextextended('settings:' || $1::text || ':' || 
 func (q *Queries) LockSettings(ctx context.Context, name string) error {
 	_, err := q.db.Exec(ctx, lockSettings, name)
 	return err
+}
+
+const markChangeRequestAttempt = `-- name: MarkChangeRequestAttempt :execrows
+UPDATE change_request SET attempt_action_id = $1
+WHERE id = $2 AND state = 'requested' AND decided_by IS NOT NULL
+`
+
+type MarkChangeRequestAttemptParams struct {
+	AttemptActionID uuid.NullUUID
+	ID              uuid.UUID
+}
+
+// The first transaction of an approved operation with an identity provider step marks its claimed request with the
+// executing action, so the mark commits exactly when the change does (plan M21 amendment 2026-12-15 a, P1).
+func (q *Queries) MarkChangeRequestAttempt(ctx context.Context, arg MarkChangeRequestAttemptParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markChangeRequestAttempt, arg.AttemptActionID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const upsertApprovalSettings = `-- name: UpsertApprovalSettings :one

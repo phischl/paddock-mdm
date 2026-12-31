@@ -28,7 +28,7 @@ shutdown_vm() {
 
 nvram_ok() {
     local f="$HOME/VirtualBox VMs/$1/$1.nvram"
-    file "$f" | grep -q 'tar archive' || die "$1: NVRAM file is not a tar archive ($(file -b "$f"))"
+    grep -q 'tar archive' < <(file "$f") || die "$1: NVRAM file is not a tar archive ($(file -b "$f"))"
 }
 
 cmd=${1:-}; vm=${2:-}
@@ -42,7 +42,7 @@ case "$cmd" in
     take)
         name=${3:-}
         [[ "$name" == poc-m1-* ]] || die "PoC snapshots must be named poc-m1-<phase>"
-        if VBoxManage snapshot "$vm" list --machinereadable 2>/dev/null | grep -q "=\"$name\"$"; then
+        if grep -q "=\"$name\"$" < <(VBoxManage snapshot "$vm" list --machinereadable 2>/dev/null); then
             die "$vm: snapshot $name exists; delete it manually first if it must be replaced"
         fi
         shutdown_vm "$vm"

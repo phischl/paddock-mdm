@@ -11,6 +11,11 @@
 // newer than the last one it applied, verifies it, requires <text> in it (the managed file's path or content), reports
 // bundle.applied (202) and prints {"device_id", "bundle_version"}.
 //
+// enroll takes the agent version from the environment variable UPGRADESIM_AGENT_VERSION (empty: devicesim's own) and
+// keeps it in the state; every check-in reports it (the enrollment request itself carries devicesim's own version).
+// The server judges a device by it (a release version older than the candidate gets the compile warnings of an old
+// agent; devicesim's 0.0.0-devicesim never does).
+//
 // The upgrade job builds this command twice from the same source: in a checkout of the previous release's tag, so the
 // device speaks with that release's devicesim package and protocol types (decisions-alpha9 item 53), and in the tree
 // of the candidate. It therefore uses only the parts of those packages that both releases have.
@@ -38,6 +43,9 @@ import (
 	"github.com/phischl/paddock-mdm/test/acceptance/internal/env"
 )
 
+// agentVersionEnv names the environment variable that sets the agent version the device reports (enroll).
+const agentVersionEnv = "UPGRADESIM_AGENT_VERSION"
+
 const usage = "usage: upgradesim enroll --state <file> --hostname <name> < enrollment-config.json\n" +
 	"       upgradesim checkin --state <file> --want <text> [--timeout <duration>]"
 
@@ -53,6 +61,7 @@ type state struct {
 	EventSeqHigh   int64                     `json:"event_seq_high"`
 	SchemaVersions []int                     `json:"schema_versions"`
 	Password       string                    `json:"password"`
+	AgentVersion   string                    `json:"agent_version,omitempty"`
 }
 
 func main() {
@@ -96,6 +105,7 @@ func enroll(ctx context.Context, client *http.Client, cfg protocol.EnrollmentCon
 	if err != nil {
 		return err
 	}
+	dev.AgentVersion = os.Getenv(agentVersionEnv)
 	res, err := dev.Enroll(ctx, hostname)
 	if err != nil {
 		return err
@@ -182,7 +192,7 @@ func save(path string, dev *devicesim.Device, hostname, password string) error {
 	data, err := json.Marshal(state{
 		Config: dev.Config, Key: key, Hostname: hostname, EnrollmentID: dev.EnrollmentID, DeviceID: dev.DeviceID,
 		Seq: dev.Seq, Applied: dev.Applied, EventSeqHigh: dev.EventSeqHigh, SchemaVersions: dev.SchemaVersions,
-		Password: password,
+		Password: password, AgentVersion: dev.AgentVersion,
 	})
 	if err != nil {
 		return err
@@ -203,6 +213,7 @@ func load(path string, client *http.Client) (state, *devicesim.Device, error) {
 	if err != nil {
 		return st, nil, err
 	}
+	dev.AgentVersion = st.AgentVersion
 	k, err := x509.ParsePKCS8PrivateKey(st.Key)
 	if err != nil {
 		return st, nil, err

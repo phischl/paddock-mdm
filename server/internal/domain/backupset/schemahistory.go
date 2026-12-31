@@ -79,18 +79,14 @@ func AppendSchema(history []SchemaEntry, versions map[string]int, since, fallbac
 	return out
 }
 
-// HistoryOf returns m's schema history. A manifest written before schema_history existed (0.1.0-alpha.10) has its
-// schema_versions in force from oldest, the oldest restorable point of the set, or from its generated_at when the
-// set holds no restorable point.
-func HistoryOf(m Manifest, oldest time.Time) []SchemaEntry {
+// HistoryOf returns m's schema history. A manifest without schema_history (written before 0.1.0-alpha.12) proves its
+// schema_versions only at its own generated_at: points before it report an inexact schema, because a set can hold an
+// abandoned newer-schema period the manifest does not record (plan M19 amendment 2026-12-15 b point 1).
+func HistoryOf(m Manifest) []SchemaEntry {
 	if len(m.SchemaHistory) > 0 {
 		return m.SchemaHistory
 	}
-	since := oldest
-	if since.IsZero() {
-		since = m.GeneratedAt
-	}
-	return []SchemaEntry{{Since: since.UTC(), Versions: maps.Clone(m.SchemaVersions)}}
+	return []SchemaEntry{{Since: m.GeneratedAt.UTC(), Versions: maps.Clone(m.SchemaVersions)}}
 }
 
 // SchemaAt returns the schema versions in force at t: those of the last entry with since <= t, exact. When t is

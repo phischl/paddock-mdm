@@ -15,7 +15,7 @@ public repository has a queue of 20 GitHub runners, which cannot run the accepta
 
 | Job | What it runs | When |
 |---|---|---|
-| `lint` | `make lint`: golangci-lint and `go vet`, the OpenAPI contract test, `make lint-tidy` (every workspace module must be tidy: `go mod tidy -diff`), govulncheck for all modules, the build stages of the server and compiler images (arm64 cross-compiled as well), ESLint and vue-tsc for the portal, the Prometheus and Caddy configuration checks, the license gate, the supervisor's line budget, shellcheck, the changelog fragment check and the frozen-migrations check (`make lint-migrations-frozen`: a migration of the previous release tag that is edited or deleted fails, ADR 0047 decision 2) | every pull request, push to `main` and the weekly schedule |
+| `lint` | `make lint`: golangci-lint and `go vet`, the OpenAPI contract test, `make lint-tidy` (every workspace module must be tidy: `go mod tidy -diff`), govulncheck for all modules, the build stages of the server and compiler images (arm64 cross-compiled as well), ESLint and vue-tsc for the portal, the Prometheus and Caddy configuration checks, the license gate, the supervisor's line budget, shellcheck (from the pinned `SHELLCHECK_IMAGE`, the same image locally and in CI), the changelog fragment check and the frozen-migrations check (`make lint-migrations-frozen`: a migration of the previous release tag that is edited or deleted fails, ADR 0047 decision 2) | every pull request, push to `main` and the weekly schedule |
 | `test` | `make test` (Go unit and integration tests with Docker test containers, the shell script tests, portal unit tests), then `make fuzz` (every fuzz test of `pkg/` for 30 s) | as `lint` |
 | `secrets` | gitleaks: on a pull request over its own commits and, as a second view, over the final content of every changed file and every added blob (`make scan-secrets`, `make scan-secrets-diff`); otherwise over the full history | as `lint` |
 | `trivy` | `make scan-fs` and `make scan-images` (vulnerabilities in dependencies and images) | as `lint`; the weekly schedule catches new CVEs in unchanged dependencies |
@@ -194,3 +194,10 @@ Refresh it when a shard's gate time drifts more than a few minutes away from the
    `-run` regex of shard i.
 
 The next run on `main` shows whether the shards are even again.
+
+## 4. Test data against a running stack
+
+A test that runs against a running stack (`test/acceptance/`, `test/system/`) and inserts `device_inventory_ref` by SQL
+uses a reference that is not a number (for example `pc-<device id>`). A numeric reference can name a real host of the
+Fleet the stack runs against, and the organization's deletion, the retention round or the removal of a left host would
+delete it. Go tests whose inventory system is a fake are exempt (PDK-1375).

@@ -14,6 +14,13 @@ SET os_release = (CASE WHEN jsonb_typeof(os_release) = 'object' THEN os_release 
                  || jsonb_build_object('id', @os_id::text, 'version_id', @version_id::text)
 WHERE id = @device_id;
 
+-- The encryption key a check-in reported (plan M22 decision 17); a heartbeat received before the stored key's never
+-- replaces it.
+-- name: StoreDeviceSecretsKey :execrows
+UPDATE device SET secrets_public_key = @secrets_public_key::bytea, secrets_key_updated_at = @received_at::timestamptz
+WHERE id = @device_id
+  AND (secrets_key_updated_at IS NULL OR secrets_key_updated_at < @received_at::timestamptz);
+
 -- name: GetDevice :one
 SELECT * FROM device WHERE id = @id;
 
@@ -66,6 +73,14 @@ WHERE (sqlc.narg(q_pattern)::text IS NULL
   AND (sqlc.narg(config_modes)::text[] IS NULL OR config_mode = ANY(sqlc.narg(config_modes)::text[]))
   AND (sqlc.narg(reboot_pending)::boolean IS NULL
        OR (device_status.reboot_pending_since IS NOT NULL) = sqlc.narg(reboot_pending)::boolean)
+  -- config_secret_id (plan M22 decision 89a): the devices whose published bundle still names the secret.
+  AND (sqlc.narg(config_secret_id)::uuid IS NULL OR EXISTS (
+        SELECT 1 FROM device_published_secret_use u
+        WHERE u.device_id = device.id AND device.state IN ('active', 'quarantined') AND u.secret_ids @> ARRAY[sqlc.narg(config_secret_id)::uuid]))
+  -- ca_certificate_id (plan M22 decision 89): the devices whose published bundle still carries the CA certificate.
+  AND (sqlc.narg(ca_certificate_id)::uuid IS NULL OR EXISTS (
+        SELECT 1 FROM device_published_secret_use u
+        WHERE u.device_id = device.id AND device.state IN ('active', 'quarantined') AND u.spec -> 'ca' ->> 'id' = CAST(sqlc.narg(ca_certificate_id)::uuid AS text)))
 ORDER BY
   CASE WHEN @sort::text = 'hostname' THEN hostname END ASC,
   CASE WHEN @sort::text = '-hostname' THEN hostname END DESC,
@@ -112,6 +127,12 @@ SELECT count(*) FROM (
     AND (sqlc.narg(config_modes)::text[] IS NULL OR config_mode = ANY(sqlc.narg(config_modes)::text[]))
     AND (sqlc.narg(reboot_pending)::boolean IS NULL
          OR (device_status.reboot_pending_since IS NOT NULL) = sqlc.narg(reboot_pending)::boolean)
+    AND (sqlc.narg(config_secret_id)::uuid IS NULL OR EXISTS (
+          SELECT 1 FROM device_published_secret_use u
+          WHERE u.device_id = device.id AND device.state IN ('active', 'quarantined') AND u.secret_ids @> ARRAY[sqlc.narg(config_secret_id)::uuid]))
+    AND (sqlc.narg(ca_certificate_id)::uuid IS NULL OR EXISTS (
+          SELECT 1 FROM device_published_secret_use u
+          WHERE u.device_id = device.id AND device.state IN ('active', 'quarantined') AND u.spec -> 'ca' ->> 'id' = CAST(sqlc.narg(ca_certificate_id)::uuid AS text)))
   LIMIT @count_limit
 ) matching;
 

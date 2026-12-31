@@ -20,6 +20,7 @@ import (
 	"github.com/phischl/paddock-mdm/server/internal/domain/privilege"
 	"github.com/phischl/paddock-mdm/server/internal/domain/software"
 	"github.com/phischl/paddock-mdm/server/internal/platform/db"
+	"github.com/phischl/paddock-mdm/server/internal/ports"
 	"github.com/phischl/paddock-mdm/server/internal/principal"
 	"github.com/phischl/paddock-mdm/server/internal/problem"
 	"github.com/phischl/paddock-mdm/server/internal/testsupport/pgtest"
@@ -551,5 +552,384 @@ func TestGateRefusesUnregisteredOperation(t *testing.T) {
 	w.switchFourEyes(t, false)
 	if _, err := retire(as("retireDevice", false), device); err != nil {
 		t.Fatalf("unregistered operation with four-eyes off = %v", err)
+	}
+}
+
+// memberRequestWorld is TestChangeRequestExternalOutcome's setup with four-eyes on: adding w.user to the local group
+// completes a root grant, so an approved addUserGroupMember reaches the gate in RunExternal's prepare transaction.
+type memberRequestWorld struct {
+	combinationWorld
+	dir      *directory
+	groups   *app.UserGroups
+	requests *app.ChangeRequests
+	approver principal.Principal
+	auditor  principal.Principal
+	group    uuid.UUID
+	op       memberOperation
+}
+
+func newMemberRequestWorld(t *testing.T) memberRequestWorld {
+	t.Helper()
+	w := memberRequestWorld{combinationWorld: newCombinationWorld(t), dir: newDirectory(), group: uuid.Must(uuid.NewV7())}
+	pool, err := db.NewOrgPool(context.Background(), pgtest.SharedPaddock(t).API, db.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	w.groups = app.NewUserGroups(w.privilegesHarness.runner, pool, w.dir)
+	w.requests = app.NewChangeRequests(w.privilegesHarness.runner, pool)
+	w.approver = w.account(t, principal.RoleOrgAdmin, true)
+	w.auditor = w.account(t, principal.RoleOrgAuditor, false)
+	if _, err := w.super.Exec(context.Background(), `INSERT INTO user_group (id, organization_id, slug, name, source, authentik_pk)
+		VALUES ($1, $2, 'pair', 'Pair', 'local', 'gpk')`, w.group, w.org); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.assign(w.operator, w.writer, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.privileges.CreateAssignment(w.ctx(w.steppedUp), app.NewAssignment{ProfileID: w.runner,
+		SubjectType: privilege.SubjectGroup, SubjectID: &w.group}); err != nil {
+		t.Fatal(err)
+	}
+	w.op = memberOperation{groups: w.groups, group: w.group, user: w.user}
+	w.switchFourEyes(t, true)
+	return w
+}
+
+func (w memberRequestWorld) resolve(string, map[string]string, json.RawMessage) (app.ChangeOperation, error) {
+	return w.op, nil
+}
+
+func (w memberRequestWorld) request(t *testing.T) uuid.UUID {
+	t.Helper()
+	r, err := w.requests.Create(w.ctx(w.steppedUp), app.ChangeRequestInput{Operation: "addUserGroupMember",
+		PathParams: map[string]string{"id": w.group.String()}, Body: json.RawMessage(`{"user_id":"` + w.user.String() + `"}`),
+		Reason: "pair the user"}, w.resolve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.ID
+}
+
+// attempt is the request's marker as the database holds it; it is not part of the API.
+func (w memberRequestWorld) attempt(t *testing.T, id uuid.UUID) uuid.NullUUID {
+	t.Helper()
+	var a uuid.NullUUID
+	if err := w.super.QueryRow(context.Background(), "SELECT attempt_action_id FROM change_request WHERE id = $1", id).Scan(&a); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// events returns the audit events of code recorded in the test (every action of the harness shares its correlation).
+func (w memberRequestWorld) events(t *testing.T, code audit.Code) []audit.Event {
+	t.Helper()
+	_, all := w.recorded(t, "corr-"+t.Name())
+	var out []audit.Event
+	for _, ev := range all {
+		if ev.Code == code {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func (w memberRequestWorld) memberships(t *testing.T) int {
+	t.Helper()
+	return w.count(t, "SELECT count(*) FROM user_group_member WHERE group_id = $1 AND user_id = $2", w.group, w.user)
+}
+
+func systemOf(org uuid.UUID) context.Context {
+	return principal.With(context.Background(), principal.Principal{Kind: principal.KindSystem, Display: "worker", OrganizationID: org})
+}
+
+// simulatedCrash is the panic of the fake identity provider after its success: the process stops between the two
+// transactions of RunExternal.
+const simulatedCrash = "simulated crash after the identity provider call"
+
+// approveCrashing approves id while the identity provider's AddMember succeeds and then crashes the process.
+func (w memberRequestWorld) approveCrashing(t *testing.T, id uuid.UUID) {
+	t.Helper()
+	w.dir.afterMember = func() { panic(simulatedCrash) }
+	defer func() { w.dir.afterMember = nil }()
+	crashed := func() (crashed bool) {
+		defer func() {
+			if r := recover(); r != nil {
+				if r != simulatedCrash {
+					panic(r)
+				}
+				crashed = true
+			}
+		}()
+		_, _ = w.requests.Approve(w.ctx(w.approver), id, w.resolve)
+		return false
+	}()
+	if !crashed {
+		t.Fatal("the approval returned instead of crashing after the identity provider call")
+	}
+}
+
+// TestChangeRequestOutcomeUnknownAfterCrash: the process stops after the identity provider added the member, so the
+// membership committed in the first transaction while the request was never ended. The request carries the marker of
+// the started membership action; the round leaves it alone for an hour after the claim and then ends it failed with
+// outcome_unknown and change_request.outcome_unknown, never interrupted with change_request.expired, exactly once
+// (PDK-1180 review 1 finding L2, plan M21 amendment 2026-12-15 a, P1, P4 and P5).
+func TestChangeRequestOutcomeUnknownAfterCrash(t *testing.T) {
+	w := newMemberRequestWorld(t)
+	id := w.request(t)
+	w.approveCrashing(t, id)
+
+	got, err := w.requests.Get(w.ctx(w.auditor), id)
+	if err != nil || got.State != changerequest.StateRequested || !got.DecidedBy.Valid || got.DecidedAt == nil {
+		t.Fatalf("request after the crash = %+v, %v", got, err)
+	}
+	var started uuid.UUID
+	if err := w.super.QueryRow(context.Background(), `SELECT id FROM action WHERE correlation_id = $1
+		AND code = 'user_group.member_added' AND status = 'started'`, "corr-"+t.Name()).Scan(&started); err != nil {
+		t.Fatalf("started membership action: %v", err)
+	}
+	if a := w.attempt(t, id); !a.Valid || a.UUID != started {
+		t.Fatalf("marker %v, want the started action %s", a, started)
+	}
+	if n := w.memberships(t); n != 1 {
+		t.Fatalf("membership rows after the crash: %d, want 1", n)
+	}
+
+	claimed := *got.DecidedAt
+	sys := systemOf(w.org)
+	if n, err := w.requests.Expire(sys, claimed.Add(59*time.Minute)); err != nil || n != 0 {
+		t.Fatalf("round 59 minutes after the claim = %d, %v", n, err)
+	}
+	if got, err := w.requests.Get(w.ctx(w.auditor), id); err != nil || got.State != changerequest.StateRequested {
+		t.Fatalf("request after the early round = %+v, %v", got, err)
+	}
+	if n, err := w.requests.Expire(sys, claimed.Add(61*time.Minute)); err != nil || n != 1 {
+		t.Fatalf("round 61 minutes after the claim = %d, %v", n, err)
+	}
+	got, err = w.requests.Get(w.ctx(w.auditor), id)
+	if err != nil || got.State != changerequest.StateFailed || got.ResultCode == nil ||
+		*got.ResultCode != changerequest.ResultOutcomeUnknown || got.ExecutedEventID.Valid {
+		t.Fatalf("request after the round = %+v, %v", got, err)
+	}
+	evs := w.events(t, audit.CodeChangeRequestOutcomeUnknown)
+	if len(evs) != 1 {
+		t.Fatalf("change_request.outcome_unknown recorded %d times", len(evs))
+	}
+	ev := evs[0]
+	if ev.Actor.Type != "system" || ev.Outcome != audit.OutcomeSuccess || ev.Params["attempt_event_id"] != started.String() ||
+		ev.Params["approved_by"] != w.approver.Display || ev.Params["change_request_id"] != id.String() ||
+		ev.Params["operation"] != "addUserGroupMember" || ev.Target == nil || ev.Target.ID != id.String() {
+		t.Fatalf("change_request.outcome_unknown %+v", ev)
+	}
+	if evs := w.events(t, audit.CodeChangeRequestExpired); len(evs) != 0 {
+		t.Fatalf("change_request.expired recorded for a marked request: %+v", evs)
+	}
+	if n, err := w.requests.Expire(sys, claimed.Add(61*time.Minute)); err != nil || n != 0 {
+		t.Fatalf("second round = %d, %v", n, err)
+	}
+	if evs := w.events(t, audit.CodeChangeRequestOutcomeUnknown); len(evs) != 1 {
+		t.Fatalf("change_request.outcome_unknown recorded %d times after the second round", len(evs))
+	}
+}
+
+// TestChangeRequestOutcomeUnknownSecondTransactionFailed: the identity provider added the member, but the transaction
+// that records the outcome fails (the action was finished meanwhile, as the reaper does). Approve answers without an
+// error with the request failed / outcome_unknown, recorded exactly once; the membership stays (P3).
+func TestChangeRequestOutcomeUnknownSecondTransactionFailed(t *testing.T) {
+	w := newMemberRequestWorld(t)
+	id := w.request(t)
+	w.dir.afterMember = func() {
+		if _, err := w.super.Exec(context.Background(), `UPDATE action SET status = 'finished', outcome = 'unknown', finished_at = now()
+			WHERE correlation_id = $1 AND code = 'user_group.member_added' AND status = 'started'`, "corr-"+t.Name()); err != nil {
+			t.Error(err)
+		}
+	}
+	out, err := w.requests.Approve(w.ctx(w.approver), id, w.resolve)
+	w.dir.afterMember = nil
+	if err != nil {
+		t.Fatalf("approve with a failed second transaction = %v", err)
+	}
+	if out.State != changerequest.StateFailed || out.ResultCode == nil || *out.ResultCode != changerequest.ResultOutcomeUnknown ||
+		out.ExecutedEventID.Valid {
+		t.Fatalf("request after a failed second transaction = %+v", out)
+	}
+	if evs := w.events(t, audit.CodeChangeRequestOutcomeUnknown); len(evs) != 1 {
+		t.Fatalf("change_request.outcome_unknown recorded %d times", len(evs))
+	}
+	if n := w.memberships(t); n != 1 {
+		t.Fatalf("membership rows: %d, want 1", n)
+	}
+}
+
+// TestChangeRequestOutcomeUnknownRoundFirst: the round ends a marked request while its execution still runs (an hour
+// later in the round's clock); the late second transaction rolls back as a whole, and Approve answers without an
+// error with the request as the round left it. One event in total (P3, late answers).
+func TestChangeRequestOutcomeUnknownRoundFirst(t *testing.T) {
+	w := newMemberRequestWorld(t)
+	id := w.request(t)
+	ended, roundErr := -1, error(nil)
+	w.dir.afterMember = func() { ended, roundErr = w.requests.Expire(systemOf(w.org), time.Now().Add(2*time.Hour)) }
+	out, err := w.requests.Approve(w.ctx(w.approver), id, w.resolve)
+	w.dir.afterMember = nil
+	if roundErr != nil || ended != 1 {
+		t.Fatalf("round during the execution = %d, %v", ended, roundErr)
+	}
+	if err != nil {
+		t.Fatalf("approve after the round = %v", err)
+	}
+	if out.State != changerequest.StateFailed || out.ResultCode == nil || *out.ResultCode != changerequest.ResultOutcomeUnknown {
+		t.Fatalf("request after the round = %+v", out)
+	}
+	if evs := w.events(t, audit.CodeChangeRequestOutcomeUnknown); len(evs) != 1 {
+		t.Fatalf("change_request.outcome_unknown recorded %d times", len(evs))
+	}
+	if evs := w.events(t, audit.CodeChangeRequestExpired); len(evs) != 0 {
+		t.Fatalf("change_request.expired recorded: %+v", evs)
+	}
+}
+
+// claimLosingOperation is the stored addUserGroupMember operation whose second fingerprint read, inside the prepare
+// transaction right before the marker, finds the claim gone.
+type claimLosingOperation struct {
+	memberOperation
+	release func()
+	calls   *int
+}
+
+func (o claimLosingOperation) Fingerprint(ctx context.Context) (string, error) {
+	*o.calls++
+	if *o.calls > 1 {
+		o.release()
+	}
+	return o.memberOperation.Fingerprint(ctx)
+}
+
+// TestChangeRequestMarkerMissFailsPrepare: a marker write that matches no row fails the prepare transaction, so the
+// membership is never stored and the identity provider is never called (P1).
+func TestChangeRequestMarkerMissFailsPrepare(t *testing.T) {
+	w := newMemberRequestWorld(t)
+	id := w.request(t)
+	calls := 0
+	op := claimLosingOperation{memberOperation: w.op, calls: &calls, release: func() {
+		if _, err := w.super.Exec(context.Background(), `UPDATE change_request SET decided_by = NULL, decided_by_name = NULL,
+			decided_at = NULL WHERE id = $1`, id); err != nil {
+			t.Error(err)
+		}
+	}}
+	resolve := func(string, map[string]string, json.RawMessage) (app.ChangeOperation, error) { return op, nil }
+	_, _ = w.requests.Approve(w.ctx(w.approver), id, resolve)
+	if calls < 2 {
+		t.Fatalf("fingerprint read %d times, want a second read before the marker", calls)
+	}
+	if n := w.memberships(t); n != 0 {
+		t.Fatalf("membership stored although the marker matched no row: %d", n)
+	}
+	if members, _ := w.dir.GroupMembers(context.Background(), "gpk"); len(members) != 0 {
+		t.Fatalf("identity provider called although the marker matched no row: %v", members)
+	}
+	if a := w.attempt(t, id); a.Valid {
+		t.Fatalf("marker %v committed", a)
+	}
+	if n := w.count(t, `SELECT count(*) FROM action WHERE correlation_id = $1 AND code = 'user_group.member_added'
+		AND status = 'started'`, "corr-"+t.Name()); n != 0 {
+		t.Fatalf("started membership actions: %d", n)
+	}
+}
+
+// TestChangeRequestOutcomeUnknownIsolation: the round of another organization neither ends a marked, overdue request
+// nor records anything; the round of its own organization does.
+func TestChangeRequestOutcomeUnknownIsolation(t *testing.T) {
+	w := newMemberRequestWorld(t)
+	id := w.request(t)
+	if _, err := w.super.Exec(context.Background(), `UPDATE change_request SET decided_by = $2, decided_by_name = 'bob',
+		decided_at = now() - interval '3 hours', attempt_action_id = $3 WHERE id = $1`, id, w.approver.ID, uuid.Must(uuid.NewV7())); err != nil {
+		t.Fatal(err)
+	}
+	other := uuid.Must(uuid.NewV7())
+	if _, err := w.super.Exec(context.Background(), "INSERT INTO organization (id, slug, name, status) VALUES ($1, $2, 'Other', 'active')",
+		other, "o"+other.String()[24:]); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := w.requests.Expire(systemOf(other), time.Now()); err != nil || n != 0 {
+		t.Fatalf("round of another organization = %d, %v", n, err)
+	}
+	if got, err := w.requests.Get(w.ctx(w.auditor), id); err != nil || got.State != changerequest.StateRequested {
+		t.Fatalf("request after another organization's round = %+v, %v", got, err)
+	}
+	if evs := w.events(t, audit.CodeChangeRequestOutcomeUnknown); len(evs) != 0 {
+		t.Fatalf("another organization's round recorded %+v", evs)
+	}
+	if n, err := w.requests.Expire(systemOf(w.org), time.Now()); err != nil || n != 1 {
+		t.Fatalf("round of the request's organization = %d, %v", n, err)
+	}
+}
+
+// groupCreateOperation is the stored createUserGroup operation of a mirror group.
+type groupCreateOperation struct {
+	groups *app.UserGroups
+	in     app.NewUserGroup
+}
+
+func (groupCreateOperation) Fingerprint(context.Context) (string, error) { return "", nil }
+
+func (o groupCreateOperation) Execute(ctx context.Context) error {
+	_, err := o.groups.Create(ctx, o.in)
+	return err
+}
+
+// TestChangeRequestGroupCreateNeedsNoMarker: createUserGroup reaches the gate in its second transaction only, for the
+// mirrored members that a grant staged between the two transactions gives root; the request ends executed there, so it
+// never carries a marker (plan M21 amendment 2026-12-15 a, correction b).
+func TestChangeRequestGroupCreateNeedsNoMarker(t *testing.T) {
+	w := newMemberRequestWorld(t)
+	var userPK string
+	if err := w.super.QueryRow(context.Background(), "SELECT authentik_pk FROM app_user WHERE id = $1", w.user).Scan(&userPK); err != nil {
+		t.Fatal(err)
+	}
+	upstream := "upstream-" + uuid.NewString()
+	w.dir.upstream = []ports.IdentityGroup{{PK: upstream, Name: "Upstream"}}
+	w.dir.members[upstream] = []string{userPK}
+	op := groupCreateOperation{groups: w.groups, in: app.NewUserGroup{Slug: "mirror", Name: "Mirror", UpstreamPK: &upstream}}
+	resolve := func(string, map[string]string, json.RawMessage) (app.ChangeOperation, error) { return op, nil }
+	r, err := w.requests.Create(w.ctx(w.steppedUp), app.ChangeRequestInput{Operation: "createUserGroup",
+		Body: json.RawMessage(`{"slug":"mirror","name":"Mirror","upstream_pk":"` + upstream + `"}`), Reason: "mirror the team"}, resolve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged := false
+	w.dir.afterMember = func() {
+		if staged {
+			return
+		}
+		staged = true
+		var group uuid.UUID
+		if err := w.super.QueryRow(context.Background(), "SELECT id FROM user_group WHERE organization_id = $1 AND slug = 'mirror'",
+			w.org).Scan(&group); err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := w.privileges.CreateAssignment(w.ctx(w.steppedUp), app.NewAssignment{ProfileID: w.runner,
+			SubjectType: privilege.SubjectGroup, SubjectID: &group}); err != nil {
+			t.Errorf("grant between the transactions = %v", err)
+		}
+	}
+	out, err := w.requests.Approve(w.ctx(w.approver), r.ID, resolve)
+	w.dir.afterMember = nil
+	if err != nil || !staged {
+		t.Fatalf("approve = %v (grant staged: %v)", err, staged)
+	}
+	if out.State != changerequest.StateExecuted || !out.ExecutedEventID.Valid {
+		t.Fatalf("request = %+v", out)
+	}
+	if a := w.attempt(t, r.ID); a.Valid {
+		t.Fatalf("createUserGroup marked its request: %v", a)
+	}
+	if n := w.count(t, "SELECT count(*) FROM action WHERE id = $1 AND code = 'user_group.created' AND outcome = 'success'",
+		out.ExecutedEventID.UUID); n != 1 {
+		t.Fatalf("executed event %s is not the group creation", out.ExecutedEventID.UUID)
+	}
+	if n := w.count(t, `SELECT count(*) FROM user_group_member m JOIN user_group g ON g.id = m.group_id
+		WHERE g.organization_id = $1 AND g.slug = 'mirror' AND m.user_id = $2`, w.org, w.user); n != 1 {
+		t.Fatalf("mirrored memberships: %d, want 1", n)
 	}
 }

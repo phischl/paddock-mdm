@@ -163,7 +163,7 @@ func (o *rolloutOverlay) loadBefore(before map[string]map[string]json.RawMessage
 		}
 		if g, ok := group(f.DeviceGroup); ok && o.stagedFiles[key] {
 			o.files = append(o.files, managedconfig.File{ID: f.ID, GroupID: g, Path: f.Path, Mode: f.Mode, Owner: f.Owner,
-				Group: f.Group, Content: f.Content})
+				Group: f.Group, Content: f.Content, ContentEncoding: f.ContentEncoding, Triggers: f.Triggers})
 		}
 	}
 	for key, raw := range before[declarative.SectionManagedUnits] {
