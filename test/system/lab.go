@@ -308,8 +308,15 @@ func (l *Lab) unseal(t *testing.T) {
 		l.paddockIn(t, []byte(share), "bao", "write", "sys/unseal", "key=-")
 	}
 	sealed := regexp.MustCompile(`(?m)^Sealed +false`)
+	var out string
+	var err error
+	defer func() {
+		if t.Failed() {
+			t.Log(describePoll("bao status", out, err))
+		}
+	}()
 	Until(t, "OpenBao unsealed", time.Minute, 2*time.Second, nil, func() bool {
-		out, _ := l.tryPaddock([]byte{}, "bao", "status")
+		out, err = l.tryPaddock([]byte{}, "bao", "status")
 		return sealed.MatchString(out)
 	})
 }
@@ -365,13 +372,37 @@ func (l *Lab) startProxy(t *testing.T) {
 
 // akShell runs a Python script in Authentik's shell (the script on stdin) and fails t unless it prints ok within five
 // minutes: Authentik applies the blueprints that create the groups only after its start.
-func (l *Lab) akShell(t *testing.T, script, ok string) {
+//
+// A timeout logs the last shell output (stdout and stderr) with the secrets blanked: the poll used to discard it, and
+// a regression run that timed out (PDK-1472) left no trace of why the marker never came. The script itself is never
+// logged.
+func (l *Lab) akShell(t *testing.T, script, ok string, secrets ...string) {
 	t.Helper()
 	var out string
+	var err error
+	defer func() {
+		if t.Failed() {
+			t.Log(describePoll("ak shell", out, err, secrets...))
+		}
+	}()
 	Until(t, "Authentik shell: "+ok, 5*time.Minute, 10*time.Second, nil, func() bool {
-		out, _ = l.tryPaddock([]byte(script), "compose", "exec", "-T", "authentik-worker", "ak", "shell")
+		out, err = l.tryPaddock([]byte(script), "compose", "exec", "-T", "authentik-worker", "ak", "shell")
 		return strings.Contains(out, ok)
 	})
+}
+
+// describePoll renders the last attempt of a poll that timed out: the error and the tail of the output, every secret
+// replaced by a placeholder.
+func describePoll(what, out string, err error, secrets ...string) string {
+	for _, s := range secrets {
+		if s != "" {
+			out = strings.ReplaceAll(out, s, "<redacted>")
+		}
+	}
+	if out == "" {
+		out = "(no output)"
+	}
+	return fmt.Sprintf("last %s attempt: error: %v; output:\n%s", what, err, tail([]byte(out)))
 }
 
 // addUser creates (or updates) an internal Authentik user in group with a WebAuthn device of a new software
@@ -392,7 +423,7 @@ u.groups.add(Group.objects.get(name=%q))
 WebAuthnDevice.objects.update_or_create(credential_id=%q, defaults={"user": u, "name": "paddock-systest", "public_key": %q, "rp_id": %q, "confirmed": True})
 print("systest identity ok")
 `, name, name, name, u.password, group, key.CredentialID(), key.PublicKey(), labRPID)
-	l.akShell(t, script, "systest identity ok")
+	l.akShell(t, script, "systest identity ok", u.password)
 	return u
 }
 
