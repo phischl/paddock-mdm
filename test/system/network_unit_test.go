@@ -946,3 +946,34 @@ func TestShellCommandsUnit(t *testing.T) {
 		})
 	}
 }
+
+// TestHoldsKeyUnit: holdsKey's command says yes for a file with the device's private key, no for one without it or
+// when the device has no key, and missing for a file that does not exist, which grep -s alone would report as no
+// (PDK-1474).
+func TestHoldsKeyUnit(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		f := filepath.Join(dir, name)
+		if err := os.WriteFile(f, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	key := write("private.key", "c2VjcmV0LWtleQ==\n")
+	with := write("with key.yaml", "wireguard:\n  private-key: c2VjcmV0LWtleQ==\n")
+	without := write("without.yaml", "wireguard:\n  private-key: b3RoZXI=\n")
+	for name, c := range map[string]struct{ key, file, want string }{
+		"key in the file":    {key, with, "yes"},
+		"other key":          {key, without, "no"},
+		"no device key":      {filepath.Join(dir, "none.key"), with, "no"},
+		"file missing":       {key, filepath.Join(dir, "gone.yaml"), "missing"},
+		"no FILENAME at all": {key, "", "missing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := exec.Command("sh", "-c", holdsKeyCommand(c.key, c.file)).CombinedOutput()
+			if got := strings.TrimSpace(string(out)); err != nil || got != c.want {
+				t.Errorf("holdsKeyCommand(%q, %q) = %q, %v; want %q", c.key, c.file, got, err, c.want)
+			}
+		})
+	}
+}

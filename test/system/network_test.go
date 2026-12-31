@@ -256,9 +256,17 @@ func (g *netGate) keyCopies(p *wgProfile) string {
 		"grep -rlsF -- \"$k\" " + netplanDir + " " + nmRunDir + " | wc -l")
 }
 
-// holdsKey reports, as yes or no, whether file holds the device's private key of the profile, compared on the VM.
+// holdsKey reports, as yes, no or missing, whether file holds the device's private key of the profile, compared on
+// the VM.
 func (g *netGate) holdsKey(p *wgProfile, file string) string {
-	return g.MustRoot("k=$(cat " + p.keyPath() + " 2>/dev/null); [ -n \"$k\" ] && grep -qsF -- \"$k\" " + file + " && echo yes || echo no")
+	return g.MustRoot(holdsKeyCommand(p.keyPath(), file))
+}
+
+// holdsKeyCommand is holdsKey's command: "missing" when file does not exist, because grep -s would report a file the
+// agent's take-back just removed as one without the key (PDK-1474), otherwise "yes" or "no".
+func holdsKeyCommand(keyPath, file string) string {
+	return "[ -e " + shellQuote(file) + " ] || { echo missing; exit 0; }; k=$(cat " + keyPath + " 2>/dev/null); " +
+		"[ -n \"$k\" ] && grep -qsF -- \"$k\" " + shellQuote(file) + " && echo yes || echo no"
 }
 
 // netplanCopy lists the files of the connection's netplan copy on the VM (decision 126).
@@ -1098,21 +1106,41 @@ func (g *netGate) uninstall(t *testing.T, w netWorld, mode string) {
 
 // editVPN edits the VPN connection as a user would through NetworkManager and waits one drift pass, until Paddock's
 // keyfile is back (plan M22 decision 106a, gate of Amendment 2026-12-17 e). It logs, for the result document, whether
-// the netplan copy holds the device's private key and whether it still exists when the removal is requested.
+// the netplan copy holds the device's private key and whether it still exists when the removal is requested. The edit
+// is made with the agent stopped and every fact is read once, so that no pass takes the edit back between the reads
+// (decision 127; PDK-1474: a take-back between two reads logged the YAML as present and then failed the stop condition
+// with it missing). The supervisor starts again after the measurement and before the stop condition is evaluated.
 func (g *netGate) editVPN(t *testing.T, p *wgProfile, uuid, iface string) {
 	t.Helper()
 	yaml := netplanDir + "/90-NM-" + uuid + ".yaml"
+	restarted := false
+	t.Cleanup(func() {
+		if restarted {
+			return
+		}
+		// After the removal the unit is gone; there is then nothing to start.
+		if out, err := g.SSH(context.Background(), nil,
+			"! systemctl cat paddock-supervisor >/dev/null 2>&1 || sudo systemctl start paddock-supervisor"); err != nil {
+			t.Errorf("%s: starting the supervisor again: %v: %s", g.Name, err, out)
+		}
+	})
+	g.Must("sudo systemctl stop paddock-supervisor && ! pgrep -x paddockd")
 	g.MustRoot("nmcli connection modify " + shellQuote(p.connection()) + " ipv4.dns 192.0.2.53")
 	deleted := !g.exists(p.keyfile())
-	t.Logf("%s: files naming %s after the edit:\n%s", g.Name, uuid,
-		g.MustRoot("find "+netplanDir+" "+nmRunDir+" -name '*"+uuid+"*' 2>/dev/null || true"))
+	listing := g.MustRoot("find " + netplanDir + " " + nmRunDir + " -name '*" + uuid + "*' 2>/dev/null || true")
 	file := g.MustRoot("nmcli -t -f UUID,FILENAME connection show | sed -n 's/^" + uuid + ":\\(.*\\)$/\\1/p'")
+	yamlExists := g.exists(yaml)
+	keyInYAML := g.holdsKey(p, yaml)
+	keyInRendering := g.holdsKey(p, file)
+	t.Logf("%s: files naming %s after the edit:\n%s", g.Name, uuid, listing)
 	t.Logf("MEASURED (decision 127): on %s the edit of the WireGuard connection %s left FILENAME %s; YAML %s exists: %v; "+
 		"private key in the YAML: %s, in the rendering %s: %s; the edit deleted Paddock's keyfile: %v", g.Name, p.connection(), file,
-		yaml, g.exists(yaml), g.holdsKey(p, yaml), file, g.holdsKey(p, file), deleted)
-	if !g.exists(yaml) || !movedTo(file, uuid, iface) {
+		yaml, yamlExists, keyInYAML, file, keyInRendering, deleted)
+	g.Must("sudo systemctl start paddock-supervisor")
+	restarted = true
+	if !yamlExists || !movedTo(file, uuid, iface) {
 		t.Fatalf("stop condition (PDK-1444, plan M22 decisions 126 and 127): the edit did not move %s to NetworkManager's netplan copy "+
-			"(%s exists: %v, FILENAME %q); report to the architect", p.connection(), yaml, g.exists(yaml), file)
+			"(%s exists: %v, FILENAME %q); report to the architect", p.connection(), yaml, yamlExists, file)
 	}
 	Until(t, g.Name+": Paddock's keyfile of "+p.Name+" back after one drift pass", 3*time.Minute, 5*time.Second, nil, func() bool {
 		return g.exists(p.keyfile())
