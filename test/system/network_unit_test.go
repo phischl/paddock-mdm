@@ -189,7 +189,7 @@ func TestWireGuardKeysUnit(t *testing.T) {
 
 // TestEAPActivationFailureUnit: the EAP case tells a failed IP configuration (a harness failure: the simulated access
 // point serves no addresses) and a client that found no access point before any authentication (a harness failure,
-// PDK-1469) from a failed authentication (the amendment's stop condition), and the refused-keyfile
+// PDK-1469; with or without the BSS in the kernel's scan results, round 2) from a failed authentication (the amendment's stop condition), and the refused-keyfile
 // pattern matches NetworkManager's measured wording.
 func TestEAPActivationFailureUnit(t *testing.T) {
 	for _, c := range []struct {
@@ -230,6 +230,15 @@ func TestEAPActivationFailureUnit(t *testing.T) {
 		if got := activationSSIDNotFound(c.states, "paddock-eap"); got != c.notFound {
 			t.Errorf("activationSSIDNotFound(%q) = %v, want %v", c.states, got, c.notFound)
 		}
+	}
+	dump := "BSS 02:00:00:00:00:00(on wlan1)\n\tfreq: 2412\n\tlast seen: 1200 ms ago\n\tSSID: paddock-gate-unit\n"
+	for ssid, want := range map[string]bool{"paddock-gate-unit": true, "paddock-gate-uni": false, "paddock-gate-unit-x": false} {
+		if got := scanDumpHasSSID(dump, ssid); got != want {
+			t.Errorf("scanDumpHasSSID(dump, %q) = %v, want %v", ssid, got, want)
+		}
+	}
+	if scanDumpHasSSID("", "paddock-gate-unit") {
+		t.Error("scanDumpHasSSID of an empty dump = true")
 	}
 	for line, want := range map[string]bool{
 		`settings: load: failure to load "/etc/NetworkManager/system-connections/paddock-x.nmconnection": invalid connection`:            true,
@@ -723,7 +732,7 @@ func TestImmediateRotationReturnUnit(t *testing.T) {
 // netGateBaseTools are the commands of the gate's scripts that the desktop-minimal installs of Ubuntu 24.04 and 26.04
 // ship, with their package (audit of PDK-1467; shell builtins under "bash").
 var netGateBaseTools = map[string]string{
-	"apt-get": "apt", "break": "bash", "cat": "coreutils", "command": "bash", "echo": "bash", "exec": "bash", "exit": "bash", "grep": "grep",
+	"apt-get": "apt", "break": "bash", "busctl": "systemd", "cat": "coreutils", "command": "bash", "echo": "bash", "exec": "bash", "exit": "bash", "grep": "grep",
 	"head": "coreutils", "install": "coreutils", "ip": "iproute2", "iptables": "iptables", "journalctl": "systemd", "kill": "bash",
 	"ls": "coreutils", "mkdir": "coreutils", "modprobe": "kmod", "mv": "coreutils", "nmcli": "network-manager",
 	"pgrep": "procps", "printf": "bash", "rm": "coreutils", "sed": "sed", "seq": "coreutils", "set": "bash", "sleep": "coreutils",
@@ -794,7 +803,8 @@ func TestNetGateToolsUnit(t *testing.T) {
 	seen := map[string]bool{}
 	for name, script := range map[string]string{"gwSetupScript": gwSetupScript, "gwAddScript": gwAddScript,
 		"eapAPScript": eapAPScript, "eapConnectScript": eapConnectScript,
-		"eapFailureDiag": eapFailureDiag("wlan1", "/run/x.nmconnection", 1), "the sync script": sync} {
+		"eapFailureDiag": eapFailureDiag("wlan1", "/run/x.nmconnection", 1), "wpaDebugLevel": wpaDebugLevel("debug"),
+		"the sync script": sync} {
 		cmds, err := shellCommands(script)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -822,22 +832,31 @@ func TestNetGateToolsUnit(t *testing.T) {
 }
 
 // TestEAPFailureDiagUnit: the dump of an EAP activation that found no access point (PDK-1469) is valid sh, quotes the
-// client radio and the rendering, shows the scan entries' age, both journals and hostapd's process, and leaves the
-// secret lines of the rendering out.
+// client radio and the rendering, shows the scan entries' age, both journals unfiltered with sub-second times and
+// hostapd's process, and leaves the secret lines of the rendering out; wpa_supplicant's debug level is set over D-Bus.
 func TestEAPFailureDiagUnit(t *testing.T) {
 	cmd := eapFailureDiag("wlan 1", "/run/NetworkManager/system-connections/netplan-NM-x.nmconnection", 1798447034)
 	if out, err := exec.Command("sh", "-n", "-c", cmd).CombinedOutput(); err != nil {
 		t.Fatalf("not valid sh: %v: %s\n%s", err, out, cmd)
 	}
 	for _, want := range []string{"iw reg get", "pgrep -x hostapd", "iw dev 'wlan 1' scan dump", "last seen",
-		"journalctl -u NetworkManager --since @1798447034", "journalctl -u wpa_supplicant --since @1798447034",
+		"journalctl -u NetworkManager --since @1798447034 --no-pager -o short-precise;",
+		"journalctl -u wpa_supplicant --since @1798447034 --no-pager -o short-precise;",
 		"'/run/NetworkManager/system-connections/netplan-NM-x.nmconnection'"} {
 		if !strings.Contains(cmd, want) {
 			t.Errorf("command lacks %q: %s", want, cmd)
 		}
 	}
-	if strings.Contains(cmd, "--show-secrets") {
-		t.Errorf("command asks nmcli for secrets: %s", cmd)
+	if strings.Contains(cmd, "--show-secrets") || strings.Contains(cmd, "grep -F 'wlan'") {
+		t.Errorf("command asks nmcli for secrets or filters NetworkManager's journal: %s", cmd)
+	}
+	for level, want := range map[string]string{
+		"debug": "busctl set-property fi.w1.wpa_supplicant1 /fi/w1/wpa_supplicant1 fi.w1.wpa_supplicant1 DebugLevel s 'debug'",
+		"info":  "busctl set-property fi.w1.wpa_supplicant1 /fi/w1/wpa_supplicant1 fi.w1.wpa_supplicant1 DebugLevel s 'info'",
+	} {
+		if got := wpaDebugLevel(level); got != want {
+			t.Errorf("wpaDebugLevel(%q) = %q, want %q", level, got, want)
+		}
 	}
 	rendering := "[802-1x]\neap=peap;\nidentity=gate-user\npassword=hunter2\npassword-flags=0\nprivate-key-password=k\n" +
 		"ca-cert=/root/ca.pem\n[wifi]\nssid=paddock-gate-unit\n[wifi-security]\nkey-mgmt=wpa-eap\npsk=p\nwep-key0=w\npin=1\n"
@@ -855,24 +874,35 @@ func TestEAPFailureDiagUnit(t *testing.T) {
 	}
 }
 
-// TestEAPConnectScriptUnit: the EAP case's activation (PDK-1469) asks for a scan for the SSID on the client radio,
-// waits up to 60 s until the client's scan list holds the SSID and then activates once with nmcli's exit code; without
-// the SSID it reports the missing scan entry and never activates.
+// TestEAPConnectScriptUnit: the EAP case's activation (PDK-1469 rounds 1 and 2) reads the client's LastScan, asks for
+// a scan for the SSID, waits up to 60 s until LastScan changes, requires the SSID in the client's scan list and then
+// activates once with nmcli's exit code; without a finished scan or without the SSID it says so and never activates.
 func TestEAPConnectScriptUnit(t *testing.T) {
 	path := stubBin(t, map[string]string{
 		"sleep": "#!/bin/sh\nexit 0\n",
 		"nmcli": `#!/bin/sh
 case "$*" in
-"device wifi rescan ifname wlan1 ssid paddock-gate-unit") echo "rescan" >>"$STUB/trace" ;;
+"-g GENERAL.DBUS-PATH device show wlan1") echo "path" >>"$STUB/trace"; echo "$DBUS_PATH" ;;
+"device wifi rescan ifname wlan1 ssid paddock-gate-unit") echo "rescan" >>"$STUB/trace"; : >"$STUB/rescanned" ;;
 "-t -f SSID device wifi list ifname wlan1 --rescan no")
-	n=$(($(cat "$STUB/list" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB/list"
 	echo "list" >>"$STUB/trace"
 	echo "paddock-gate-unit-other"
-	[ "$n" -ge "$SEEN_AT" ] && echo "paddock-gate-unit" ;;
+	[ "$SSID_SEEN" = 1 ] && echo "paddock-gate-unit" ;;
 "--wait 90 connection up paddock-x-eap passwd-file /root/eap.pass") echo "up" >>"$STUB/trace"; exit "$UP_EXIT" ;;
 *) echo "nmcli: unexpected $*" >&2; exit 2 ;;
 esac
 exit 0
+`,
+		"busctl": `#!/bin/sh
+[ "$*" = "get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager/Devices/7 org.freedesktop.NetworkManager.Device.Wireless LastScan" ] || {
+	echo "busctl: unexpected $*" >&2; exit 2; }
+echo "lastscan" >>"$STUB/trace"
+[ -n "$LASTSCAN_UNREADABLE" ] && exit 1
+if [ -f "$STUB/rescanned" ]; then
+	n=$(($(cat "$STUB/polls" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB/polls"
+	[ "$n" -ge "$SCAN_DONE_AT" ] && { echo "x 2000"; exit 0; }
+fi
+echo "x 1000"
 `,
 	})
 	run := func(t *testing.T, env ...string) (string, []string, error) {
@@ -880,41 +910,63 @@ exit 0
 		stub := t.TempDir()
 		cmd := exec.Command("bash", "-s", "--", "wlan1", "paddock-gate-unit", "paddock-x-eap", "/root/eap.pass")
 		cmd.Stdin = strings.NewReader(eapConnectScript)
-		cmd.Env = append(os.Environ(), "PATH="+path, "STUB="+stub)
+		cmd.Env = append(os.Environ(), "PATH="+path, "STUB="+stub, "DBUS_PATH=/org/freedesktop/NetworkManager/Devices/7",
+			"LASTSCAN_UNREADABLE=", "SCAN_DONE_AT=1", "SSID_SEEN=1", "UP_EXIT=0")
 		cmd.Env = append(cmd.Env, env...)
 		out, err := cmd.CombinedOutput()
 		tr, _ := os.ReadFile(filepath.Join(stub, "trace"))
 		return string(out), strings.Split(strings.TrimSpace(string(tr)), "\n"), err
 	}
-	t.Run("seen after the third look", func(t *testing.T) {
-		out, trace, err := run(t, "SEEN_AT=3", "UP_EXIT=0")
+	refused := func(t *testing.T, out string, err error, marker string) {
+		t.Helper()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 97 || !strings.Contains(out, marker) {
+			t.Fatalf("exit %v, output %q; want exit 97 and %q", err, out, marker)
+		}
+	}
+	t.Run("activates right after the scan finished", func(t *testing.T) {
+		out, trace, err := run(t, "SCAN_DONE_AT=3")
 		if err != nil {
 			t.Fatalf("exit %v: %s", err, out)
 		}
-		if want := []string{"rescan", "list", "list", "list", "up"}; !slices.Equal(trace, want) {
+		want := []string{"path", "lastscan", "rescan", "lastscan", "lastscan", "lastscan", "list", "up"}
+		if !slices.Equal(trace, want) {
 			t.Errorf("trace %q, want %q", trace, want)
 		}
 	})
 	t.Run("activation fails once", func(t *testing.T) {
-		out, trace, err := run(t, "SEEN_AT=1", "UP_EXIT=4")
+		out, trace, err := run(t, "UP_EXIT=4")
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 4 || strings.Contains(out, eapSSIDMissing) {
-			t.Fatalf("exit %v, output %q; want nmcli's exit code 4 and no missing-SSID line", err, out)
+		if !errors.As(err, &exit) || exit.ExitCode() != 4 || strings.Contains(out, "paddock-gate:") {
+			t.Fatalf("exit %v, output %q; want nmcli's exit code 4 and no line of the script", err, out)
 		}
-		if want := []string{"rescan", "list", "up"}; !slices.Equal(trace, want) {
+		if want := []string{"path", "lastscan", "rescan", "lastscan", "list", "up"}; !slices.Equal(trace, want) {
 			t.Errorf("trace %q, want %q: one activation, never repeated", trace, want)
 		}
 	})
-	t.Run("never seen", func(t *testing.T) {
-		out, trace, err := run(t, "SEEN_AT=99", "UP_EXIT=0")
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 97 || !strings.Contains(out, eapSSIDMissing+" paddock-gate-unit on wlan1") {
-			t.Fatalf("exit %v, output %q; want exit 97 and the missing-SSID line", err, out)
-		}
-		if count := strings.Count(strings.Join(trace, "\n"), "list"); count != 60 || slices.Contains(trace, "up") {
-			t.Errorf("trace %q: want 60 looks at the scan list and no activation", trace)
+	t.Run("scan never finishes", func(t *testing.T) {
+		out, trace, err := run(t, "SCAN_DONE_AT=99")
+		refused(t, out, err, eapNoScan+" wlan1 within 60 s")
+		if n := strings.Count(strings.Join(trace, "\n"), "lastscan"); n != 61 || slices.Contains(trace, "list") || slices.Contains(trace, "up") {
+			t.Errorf("trace %q: want the first read and 60 polls of LastScan, no scan list and no activation", trace)
 		}
 	})
+	t.Run("SSID missing after the scan", func(t *testing.T) {
+		out, trace, err := run(t, "SSID_SEEN=0")
+		refused(t, out, err, eapSSIDMissing+" paddock-gate-unit on wlan1")
+		if slices.Contains(trace, "up") {
+			t.Errorf("trace %q: want no activation", trace)
+		}
+	})
+	for name, env := range map[string]string{"LastScan unreadable": "LASTSCAN_UNREADABLE=1", "no D-Bus path": "DBUS_PATH="} {
+		t.Run(name, func(t *testing.T) {
+			out, trace, err := run(t, env)
+			refused(t, out, err, eapNoScan+" wlan1: LastScan")
+			if slices.Contains(trace, "rescan") || slices.Contains(trace, "up") {
+				t.Errorf("trace %q: want neither a scan request nor an activation", trace)
+			}
+		})
+	}
 }
 
 // TestShellCommandsUnit: shellCommands finds commands behind keywords, assignments, pipes and command substitutions,
