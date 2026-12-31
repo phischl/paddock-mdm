@@ -390,28 +390,70 @@ exit 1
 `
 
 // eapConnectScript activates the EAP case's connection on the client radio ($1 client radio, $2 SSID, $3 connection,
-// $4 password file). The SSID check of the case's setup lies minutes before the activation, and NetworkManager's own
-// scan for the activation gave up after 15 s with ssid-not-found on Ubuntu 26.04 (PDK-1469): the script first asks
-// for a scan for the SSID on the client radio and waits up to 60 s until the client's scan list holds it. Without the
-// SSID it prints eapSSIDMissing and exits 97 without activating; otherwise nmcli's activation runs once, with its own
-// exit code. The activation is never repeated: a second attempt would hide a failure (flake rule).
+// $4 password file). The SSID check of the case's setup lies minutes before the activation. A rescan that is still
+// running when the activation starts makes wpa_supplicant postpone the connect scan, and NetworkManager's 25 s
+// association timer then ran out with ssid-not-found on Ubuntu 26.04 (PDK-1469 round 2). So the script reads the
+// client's LastScan, asks for a scan for the SSID, waits up to 60 s until LastScan changes (the scan finished),
+// requires the SSID in the client's scan list, and, because a changed LastScan proves only that a scan finished and a
+// queued rescan may start right after it, waits within the same 60 s until wpa_supplicant's interface reports
+// Scanning false; then it activates at once. Without a finished scan, without the SSID or without an idle radio it
+// prints eapNoScan, eapSSIDMissing or eapScanBusy and exits 97 without activating; otherwise nmcli's activation runs once, with its
+// own exit code. The activation is never repeated: a second attempt would hide a failure (flake rule).
 const eapConnectScript = `set -u
 client=$1 ssid=$2 conn=$3 pass=$4
+path=$(nmcli -g GENERAL.DBUS-PATH device show "$client" 2>/dev/null)
+iface=org.freedesktop.NetworkManager.Device.Wireless
+before=$(busctl get-property org.freedesktop.NetworkManager "$path" "$iface" LastScan 2>/dev/null)
+if [ -z "$path" ] || [ -z "$before" ]; then
+	echo "` + eapNoScan + ` $client: LastScan of NetworkManager's device ${path:-(no D-Bus path)} is unreadable"
+	exit 97
+fi
 nmcli device wifi rescan ifname "$client" ssid "$ssid" >/dev/null 2>&1 || true
-seen=
-for _ in $(seq 60); do
-	if nmcli -t -f SSID device wifi list ifname "$client" --rescan no 2>/dev/null | grep -qxF "$ssid"; then
-		seen=1
+left=60
+scanned=
+while [ "$left" -gt 0 ]; do
+	now=$(busctl get-property org.freedesktop.NetworkManager "$path" "$iface" LastScan 2>/dev/null)
+	if [ -n "$now" ] && [ "$now" != "$before" ]; then
+		scanned=1
 		break
 	fi
+	left=$(expr "$left" - 1)
 	sleep 1
 done
-if [ -z "$seen" ]; then
-	echo "` + eapSSIDMissing + ` $ssid on $client within 60 s of a scan for it"
+if [ -z "$scanned" ]; then
+	echo "` + eapNoScan + ` $client within 60 s of a scan request (LastScan still $before)"
+	exit 97
+fi
+if ! nmcli -t -f SSID device wifi list ifname "$client" --rescan no 2>/dev/null | grep -qxF "$ssid"; then
+	echo "` + eapSSIDMissing + ` $ssid on $client after a finished scan"
+	exit 97
+fi
+wpath=$(busctl call fi.w1.wpa_supplicant1 /fi/w1/wpa_supplicant1 fi.w1.wpa_supplicant1 GetInterface s "$client" 2>/dev/null |
+	sed -n 's/^o "\(.*\)"$/\1/p')
+idle=
+while true; do
+	scanning=
+	[ -n "$wpath" ] && scanning=$(busctl get-property fi.w1.wpa_supplicant1 "$wpath" fi.w1.wpa_supplicant1.Interface Scanning 2>/dev/null)
+	if [ "$scanning" = "b false" ]; then
+		idle=1
+		break
+	fi
+	[ "$left" -gt 0 ] || break
+	left=$(expr "$left" - 1)
+	sleep 1
+done
+if [ -z "$idle" ]; then
+	echo "` + eapScanBusy + ` $client within 60 s of the scan request: wpa_supplicant interface ${wpath:-unknown}, Scanning ${scanning:-unreadable}"
 	exit 97
 fi
 exec nmcli --wait 90 connection up "$conn" passwd-file "$pass"
 `
+
+// eapScanBusy starts eapConnectScript's line for a client radio that wpa_supplicant still reports scanning.
+const eapScanBusy = "paddock-gate: still scanning on"
+
+// eapNoScan starts eapConnectScript's line for a client radio whose scan did not finish.
+const eapNoScan = "paddock-gate: no finished scan on"
 
 // eapSSIDMissing starts eapConnectScript's line for an SSID the client radio does not see.
 const eapSSIDMissing = "paddock-gate: no scan entry for"
@@ -422,16 +464,17 @@ const renderingSecretLines = `^[a-z0-9-]*(password|psk|wep-key[0-9]|pin)[a-z0-9-
 
 // eapFailureDiag is the command that shows, for an EAP activation that found no access point, why (PDK-1469): the
 // regulatory domain, the radios, whether hostapd runs, the client's scan entries with frequency and age, the client's
-// scan list, NetworkManager's journal lines of the Wi-Fi devices and wpa_supplicant's journal since the VM time since,
-// and the connection's rendering file without its secret lines.
+// scan list, NetworkManager's and wpa_supplicant's whole journals since the VM time since with sub-second times (the
+// Config: lines and the order of scan and association events count, PDK-1469 round 2), and the connection's rendering
+// file without its secret lines.
 func eapFailureDiag(client, rendering string, since int64) string {
 	at := strconv.FormatInt(since, 10)
 	c := shellQuote(client)
 	return "iw reg get; iw dev; echo \"hostapd: $(pgrep -x hostapd || echo not running)\"; " +
 		"echo " + shellQuote("scan entries of "+client+":") + "; iw dev " + c + " scan dump | grep -E '^BSS |freq:|SSID:|last seen'; " +
 		"nmcli -f SSID,BSSID,CHAN,SECURITY device wifi list ifname " + c + " --rescan no; " +
-		"echo 'NetworkManager, Wi-Fi devices:'; journalctl -u NetworkManager --since @" + at + " --no-pager -o cat | grep -F 'wlan'; " +
-		"echo 'wpa_supplicant:'; journalctl -u wpa_supplicant --since @" + at + " --no-pager -o cat; " +
+		"echo 'NetworkManager:'; journalctl -u NetworkManager --since @" + at + " --no-pager -o short-precise; " +
+		"echo 'wpa_supplicant:'; journalctl -u wpa_supplicant --since @" + at + " --no-pager -o short-precise; " +
 		"echo " + shellQuote("rendering "+rendering+" without secret lines:") + "; grep -vE " + shellQuote(renderingSecretLines) + " " +
 		shellQuote(rendering)
 }
@@ -520,6 +563,16 @@ func (g *netGate) eapIdentity(t *testing.T, w *netWorld) {
 	if client == "" {
 		t.Fatalf("harness failure, not a product stop condition: no client radio next to the access point %s", ap)
 	}
+	// Debug output only feeds the failure dump, so a refusal must not fail the case.
+	if out, err := g.SSH(t.Context(), nil, "sudo sh -c "+shellQuote(wpaDebugLevel("debug"))); err != nil {
+		t.Logf("%s: wpa_supplicant's debug level stays unchanged: %v: %s", g.Name, err, out)
+	} else {
+		t.Cleanup(func() {
+			if out, err := g.SSH(context.Background(), nil, "sudo sh -c "+shellQuote(wpaDebugLevel("info"))); err != nil {
+				t.Errorf("%s: wpa_supplicant's debug level back to info: %v: %s", g.Name, err, out)
+			}
+		})
+	}
 	upAt := g.vmNow(t)
 	if out, err := g.SSH(t.Context(), []byte(eapConnectScript), "sudo bash -s -- "+shellQuote(client)+" "+shellQuote(w.eapSSID)+" "+
 		shellQuote(conn)+" "+shellQuote(dir+"/eap.pass")); err != nil {
@@ -527,15 +580,27 @@ func (g *netGate) eapIdentity(t *testing.T, w *netWorld) {
 			d, _ := g.SSH(context.Background(), nil, "sudo sh -c "+shellQuote(eapFailureDiag(client, file, upAt)))
 			return d
 		}
+		if strings.Contains(out, eapNoScan) {
+			t.Fatalf("harness failure, not a product stop condition: no scan of client radio %s finished before the activation; "+
+				"the activation was not attempted: %v: %s\n%s", client, err, out, diag())
+		}
+		if strings.Contains(out, eapScanBusy) {
+			t.Fatalf("harness failure, not a product stop condition: wpa_supplicant does not report client radio %s idle 60 s after "+
+				"the scan request (still scanning or interface unknown); the activation was not attempted: %v: %s\n%s", client, err, out, diag())
+		}
 		if strings.Contains(out, eapSSIDMissing) {
-			t.Fatalf("harness failure, not a product stop condition: client radio %s does not see %s before the activation; "+
-				"the activation was not attempted: %v: %s\n%s", client, w.eapSSID, err, out, diag())
+			t.Fatalf("harness failure, not a product stop condition: client radio %s does not see %s after a finished scan before "+
+				"the activation; the activation was not attempted: %v: %s\n%s", client, w.eapSSID, err, out, diag())
 		}
 		states := g.MustRoot("journalctl -u NetworkManager --since @" + strconv.FormatInt(upAt, 10) +
 			" --no-pager -o cat | grep -E 'state change: .* -> failed|supplicant|ip-config' | tail -n 40 || true")
 		if activationSSIDNotFound(states, conn) {
-			t.Fatalf("harness failure, not a product stop condition: client radio found no BSS for the SSID; authentication never "+
-				"attempted: %s: %v: %s\n%s\n%s", conn, err, out, states, diag())
+			label := "client radio found no BSS for the SSID"
+			if dump, derr := g.SSH(context.Background(), nil, "sudo iw dev "+shellQuote(client)+" scan dump"); derr == nil && scanDumpHasSSID(dump, w.eapSSID) {
+				label = "association did not start within NM's timeout (BSS visible)"
+			}
+			t.Fatalf("harness failure, not a product stop condition: %s; authentication never attempted: %s: %v: %s\n%s\n%s",
+				label, conn, err, out, states, diag())
 		}
 		if activationIPFailure(states, conn) {
 			t.Fatalf("harness failure, not a product stop condition: %s authenticated but its IP configuration failed: %v: %s\n%s",
@@ -727,6 +792,25 @@ func activationIPFailure(states, conn string) bool {
 		}
 	}
 	return false
+}
+
+// scanDumpHasSSID reports whether the output of `iw dev <radio> scan dump` holds a BSS with the SSID ssid: an
+// ssid-not-found with the BSS in the kernel's scan results means the association did not start in time, not that the
+// access point was missing (PDK-1469 round 2).
+func scanDumpHasSSID(dump, ssid string) bool {
+	for _, line := range strings.Split(dump, "\n") {
+		if strings.TrimSpace(line) == "SSID: "+ssid {
+			return true
+		}
+	}
+	return false
+}
+
+// wpaDebugLevel is the command that sets wpa_supplicant's debug level over D-Bus. The EAP case runs with debug, so its
+// failure dump shows the scan and association steps; debug leaves keys out of the log as long as DebugShowKeys stays
+// off, which the gate never changes.
+func wpaDebugLevel(level string) string {
+	return "busctl set-property fi.w1.wpa_supplicant1 /fi/w1/wpa_supplicant1 fi.w1.wpa_supplicant1 DebugLevel s " + shellQuote(level)
 }
 
 // activationSSIDNotFound reports whether NetworkManager's device state lines show an activation that failed because
